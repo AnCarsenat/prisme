@@ -279,6 +279,70 @@ make them relearn: same keys, same places for modes, same way to type letters.
 
 ---
 
+## ADR-0012 — Desktop integration: MTP for files, a Pr1sme link for the rest, PrimeLink as the desktop app
+
+**Context.** The calculator should feel like part of the computer: plug it in, its files appear
+in the file manager, programs can be dragged across, the screen can be mirrored, apps and
+firmware installed — on Linux, Windows and macOS, ideally without installing a driver. Under
+HP OS this already exists through PrimeLink (USB protocol, a mounted folder, GUI and CLI); under
+Pr1sme it must too.
+
+**Options for files.**
+- (a) **USB mass storage**: the computer sees a disk. But a disk can only be mounted by one side:
+  the calculator would have to unmount its own files while plugged in, and a cable pulled during a
+  write corrupts the filesystem. Rejected.
+- (b) **MTP** (what phones use): the calculator keeps its filesystem and answers file requests;
+  Windows Explorer, macOS (via an MTP app) and Linux file managers (GVfs/KIO) show it as a device
+  with no driver. Files stay usable on the calculator while connected; a pulled cable loses one
+  transfer, not the filesystem.
+- (c) **USB networking** (CDC-NCM) + SSH/SFTP: powerful, but setup-heavy for most users.
+
+**Decision.** The Pr1sme payload presents a **composite USB gadget** (Linux configfs):
+1. **MTP** exposing the home folder — the "pseudo mount" that works everywhere out of the box.
+2. A **Pr1sme link** interface (vendor bulk endpoints, documented protocol): screenshots and live
+   screen mirroring, remote keys, logs, settings sync, app install, and firmware update.
+3. USB networking (SSH/SFTP) as an opt-in developer setting, off by default.
+
+The desktop side is **PrimeLink**, the author's existing connectivity tool: it already mounts the
+calculator as a folder (FUSE), has a GUI and CLI, and speaks HP OS's protocol. It gains a Pr1sme
+backend over the link, so one app serves the calculator in either OS: a mounted folder with real
+paths, screen mirroring, drag-and-drop apps, backups, and the **installer** (ADR-0013, GUIDE).
+
+**Consequences.**
+- The MTP responder is third-party code: its licence must be checked before import (AGENTS.md).
+- The link protocol is a public, versioned contract like the boot contract; changing it needs a
+  version bump.
+- PrimeLink and Pr1sme release together when the link protocol changes.
+
+---
+
+## ADR-0013 — Installing must be reversible, verified, and refused when unsure
+
+**Context.** "Easy and risk free" is the goal. No flashing is ever free of risk, so the honest
+promise is: **every step can be undone, nothing is written that was not verified, and the
+installer stops rather than guesses.**
+
+**Decision.** The installer (a PrimeLink command and GUI wizard) follows fixed gates:
+1. **Probe, read-only**: identify the unit (G2 revision, NAND layout, HP OS build). Unknown unit:
+   stop.
+2. **Full backup** of the calculator's data (PrimeLink backup, exists today) and a **raw dump of
+   every NAND region the install will touch**, checksummed, kept on the computer.
+3. **Verify the image**: hashes (and signature, for releases) before anything is written.
+4. **Write only Pr1sme's slots and boot entry.** The HP OS region is never written (ADR-0001).
+5. **Read back and compare** every written block; any mismatch: restore from the dump.
+6. **Boot test**: the calculator boots the menu; HP OS must still start before the install is
+   called done.
+7. **Uninstall is one command**: restore the dumped regions, back to stock.
+
+**Consequences.**
+- The installer refuses units and HP OS builds it has not been validated on. Coverage grows
+  only through hardware sessions (ADR-0007).
+- How the installer reaches the bootloader area (a USB path, or the SoC's recovery mode, which
+  requires opening the case) is still an open question; `docs/GUIDE.md` will only describe a
+  route once it is validated on the project's own units.
+
+---
+
 ## Open questions (not yet decided)
 
 - Exact RAM size and NAND OOB layout per G2 revision (affects slot sizing; needs hardware).
