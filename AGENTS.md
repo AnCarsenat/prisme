@@ -56,13 +56,14 @@ CI target: under ~10 minutes, so small PRs flow.
 
 Branch protection enforces: green CI always; `CODEOWNERS` review on critical paths.
 
-### Critical paths (human-reviewed, see `CODEOWNERS`)
+### Critical paths (human-reviewed, enforced by `CODEOWNERS`)
 - `boot/` — U-Boot, SPL/falcon, **boot contract**, FIT definitions.
-- NAND partition layout and anything that can write the HP OS, bootloader, or recovery regions.
-- `tools/` flashing & recovery (SDP, known-good restore).
-- `platform/` power/suspend low-level (brick/‑drain risk) and NAND driver.
-- Signing keys / release pipeline / `.github/workflows/`.
-- `LICENSE`, license policy, and `SECURITY.md`.
+- `platform/dram/`, `platform/nand/`, `platform/power/` — brick and battery-drain risk. Anything
+  that can write the HP OS, bootloader or recovery NAND regions.
+- `tools/flash/`, `tools/recovery/` — SDP, known-good restore.
+- The gauntlet (`tools/gauntlet.sh`), `deny.toml`, `.github/` — weakening a check is a
+  security event.
+- `LICENSE`, `NOTICE`, `docs/SECURITY.md`, `AGENTS.md`, `CLAUDE.md`, `CODEOWNERS`.
 
 Everything else — launcher, apps, CAS glue above the FFI boundary, docs, emulator harness, most of
 `payloads/linux-calc/` userspace — is fair game for autonomous build-test-merge.
@@ -74,6 +75,12 @@ Everything else — launcher, apps, CAS glue above the FFI boundary, docs, emula
 - No change to the **boot contract** without a version bump and a migration note; it breaks every
   payload, so it is the most conservative part of the tree.
 - Recovery/known-good slots are sacred: no normal change may make them unreachable.
+
+## Reusing third-party code
+
+Check the license **before** importing anything (U-Boot forks, zephray's Linux work, Lefony, Giac
+patches). It must be GPL-3.0-compatible. Record the source, revision and license in the importing
+PR and in a `NOTICE` entry. Lefony's core is CC BY-NC-SA 4.0: **never** copy it (ADR-0001).
 
 ## Security rules
 
