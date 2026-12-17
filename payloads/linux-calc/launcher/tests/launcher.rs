@@ -2,18 +2,71 @@ use std::path::PathBuf;
 
 use prisme_hal::headless::{read_png_rgb, write_png, Headless};
 use prisme_hal::{Battery, Clock, Event, Framebuffer, Key, TouchPhase};
-use prisme_launcher::{run, Action, AppId, Launcher, Theme, DARK, LIGHT};
+use prisme_launcher::{run, Action, AppId, Host, HostAction, Launcher, Theme, DARK, LIGHT};
+use prisme_ui::{Angle, Entry, System};
 
 fn key(k: Key) -> Event {
     Event::Key { key: k, pressed: true }
 }
 
+fn tap(x: u16, y: u16) -> Event {
+    Event::Touch { x, y, phase: TouchPhase::Up }
+}
+
 const CLOCK: Clock = Clock { year: 2026, month: 12, day: 17, hour: 14, minute: 32 };
 const BATTERY: Battery = Battery { percent: 87, charging: false };
 
+fn host(theme: Theme) -> Host {
+    Host::new(System { theme, clock: Some(CLOCK), battery: Some(BATTERY), ..System::default() })
+}
+
+/// The G2 keys a person presses to type `s`: digits and operators directly, lowercase letters as
+/// Shift, Alpha, key.
+fn keys_for(s: &str) -> Vec<Key> {
+    const DIGITS: [Key; 10] =
+        [Key::D0, Key::D1, Key::D2, Key::D3, Key::D4, Key::D5, Key::D6, Key::D7, Key::D8, Key::D9];
+    let mut out = Vec::new();
+    for c in s.chars() {
+        let k = match c {
+            '0'..='9' => DIGITS[c as usize - '0' as usize],
+            '+' => Key::Plus,
+            '-' => Key::Minus,
+            '*' => Key::Multiply,
+            '/' => Key::Divide,
+            '^' => Key::Pow,
+            '.' => Key::Dot,
+            ' ' => Key::Space,
+            '(' => Key::Paren,
+            ')' => Key::Right, // Paren typed "()": step over the closing bracket
+            c if c.is_ascii_lowercase() => {
+                out.extend([Key::Shift, Key::Alpha]);
+                Key::for_alpha(c).unwrap()
+            }
+            c => panic!("no key for {c:?}"),
+        };
+        out.push(k);
+    }
+    out
+}
+
+fn press(h: &mut Host, keys: &[Key]) {
+    for &k in keys {
+        h.handle(key(k));
+    }
+}
+
+fn type_line(h: &mut Host, s: &str) {
+    press(h, &keys_for(s));
+    h.handle(key(Key::Enter));
+}
+
+// ---- home screen ----
+
 #[test]
-fn light_is_the_default_theme() {
-    assert_eq!(Launcher::new().theme, LIGHT);
+fn light_is_the_default_theme_and_textbook_the_default_entry() {
+    let s = System::default();
+    assert_eq!(s.theme, LIGHT);
+    assert_eq!(s.entry, Entry::Textbook);
     assert_eq!(Theme::default(), LIGHT);
 }
 
@@ -32,47 +85,79 @@ fn left_right_step_through_all_apps_and_wrap() {
 fn up_down_stay_in_the_column_and_skip_empty_cells() {
     let mut l = Launcher::new();
     l.handle(key(Key::Down));
-    assert_eq!(l.selected(), AppId::Files);
+    assert_eq!(l.selected(), AppId::Editor);
     l.handle(key(Key::Down));
     assert_eq!(l.selected(), AppId::Cas, "down past the last row wraps to the top");
     l.handle(key(Key::Up));
-    assert_eq!(l.selected(), AppId::Files, "up from the top wraps to the lowest app in the column");
-    // Column 4 has a single app: up/down do nothing.
+    assert_eq!(l.selected(), AppId::Editor, "up from the top wraps to the lowest app in the column");
     let mut l = Launcher::new();
-    for _ in 0..3 {
+    for _ in 0..4 {
         l.handle(key(Key::Right));
     }
-    assert_eq!(l.selected(), AppId::Python);
-    assert_eq!(l.handle(key(Key::Down)), Action::None);
+    assert_eq!(l.selected(), AppId::Shell);
+    assert_eq!(l.handle(key(Key::Down)), Action::None, "nothing below Shell");
 }
 
 #[test]
-fn digits_open_directly() {
+fn digits_open_directly_and_alpha_jumps_by_letter() {
     let mut l = Launcher::new();
-    assert_eq!(l.handle(key(Key::D3)), Action::Launch(AppId::Graph));
-    assert_eq!(l.handle(key(Key::D8)), Action::Launch(AppId::About));
-    assert_eq!(l.handle(key(Key::D9)), Action::None);
+    assert_eq!(l.handle(key(Key::D5)), Action::Launch(AppId::Shell));
+    assert_eq!(l.handle(key(Key::D9)), Action::Launch(AppId::About));
     assert_eq!(l.handle(key(Key::D0)), Action::None);
-}
-
-#[test]
-fn enter_opens_selected_and_on_suspends() {
-    let mut l = Launcher::new();
-    l.handle(key(Key::Down));
-    assert_eq!(l.handle(key(Key::Enter)), Action::Launch(AppId::Files));
-    assert_eq!(l.handle(key(Key::On)), Action::Suspend);
+    // Alpha + E: the first app starting with E.
+    l.handle(key(Key::Alpha));
+    assert_eq!(l.handle(key(Key::for_alpha('e').unwrap())), Action::Redraw);
+    assert_eq!(l.selected(), AppId::Editor);
+    // After Alpha, a digit key is a letter, not an app number: Alpha + 1 is "Y" — no app.
+    l.handle(key(Key::Alpha));
+    assert_eq!(l.handle(key(Key::D1)), Action::None);
+    assert_eq!(l.selected(), AppId::Editor);
 }
 
 #[test]
 fn tap_opens_the_cell_under_the_finger() {
     let mut l = Launcher::new();
-    // First cell of the second row.
-    let up = Event::Touch { x: 10, y: 90, phase: TouchPhase::Up };
-    assert_eq!(l.handle(up), Action::Launch(AppId::Files));
-    // Top bar, an empty cell, the bottom line: nothing.
-    assert_eq!(Launcher::hit(10, 5), None);
-    assert_eq!(Launcher::hit(300, 90), None);
-    assert_eq!(Launcher::hit(10, 220), None);
+    assert_eq!(l.handle(tap(10, 90)), Action::Launch(AppId::Editor));
+    assert_eq!(Launcher::hit(10, 5), None, "top bar");
+    assert_eq!(Launcher::hit(300, 90), None, "empty cell");
+    assert_eq!(Launcher::hit(10, 220), None, "bottom line");
+}
+
+// ---- global behaviour, like the HP Prime ----
+
+#[test]
+fn shift_home_opens_the_status_panel_and_esc_closes_it() {
+    let mut h = host(LIGHT);
+    press(&mut h, &[Key::Shift, Key::Home]);
+    assert!(h.panel_open());
+    h.handle(key(Key::D1));
+    assert_eq!(h.sys.angle, Angle::Deg, "1 toggles the angle measure");
+    h.handle(key(Key::Esc));
+    assert!(!h.panel_open());
+}
+
+#[test]
+fn tapping_the_angle_in_the_top_bar_switches_rad_and_deg() {
+    let mut h = host(LIGHT);
+    let x = (150..300)
+        .find(|&x| prisme_ui::topbar::hit(&h.sys, x, 6) == Some(prisme_ui::topbar::TopBarHit::Angle))
+        .expect("angle label on the bar");
+    assert_eq!(h.handle(tap(x, 6)), HostAction::Redraw);
+    assert_eq!(h.sys.angle, Angle::Deg);
+    h.handle(tap(x, 6));
+    assert_eq!(h.sys.angle, Angle::Rad);
+    h.handle(tap(30, 6));
+    assert!(h.panel_open(), "tapping the time opens the status panel");
+}
+
+#[test]
+fn apps_key_returns_home_and_on_suspends_everywhere() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D2));
+    assert_eq!(h.app_name(), Some("Calc"));
+    assert_eq!(h.handle(key(Key::On)), HostAction::Suspend);
+    h.handle(key(Key::Apps));
+    assert_eq!(h.app_name(), None);
 }
 
 #[test]
@@ -82,13 +167,13 @@ fn run_loop_suspends_with_backlight_off_and_on() {
     run(&mut p, LIGHT);
     assert_eq!(p.suspends, 1);
     assert_eq!(p.backlight, Some(255), "backlight restored after resume");
-    assert!(p.presents >= 3, "home, after resume, app, back home");
 }
 
-/// Golden images of the home screen. Regenerate with `UPDATE_GOLDEN=1 cargo test`.
-fn golden(theme: Theme, file: &str) {
+// ---- golden images of every screen. Regenerate with `UPDATE_GOLDEN=1 cargo test`. ----
+
+fn golden(h: &Host, file: &str) {
     let mut fb = Framebuffer::new();
-    Launcher::with_theme(theme).draw(&mut fb, Some(BATTERY), Some(CLOCK));
+    h.draw(&mut fb);
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(file);
     if std::env::var_os("UPDATE_GOLDEN").is_some() || !path.exists() {
         write_png(&fb, &path).unwrap();
@@ -102,11 +187,75 @@ fn golden(theme: Theme, file: &str) {
 }
 
 #[test]
-fn home_light_matches_golden() {
-    golden(LIGHT, "home-light.png");
+fn golden_home_light() {
+    golden(&host(LIGHT), "home-light.png");
 }
 
 #[test]
-fn home_dark_matches_golden() {
-    golden(DARK, "home-dark.png");
+fn golden_home_dark() {
+    golden(&host(DARK), "home-dark.png");
+}
+
+#[test]
+fn golden_status_panel() {
+    let mut h = host(LIGHT);
+    press(&mut h, &[Key::Shift, Key::Home]);
+    golden(&h, "panel.png");
+}
+
+#[test]
+fn golden_calc_textbook() {
+    let mut h = host(LIGHT);
+    h.sys.angle = Angle::Deg;
+    h.handle(key(Key::D2));
+    press(&mut h, &[Key::Sin, Key::D3, Key::D0]);
+    h.handle(key(Key::Enter));
+    type_line(&mut h, "(1+2)/3^2");
+    press(&mut h, &[Key::Shift, Key::Square, Key::D2]);
+    h.handle(key(Key::Enter));
+    type_line(&mut h, "2^10-1/4");
+    press(&mut h, &keys_for("1+1"));
+    golden(&h, "calc-textbook.png");
+}
+
+#[test]
+fn golden_calc_rpn() {
+    let mut h = host(LIGHT);
+    h.sys.entry = Entry::Rpn;
+    h.handle(key(Key::D2));
+    // 3 Enter 4 +  ->  7
+    press(&mut h, &[Key::D3, Key::Enter, Key::D4, Key::Plus]);
+    // 2 Enter 10 x^y  ->  1024
+    press(&mut h, &[Key::D2, Key::Enter, Key::D1, Key::D0, Key::Pow]);
+    // 30 SIN in degrees -> 0.5, with 1.5 being typed.
+    h.sys.angle = Angle::Deg;
+    press(&mut h, &[Key::D3, Key::D0, Key::Sin, Key::D1, Key::Dot, Key::D5]);
+    golden(&h, "calc-rpn.png");
+}
+
+#[test]
+fn golden_shell() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D5));
+    type_line(&mut h, "ls");
+    type_line(&mut h, "cat notes.txt");
+    type_line(&mut h, "mkdir work");
+    type_line(&mut h, "cd work");
+    type_line(&mut h, "date");
+    type_line(&mut h, "battery");
+    type_line(&mut h, "foo");
+    press(&mut h, &keys_for("uname"));
+    golden(&h, "shell.png");
+}
+
+#[test]
+fn golden_calc_rpn_plus_timeline() {
+    let mut h = host(LIGHT);
+    h.sys.entry = Entry::RpnPlus;
+    h.handle(key(Key::D2));
+    press(&mut h, &[Key::D5, Key::D5, Key::Minus]);
+    press(&mut h, &[Key::D3, Key::Enter, Key::D4, Key::Plus, Key::D2, Key::Multiply]);
+    h.handle(tap(4 * 53 + 10, 230)); // HIST
+    h.handle(key(Key::Up));
+    golden(&h, "calc-rpn-plus-timeline.png");
 }

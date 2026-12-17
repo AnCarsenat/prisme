@@ -126,6 +126,51 @@ impl Key {
         Key::ALL.get(code as usize).copied()
     }
 
+    /// The capital letter (or symbol) printed for Alpha on this key, as on the G2 keyboard.
+    pub const fn alpha(self) -> Option<char> {
+        Some(match self {
+            Key::Vars => 'A',
+            Key::Toolbox => 'B',
+            Key::Template => 'C',
+            Key::Xttn => 'D',
+            Key::AbC => 'E',
+            Key::Pow => 'F',
+            Key::Sin => 'G',
+            Key::Cos => 'H',
+            Key::Tan => 'I',
+            Key::Ln => 'J',
+            Key::Log => 'K',
+            Key::Square => 'L',
+            Key::Neg => 'M',
+            Key::Paren => 'N',
+            Key::Comma => 'O',
+            Key::Eex => 'P',
+            Key::D7 => 'Q',
+            Key::D8 => 'R',
+            Key::D9 => 'S',
+            Key::Divide => 'T',
+            Key::D4 => 'U',
+            Key::D5 => 'V',
+            Key::D6 => 'W',
+            Key::Multiply => 'X',
+            Key::D1 => 'Y',
+            Key::D2 => 'Z',
+            Key::D3 => '#',
+            Key::Minus => ':',
+            Key::D0 => '"',
+            Key::Dot => '_',
+            Key::Space => ' ',
+            Key::Plus => ';',
+            _ => return None,
+        })
+    }
+
+    /// The key whose Alpha legend is `c` (case-insensitive). Inverse of [`Key::alpha`].
+    pub fn for_alpha(c: char) -> Option<Key> {
+        let up = c.to_ascii_uppercase();
+        Key::ALL.iter().copied().find(|k| k.alpha() == Some(up))
+    }
+
     /// The digit this key types, for number entry.
     pub const fn digit(self) -> Option<u8> {
         Some(match self {
@@ -155,6 +200,17 @@ mod tests {
             assert_eq!(Key::from_code(k.code()), Some(*k));
         }
         assert_eq!(Key::from_code(51), None);
+    }
+
+    #[test]
+    fn alpha_legends_cover_the_alphabet_once() {
+        for c in 'A'..='Z' {
+            let k = Key::for_alpha(c).unwrap_or_else(|| panic!("no key for {c}"));
+            assert_eq!(k.alpha(), Some(c));
+            assert_eq!(Key::for_alpha(c.to_ascii_lowercase()), Some(k));
+        }
+        assert_eq!(Key::Sin.alpha(), Some('G'));
+        assert_eq!(Key::Enter.alpha(), None);
     }
 
     #[test]

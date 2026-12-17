@@ -11,17 +11,53 @@ use std::time::{Duration, Instant};
 use minifb::{Key as Pc, KeyRepeat, MouseButton, MouseMode, Scale, Window, WindowOptions};
 use prisme_hal::{Battery, Clock, Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
 
-/// PC key → G2 key. Keyboard-first apps should be fully usable from this map.
-fn keymap(k: Pc) -> Option<Key> {
-    Some(match k {
+/// PC key → the G2 keys to tap. Letters are typed the G2 way: Alpha + the key with that letter
+/// (lowercase: Shift, Alpha, key). Ctrl+letter gives the function keys. Keyboard-first apps should
+/// be fully usable from this map; see README.md.
+fn translate(k: Pc, shift: bool, ctrl: bool) -> Vec<Key> {
+    let one = |key| vec![key];
+    if ctrl {
+        return match k {
+            Pc::S => one(Key::Sin),
+            Pc::C => one(Key::Cos),
+            Pc::T => one(Key::Tan),
+            Pc::L => one(Key::Ln),
+            Pc::G => one(Key::Log),
+            Pc::P => one(Key::Pow),
+            Pc::Q => one(Key::Square),
+            Pc::N => one(Key::Neg),
+            Pc::E => one(Key::Eex),
+            Pc::X => one(Key::Xttn),
+            Pc::A => one(Key::AbC),
+            _ => vec![],
+        };
+    }
+    if let Some(c) = letter(k) {
+        let key = Key::for_alpha(c).expect("every letter is on a G2 key");
+        return if shift { vec![Key::Alpha, key] } else { vec![Key::Shift, Key::Alpha, key] };
+    }
+    if shift {
+        // Shifted PC symbols that have their own G2 key.
+        return match k {
+            Pc::Key9 | Pc::Key0 => one(Key::Paren),
+            Pc::Key6 => one(Key::Pow),
+            Pc::Key8 => one(Key::Multiply),
+            Pc::Equal => one(Key::Plus),
+            Pc::Tab => one(Key::Shift),
+            _ => vec![],
+        };
+    }
+    one(match k {
         Pc::Up => Key::Up,
         Pc::Down => Key::Down,
         Pc::Left => Key::Left,
         Pc::Right => Key::Right,
         Pc::Enter | Pc::NumPadEnter => Key::Enter,
         Pc::Escape => Key::Esc,
-        Pc::Backspace => Key::Backspace,
+        Pc::Backspace | Pc::Delete => Key::Backspace,
         Pc::Home => Key::Home,
+        Pc::Tab => Key::Shift,
+        Pc::LeftAlt | Pc::RightAlt => Key::Alpha,
         Pc::F1 => Key::Help,
         Pc::F2 => Key::Apps,
         Pc::F3 => Key::Symb,
@@ -34,8 +70,6 @@ fn keymap(k: Pc) -> Option<Key> {
         Pc::F10 => Key::Toolbox,
         Pc::F11 => Key::Template,
         Pc::F12 | Pc::Pause => Key::On,
-        Pc::LeftShift | Pc::RightShift => Key::Shift,
-        Pc::LeftAlt | Pc::RightAlt => Key::Alpha,
         Pc::Key0 | Pc::NumPad0 => Key::D0,
         Pc::Key1 | Pc::NumPad1 => Key::D1,
         Pc::Key2 | Pc::NumPad2 => Key::D2,
@@ -49,24 +83,45 @@ fn keymap(k: Pc) -> Option<Key> {
         Pc::Period | Pc::NumPadDot => Key::Dot,
         Pc::Comma => Key::Comma,
         Pc::Space => Key::Space,
-        Pc::Equal | Pc::NumPadPlus => Key::Plus,
+        Pc::NumPadPlus => Key::Plus,
         Pc::Minus | Pc::NumPadMinus => Key::Minus,
         Pc::NumPadAsterisk => Key::Multiply,
         Pc::Slash | Pc::NumPadSlash => Key::Divide,
-        Pc::E => Key::Eex,
-        Pc::P => Key::Pow,
-        Pc::S => Key::Sin,
-        Pc::C => Key::Cos,
-        Pc::T => Key::Tan,
-        Pc::L => Key::Ln,
-        Pc::G => Key::Log,
-        Pc::Q => Key::Square,
-        Pc::N => Key::Neg,
         Pc::LeftBracket | Pc::RightBracket => Key::Paren,
-        Pc::X => Key::Xttn,
-        Pc::A => Key::AbC,
-        _ => return None,
+        _ => return vec![],
     })
+}
+
+fn letter(k: Pc) -> Option<char> {
+    let letters = [
+        Pc::A,
+        Pc::B,
+        Pc::C,
+        Pc::D,
+        Pc::E,
+        Pc::F,
+        Pc::G,
+        Pc::H,
+        Pc::I,
+        Pc::J,
+        Pc::K,
+        Pc::L,
+        Pc::M,
+        Pc::N,
+        Pc::O,
+        Pc::P,
+        Pc::Q,
+        Pc::R,
+        Pc::S,
+        Pc::T,
+        Pc::U,
+        Pc::V,
+        Pc::W,
+        Pc::X,
+        Pc::Y,
+        Pc::Z,
+    ];
+    letters.iter().position(|&l| l == k).map(|i| (b'A' + i as u8) as char)
 }
 
 struct Sim {
@@ -104,13 +159,11 @@ impl Sim {
     /// Pump the window once and turn PC input into G2 events.
     fn pump(&mut self) {
         self.window.update_with_buffer(&self.frame, WIDTH as usize, HEIGHT as usize).ok();
+        let shift = self.window.is_key_down(Pc::LeftShift) || self.window.is_key_down(Pc::RightShift);
+        let ctrl = self.window.is_key_down(Pc::LeftCtrl) || self.window.is_key_down(Pc::RightCtrl);
         for k in self.window.get_keys_pressed(KeyRepeat::Yes) {
-            if let Some(key) = keymap(k) {
+            for key in translate(k, shift, ctrl) {
                 self.queue.push_back(Event::Key { key, pressed: true });
-            }
-        }
-        for k in self.window.get_keys_released() {
-            if let Some(key) = keymap(k) {
                 self.queue.push_back(Event::Key { key, pressed: false });
             }
         }

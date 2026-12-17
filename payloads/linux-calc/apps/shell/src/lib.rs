@@ -1,0 +1,536 @@
+//! Shell: a system shell, the way you use one on Linux — files, the system, settings. It does not
+//! calculate; that is Calc's job.
+//!
+//! Commands: `ls cd pwd cat echo mkdir touch rm mv cp` on the filesystem (`> file` and `>> file`
+//! redirect output), `date uname uptime whoami hostname battery`, `settings`, `history`, `clear`,
+//! `help`, `exit`. Quotes group words: `echo "two  spaces" > note`.
+//!
+//! The filesystem is a trait ([`fs::Fs`]): in memory for now (simulator, tests), the device's
+//! real Linux filesystem later. ↑↓ recall earlier commands; Esc clears the line, or leaves the
+//! shell when it is empty.
+
+#![no_std]
+
+extern crate alloc;
+
+pub mod fs;
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use embedded_graphics::mono_font::ascii::FONT_6X10;
+use embedded_graphics::mono_font::MonoTextStyle;
+use embedded_graphics::prelude::*;
+use prisme_hal::{Event, Framebuffer, Key};
+use prisme_ui::input::{draw_line, Input, TextInput};
+use prisme_ui::system::weekday;
+use prisme_ui::{text, Angle, App, AppAction, CasMode, Entry, System, CONTENT};
+
+use crate::fs::{Fs, MemFs};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Command,
+    Output,
+    Error,
+}
+
+/// Characters per screen line in the 6×10 font, minus margins.
+const COLS: usize = 51;
+const LINE: i32 = 11;
+const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - 16;
+const MAX_LINES: usize = 300;
+const HOME: &str = "/home/user";
+const USER: &str = "user";
+
+const HELP: &[&str] = &[
+    "files     ls [-l] [dir]   cd [dir]   pwd   cat FILE",
+    "          mkdir [-p] DIR  touch FILE  rm [-r] PATH",
+    "          mv SRC DST      cp SRC DST",
+    "          echo TEXT       > FILE  >> FILE  (redirect)",
+    "system    date  uname [-a]  uptime  whoami  hostname",
+    "          battery",
+    "settings  settings [angle|cas|entry|theme [VALUE]]",
+    "shell     history  clear  help  exit",
+];
+
+const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+pub struct Shell {
+    input: TextInput,
+    lines: Vec<(Kind, String)>,
+    history: Vec<String>,
+    recall: Option<usize>,
+    fs: Box<dyn Fs>,
+    cwd: String,
+    /// Commands run since the shell started, for `uptime` until the device reports real time.
+    ran: usize,
+}
+
+impl Default for Shell {
+    fn default() -> Self {
+        Self::with_fs(Box::new(MemFs::seeded()))
+    }
+}
+
+/// Split a command line into words. Double or single quotes keep spaces inside a word.
+fn words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut started = false;
+    for c in line.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => cur.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                started = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if started || !cur.is_empty() {
+                    out.push(core::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            (None, c) => cur.push(c),
+        }
+    }
+    if started || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// What a command produced.
+enum Out {
+    None,
+    Text(String),
+    Exit,
+}
+
+impl Shell {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A shell on a given filesystem (the device passes the real one).
+    pub fn with_fs(fs: Box<dyn Fs>) -> Self {
+        let mut s = Self {
+            input: TextInput::new(),
+            lines: Vec::new(),
+            history: Vec::new(),
+            recall: None,
+            fs,
+            cwd: HOME.into(),
+            ran: 0,
+        };
+        s.print(Kind::Output, "Pr1sme shell. Type help for the commands.");
+        s
+    }
+
+    /// Everything on screen, oldest first.
+    pub fn lines(&self) -> &[(Kind, String)] {
+        &self.lines
+    }
+
+    pub fn cwd(&self) -> &str {
+        &self.cwd
+    }
+
+    pub fn fs(&self) -> &dyn Fs {
+        self.fs.as_ref()
+    }
+
+    /// The working directory as the prompt shows it, `~` for the home folder.
+    fn prompt(&self) -> String {
+        match self.cwd.strip_prefix(HOME) {
+            Some(rest) => format!("~{rest}$"),
+            None => format!("{}$", self.cwd),
+        }
+    }
+
+    fn print(&mut self, kind: Kind, s: &str) {
+        for line in s.split('\n') {
+            let chars: Vec<char> = line.chars().collect();
+            if chars.is_empty() {
+                self.lines.push((kind, String::new()));
+            }
+            for chunk in chars.chunks(COLS) {
+                self.lines.push((kind, chunk.iter().collect()));
+            }
+        }
+        if self.lines.len() > MAX_LINES {
+            self.lines.drain(..self.lines.len() - MAX_LINES);
+        }
+    }
+
+    /// Absolute, normalised path for `p` relative to the working directory.
+    fn resolve(&self, p: &str) -> String {
+        let full = if p == "~" {
+            HOME.into()
+        } else if let Some(rest) = p.strip_prefix("~/") {
+            format!("{HOME}/{rest}")
+        } else if p.starts_with('/') {
+            p.into()
+        } else {
+            format!("{}/{}", self.cwd, p)
+        };
+        let mut parts: Vec<&str> = Vec::new();
+        for c in full.split('/') {
+            match c {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                c => parts.push(c),
+            }
+        }
+        if parts.is_empty() {
+            "/".into()
+        } else {
+            format!("/{}", parts.join("/"))
+        }
+    }
+
+    /// Run one command line, as if typed and submitted.
+    pub fn run(&mut self, line: &str, sys: &mut System) -> AppAction {
+        let line = line.trim();
+        if line.is_empty() {
+            return AppAction::Redraw;
+        }
+        let prompt = self.prompt();
+        self.print(Kind::Command, &format!("{prompt} {line}"));
+        if self.history.last().map(String::as_str) != Some(line) {
+            self.history.push(line.into());
+        }
+        self.ran += 1;
+
+        let mut argv = words(line);
+        // Output redirection: `cmd ... > file` or `>> file`.
+        let mut redirect: Option<(String, bool)> = None;
+        if let Some(i) = argv.iter().position(|w| w == ">" || w == ">>") {
+            let Some(target) = argv.get(i + 1).cloned() else {
+                self.print(Kind::Error, "syntax error: no file after >");
+                return AppAction::Redraw;
+            };
+            redirect = Some((self.resolve(&target), argv[i] == ">>"));
+            argv.truncate(i);
+        }
+        if argv.is_empty() {
+            return AppAction::Redraw;
+        }
+        let cmd = argv.remove(0);
+        match (self.command(&cmd, &argv, sys), redirect) {
+            (Err(e), _) => self.print(Kind::Error, &e),
+            (Ok(Out::Exit), _) => return AppAction::Exit,
+            (Ok(Out::Text(t)), Some((file, append))) => {
+                let data = if t.is_empty() { t } else { format!("{t}\n") };
+                if let Err(e) = self.fs.write(&file, &data, append) {
+                    self.print(Kind::Error, &format!("{file}: {e}"));
+                }
+            }
+            (Ok(Out::Text(t)), None) if !t.is_empty() => self.print(Kind::Output, &t),
+            (Ok(_), _) => {}
+        }
+        AppAction::Redraw
+    }
+
+    fn command(&mut self, cmd: &str, args: &[String], sys: &mut System) -> Result<Out, String> {
+        let flag = |f: &str| args.iter().any(|a| a == f);
+        let operands: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).collect();
+        let text = |s: String| Ok(Out::Text(s));
+        match cmd {
+            "help" => text(HELP.join("\n")),
+            "clear" => {
+                self.lines.clear();
+                Ok(Out::None)
+            }
+            "exit" => Ok(Out::Exit),
+            "history" => text(
+                self.history
+                    .iter()
+                    .enumerate()
+                    .map(|(i, h)| format!("{:4}  {h}", i + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            "echo" => text(args.join(" ")),
+            "pwd" => text(self.cwd.clone()),
+            "cd" => {
+                let shown = operands.first().copied().unwrap_or("~");
+                let target = self.resolve(shown);
+                if self.fs.is_dir(&target) {
+                    self.cwd = target;
+                    Ok(Out::None)
+                } else if self.fs.exists(&target) {
+                    Err(format!("cd: {shown}: Not a directory"))
+                } else {
+                    Err(format!("cd: {shown}: No such file or directory"))
+                }
+            }
+            "ls" => {
+                let shown = operands.first().copied().unwrap_or(".");
+                let entries = self.fs.list(&self.resolve(shown)).map_err(|e| format!("ls: {shown}: {e}"))?;
+                if flag("-l") {
+                    let out: Vec<String> = entries
+                        .iter()
+                        .map(|e| {
+                            let (kind, name) =
+                                if e.dir { ('d', format!("{}/", e.name)) } else { ('-', e.name.clone()) };
+                            format!("{kind} {:>6}  {name}", e.size)
+                        })
+                        .collect();
+                    text(out.join("\n"))
+                } else {
+                    let out: Vec<String> =
+                        entries.iter().map(|e| if e.dir { format!("{}/", e.name) } else { e.name.clone() }).collect();
+                    text(out.join("  "))
+                }
+            }
+            "cat" => {
+                if operands.is_empty() {
+                    return Err("cat: missing file".into());
+                }
+                let mut all = String::new();
+                for f in &operands {
+                    let data = self.fs.read(&self.resolve(f)).map_err(|e| format!("cat: {f}: {e}"))?;
+                    all.push_str(&data);
+                }
+                text(all.strip_suffix('\n').unwrap_or(&all).into())
+            }
+            "mkdir" => {
+                if operands.is_empty() {
+                    return Err("mkdir: missing operand".into());
+                }
+                for d in &operands {
+                    let path = self.resolve(d);
+                    if flag("-p") {
+                        // Create each missing parent.
+                        let mut at = String::new();
+                        for part in path.split('/').filter(|p| !p.is_empty()) {
+                            at = format!("{at}/{part}");
+                            if !self.fs.exists(&at) {
+                                self.fs.mkdir(&at).map_err(|e| format!("mkdir: {d}: {e}"))?;
+                            }
+                        }
+                    } else {
+                        self.fs.mkdir(&path).map_err(|e| format!("mkdir: {d}: {e}"))?;
+                    }
+                }
+                Ok(Out::None)
+            }
+            "touch" => {
+                for f in &operands {
+                    let path = self.resolve(f);
+                    if !self.fs.exists(&path) {
+                        self.fs.write(&path, "", false).map_err(|e| format!("touch: {f}: {e}"))?;
+                    }
+                }
+                Ok(Out::None)
+            }
+            "rm" => {
+                if operands.is_empty() {
+                    return Err("rm: missing operand".into());
+                }
+                let recursive = flag("-r") || flag("-rf") || flag("-R");
+                for p in &operands {
+                    let path = self.resolve(p);
+                    if self.fs.is_dir(&path) && !recursive {
+                        return Err(format!("rm: {p}: Is a directory (use rm -r)"));
+                    }
+                    self.fs.remove(&path, recursive).map_err(|e| format!("rm: {p}: {e}"))?;
+                    if self.cwd == path || self.cwd.starts_with(&format!("{path}/")) {
+                        self.cwd = "/".into();
+                    }
+                }
+                Ok(Out::None)
+            }
+            "cp" | "mv" => {
+                let [src, dst] = operands[..] else { return Err(format!("{cmd}: usage: {cmd} SRC DST")) };
+                let from = self.resolve(src);
+                let mut to = self.resolve(dst);
+                if self.fs.is_dir(&to) {
+                    to = format!("{}/{}", to.trim_end_matches('/'), fs::name(&from));
+                }
+                let data = self.fs.read(&from).map_err(|e| format!("{cmd}: {src}: {e}"))?;
+                self.fs.write(&to, &data, false).map_err(|e| format!("{cmd}: {dst}: {e}"))?;
+                if cmd == "mv" {
+                    self.fs.remove(&from, false).map_err(|e| format!("mv: {src}: {e}"))?;
+                }
+                Ok(Out::None)
+            }
+            "date" => {
+                let c = sys.clock.ok_or("date: no clock")?;
+                text(format!(
+                    "{} {} {} {} {:02}:{:02}",
+                    WEEKDAYS[weekday(&c)],
+                    c.day,
+                    MONTHS[(c.month.clamp(1, 12) - 1) as usize],
+                    c.year,
+                    c.hour,
+                    c.minute
+                ))
+            }
+            "uname" => text(if flag("-a") {
+                format!("Pr1sme {} {} armv7l HP-Prime-G2", self.hostname(), env!("CARGO_PKG_VERSION"))
+            } else {
+                "Pr1sme".into()
+            }),
+            "uptime" => text(format!("{} commands since the shell started", self.ran)),
+            "whoami" => text(USER.into()),
+            "hostname" => text(self.hostname()),
+            "battery" => {
+                let b = sys.battery.ok_or("battery: no battery information")?;
+                text(format!("Battery 0: {}, {}%", if b.charging { "Charging" } else { "Discharging" }, b.percent))
+            }
+            "settings" => self.settings(&operands, sys).map(Out::Text),
+            _ => Err(format!("{cmd}: command not found")),
+        }
+    }
+
+    fn hostname(&self) -> String {
+        self.fs.read("/etc/hostname").map(|h| h.trim().to_string()).unwrap_or_else(|_| "pr1sme".into())
+    }
+
+    fn settings(&self, args: &[&str], sys: &mut System) -> Result<String, String> {
+        let bad = |k: &str, v: &str| Err(format!("settings: {k}: expected {v}"));
+        match args {
+            [] => Ok(format!(
+                "angle={}\ncas={}\nentry={}\ntheme={}",
+                sys.angle.long(),
+                sys.cas.long(),
+                sys.entry.long(),
+                if sys.is_dark() { "Dark" } else { "Light" }
+            )),
+            ["angle"] => Ok(sys.angle.long().into()),
+            ["cas"] => Ok(sys.cas.long().into()),
+            ["entry"] => Ok(sys.entry.long().into()),
+            ["theme"] => Ok(if sys.is_dark() { "Dark" } else { "Light" }.into()),
+            ["angle", v] => {
+                sys.angle = match *v {
+                    "rad" | "radians" => Angle::Rad,
+                    "deg" | "degrees" => Angle::Deg,
+                    _ => return bad("angle", "rad or deg"),
+                };
+                Ok(sys.angle.long().into())
+            }
+            ["cas", v] => {
+                sys.cas = match *v {
+                    "exact" => CasMode::Exact,
+                    "approx" | "approximate" => CasMode::Approx,
+                    _ => return bad("cas", "exact or approx"),
+                };
+                Ok(sys.cas.long().into())
+            }
+            ["entry", v] => {
+                sys.entry = match *v {
+                    "text" | "textbook" => Entry::Textbook,
+                    "alg" | "algebraic" => Entry::Algebraic,
+                    "rpn" => Entry::Rpn,
+                    "rpn+" => Entry::RpnPlus,
+                    _ => return bad("entry", "text, alg, rpn or rpn+"),
+                };
+                Ok(sys.entry.long().into())
+            }
+            ["theme", v] => {
+                sys.theme = match *v {
+                    "light" => prisme_ui::LIGHT,
+                    "dark" => prisme_ui::DARK,
+                    _ => return bad("theme", "light or dark"),
+                };
+                Ok((*v).into())
+            }
+            [k, ..] => Err(format!("settings: {k}: unknown setting (angle, cas, entry, theme)")),
+        }
+    }
+
+    fn recall(&mut self, key: Key) -> AppAction {
+        if self.history.is_empty() {
+            return AppAction::None;
+        }
+        let last = self.history.len() - 1;
+        let i = match (self.recall, key) {
+            (None, Key::Up) => last,
+            (Some(i), Key::Up) => i.saturating_sub(1),
+            (Some(i), _) if i < last => i + 1,
+            _ => {
+                self.recall = None;
+                self.input.clear();
+                return AppAction::Redraw;
+            }
+        };
+        self.recall = Some(i);
+        let line = self.history[i].clone();
+        self.input.set(&line);
+        AppAction::Redraw
+    }
+}
+
+impl App for Shell {
+    fn name(&self) -> &str {
+        "Shell"
+    }
+
+    fn softkeys(&self, _: &System) -> [&str; 6] {
+        ["help", "ls", "cd ..", "hist", "clear", "exit"]
+    }
+
+    fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
+        let Event::Key { key, pressed: true } = ev else { return AppAction::None };
+        match key {
+            Key::Up | Key::Down => return self.recall(key),
+            Key::Esc if self.input.text().is_empty() => return AppAction::Exit,
+            Key::Esc => {
+                self.input.clear();
+                return AppAction::Redraw;
+            }
+            _ => {}
+        }
+        match self.input.key(key) {
+            Input::Submit(line) => {
+                self.recall = None;
+                self.run(&line, sys)
+            }
+            Input::Changed => AppAction::Redraw,
+            Input::Unhandled(_) => AppAction::None,
+        }
+    }
+
+    fn softkey(&mut self, index: usize, sys: &mut System) -> AppAction {
+        let cmd = ["help", "ls", "cd ..", "history", "clear", "exit"][index.min(5)];
+        self.run(cmd, sys)
+    }
+
+    fn draw(&self, fb: &mut Framebuffer, sys: &System) {
+        let t = sys.theme;
+        let _ = fb.clear(t.paper);
+        let rows = ((INPUT_Y - 4 - CONTENT.top_left.y) / LINE) as usize;
+        let start = self.lines.len().saturating_sub(rows);
+        for (k, (kind, line)) in self.lines[start..].iter().enumerate() {
+            let color = match kind {
+                Kind::Command => t.muted,
+                Kind::Output => t.ink,
+                Kind::Error => t.accent,
+            };
+            let y = CONTENT.top_left.y + 3 + k as i32 * LINE;
+            text(fb, line, Point::new(6, y), MonoTextStyle::new(&FONT_6X10, color));
+        }
+        draw_line(fb, &self.input, &self.prompt(), INPUT_Y, sys);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoting() {
+        assert_eq!(words(r#"echo "a  b" c"#), ["echo", "a  b", "c"]);
+        assert_eq!(words("echo ''"), ["echo", ""]);
+        assert_eq!(words("  ls   -l  "), ["ls", "-l"]);
+    }
+}

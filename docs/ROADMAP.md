@@ -28,9 +28,16 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
 
 ## Phase 4 — Hardware bring-up (gated, human-run)
 - Confirm RAM size / NAND OOB layout on real units. (open questions)
-- Flash via the supported USB path (build 15751) or SDP; verify **HP OS still boots** first.
+- Find and validate an install route (USB if one exists, else SoC recovery mode); verify **HP OS still
+  boots** first.
 - Validate real display, keyboard, touch, and **real suspend/resume + battery**.
 - Establish recovery + known-good restore end to end before anything else.
+
+## Phase 4b — Desktop integration and installer (ADR-0012, ADR-0013)
+- USB gadget on the device: MTP for files, the Pr1sme link for screen, keys, logs, apps, updates.
+- PrimeLink: Pr1sme backend (mounted folder, screen mirror, app install) next to its HP OS one.
+- Installer in PrimeLink: check, backup + raw dump, verified write, read-back, uninstall, recover.
+- `docs/GUIDE.md` filled in with validated steps only.
 
 ## Phase 5 — Usability + release
 - App set: graphing, editor, Python polish.

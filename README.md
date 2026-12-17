@@ -125,9 +125,16 @@ payloads/
 tools/           emulator harness, image builders, flashing/recovery helpers (host-side)
 ```
 
+## Installing
+
+Not installable yet. [`docs/GUIDE.md`](docs/GUIDE.md) explains how installing will work —
+next to HP OS, fully reversible, verified at every step — and what it is waiting for.
+
 ## Try it
 
-The home screen runs in a desktop simulator — no calculator needed:
+The home screen, **Calc** (Textbook, Algebraic, RPN or RPN+) and **Shell** (a Linux-style system
+shell) run in a desktop simulator —
+no calculator needed:
 
 ```
 cargo run -p prisme-sim            # light theme

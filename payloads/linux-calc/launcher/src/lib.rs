@@ -1,29 +1,35 @@
-//! Pr1sme home screen — "paper" design.
+//! Pr1sme home screen and app host — "paper" design.
 //!
-//! Thin top bar (logo, time, date, angle and CAS modes, battery), a hairline grid of square app
-//! cells (5 × 3, 64 px), and a bottom line describing the selection. Light theme by default,
-//! dark available.
+//! Home: thin top bar, a hairline grid of square app cells (5 × 3, 64 px), and a line describing
+//! the selection. Light theme by default, dark available.
 //!
-//! Keyboard-first: arrows move, **digits 1–8 open an app directly**, Enter opens the selected one,
-//! On suspends (the calculator's "off", ADR-0003). Touch: tap a cell. Runs unchanged on the
-//! simulator, the headless test backend and the device, through `prisme-hal` (ADR-0010).
+//! The launcher hosts apps the HP Prime way: the **top bar** stays on every screen (tap RAD/DEG or
+//! EXACT/APPROX to switch them, tap the time or battery for the status panel), apps get a
+//! **soft-key menu** of six touch buttons at the bottom, and global keys work everywhere:
+//! **On** suspends, **Apps** or **Home** go back to the home screen, **Shift+Home** opens the
+//! status panel (date, time, battery; angle, CAS mode, entry, theme).
+//!
+//! Keyboard-first: arrows move, **digits 1–9 open an app**, Enter opens the selected one,
+//! Alpha + letter jumps to the app starting with that letter.
 
 #![no_std]
 
-pub mod icons;
-pub mod theme;
+extern crate alloc;
 
-use core::fmt::Write as _;
+use alloc::boxed::Box;
+use alloc::format;
 
 use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13, FONT_7X13_BOLD};
 use embedded_graphics::mono_font::MonoTextStyle;
-use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
-use prisme_hal::{Battery, Clock, Event, Framebuffer, Key, Platform, TouchPhase, WIDTH};
+use prisme_hal::{Event, Framebuffer, Key, Platform, TouchPhase, WIDTH};
+use prisme_ui::panel::{Panel, PanelAction};
+use prisme_ui::topbar::{self, TopBarHit};
+use prisme_ui::{icons, softkeys, App, AppAction, System, BAR_H};
 
-pub use theme::{Theme, DARK, LIGHT};
+pub use prisme_ui::{Theme, DARK, LIGHT};
 
 /// The apps on the home screen, in grid order. Digit `n` opens the `n`-th.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +38,7 @@ pub enum AppId {
     Calc,
     Graph,
     Python,
+    Shell,
     Editor,
     Files,
     Settings,
@@ -45,11 +52,12 @@ struct AppInfo {
     icon: icons::Bitmap,
 }
 
-const APPS: [AppInfo; 8] = [
+const APPS: [AppInfo; 9] = [
     AppInfo { id: AppId::Cas, name: "CAS", about: "symbolic algebra", icon: icons::CAS },
-    AppInfo { id: AppId::Calc, name: "Calc", about: "numeric, RPN or algebraic", icon: icons::CALC },
+    AppInfo { id: AppId::Calc, name: "Calc", about: "textbook, algebraic or RPN", icon: icons::CALC },
     AppInfo { id: AppId::Graph, name: "Graph", about: "functions and plots", icon: icons::GRAPH },
     AppInfo { id: AppId::Python, name: "Python", about: "scripts and REPL", icon: icons::PYTHON },
+    AppInfo { id: AppId::Shell, name: "Shell", about: "files and system", icon: icons::SHELL },
     AppInfo { id: AppId::Editor, name: "Editor", about: "code and notes", icon: icons::EDITOR },
     AppInfo { id: AppId::Files, name: "Files", about: "programs and data", icon: icons::FILES },
     AppInfo { id: AppId::Settings, name: "Settings", about: "modes, theme, power", icon: icons::SETTINGS },
@@ -57,14 +65,13 @@ const APPS: [AppInfo; 8] = [
 ];
 
 // Layout. The grid fills the width exactly: 5 × 64 = 320.
-const BAR_H: i32 = 14;
 const CELL: i32 = 64;
 const COLS: usize = 5;
 const GRID_ROWS: i32 = 3;
 const GRID_TOP: i32 = BAR_H;
 const GRID_BOTTOM: i32 = GRID_TOP + GRID_ROWS * CELL;
 
-/// What the caller should do after an event.
+/// What the caller should do after an event on the home screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     None,
@@ -73,34 +80,17 @@ pub enum Action {
     Suspend,
 }
 
-/// Calculation modes shown in the top bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Modes {
-    pub angle: &'static str,
-    pub cas: &'static str,
-}
-
-impl Default for Modes {
-    fn default() -> Self {
-        Self { angle: "RAD", cas: "EXACT" }
-    }
-}
-
 /// Home screen state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launcher {
     selected: usize,
-    pub theme: Theme,
-    pub modes: Modes,
+    /// Alpha was pressed: the next key is a letter and jumps to the app starting with it.
+    alpha: bool,
 }
 
 impl Launcher {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn with_theme(theme: Theme) -> Self {
-        Self { theme, ..Self::default() }
     }
 
     pub fn selected(&self) -> AppId {
@@ -138,17 +128,33 @@ impl Launcher {
 
     fn key(&mut self, key: Key) -> Action {
         let n = APPS.len();
+        if key == Key::Alpha {
+            self.alpha = !self.alpha;
+            return Action::None;
+        }
+        if key == Key::Shift {
+            return Action::None;
+        }
+        if core::mem::take(&mut self.alpha) {
+            // Alpha + letter: select the first app whose name starts with it.
+            let Some(c) = key.alpha() else { return Action::None };
+            return match APPS.iter().position(|a| a.name.starts_with(c)) {
+                Some(j) if j != self.selected => {
+                    self.selected = j;
+                    Action::Redraw
+                }
+                _ => Action::None,
+            };
+        }
         let i = self.selected;
+        let cells = COLS * GRID_ROWS as usize;
         let target = match key {
             Key::Left => (i + n - 1) % n,
             Key::Right => (i + 1) % n,
             // Up/down stay in the column; rows without an app there are skipped.
-            Key::Down => (1..=GRID_ROWS as usize)
-                .map(|k| (i + k * COLS) % (COLS * GRID_ROWS as usize))
-                .find(|&j| j < n)
-                .unwrap_or(i),
+            Key::Down => (1..=GRID_ROWS as usize).map(|k| (i + k * COLS) % cells).find(|&j| j < n).unwrap_or(i),
             Key::Up => (1..=GRID_ROWS as usize)
-                .map(|k| (i + (GRID_ROWS as usize - k) * COLS) % (COLS * GRID_ROWS as usize))
+                .map(|k| (i + (GRID_ROWS as usize - k) * COLS) % cells)
                 .find(|&j| j < n)
                 .unwrap_or(i),
             Key::Enter => return Action::Launch(APPS[i].id),
@@ -171,24 +177,23 @@ impl Launcher {
         }
     }
 
-    pub fn draw(&self, fb: &mut Framebuffer, battery: Option<Battery>, clock: Option<Clock>) {
-        let t = self.theme;
+    pub fn draw(&self, fb: &mut Framebuffer, sys: &System) {
+        let t = sys.theme;
         let _ = fb.clear(t.paper);
-        top_bar(fb, &t, self.modes, battery, clock);
+        topbar::draw(fb, sys);
 
-        // Cells.
         let center = TextStyleBuilder::new().alignment(Alignment::Center).baseline(Baseline::Top).build();
         for (i, app) in APPS.iter().enumerate() {
             let at = Self::cell(i);
             let on = i == self.selected;
             let (ink, muted) = if on { (t.sel_ink, t.sel_ink) } else { (t.ink, t.muted) };
             if on {
-                fill(fb, Rectangle::new(at, Size::new(CELL as u32, CELL as u32)), t.sel);
+                let _ = Rectangle::new(at, Size::new(CELL as u32, CELL as u32))
+                    .into_styled(PrimitiveStyle::with_fill(t.sel))
+                    .draw(fb);
             }
-            let mut digit = FixedStr::<2>::new();
-            let _ = write!(digit, "{}", i + 1);
             let _ = Text::with_baseline(
-                digit.as_str(),
+                &format!("{}", i + 1),
                 at + Point::new(5, 4),
                 MonoTextStyle::new(&FONT_6X10, muted),
                 Baseline::Top,
@@ -232,7 +237,7 @@ impl Launcher {
         .draw(fb);
         let right = TextStyleBuilder::new().alignment(Alignment::Right).baseline(Baseline::Top).build();
         let _ = Text::with_text_style(
-            "1-8 open",
+            "1-9 open",
             Point::new(WIDTH as i32 - 6, y + 2),
             MonoTextStyle::new(&FONT_6X10, t.muted),
             right,
@@ -241,156 +246,250 @@ impl Launcher {
     }
 }
 
-fn fill(fb: &mut Framebuffer, r: Rectangle, c: Rgb565) {
-    let _ = r.into_styled(PrimitiveStyle::with_fill(c)).draw(fb);
-}
+/// Apps that don't exist yet: their icon, name and a way back.
+struct Placeholder(&'static AppInfo);
 
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/// Top bar shared by every screen: logo, time and date left; modes and battery right.
-pub fn top_bar(fb: &mut Framebuffer, t: &Theme, modes: Modes, battery: Option<Battery>, clock: Option<Clock>) {
-    let small = MonoTextStyle::new(&FONT_6X10, t.ink);
-    let muted = MonoTextStyle::new(&FONT_6X10, t.muted);
-    let ty = 2;
-    icons::draw(fb, icons::LOGO, Point::new(5, 3), t.ink, t.accent);
-    if let Some(c) = clock {
-        let mut s = FixedStr::<8>::new();
-        let _ = write!(s, "{:02}:{:02}", c.hour, c.minute);
-        let x = Text::with_baseline(s.as_str(), Point::new(24, ty), small, Baseline::Top).draw(fb).map_or(24, |p| p.x);
-        let mut d = FixedStr::<8>::new();
-        let month = MONTHS.get(c.month.saturating_sub(1) as usize).unwrap_or(&"");
-        let _ = write!(d, "{} {}", c.day, month);
-        let _ = Text::with_baseline(d.as_str(), Point::new(x + 6, ty), muted, Baseline::Top).draw(fb);
+impl App for Placeholder {
+    fn name(&self) -> &str {
+        self.0.name
     }
 
-    // Right side, laid out right to left: battery glyph, percent, CAS mode, angle mode.
-    let mut x = WIDTH as i32 - 5;
-    if let Some(b) = battery {
-        // 14×7 battery outline with a fill proportional to charge.
-        let body = Rectangle::new(Point::new(x - 13, 4), Size::new(12, 7));
-        let _ = body.into_styled(PrimitiveStyle::with_stroke(t.ink, 1)).draw(fb);
-        fill(fb, Rectangle::new(Point::new(x - 1, 6), Size::new(1, 3)), t.ink);
-        let w = (b.percent.min(100) as u32 * 8).div_ceil(100);
-        let level = if b.percent <= 15 && !b.charging { t.accent } else { t.ink };
-        fill(fb, Rectangle::new(Point::new(x - 11, 6), Size::new(w, 3)), level);
-        x -= 17;
-        let mut s = FixedStr::<6>::new();
-        let _ = write!(s, "{}%{}", b.percent, if b.charging { "+" } else { "" });
-        x = draw_right(fb, s.as_str(), x, ty, small) - 10;
+    fn softkeys(&self, _: &System) -> [&str; 6] {
+        ["", "", "", "", "", "back"]
     }
-    x = draw_right(fb, modes.cas, x, ty, muted) - 8;
-    draw_right(fb, modes.angle, x, ty, muted);
 
-    let _ = Line::new(Point::new(0, BAR_H - 1), Point::new(WIDTH as i32 - 1, BAR_H - 1))
-        .into_styled(PrimitiveStyle::with_stroke(t.hair, 1))
-        .draw(fb);
-}
-
-/// Draw right-aligned at `right`; returns the left edge of the text.
-fn draw_right(fb: &mut Framebuffer, s: &str, right: i32, y: i32, st: MonoTextStyle<'_, Rgb565>) -> i32 {
-    let width = s.len() as i32 * st.font.character_size.width as i32;
-    let _ = Text::with_baseline(s, Point::new(right - width, y), st, Baseline::Top).draw(fb);
-    right - width
-}
-
-/// Placeholder for apps that don't exist yet.
-fn draw_placeholder(fb: &mut Framebuffer, l: &Launcher, app: AppId, battery: Option<Battery>, clock: Option<Clock>) {
-    let t = l.theme;
-    let info = APPS.iter().find(|a| a.id == app).expect("every AppId is in APPS");
-    let _ = fb.clear(t.paper);
-    top_bar(fb, &t, l.modes, battery, clock);
-    let center = TextStyleBuilder::new().alignment(Alignment::Center).baseline(Baseline::Top).build();
-    icons::draw(fb, info.icon, Point::new(154, 92), t.ink, t.accent);
-    let _ = Text::with_text_style(info.name, Point::new(160, 112), MonoTextStyle::new(&FONT_7X13_BOLD, t.ink), center)
-        .draw(fb);
-    let _ = Text::with_text_style(
-        "not built yet  -  Esc: back",
-        Point::new(160, 132),
-        MonoTextStyle::new(&FONT_6X10, t.muted),
-        center,
-    )
-    .draw(fb);
-}
-
-/// The launcher's main loop. Returns when the platform closes.
-pub fn run<P: Platform>(p: &mut P, theme: Theme) {
-    let mut home = Launcher::with_theme(theme);
-    let mut open: Option<AppId> = None;
-    let mut dirty = true;
-    let mut shown_minute = None;
-    while p.is_open() {
-        let clock = p.clock();
-        // Redraw when the minute changes so the clock stays right.
-        if clock.map(|c| (c.hour, c.minute)) != shown_minute {
-            dirty = true;
+    fn handle(&mut self, ev: Event, _: &mut System) -> AppAction {
+        match ev {
+            Event::Key { key: Key::Esc, pressed: true } => AppAction::Exit,
+            _ => AppAction::None,
         }
-        if dirty {
-            let battery = p.battery();
-            match open {
-                None => home.draw(p.framebuffer(), battery, clock),
-                Some(app) => draw_placeholder(p.framebuffer(), &home, app, battery, clock),
+    }
+
+    fn softkey(&mut self, index: usize, _: &mut System) -> AppAction {
+        if index == 5 {
+            AppAction::Exit
+        } else {
+            AppAction::None
+        }
+    }
+
+    fn draw(&self, fb: &mut Framebuffer, sys: &System) {
+        let t = sys.theme;
+        let _ = fb.clear(t.paper);
+        let center = TextStyleBuilder::new().alignment(Alignment::Center).baseline(Baseline::Top).build();
+        icons::draw(fb, self.0.icon, Point::new(154, 92), t.ink, t.accent);
+        let _ = Text::with_text_style(
+            self.0.name,
+            Point::new(160, 112),
+            MonoTextStyle::new(&FONT_7X13_BOLD, t.ink),
+            center,
+        )
+        .draw(fb);
+        let _ = Text::with_text_style(
+            "not built yet",
+            Point::new(160, 132),
+            MonoTextStyle::new(&FONT_6X10, t.muted),
+            center,
+        )
+        .draw(fb);
+    }
+}
+
+/// Create the app for an id.
+pub fn open(id: AppId) -> Box<dyn App> {
+    match id {
+        AppId::Calc => Box::new(prisme_calc::Calc::new()),
+        AppId::Shell => Box::new(prisme_shell::Shell::new()),
+        other => Box::new(Placeholder(APPS.iter().find(|a| a.id == other).expect("every AppId is in APPS"))),
+    }
+}
+
+/// The whole UI: home screen, the open app, the status panel, global keys.
+pub struct Host {
+    pub sys: System,
+    pub home: Launcher,
+    app: Option<Box<dyn App>>,
+    panel: Option<Panel>,
+    /// Shift was pressed and not yet used: Shift+Home opens the status panel.
+    shift: bool,
+    pressed_softkey: Option<usize>,
+}
+
+/// What the host wants from the platform after an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostAction {
+    None,
+    Redraw,
+    Suspend,
+}
+
+impl Host {
+    pub fn new(sys: System) -> Self {
+        Self { sys, home: Launcher::new(), app: None, panel: None, shift: false, pressed_softkey: None }
+    }
+
+    /// Name of the open app, `None` on the home screen.
+    pub fn app_name(&self) -> Option<&str> {
+        self.app.as_ref().map(|a| a.name())
+    }
+
+    pub fn panel_open(&self) -> bool {
+        self.panel.is_some()
+    }
+
+    pub fn open(&mut self, id: AppId) {
+        self.app = Some(open(id));
+    }
+
+    pub fn draw(&self, fb: &mut Framebuffer) {
+        match &self.app {
+            None => self.home.draw(fb, &self.sys),
+            Some(app) => {
+                app.draw(fb, &self.sys);
+                topbar::draw(fb, &self.sys);
+                softkeys::draw(fb, &self.sys.theme, &app.softkeys(&self.sys), self.pressed_softkey);
             }
-            p.present();
-            shown_minute = clock.map(|c| (c.hour, c.minute));
-            dirty = false;
         }
-        // Wake up at least every second to keep the clock current.
-        let Some(ev) = p.next_event(Some(1000)) else { continue };
-        if let Event::Key { key: Key::On, pressed: true } = ev {
-            suspend(p);
-            dirty = true;
-            continue;
+        if let Some(p) = &self.panel {
+            p.draw(fb, &self.sys);
         }
-        match open {
-            Some(_) => {
-                if let Event::Key { key: Key::Esc | Key::Apps, pressed: true } = ev {
-                    open = None;
-                    dirty = true;
+    }
+
+    fn app_action(&mut self, a: AppAction) -> HostAction {
+        match a {
+            AppAction::None => HostAction::None,
+            AppAction::Redraw => HostAction::Redraw,
+            AppAction::Exit => {
+                self.app = None;
+                HostAction::Redraw
+            }
+        }
+    }
+
+    pub fn handle(&mut self, ev: Event) -> HostAction {
+        // Global keys first.
+        if let Event::Key { key, pressed: true } = ev {
+            match key {
+                Key::On => return HostAction::Suspend,
+                Key::Home if self.shift => {
+                    self.shift = false;
+                    // The app saw Shift too; a second Shift cancels its pending shift.
+                    if let Some(app) = &mut self.app {
+                        app.handle(Event::Key { key: Key::Shift, pressed: true }, &mut self.sys);
+                    }
+                    self.panel = Some(Panel::new());
+                    return HostAction::Redraw;
+                }
+                Key::Apps | Key::Home if self.panel.is_none() && self.app.is_some() => {
+                    self.app = None;
+                    self.shift = false;
+                    return HostAction::Redraw;
+                }
+                Key::Shift => self.shift = !self.shift,
+                _ => self.shift = false,
+            }
+        }
+
+        if let Some(p) = &mut self.panel {
+            return match p.handle(ev, &mut self.sys) {
+                PanelAction::None => HostAction::None,
+                PanelAction::Redraw => HostAction::Redraw,
+                PanelAction::Close => {
+                    self.panel = None;
+                    HostAction::Redraw
+                }
+            };
+        }
+
+        if let Event::Touch { x, y, phase } = ev {
+            // Top bar: switch modes, or open the status panel.
+            if let Some(hit) = topbar::hit(&self.sys, x, y) {
+                if phase != TouchPhase::Up {
+                    return HostAction::None;
+                }
+                match hit {
+                    TopBarHit::Angle => self.sys.angle = self.sys.angle.toggled(),
+                    TopBarHit::Cas => self.sys.cas = self.sys.cas.toggled(),
+                    TopBarHit::Status => self.panel = Some(Panel::new()),
+                }
+                return HostAction::Redraw;
+            }
+            // Soft keys, highlighted while pressed.
+            if let Some(app) = &mut self.app {
+                if let Some(i) = softkeys::hit(x, y) {
+                    return match phase {
+                        TouchPhase::Down | TouchPhase::Move => {
+                            let was = self.pressed_softkey.replace(i);
+                            if was == Some(i) {
+                                HostAction::None
+                            } else {
+                                HostAction::Redraw
+                            }
+                        }
+                        TouchPhase::Up => {
+                            self.pressed_softkey = None;
+                            let a = app.softkey(i, &mut self.sys);
+                            match self.app_action(a) {
+                                HostAction::None => HostAction::Redraw,
+                                other => other,
+                            }
+                        }
+                    };
+                }
+                if self.pressed_softkey.take().is_some() && phase == TouchPhase::Up {
+                    return HostAction::Redraw;
                 }
             }
-            None => match home.handle(ev) {
-                Action::None | Action::Suspend => {}
-                Action::Redraw => dirty = true,
-                Action::Launch(app) => {
-                    open = Some(app);
-                    dirty = true;
+        }
+
+        match &mut self.app {
+            Some(app) => {
+                let a = app.handle(ev, &mut self.sys);
+                self.app_action(a)
+            }
+            None => match self.home.handle(ev) {
+                Action::None => HostAction::None,
+                Action::Redraw => HostAction::Redraw,
+                Action::Launch(id) => {
+                    self.open(id);
+                    HostAction::Redraw
                 }
+                Action::Suspend => HostAction::Suspend,
             },
         }
     }
 }
 
-/// "Off": backlight down, suspend to RAM, backlight up on resume.
-fn suspend<P: Platform>(p: &mut P) {
-    p.set_backlight(0);
-    p.suspend();
-    p.set_backlight(255);
-}
-
-/// Tiny fixed-capacity string for formatting without an allocator.
-struct FixedStr<const N: usize> {
-    buf: [u8; N],
-    len: usize,
-}
-
-impl<const N: usize> FixedStr<N> {
-    const fn new() -> Self {
-        Self { buf: [0; N], len: 0 }
-    }
-
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
-    }
-}
-
-impl<const N: usize> core::fmt::Write for FixedStr<N> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let b = s.as_bytes();
-        if self.len + b.len() > N {
-            return Err(core::fmt::Error);
+/// The main loop. Returns when the platform closes.
+pub fn run<P: Platform>(p: &mut P, theme: Theme) {
+    let mut host = Host::new(System { theme, ..System::default() });
+    let mut dirty = true;
+    let mut shown_minute = None;
+    while p.is_open() {
+        host.sys.clock = p.clock();
+        host.sys.battery = p.battery();
+        // Redraw when the minute changes so the clock stays right.
+        let minute = host.sys.clock.map(|c| (c.hour, c.minute));
+        if minute != shown_minute {
+            dirty = true;
         }
-        self.buf[self.len..self.len + b.len()].copy_from_slice(b);
-        self.len += b.len();
-        Ok(())
+        if dirty {
+            host.draw(p.framebuffer());
+            p.present();
+            shown_minute = minute;
+            dirty = false;
+        }
+        // Wake up at least every second to keep the clock current.
+        let Some(ev) = p.next_event(Some(1000)) else { continue };
+        match host.handle(ev) {
+            HostAction::None => {}
+            HostAction::Redraw => dirty = true,
+            HostAction::Suspend => {
+                p.set_backlight(0);
+                p.suspend();
+                p.set_backlight(255);
+                dirty = true;
+            }
+        }
     }
 }

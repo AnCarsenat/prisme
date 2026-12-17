@@ -1,0 +1,84 @@
+//! Pr1sme UI kit, shared by the launcher and every app.
+//!
+//! Screen layout, like the HP Prime: a thin **top bar** (logo, time, date, angle and CAS modes,
+//! battery — the modes are tappable), the app's content, and a **soft-key menu** of six touch
+//! buttons along the bottom. A **status panel** (tap the time/battery, or Shift+Home) shows the
+//! full date, time and battery and toggles angle, CAS mode and theme.
+//!
+//! `no_std` + `alloc`: runs on the device, the simulator and in tests.
+
+#![no_std]
+
+extern crate alloc;
+
+pub mod icons;
+pub mod input;
+pub mod panel;
+pub mod softkeys;
+pub mod system;
+pub mod textbook;
+pub mod theme;
+pub mod topbar;
+
+use embedded_graphics::mono_font::MonoTextStyle;
+use embedded_graphics::pixelcolor::Rgb565;
+use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
+use embedded_graphics::text::{Baseline, Text};
+use prisme_hal::{Event, Framebuffer, HEIGHT, WIDTH};
+
+pub use system::{Angle, CasMode, Entry, System};
+pub use theme::{Theme, DARK, LIGHT};
+
+/// Panel width as `i32`, for drawing arithmetic.
+pub const WIDTH_I: i32 = WIDTH as i32;
+
+/// Top bar height.
+pub const BAR_H: i32 = 14;
+/// Soft-key menu height.
+pub const SOFT_H: i32 = 20;
+/// The area an app with a soft-key menu draws in.
+pub const CONTENT: Rectangle =
+    Rectangle::new(Point::new(0, BAR_H), Size::new(WIDTH, HEIGHT - BAR_H as u32 - SOFT_H as u32));
+
+/// What an app asks its host to do after an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppAction {
+    None,
+    Redraw,
+    /// Leave the app, back to the home screen.
+    Exit,
+}
+
+/// A full-screen app hosted by the launcher. The host draws the top bar and the soft-key menu and
+/// handles the global keys (On, Apps, Shift+Home); the app draws [`CONTENT`] and gets the rest.
+pub trait App {
+    /// Shown in the status panel and window titles.
+    fn name(&self) -> &str;
+
+    /// The six soft-key labels ("" for an empty slot).
+    fn softkeys(&self, sys: &System) -> [&str; 6];
+
+    /// A key or touch inside the content area.
+    fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction;
+
+    /// Soft key `index` (0..6) was tapped.
+    fn softkey(&mut self, index: usize, sys: &mut System) -> AppAction;
+
+    /// Draw the content area.
+    fn draw(&self, fb: &mut Framebuffer, sys: &System);
+}
+
+pub(crate) fn fill(fb: &mut Framebuffer, r: Rectangle, c: Rgb565) {
+    let _ = r.into_styled(PrimitiveStyle::with_fill(c)).draw(fb);
+}
+
+/// Draw `s` with its top-left at `at`; returns the x just after it.
+pub fn text(fb: &mut Framebuffer, s: &str, at: Point, st: MonoTextStyle<'_, Rgb565>) -> i32 {
+    Text::with_baseline(s, at, st, Baseline::Top).draw(fb).map_or(at.x, |p| p.x)
+}
+
+/// Width in pixels of `s` in a monospace style.
+pub fn text_width(s: &str, st: MonoTextStyle<'_, Rgb565>) -> i32 {
+    s.chars().count() as i32 * st.font.character_size.width as i32
+}

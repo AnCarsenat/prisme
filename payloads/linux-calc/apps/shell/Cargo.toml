@@ -1,0 +1,17 @@
+[package]
+name = "prisme-shell"
+description = "Pr1sme Shell app: a Linux-style system shell (files, system, settings)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+embedded-graphics = { workspace = true }
+prisme-hal = { workspace = true }
+prisme-ui = { workspace = true }
+
+[dev-dependencies]
+prisme-hal = { workspace = true, features = ["std"] }
