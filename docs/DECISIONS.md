@@ -217,6 +217,40 @@ certification applies to HP OS and is out of scope; running Prisme is the user's
 
 ---
 
+## ADR-0010 — Two-tier emulation: a fast simulator over a hardware-abstraction layer, QEMU for fidelity
+
+**Context.** Development must be quick: changing a launcher screen and seeing it should take
+seconds, not a firmware build, a QEMU boot and a guess. QEMU's `mcimx6ul-evk` runs the G2's SoC
+family but models none of its panel, keyboard or touch, and booting a kernel on every UI change is
+slow. Flashing a real G2 is out of the loop entirely (ADR-0007).
+
+**Options.**
+- (a) QEMU only: highest fidelity, slow, blind to G2 peripherals.
+- (b) A desktop simulator only: fast, but never exercises the boot chain, kernel or ARM code.
+- (c) Both, split by what they test.
+
+**Decision.** (c).
+- **Tier 1 — simulator (`prisme-sim`).** Payload userspace (launcher, apps, CAS glue) is written
+  against a small **hardware-abstraction layer** (`prisme-hal`): a 320×240 RGB565 framebuffer, a
+  G2 key/touch event stream, and power controls (backlight, suspend). Backends:
+  `sim` (a desktop window, PC keys mapped to G2 keys, mouse = touch), `headless` (in-memory,
+  scripted input, PNG snapshots — used by CI), and later `fbdev` (the real device: `/dev/fb0` +
+  evdev). The same app code runs on all three. Edit → run in seconds.
+- **Tier 2 — emulator.** QEMU `mcimx6ul-evk` for U-Boot, FIT, falcon boot and the kernel;
+  `qemu-arm` user mode to run the ARM builds of our tests, so ARM-specific bugs are caught without
+  hardware.
+- Drawing uses **`embedded-graphics`** (MIT/Apache-2.0): works on a desktop framebuffer, on
+  `/dev/fb0`, and in `no_std`, so a future bare-metal payload (ADR-0003 B) reuses the same UI code.
+
+**Consequences.**
+- Apps must never touch hardware directly — only through `prisme-hal`. That boundary is what makes
+  the simulator honest; it is checked in review.
+- The simulator can drift from the device (timing, real panel colors, touch noise). Tier 2 and the
+  gated hardware sessions catch that; known differences are listed in `tools/sim/README.md`.
+- CI gets golden-image tests for free: render a screen headless, compare with a committed PNG.
+
+---
+
 ## Open questions (not yet decided)
 
 - Exact RAM size and NAND OOB layout per G2 revision (affects slot sizing; needs hardware).

@@ -1,0 +1,5 @@
+# Device builds: static ARMv7 binaries (no libc needed in the rootfs), linked with the
+# linker that ships with Rust. Tests for this target run under qemu-arm user mode (ADR-0010).
+[target.armv7-unknown-linux-musleabihf]
+linker = "rust-lld"
+runner = "qemu-arm"

@@ -1,0 +1,103 @@
+//! Hardware-abstraction layer for Pr1sme payloads (ADR-0010).
+//!
+//! Apps never touch hardware directly. They draw into a [`Framebuffer`] (320×240, RGB565, the
+//! G2 panel format) with `embedded-graphics`, and react to [`Event`]s (G2 keys, touch, power
+//! button). A [`Platform`] backend provides both: the desktop simulator, the headless test
+//! backend, and later the real device (`/dev/fb0` + evdev). The same app code runs on all of them.
+//!
+//! The core is `no_std` + `alloc` so a future bare-metal payload can reuse it.
+
+#![no_std]
+
+extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
+
+mod framebuffer;
+mod key;
+
+#[cfg(feature = "std")]
+pub mod headless;
+
+pub use framebuffer::Framebuffer;
+pub use key::Key;
+
+/// Panel width in pixels.
+pub const WIDTH: u32 = 320;
+/// Panel height in pixels.
+pub const HEIGHT: u32 = 240;
+
+/// Phase of a touch contact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPhase {
+    Down,
+    Move,
+    Up,
+}
+
+/// Something the user did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A key went down or up.
+    Key { key: Key, pressed: bool },
+    /// A touch contact, in panel pixels.
+    Touch { x: u16, y: u16, phase: TouchPhase },
+}
+
+/// Battery state, when the backend knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Battery {
+    /// Charge, 0..=100.
+    pub percent: u8,
+    pub charging: bool,
+}
+
+/// Wall-clock time from the RTC (local time).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clock {
+    pub year: u16,
+    /// 1..=12
+    pub month: u8,
+    /// 1..=31
+    pub day: u8,
+    /// 0..=23
+    pub hour: u8,
+    /// 0..=59
+    pub minute: u8,
+}
+
+/// What a payload needs from the machine. Implemented by each backend.
+pub trait Platform {
+    /// The back buffer apps draw into. Shown by [`Platform::present`].
+    fn framebuffer(&mut self) -> &mut Framebuffer;
+
+    /// Show the framebuffer on the panel.
+    fn present(&mut self);
+
+    /// Wait for the next event, at most `timeout_ms` milliseconds (`None`: wait forever).
+    /// Returns `None` on timeout. Backends may also return `None` when they have nothing left
+    /// to deliver (headless with an empty script, or a closed simulator window).
+    fn next_event(&mut self, timeout_ms: Option<u32>) -> Option<Event>;
+
+    /// Backlight level, 0 (off) ..= 255.
+    fn set_backlight(&mut self, level: u8);
+
+    /// Suspend to RAM; returns after resume. This is the calculator's "off" (ADR-0003).
+    fn suspend(&mut self);
+
+    /// Battery state, if known.
+    fn battery(&self) -> Option<Battery> {
+        None
+    }
+
+    /// Current local time, if the backend has a clock.
+    fn clock(&self) -> Option<Clock> {
+        None
+    }
+
+    /// False once the backend has been closed (simulator window shut). Payloads exit their
+    /// loop then.
+    fn is_open(&self) -> bool {
+        true
+    }
+}

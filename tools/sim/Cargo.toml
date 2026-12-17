@@ -1,0 +1,15 @@
+[package]
+name = "prisme-sim"
+description = "Pr1sme desktop simulator: the G2 panel in a window, PC keys mapped to G2 keys, mouse = touch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+jiff = "0.2"
+minifb = { workspace = true }
+prisme-hal = { workspace = true }
+prisme-launcher = { workspace = true }

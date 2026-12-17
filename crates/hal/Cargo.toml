@@ -1,0 +1,19 @@
+[package]
+name = "prisme-hal"
+description = "Hardware-abstraction layer for Pr1sme payloads: G2 framebuffer, keys, touch, power"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# Not on crates.io yet; lets workspace path dependencies pass the wildcard check.
+publish = false
+
+[features]
+default = ["std"]
+# Headless backend (scripted input, PNG snapshots) and other host conveniences.
+std = ["dep:png"]
+
+[dependencies]
+embedded-graphics = { workspace = true }
+png = { workspace = true, optional = true }

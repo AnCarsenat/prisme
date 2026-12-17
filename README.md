@@ -125,6 +125,23 @@ payloads/
 tools/           emulator harness, image builders, flashing/recovery helpers (host-side)
 ```
 
+## Try it
+
+The home screen runs in a desktop simulator — no calculator needed:
+
+```
+cargo run -p prisme-sim            # light theme
+cargo run -p prisme-sim -- --dark  # dark theme
+```
+
+Keys and limits: [`tools/sim/README.md`](tools/sim/README.md). Tests run on your machine and on
+emulated ARM (`qemu-arm`):
+
+```
+cargo test --workspace
+cargo test --workspace --exclude prisme-sim --target armv7-unknown-linux-musleabihf
+```
+
 ## Getting involved
 
 Development is emulator-first; you do not need a G2 to contribute to most of the tree. Real
