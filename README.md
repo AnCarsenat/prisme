@@ -1,4 +1,6 @@
-# Prisme
+# Pr1sme
+
+> Public name **Pr1sme**; technical name **`prisme`** (repo, crates, directories, binaries).
 
 An open, non-destructive boot platform for the **HP Prime G2** calculator.
 
