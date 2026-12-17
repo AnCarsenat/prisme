@@ -1,0 +1,17 @@
+[package]
+name = "prisme-launcher"
+description = "Pr1sme home screen: app grid, keyboard-first, touch, suspend-as-off"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# Not on crates.io yet; lets workspace path dependencies pass the wildcard check.
+publish = false
+
+[dependencies]
+embedded-graphics = { workspace = true }
+prisme-hal = { workspace = true, default-features = false }
+
+[dev-dependencies]
+prisme-hal = { workspace = true, features = ["std"] }

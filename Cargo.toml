@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hal",
+    "payloads/linux-calc/launcher",
+    "tools/sim",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/AnCarsenat/prisme"
+rust-version = "1.80"
+
+[workspace.dependencies]
+embedded-graphics = "0.8"
+png = "0.17"
+minifb = "0.28"
+prisme-hal = { path = "crates/hal", default-features = false }
+prisme-launcher = { path = "payloads/linux-calc/launcher" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
