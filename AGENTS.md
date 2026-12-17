@@ -40,11 +40,11 @@ so **run it before pushing** — green locally means green in CI.
 | `clippy` | `clippy --all-targets -D warnings` |
 | `test` | unit, integration and golden-image tests on the host |
 | `arm` | the same tests built for the device (`armv7-unknown-linux-musleabihf`) and run under `qemu-arm` |
+| `emu` | the bare-metal boot probe boots on QEMU `mcimx6ul-evk` (i.MX6UL) and prints its banner |
 | `deny` | `cargo deny`: RUSTSEC vulnerabilities, **unmaintained** and yanked crates, licence policy (GPL-3.0-compatible only), sources |
 | `secrets` | private keys and common tokens |
 
-Planned: emulator boot smoke test (QEMU `mcimx6ul-evk`, once a boot image exists) and image size
-budget. `tools/gauntlet.sh fmt test` runs only some stages while iterating.
+Planned: image size budget. `tools/gauntlet.sh fmt test` runs only some stages while iterating.
 
 A stage may never be skipped, weakened or silenced (`#[allow]`, `ignore = [...]` in `deny.toml`)
 to get a PR through without human review. Golden images change only with
