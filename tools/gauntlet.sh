@@ -56,6 +56,13 @@ stage_deny() {
     cargo deny --locked check
 }
 
+# Boot the bare-metal probe on QEMU's i.MX6UL board (ADR-0007, ADR-0010 tier 2).
+stage_emu() {
+    [ -x tools/emu/boot-smoke.sh ] || return 0
+    need qemu-system-arm || return $?
+    tools/emu/boot-smoke.sh
+}
+
 # Cheap built-in scan for private keys and common cloud tokens. Excludes this script, which
 # contains the patterns.
 stage_secrets() {
@@ -74,7 +81,7 @@ stage_secrets() {
     echo "no secrets found"
 }
 
-all=(fmt clippy test arm deny secrets)
+all=(fmt clippy test arm emu deny secrets)
 stages=("$@")
 [ ${#stages[@]} -eq 0 ] && stages=("${all[@]}")
 
