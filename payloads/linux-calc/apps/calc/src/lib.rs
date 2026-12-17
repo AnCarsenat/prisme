@@ -1,0 +1,355 @@
+//! Calc: the numeric calculator. Entry follows the system setting (status panel, "Entry").
+//!
+//! **Textbook** (default) — like algebraic, but the history shows each expression in 2D:
+//! fractions stacked, exponents raised, radicals drawn.
+//!
+//! **Algebraic** — history on the left, results right-aligned (the TI home-screen layout). Type an
+//! expression, Enter evaluates; Enter on an empty line repeats the last one; ↑↓ recall.
+//!
+//! **RPN** — a stack, level 1 at the bottom next to the input line, values right-aligned.
+//! Enter pushes (empty line: DUP). Operators and function keys act at once, pushing what is typed
+//! first (`3 Enter 4 +`, or `3 Enter 4` then `+`). Backspace on an empty line: DROP.
+//! +/− changes the sign of what is typed, or of level 1. Soft keys: SWAP DROP DUP ROT UNDO CLEAR.
+
+#![no_std]
+
+extern crate alloc;
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13, FONT_7X13_BOLD};
+use embedded_graphics::mono_font::MonoTextStyle;
+use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::{Line, PrimitiveStyle};
+use prisme_hal::{Event, Framebuffer, Key};
+use prisme_math::{eval, format, parse, Ctx, Node, Op, Rpn};
+use prisme_ui::input::{draw_line, Alpha, Input, TextInput};
+use prisme_ui::textbook::layout;
+use prisme_ui::{text, text_width, App, AppAction, Entry, System, CONTENT, WIDTH_I};
+
+struct Record {
+    expr: String,
+    /// Parsed once, for textbook display.
+    tree: Option<Node>,
+    result: Result<String, String>,
+}
+
+#[derive(Default)]
+pub struct Calc {
+    input: TextInput,
+    history: Vec<Record>,
+    recall: Option<usize>,
+    ans: f64,
+    rpn: Rpn,
+    /// Last RPN error, shown above the input until the next key.
+    message: Option<String>,
+}
+
+const LINE: i32 = 14;
+const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - 17;
+
+fn ctx(sys: &System, ans: f64) -> Ctx {
+    Ctx { degrees: sys.angle == prisme_ui::Angle::Deg, ans }
+}
+
+/// The RPN operation for a key, with Shift giving the second function, as printed on the G2.
+fn rpn_op(key: Key, shift: bool) -> Option<Op> {
+    Some(match (key, shift) {
+        (Key::Plus, _) => Op::Add,
+        (Key::Minus, _) => Op::Sub,
+        (Key::Multiply, false) => Op::Mul,
+        (Key::Divide, _) => Op::Div,
+        (Key::Pow, _) => Op::Pow,
+        (Key::Square, false) => Op::Func("sq"),
+        (Key::Square, true) => Op::Func("sqrt"),
+        (Key::Sin, false) => Op::Func("sin"),
+        (Key::Sin, true) => Op::Func("asin"),
+        (Key::Cos, false) => Op::Func("cos"),
+        (Key::Cos, true) => Op::Func("acos"),
+        (Key::Tan, false) => Op::Func("tan"),
+        (Key::Tan, true) => Op::Func("atan"),
+        (Key::Ln, false) => Op::Func("ln"),
+        (Key::Ln, true) => Op::Func("exp"),
+        (Key::Log, false) => Op::Func("log"),
+        (Key::Log, true) => Op::Func("alog"),
+        (Key::Neg, true) => Op::Func("abs"),
+        _ => return None,
+    })
+}
+
+impl Calc {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Values on the RPN stack, bottom to top (level 1 last).
+    pub fn stack(&self) -> &[f64] {
+        self.rpn.stack()
+    }
+
+    /// The last algebraic result, formatted, or the error message.
+    pub fn last_result(&self) -> Option<&Result<String, String>> {
+        self.history.last().map(|r| &r.result)
+    }
+
+    fn evaluate(&mut self, expr: String, sys: &System) {
+        let parsed = parse(&expr);
+        let result = parsed.as_ref().map_err(Clone::clone).and_then(|t| t.eval(&ctx(sys, self.ans))).map(|v| {
+            self.ans = v;
+            format(v)
+        });
+        self.history.push(Record { expr, tree: parsed.ok(), result: result.map_err(|e| e.to_string()) });
+        if self.history.len() > 200 {
+            self.history.remove(0);
+        }
+    }
+
+    /// RPN: push what is typed. A number is pushed as is; anything else is evaluated as an
+    /// expression (`pi`, `2sqrt(2)`). Returns false and shows the error when it doesn't parse.
+    fn commit(&mut self, sys: &System) -> bool {
+        let typed = self.input.text().trim();
+        if typed.is_empty() {
+            return true;
+        }
+        match eval(typed, &ctx(sys, self.rpn.level(1).unwrap_or(0.0))) {
+            Ok(v) => {
+                self.rpn.push(v);
+                self.input.clear();
+                true
+            }
+            Err(e) => {
+                self.message = Some(e.to_string());
+                false
+            }
+        }
+    }
+
+    fn rpn_apply(&mut self, op: Op, sys: &System) {
+        if !self.commit(sys) {
+            return;
+        }
+        if let Err(e) = self.rpn.apply(op, &ctx(sys, 0.0)) {
+            self.message = Some(e.to_string());
+        }
+    }
+
+    fn handle_rpn(&mut self, key: Key, sys: &System) -> AppAction {
+        let letters = self.input.alpha != Alpha::Off;
+        if !letters {
+            if let Some(op) = rpn_op(key, self.input.shift) {
+                self.input.shift = false;
+                self.rpn_apply(op, sys);
+                return AppAction::Redraw;
+            }
+            match key {
+                Key::Neg if self.input.text().is_empty() => {
+                    self.rpn_apply(Op::Func("neg"), sys);
+                    return AppAction::Redraw;
+                }
+                Key::Neg => {
+                    // Change the sign of the number being typed.
+                    let t = self.input.text();
+                    let flipped = t.strip_prefix('-').map(String::from).unwrap_or_else(|| alloc::format!("-{t}"));
+                    self.input.set(&flipped);
+                    return AppAction::Redraw;
+                }
+                Key::Enter if self.input.text().is_empty() => {
+                    self.rpn_apply(Op::Dup, sys);
+                    return AppAction::Redraw;
+                }
+                Key::Backspace if self.input.text().is_empty() && !self.input.shift => {
+                    self.rpn_apply(Op::Drop, sys);
+                    return AppAction::Redraw;
+                }
+                Key::Esc if self.input.text().is_empty() => return AppAction::Exit,
+                Key::Esc => {
+                    self.input.clear();
+                    return AppAction::Redraw;
+                }
+                _ => {}
+            }
+        }
+        match self.input.key(key) {
+            Input::Submit(line) => {
+                self.input.set(&line);
+                self.commit(sys);
+                AppAction::Redraw
+            }
+            Input::Changed => AppAction::Redraw,
+            Input::Unhandled(_) => AppAction::None,
+        }
+    }
+
+    fn handle_algebraic(&mut self, key: Key, sys: &System) -> AppAction {
+        match key {
+            Key::Up | Key::Down => {
+                if self.history.is_empty() {
+                    return AppAction::None;
+                }
+                let last = self.history.len() - 1;
+                let i = match (self.recall, key) {
+                    (None, Key::Up) => last,
+                    (Some(i), Key::Up) => i.saturating_sub(1),
+                    (Some(i), _) if i < last => i + 1,
+                    _ => {
+                        self.recall = None;
+                        self.input.clear();
+                        return AppAction::Redraw;
+                    }
+                };
+                self.recall = Some(i);
+                let expr = self.history[i].expr.clone();
+                self.input.set(&expr);
+                return AppAction::Redraw;
+            }
+            Key::Esc if self.input.text().is_empty() => return AppAction::Exit,
+            Key::Esc => {
+                self.input.clear();
+                return AppAction::Redraw;
+            }
+            _ => {}
+        }
+        match self.input.key(key) {
+            Input::Submit(line) => {
+                self.recall = None;
+                let expr = if line.trim().is_empty() {
+                    match self.history.last() {
+                        Some(r) => r.expr.clone(),
+                        None => return AppAction::None,
+                    }
+                } else {
+                    line
+                };
+                self.evaluate(expr, sys);
+                AppAction::Redraw
+            }
+            Input::Changed => AppAction::Redraw,
+            Input::Unhandled(_) => AppAction::None,
+        }
+    }
+
+    fn draw_algebraic(&self, fb: &mut Framebuffer, sys: &System, textbook: bool) {
+        let t = sys.theme;
+        let expr_st = MonoTextStyle::new(&FONT_7X13, t.ink);
+        let res_st = MonoTextStyle::new(&FONT_7X13_BOLD, t.ink);
+        let err_st = MonoTextStyle::new(&FONT_6X10, t.accent);
+        let hair = PrimitiveStyle::with_stroke(t.hair, 1);
+        // Newest entry just above the input, older ones upwards.
+        let mut y = INPUT_Y - 4;
+        for r in self.history.iter().rev() {
+            // Expression: 2D in textbook mode (when it parsed), one line otherwise.
+            let tb = r.tree.as_ref().filter(|_| textbook).map(layout);
+            let expr_h = tb.as_ref().map_or(LINE, |l| l.height() + 2);
+            y -= expr_h + LINE + 3;
+            if y < CONTENT.top_left.y {
+                break;
+            }
+            match &tb {
+                Some(l) => l.draw(fb, 6, y + 1 + l.up, t.ink),
+                None => {
+                    text(fb, &r.expr, Point::new(6, y + 1), expr_st);
+                }
+            }
+            let ry = y + expr_h;
+            match &r.result {
+                Ok(v) => {
+                    text(fb, v, Point::new(WIDTH_I - 6 - text_width(v, res_st), ry + 1), res_st);
+                }
+                Err(e) => {
+                    text(fb, e, Point::new(WIDTH_I - 6 - text_width(e, err_st), ry + 3), err_st);
+                }
+            }
+            let sep = ry + LINE + 2;
+            let _ = Line::new(Point::new(6, sep), Point::new(WIDTH_I - 6, sep)).into_styled(hair).draw(fb);
+        }
+    }
+
+    fn draw_rpn(&self, fb: &mut Framebuffer, sys: &System) {
+        let t = sys.theme;
+        let val = MonoTextStyle::new(&FONT_7X13_BOLD, t.ink);
+        let lvl = MonoTextStyle::new(&FONT_7X13, t.muted);
+        let hair = PrimitiveStyle::with_stroke(t.hair, 1);
+        let mut y = INPUT_Y - 4;
+        if let Some(m) = &self.message {
+            y -= LINE;
+            text(fb, m, Point::new(6, y + 2), MonoTextStyle::new(&FONT_6X10, t.accent));
+        }
+        // Show the filled levels, at least four (a classic HP stack), as many as fit.
+        let fit = ((y - CONTENT.top_left.y) / (LINE + 2)) as usize;
+        let rows = self.rpn.stack().len().max(4).min(fit);
+        for n in 1..=rows {
+            let row_y = y - n as i32 * (LINE + 2);
+            text(fb, &alloc::format!("{n}:"), Point::new(6, row_y + 1), lvl);
+            if let Some(v) = self.rpn.level(n) {
+                let s = format(v);
+                text(fb, &s, Point::new(WIDTH_I - 6 - text_width(&s, val), row_y + 1), val);
+            }
+            let _ = Line::new(Point::new(6, row_y + LINE + 1), Point::new(WIDTH_I - 6, row_y + LINE + 1))
+                .into_styled(hair)
+                .draw(fb);
+        }
+    }
+}
+
+impl App for Calc {
+    fn name(&self) -> &str {
+        "Calc"
+    }
+
+    fn softkeys(&self, sys: &System) -> [&str; 6] {
+        match sys.entry {
+            Entry::Rpn => ["SWAP", "DROP", "DUP", "ROT", "UNDO", "CLEAR"],
+            Entry::Textbook | Entry::Algebraic => ["ans", "clear", "", "", sys.angle.short(), sys.entry.short()],
+        }
+    }
+
+    fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
+        let Event::Key { key, pressed: true } = ev else { return AppAction::None };
+        self.message = None;
+        match sys.entry {
+            Entry::Rpn => self.handle_rpn(key, sys),
+            Entry::Textbook | Entry::Algebraic => self.handle_algebraic(key, sys),
+        }
+    }
+
+    fn softkey(&mut self, index: usize, sys: &mut System) -> AppAction {
+        self.message = None;
+        match sys.entry {
+            Entry::Rpn => {
+                if index == 4 {
+                    if !self.rpn.undo() {
+                        self.message = Some("nothing to undo".into());
+                    }
+                } else {
+                    let op = [Op::Swap, Op::Drop, Op::Dup, Op::Rot, Op::Clear, Op::Clear][index];
+                    self.rpn_apply(op, sys);
+                }
+            }
+            Entry::Textbook | Entry::Algebraic => match index {
+                0 => {
+                    self.input.set(&alloc::format!("{}ans", self.input.text()));
+                }
+                1 => {
+                    self.history.clear();
+                    self.input.clear();
+                }
+                4 => sys.angle = sys.angle.toggled(),
+                5 => sys.entry = sys.entry.toggled(),
+                _ => return AppAction::None,
+            },
+        }
+        AppAction::Redraw
+    }
+
+    fn draw(&self, fb: &mut Framebuffer, sys: &System) {
+        let _ = fb.clear(sys.theme.paper);
+        match sys.entry {
+            Entry::Rpn => self.draw_rpn(fb, sys),
+            Entry::Textbook => self.draw_algebraic(fb, sys, true),
+            Entry::Algebraic => self.draw_algebraic(fb, sys, false),
+        }
+        let prefix = if sys.entry == Entry::Rpn { "RPN" } else { "" };
+        draw_line(fb, &self.input, prefix, INPUT_Y, sys);
+    }
+}

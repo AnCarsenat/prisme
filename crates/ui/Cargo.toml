@@ -1,0 +1,18 @@
+[package]
+name = "prisme-ui"
+description = "Pr1sme UI kit: themes, top bar, soft-key menu, status panel, calculator text input, app trait"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# Not on crates.io yet; lets workspace path dependencies pass the wildcard check.
+publish = false
+
+[dependencies]
+embedded-graphics = { workspace = true }
+prisme-hal = { workspace = true }
+prisme-math = { workspace = true }
+
+[dev-dependencies]
+prisme-hal = { workspace = true, features = ["std"] }

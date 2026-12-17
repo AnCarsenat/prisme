@@ -127,7 +127,8 @@ tools/           emulator harness, image builders, flashing/recovery helpers (ho
 
 ## Try it
 
-The home screen runs in a desktop simulator — no calculator needed:
+The home screen, **Calc** (Textbook, Algebraic or RPN) and **Shell** run in a desktop simulator —
+no calculator needed:
 
 ```
 cargo run -p prisme-sim            # light theme

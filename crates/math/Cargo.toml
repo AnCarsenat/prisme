@@ -1,0 +1,13 @@
+[package]
+name = "prisme-math"
+description = "Pr1sme numeric engine: expression evaluation (RAD/DEG), RPN stack, number formatting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# Not on crates.io yet; lets workspace path dependencies pass the wildcard check.
+publish = false
+
+[dependencies]
+libm = "0.2"

@@ -1,0 +1,146 @@
+//! The top bar, like the HP Prime's title bar: tap the angle mode to switch RAD/DEG, the CAS mode
+//! to switch EXACT/APPROX, and the time, date or battery to open the status panel.
+
+use embedded_graphics::mono_font::ascii::FONT_6X10;
+use embedded_graphics::mono_font::MonoTextStyle;
+use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
+use prisme_hal::{Framebuffer, WIDTH};
+
+use crate::system::{short_date, time, System};
+use crate::{fill, icons, text, text_width, BAR_H};
+
+/// Extra height below the bar that still counts as tapping it: 14 px is too thin for a finger.
+pub const TOUCH_SLOP: i32 = 8;
+
+/// What a tap on the top bar means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopBarHit {
+    Angle,
+    Cas,
+    Status,
+}
+
+/// Where each part of the bar is, for drawing and hit-testing alike.
+struct Layout {
+    angle: Rectangle,
+    cas: Rectangle,
+    pct: Option<Rectangle>,
+    battery: Option<Rectangle>,
+}
+
+const PAD: i32 = 4;
+const TEXT_Y: i32 = 2;
+
+fn layout(sys: &System) -> Layout {
+    let st = MonoTextStyle::new(&FONT_6X10, sys.theme.ink);
+    let mut x = WIDTH as i32 - 5;
+    let mut battery = None;
+    let mut pct = None;
+    if let Some(b) = sys.battery {
+        battery = Some(Rectangle::new(Point::new(x - 13, 0), Size::new(14, BAR_H as u32)));
+        x -= 17;
+        let w = text_width(&percent(b), st);
+        pct = Some(Rectangle::new(Point::new(x - w, 0), Size::new(w as u32, BAR_H as u32)));
+        x -= w + 10;
+    }
+    let w = text_width(sys.cas.short(), st);
+    let cas = Rectangle::new(Point::new(x - w, 0), Size::new(w as u32, BAR_H as u32));
+    x -= w + 8;
+    let w = text_width(sys.angle.short(), st);
+    let angle = Rectangle::new(Point::new(x - w, 0), Size::new(w as u32, BAR_H as u32));
+    Layout { angle, cas, pct, battery }
+}
+
+fn percent(b: prisme_hal::Battery) -> alloc::string::String {
+    alloc::format!("{}%{}", b.percent, if b.charging { "+" } else { "" })
+}
+
+/// Draw the bar across the top of the screen.
+pub fn draw(fb: &mut Framebuffer, sys: &System) {
+    let t = sys.theme;
+    let ink = MonoTextStyle::new(&FONT_6X10, t.ink);
+    let muted = MonoTextStyle::new(&FONT_6X10, t.muted);
+    fill(fb, Rectangle::new(Point::zero(), Size::new(WIDTH, BAR_H as u32)), t.paper);
+    icons::draw(fb, icons::LOGO, Point::new(5, 3), t.ink, t.accent);
+    if let Some(c) = sys.clock {
+        let x = text(fb, &time(&c), Point::new(24, TEXT_Y), ink);
+        text(fb, &short_date(&c), Point::new(x + 6, TEXT_Y), muted);
+    }
+
+    let l = layout(sys);
+    if let (Some(b), Some(body), Some(pct)) = (sys.battery, l.battery, l.pct) {
+        // 12×7 outline, a 1 px tip, a fill proportional to charge (red when low).
+        let outline = Rectangle::new(body.top_left + Point::new(0, 4), Size::new(12, 7));
+        let _ = outline.into_styled(PrimitiveStyle::with_stroke(t.ink, 1)).draw(fb);
+        fill(fb, Rectangle::new(body.top_left + Point::new(12, 6), Size::new(1, 3)), t.ink);
+        let w = (b.percent.min(100) as u32 * 8).div_ceil(100);
+        let level = if b.percent <= 15 && !b.charging { t.accent } else { t.ink };
+        fill(fb, Rectangle::new(body.top_left + Point::new(2, 6), Size::new(w, 3)), level);
+        text(fb, &percent(b), pct.top_left + Point::new(0, TEXT_Y), ink);
+    }
+    text(fb, sys.cas.short(), l.cas.top_left + Point::new(0, TEXT_Y), muted);
+    text(fb, sys.angle.short(), l.angle.top_left + Point::new(0, TEXT_Y), muted);
+
+    let _ = Line::new(Point::new(0, BAR_H - 1), Point::new(WIDTH as i32 - 1, BAR_H - 1))
+        .into_styled(PrimitiveStyle::with_stroke(t.hair, 1))
+        .draw(fb);
+}
+
+/// What a tap at (x, y) on the bar does, if anything.
+pub fn hit(sys: &System, x: u16, y: u16) -> Option<TopBarHit> {
+    let (x, y) = (x as i32, y as i32);
+    if y >= BAR_H + TOUCH_SLOP {
+        return None;
+    }
+    let l = layout(sys);
+    let within = |r: Rectangle| x >= r.top_left.x - PAD && x < r.top_left.x + r.size.width as i32 + PAD;
+    if within(l.angle) {
+        Some(TopBarHit::Angle)
+    } else if within(l.cas) {
+        Some(TopBarHit::Cas)
+    } else if y < BAR_H {
+        // Everything else on the bar — time, date, battery — opens the status panel. No slop
+        // here: it would steal taps from the top edge of the content below.
+        Some(TopBarHit::Status)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Angle;
+    use prisme_hal::Battery;
+
+    fn sys() -> System {
+        System { battery: Some(Battery { percent: 87, charging: false }), ..System::default() }
+    }
+
+    #[test]
+    fn modes_are_tappable_and_the_rest_opens_the_panel() {
+        let s = sys();
+        let l = layout(&s);
+        let mid = |r: Rectangle| (r.center().x as u16, 6);
+        let (ax, ay) = mid(l.angle);
+        assert_eq!(hit(&s, ax, ay), Some(TopBarHit::Angle));
+        let (cx, cy) = mid(l.cas);
+        assert_eq!(hit(&s, cx, cy), Some(TopBarHit::Cas));
+        assert_eq!(hit(&s, 30, 6), Some(TopBarHit::Status), "time");
+        assert_eq!(hit(&s, 315, 6), Some(TopBarHit::Status), "battery");
+        assert_eq!(hit(&s, ax, (BAR_H + TOUCH_SLOP - 1) as u16), Some(TopBarHit::Angle), "slop below the bar");
+        assert_eq!(hit(&s, ax, 60), None, "content");
+        assert_eq!(hit(&s, 30, (BAR_H + 2) as u16), None, "no slop outside the mode targets");
+    }
+
+    #[test]
+    fn layout_follows_the_mode_labels() {
+        let mut s = sys();
+        let rad = layout(&s).angle;
+        s.angle = Angle::Deg;
+        assert_eq!(layout(&s).angle.size, rad.size, "RAD and DEG are the same width");
+        s.cas = crate::CasMode::Approx;
+        assert!(layout(&s).angle.top_left.x < rad.top_left.x, "APPROX is wider and pushes the angle left");
+    }
+}

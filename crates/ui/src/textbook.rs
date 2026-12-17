@@ -1,0 +1,314 @@
+//! Textbook notation: an expression drawn in 2D, as on the HP Prime's textbook entry mode —
+//! stacked fractions, raised exponents, radicals, parentheses that grow with their content,
+//! a centred dot for multiplication, π.
+//!
+//! [`layout`] turns a parsed expression into a box tree with metrics (width, height above and
+//! below the baseline); [`Lay::draw`] paints it. Parentheses are added only where precedence
+//! needs them: `(1+2)/3` is a plain fraction, `(1+2)·3` keeps its brackets.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13};
+use embedded_graphics::mono_font::{MonoFont, MonoTextStyle};
+use embedded_graphics::pixelcolor::Rgb565;
+use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
+use embedded_graphics::text::{Baseline, Text};
+use prisme_hal::Framebuffer;
+use prisme_math::Node;
+
+use crate::{fill, icons};
+
+/// A laid-out box. `up` and `down` are pixels above and below the baseline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lay {
+    kind: Kind,
+    pub w: i32,
+    pub up: i32,
+    pub down: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Kind {
+    Text(String, bool),
+    Pi(bool),
+    Gap,
+    Dot(bool),
+    Row(Vec<Lay>),
+    Frac(Box<Lay>, Box<Lay>, bool),
+    Sup(Box<Lay>, Box<Lay>),
+    Sqrt(Box<Lay>),
+    Paren(Box<Lay>),
+    Abs(Box<Lay>),
+}
+
+const PI_BIG: icons::Bitmap = &["#######", ".#...#.", ".#...#.", ".#...#.", ".#...#.", "#....##"];
+const PI_SMALL: icons::Bitmap = &["#####", ".#.#.", ".#.#.", ".#.#.", "#..##"];
+
+fn font(small: bool) -> &'static MonoFont<'static> {
+    if small {
+        &FONT_6X10
+    } else {
+        &FONT_7X13
+    }
+}
+
+/// Height of the fraction bar and multiplication dot above the baseline (the maths axis).
+fn axis(small: bool) -> i32 {
+    if small {
+        3
+    } else {
+        4
+    }
+}
+
+impl Lay {
+    fn text(s: impl Into<String>, small: bool) -> Lay {
+        let s = s.into();
+        let f = font(small);
+        let w = s.len() as i32 * f.character_size.width as i32;
+        let up = f.baseline as i32;
+        let down = f.character_size.height as i32 - up;
+        Lay { kind: Kind::Text(s, small), w, up, down }
+    }
+
+    fn pi(small: bool) -> Lay {
+        let bm = if small { PI_SMALL } else { PI_BIG };
+        let f = font(small);
+        Lay {
+            kind: Kind::Pi(small),
+            w: bm[0].len() as i32 + 2,
+            up: f.baseline as i32,
+            down: f.character_size.height as i32 - f.baseline as i32,
+        }
+    }
+
+    fn gap() -> Lay {
+        Lay { kind: Kind::Gap, w: 2, up: 0, down: 0 }
+    }
+
+    fn dot(small: bool) -> Lay {
+        Lay { kind: Kind::Dot(small), w: if small { 4 } else { 6 }, up: 0, down: 0 }
+    }
+
+    fn row(items: Vec<Lay>) -> Lay {
+        let w = items.iter().map(|l| l.w).sum();
+        let up = items.iter().map(|l| l.up).max().unwrap_or(0);
+        let down = items.iter().map(|l| l.down).max().unwrap_or(0);
+        Lay { kind: Kind::Row(items), w, up, down }
+    }
+
+    fn frac(num: Lay, den: Lay, small: bool) -> Lay {
+        let a = axis(small);
+        Lay {
+            w: num.w.max(den.w) + 6,
+            up: a + 2 + num.up + num.down,
+            down: den.up + den.down + 2 - a,
+            kind: Kind::Frac(Box::new(num), Box::new(den), small),
+        }
+    }
+
+    fn sup(base: Lay, exp: Lay) -> Lay {
+        let shift = base.up - 3;
+        Lay {
+            w: base.w + exp.w + 1,
+            up: base.up.max(shift + exp.up),
+            down: base.down.max(exp.down - shift),
+            kind: Kind::Sup(Box::new(base), Box::new(exp)),
+        }
+    }
+
+    fn sqrt(inner: Lay) -> Lay {
+        Lay { w: inner.w + 10, up: inner.up + 3, down: inner.down + 1, kind: Kind::Sqrt(Box::new(inner)) }
+    }
+
+    fn paren(inner: Lay) -> Lay {
+        Lay { w: inner.w + 8, up: inner.up + 1, down: inner.down + 1, kind: Kind::Paren(Box::new(inner)) }
+    }
+
+    fn abs(inner: Lay) -> Lay {
+        Lay { w: inner.w + 6, up: inner.up + 1, down: inner.down + 1, kind: Kind::Abs(Box::new(inner)) }
+    }
+
+    /// Height of the whole box.
+    pub fn height(&self) -> i32 {
+        self.up + self.down
+    }
+
+    /// Paint with the left edge at `x` and the baseline at `base`.
+    pub fn draw(&self, fb: &mut Framebuffer, x: i32, base: i32, color: Rgb565) {
+        let stroke = PrimitiveStyle::with_stroke(color, 1);
+        let line = |fb: &mut Framebuffer, a: (i32, i32), b: (i32, i32)| {
+            let _ = Line::new(Point::new(a.0, a.1), Point::new(b.0, b.1)).into_styled(stroke).draw(fb);
+        };
+        match &self.kind {
+            Kind::Text(s, small) => {
+                let st = MonoTextStyle::new(font(*small), color);
+                let _ = Text::with_baseline(s, Point::new(x, base), st, Baseline::Alphabetic).draw(fb);
+            }
+            Kind::Pi(small) => {
+                let bm = if *small { PI_SMALL } else { PI_BIG };
+                icons::draw(fb, bm, Point::new(x + 1, base - bm.len() as i32), color, color);
+            }
+            Kind::Gap => {}
+            Kind::Dot(small) => {
+                let s = if *small { 1 } else { 2 };
+                fill(
+                    fb,
+                    Rectangle::new(Point::new(x + self.w / 2 - 1, base - axis(*small) - 1), Size::new(s, s)),
+                    color,
+                );
+            }
+            Kind::Row(items) => {
+                let mut cx = x;
+                for it in items {
+                    it.draw(fb, cx, base, color);
+                    cx += it.w;
+                }
+            }
+            Kind::Frac(num, den, small) => {
+                let bar = base - axis(*small);
+                line(fb, (x + 1, bar), (x + self.w - 2, bar));
+                num.draw(fb, x + (self.w - num.w) / 2, bar - 2 - num.down, color);
+                den.draw(fb, x + (self.w - den.w) / 2, bar + 2 + den.up, color);
+            }
+            Kind::Sup(b, e) => {
+                b.draw(fb, x, base, color);
+                e.draw(fb, x + b.w + 1, base - (b.up - 3), color);
+            }
+            Kind::Sqrt(inner) => {
+                let (top, bottom) = (base - self.up, base + inner.down);
+                line(fb, (x, base - 3), (x + 2, base - 4));
+                line(fb, (x + 2, base - 4), (x + 4, bottom));
+                line(fb, (x + 4, bottom), (x + 7, top));
+                line(fb, (x + 7, top), (x + self.w - 1, top));
+                inner.draw(fb, x + 9, base, color);
+            }
+            Kind::Paren(inner) => {
+                let (top, bottom) = (base - self.up, base + self.down - 1);
+                let r = x + self.w - 1;
+                line(fb, (x + 3, top), (x + 1, top + 2));
+                line(fb, (x + 1, top + 2), (x + 1, bottom - 2));
+                line(fb, (x + 1, bottom - 2), (x + 3, bottom));
+                line(fb, (r - 3, top), (r - 1, top + 2));
+                line(fb, (r - 1, top + 2), (r - 1, bottom - 2));
+                line(fb, (r - 1, bottom - 2), (r - 3, bottom));
+                inner.draw(fb, x + 4, base, color);
+            }
+            Kind::Abs(inner) => {
+                let (top, bottom) = (base - self.up, base + self.down - 1);
+                line(fb, (x + 1, top), (x + 1, bottom));
+                line(fb, (x + self.w - 2, top), (x + self.w - 2, bottom));
+                inner.draw(fb, x + 3, base, color);
+            }
+        }
+    }
+}
+
+/// Binding strength, loosest first. Decides where parentheses are needed.
+fn prec(n: &Node) -> u8 {
+    match n {
+        Node::Add(..) | Node::Sub(..) => 1,
+        Node::Mul(..) | Node::Implicit(..) => 2,
+        Node::Neg(..) => 3,
+        Node::Pow(..) => 4,
+        _ => 5,
+    }
+}
+
+fn wrap(n: &Node, small: bool, needs: bool) -> Lay {
+    let l = build(n, small);
+    if needs {
+        Lay::paren(l)
+    } else {
+        l
+    }
+}
+
+fn op(a: Lay, sym: &str, b: Lay, small: bool) -> Lay {
+    Lay::row(alloc::vec![a, Lay::gap(), Lay::text(sym, small), Lay::gap(), b])
+}
+
+fn build(n: &Node, small: bool) -> Lay {
+    match n {
+        Node::Num(_, text) => Lay::text(text.as_str(), small),
+        Node::Name(name) if name == "pi" => Lay::pi(small),
+        Node::Name(name) => Lay::text(name.as_str(), small),
+        Node::Neg(a) => Lay::row(alloc::vec![Lay::text("-", small), wrap(a, small, prec(a) <= 2)]),
+        Node::Add(a, b) => op(build(a, small), "+", wrap(b, small, matches!(**b, Node::Neg(_))), small),
+        Node::Sub(a, b) => op(build(a, small), "-", wrap(b, small, prec(b) <= 1 || matches!(**b, Node::Neg(_))), small),
+        Node::Mul(a, b) => Lay::row(alloc::vec![
+            wrap(a, small, prec(a) < 2),
+            Lay::dot(small),
+            wrap(b, small, prec(b) <= 2 && !matches!(**b, Node::Pow(..))),
+        ]),
+        Node::Implicit(a, b) => {
+            // Juxtaposition (2π, 3(x+1)); a dot only where digits would run together.
+            let numeric =
+                matches!(**b, Node::Num(..)) || matches!(&**b, Node::Pow(base, _) if matches!(**base, Node::Num(..)));
+            let left = wrap(a, small, prec(a) < 2);
+            let right = wrap(b, small, prec(b) < 2);
+            if numeric {
+                Lay::row(alloc::vec![left, Lay::dot(small), right])
+            } else {
+                Lay::row(alloc::vec![left, Lay::gap(), right])
+            }
+        }
+        Node::Div(a, b) => Lay::frac(build(a, small), build(b, small), small),
+        Node::Pow(a, b) => {
+            let base = wrap(a, small, prec(a) < 5 || matches!(**a, Node::Div(..)));
+            Lay::sup(base, build(b, true))
+        }
+        Node::Call(f, a) if f == "sqrt" => Lay::sqrt(build(a, small)),
+        Node::Call(f, a) if f == "abs" => Lay::abs(build(a, small)),
+        Node::Call(f, a) => Lay::row(alloc::vec![Lay::text(f.as_str(), small), Lay::paren(build(a, small))]),
+    }
+}
+
+/// Lay out an expression in textbook notation at normal size.
+pub fn layout(n: &Node) -> Lay {
+    build(n, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prisme_math::parse;
+
+    fn lay(s: &str) -> Lay {
+        layout(&parse(s).unwrap())
+    }
+
+    #[test]
+    fn fractions_are_taller_than_a_line_and_stack() {
+        let line = lay("12");
+        let f = lay("1/2");
+        assert!(f.height() > 2 * line.height() - 6, "numerator and denominator stacked");
+        assert!(f.w < lay("1+2").w, "a fraction is narrower than writing it inline");
+    }
+
+    #[test]
+    fn brackets_only_where_needed() {
+        assert!(!matches!(lay("(1+2)/3").kind, Kind::Paren(_)), "a fraction bar groups by itself");
+        let Kind::Row(items) = lay("(1+2)*3").kind else { panic!() };
+        assert!(matches!(items[0].kind, Kind::Paren(_)), "(1+2)·3 keeps its brackets");
+        let Kind::Row(items) = lay("2*3^2").kind else { panic!() };
+        assert!(matches!(items[2].kind, Kind::Sup(..)), "2·3² needs none");
+    }
+
+    #[test]
+    fn exponents_are_raised_and_small() {
+        let p = lay("2^10");
+        assert!(p.up > lay("2").up, "the exponent rises above the line");
+        let Kind::Sup(_, e) = &p.kind else { panic!() };
+        assert!(matches!(e.kind, Kind::Text(_, true)), "exponents use the small font");
+    }
+
+    #[test]
+    fn radicals_and_parens_grow_with_content() {
+        assert!(lay("sqrt(1/2)").height() > lay("sqrt(2)").height());
+        assert!(lay("sin(1/2)").height() > lay("sin(2)").height());
+    }
+}

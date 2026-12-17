@@ -251,6 +251,34 @@ slow. Flashing a real G2 is out of the loop entirely (ADR-0007).
 
 ---
 
+## ADR-0011 — HP Prime interaction model, Textbook / Algebraic / RPN entry
+
+**Context.** People who own a G2 already know how it works. Pr1sme should feel familiar, not
+make them relearn: same keys, same places for modes, same way to type letters.
+
+**Decision.**
+- **Top bar on every screen**, like the Prime's title bar: time, date, angle measure, CAS mode,
+  battery. Tapping RAD/DEG or EXACT/APPROX switches it; tapping the time or battery opens the
+  **status panel** (also **Shift+Home**, the Prime's settings key): full date, time, battery, and
+  toggles for angle, CAS mode, entry and theme.
+- **Soft-key menu**: six touch buttons at the bottom of every app.
+- **Global keys**: On suspends, Apps/Home return to the home screen.
+- **Typing**: the Prime's rules — Alpha (one capital), Alpha Alpha (lock), Shift+Alpha (small
+  letters), Shift for second functions. The simulator sends PC letters as those same sequences.
+- **Entry modes**, a system setting as on the Prime: **Textbook** (default), **Algebraic**, **RPN**.
+  The RPN stack is shown TI-style: values right-aligned, level 1 next to the input line.
+- **Shared engine** (`prisme-math`): one numeric evaluator and RPN stack for Calc and Shell, so
+  results match everywhere. Symbolic work remains Giac's (ADR-0005).
+
+**Consequences.**
+- Textbook v1 *displays* entries in 2D (fractions, exponents, radicals) after Enter; typing is
+  still one line. True 2D editing (templates, a cursor that moves into a fraction) is the next
+  step and needs an editable expression tree, not a text line.
+- Apps implement one small trait (`prisme_ui::App`); the host owns the top bar, soft keys, panel
+  and global keys, so every app behaves the same.
+
+---
+
 ## Open questions (not yet decided)
 
 - Exact RAM size and NAND OOB layout per G2 revision (affects slot sizing; needs hardware).

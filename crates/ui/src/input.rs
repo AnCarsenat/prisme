@@ -1,0 +1,304 @@
+//! One-line text entry with the HP Prime's keyboard rules.
+//!
+//! - **Alpha**: next key types its capital letter. **Alpha twice**: capitals lock. Alpha again: off.
+//! - **Shift, Alpha**: next key types a small letter. Twice: small letters lock.
+//! - **Shift**: next key types its second function (`asin(`, `sqrt(`, `pi`, ...).
+//! - Otherwise keys type what is printed on them: digits, operators, `sin(`, `^2`...
+//! - Backspace deletes before the cursor (Shift+Backspace: after). ←→ move (Shift: line ends).
+//! - Enter submits. Other keys (↑↓, Esc, Menu...) are left to the app.
+
+use alloc::string::String;
+
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13};
+use embedded_graphics::mono_font::MonoTextStyle;
+use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::Rectangle;
+use prisme_hal::{Framebuffer, Key};
+
+use crate::{fill, text, text_width, System};
+
+/// Letter mode, as shown next to the cursor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Alpha {
+    #[default]
+    Off,
+    /// Next key only.
+    Upper,
+    UpperLock,
+    Lower,
+    LowerLock,
+}
+
+/// What a key did to the line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Input {
+    /// The text, the cursor or the mode changed: redraw.
+    Changed,
+    /// Enter: the line as typed. The line is cleared.
+    Submit(String),
+    /// Not an editing key: the app decides.
+    Unhandled(Key),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TextInput {
+    text: String,
+    /// Cursor, in characters from the start (text is ASCII).
+    cursor: usize,
+    pub alpha: Alpha,
+    pub shift: bool,
+}
+
+/// What a key types in number mode.
+fn plain(key: Key) -> Option<&'static str> {
+    Some(match key {
+        Key::D0 => "0",
+        Key::D1 => "1",
+        Key::D2 => "2",
+        Key::D3 => "3",
+        Key::D4 => "4",
+        Key::D5 => "5",
+        Key::D6 => "6",
+        Key::D7 => "7",
+        Key::D8 => "8",
+        Key::D9 => "9",
+        Key::Dot => ".",
+        Key::Comma => ",",
+        Key::Space => " ",
+        Key::Plus => "+",
+        Key::Minus => "-",
+        Key::Multiply => "*",
+        Key::Divide => "/",
+        Key::Pow => "^",
+        Key::Square => "^2",
+        Key::Neg => "-",
+        Key::Eex => "E",
+        Key::Paren => "()",
+        Key::Xttn => "x",
+        Key::Sin => "sin()",
+        Key::Cos => "cos()",
+        Key::Tan => "tan()",
+        Key::Ln => "ln()",
+        Key::Log => "log()",
+        _ => return None,
+    })
+}
+
+/// What a key types after Shift.
+fn shifted(key: Key) -> Option<&'static str> {
+    Some(match key {
+        Key::Sin => "asin()",
+        Key::Cos => "acos()",
+        Key::Tan => "atan()",
+        Key::Ln => "exp()",
+        Key::Log => "10^",
+        Key::Square => "sqrt()",
+        Key::Neg => "abs()",
+        Key::D3 => "pi",
+        Key::Dot => "=",
+        Key::Multiply => "e",
+        _ => return None,
+    })
+}
+
+impl TextInput {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// Replace the line (history recall), cursor at the end.
+    pub fn set(&mut self, s: &str) {
+        self.text = s.into();
+        self.cursor = self.text.len();
+    }
+
+    pub fn clear(&mut self) {
+        self.set("");
+    }
+
+    /// Short mode label for display: "", "A", "A·", "a", "a·", with a trailing "S" for Shift.
+    pub fn mode(&self) -> &'static str {
+        match (self.alpha, self.shift) {
+            (Alpha::Off, false) => "",
+            (Alpha::Off, true) => "S",
+            (Alpha::Upper, _) => "A",
+            (Alpha::UpperLock, _) => "A*",
+            (Alpha::Lower, _) => "a",
+            (Alpha::LowerLock, _) => "a*",
+        }
+    }
+
+    /// Insert `s`; a trailing "()" leaves the cursor between the brackets.
+    fn insert(&mut self, s: &str) {
+        self.text.insert_str(self.cursor, s);
+        self.cursor += if s.ends_with("()") { s.len() - 1 } else { s.len() };
+    }
+
+    pub fn key(&mut self, key: Key) -> Input {
+        match key {
+            Key::Shift => {
+                self.shift = !self.shift;
+                return Input::Changed;
+            }
+            Key::Alpha => {
+                self.alpha = if self.shift {
+                    self.shift = false;
+                    if self.alpha == Alpha::Lower {
+                        Alpha::LowerLock
+                    } else {
+                        Alpha::Lower
+                    }
+                } else {
+                    match self.alpha {
+                        Alpha::Off => Alpha::Upper,
+                        Alpha::Upper => Alpha::UpperLock,
+                        _ => Alpha::Off,
+                    }
+                };
+                return Input::Changed;
+            }
+            Key::Enter => {
+                let line = core::mem::take(&mut self.text);
+                self.cursor = 0;
+                self.shift = false;
+                return Input::Submit(line);
+            }
+            Key::Backspace => {
+                if self.shift {
+                    if self.cursor < self.text.len() {
+                        self.text.remove(self.cursor);
+                    }
+                } else if self.cursor > 0 {
+                    self.cursor -= 1;
+                    self.text.remove(self.cursor);
+                }
+                self.shift = false;
+                return Input::Changed;
+            }
+            Key::Left => {
+                self.cursor = if self.shift { 0 } else { self.cursor.saturating_sub(1) };
+                self.shift = false;
+                return Input::Changed;
+            }
+            Key::Right => {
+                self.cursor = if self.shift { self.text.len() } else { (self.cursor + 1).min(self.text.len()) };
+                self.shift = false;
+                return Input::Changed;
+            }
+            _ => {}
+        }
+
+        // A key that types something?
+        let lower = matches!(self.alpha, Alpha::Lower | Alpha::LowerLock);
+        let typed: Option<String> = if self.alpha != Alpha::Off {
+            key.alpha().map(|c| String::from(if lower { c.to_ascii_lowercase() } else { c }))
+        } else if self.shift {
+            shifted(key).map(String::from)
+        } else {
+            plain(key).map(String::from)
+        };
+        match typed {
+            Some(s) => {
+                self.insert(&s);
+                self.shift = false;
+                if matches!(self.alpha, Alpha::Upper | Alpha::Lower) {
+                    self.alpha = Alpha::Off;
+                }
+                Input::Changed
+            }
+            None => Input::Unhandled(key),
+        }
+    }
+}
+
+/// Draw `inp` on one line at `y`: `prefix`, the text (scrolled so the cursor stays visible), a
+/// bar cursor, and the letter mode at the right edge.
+pub fn draw_line(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, y: i32, sys: &System) {
+    let t = sys.theme;
+    let ink = MonoTextStyle::new(&FONT_7X13, t.ink);
+    let muted = MonoTextStyle::new(&FONT_7X13, t.muted);
+    let cw = FONT_7X13.character_size.width as i32;
+    let mut x = 6;
+    if !prefix.is_empty() {
+        x = text(fb, prefix, Point::new(x, y), muted) + 4;
+    }
+    let mode = inp.mode();
+    let mode_w = if mode.is_empty() { 0 } else { text_width(mode, MonoTextStyle::new(&FONT_6X10, t.ink)) + 10 };
+    let cols = ((crate::WIDTH_I - 6 - mode_w - x) / cw).max(1) as usize;
+    let first = inp.cursor.saturating_sub(cols.saturating_sub(1));
+    let shown: String = inp.text.chars().skip(first).take(cols).collect();
+    text(fb, &shown, Point::new(x, y), ink);
+    let cx = x + (inp.cursor - first) as i32 * cw;
+    fill(fb, Rectangle::new(Point::new(cx, y), Size::new(1, 13)), t.accent);
+    if !mode.is_empty() {
+        let st = MonoTextStyle::new(&FONT_6X10, t.sel_ink);
+        let w = text_width(mode, st) + 6;
+        let bx = crate::WIDTH_I - 4 - w;
+        fill(fb, Rectangle::new(Point::new(bx, y), Size::new(w as u32, 12)), t.sel);
+        text(fb, mode, Point::new(bx + 3, y + 1), st);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(keys: &[Key]) -> TextInput {
+        let mut t = TextInput::new();
+        for &k in keys {
+            t.key(k);
+        }
+        t
+    }
+
+    #[test]
+    fn numbers_and_functions_type_like_the_prime() {
+        let t = typed(&[Key::Sin, Key::D3, Key::D0]);
+        assert_eq!(t.text(), "sin(30)", "sin( puts the cursor inside the brackets");
+        assert_eq!(t.cursor(), 6);
+        assert_eq!(typed(&[Key::D2, Key::Square, Key::Plus, Key::D1]).text(), "2^2+1");
+    }
+
+    #[test]
+    fn alpha_one_shot_lock_and_lowercase() {
+        // Alpha G = "G", then back to numbers: 7.
+        assert_eq!(typed(&[Key::Alpha, Key::Sin, Key::D7]).text(), "G7");
+        // Alpha Alpha locks capitals.
+        assert_eq!(typed(&[Key::Alpha, Key::Alpha, Key::Sin, Key::D8]).text(), "GR");
+        // Shift Alpha: one small letter. Twice: lock.
+        assert_eq!(typed(&[Key::Shift, Key::Alpha, Key::Cos, Key::D9]).text(), "h9");
+        let help = [Key::Shift, Key::Alpha, Key::Shift, Key::Alpha, Key::Cos, Key::AbC, Key::Square, Key::Eex];
+        assert_eq!(typed(&help).text(), "help");
+    }
+
+    #[test]
+    fn shift_types_second_functions() {
+        assert_eq!(typed(&[Key::Shift, Key::Sin]).text(), "asin()");
+        assert_eq!(typed(&[Key::Shift, Key::D3, Key::D2]).text(), "pi2", "shift is one-shot");
+    }
+
+    #[test]
+    fn editing() {
+        let mut t = typed(&[Key::D1, Key::D2, Key::D3]);
+        t.key(Key::Left);
+        t.key(Key::Backspace);
+        assert_eq!(t.text(), "13");
+        t.key(Key::Shift);
+        t.key(Key::Left);
+        assert_eq!(t.cursor(), 0);
+        t.key(Key::Shift);
+        t.key(Key::Backspace);
+        assert_eq!(t.text(), "3", "shift+backspace deletes after the cursor");
+        assert_eq!(t.key(Key::Enter), Input::Submit("3".into()));
+        assert_eq!(t.text(), "");
+        assert_eq!(t.key(Key::Up), Input::Unhandled(Key::Up));
+    }
+}

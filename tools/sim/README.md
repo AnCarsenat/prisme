@@ -11,17 +11,21 @@ cargo run -p prisme-sim -- --scale 4   # bigger window (1, 2 or 4)
 
 ## Keys
 
+Letters are typed the G2 way, so what you practise in the simulator works on the calculator:
+a lowercase letter is sent as **Shift, Alpha, key**; with PC Shift held, as **Alpha, key**
+(capital). On the home screen, Alpha + letter jumps to the app starting with it.
+
 | PC | G2 | | PC | G2 |
 |---|---|---|---|---|
-| arrows | arrows | | F1 | Help |
-| Enter | Enter | | F2 | Apps |
-| Esc | Esc | | F3 / F4 / F5 / F6 | Symb / Plot / Num / View |
-| Backspace | Backspace | | F7 | CAS |
-| Home | Home | | F8 / F9 / F10 / F11 | Menu / Vars / Toolbox / Template |
-| 0–9, `.`, `,`, space | same | | F12 or Pause | **On** (suspend; any key wakes) |
-| `+ - * /` (numpad or `= -` `/`) | operators | | Shift / Alt | Shift / Alpha |
-| S C T L G | SIN COS TAN LN LOG | | P Q N E | x^y, x², +/−, EEX |
-| X / A / `[` `]` | x t θ n / a b/c / ( ) | | left mouse | finger |
+| arrows, Enter, Esc | same | | F1 | Help |
+| Backspace / Delete | Backspace | | F2 | Apps |
+| Home | Home (Shift+Home: status panel) | | F3 / F4 / F5 / F6 | Symb / Plot / Num / View |
+| **Tab** | **Shift** | | F7 | CAS |
+| Alt | Alpha | | F8 / F9 / F10 / F11 | Menu / Vars / Toolbox / Template |
+| a–z / A–Z | small / capital letters | | F12 or Pause | **On** (suspend; any key wakes) |
+| 0–9, `.`, `,`, space | same | | `[` `]` or `(` `)` | ( ) |
+| `+ - * / ^` | operators | | Ctrl+S C T L G | SIN COS TAN LN LOG |
+| left mouse | finger | | Ctrl+P Q N E X A | x^y, x², +/−, EEX, x t θ n, a b/c |
 
 ## Known differences from the real G2
 

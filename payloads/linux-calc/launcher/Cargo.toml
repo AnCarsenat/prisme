@@ -11,7 +11,10 @@ publish = false
 
 [dependencies]
 embedded-graphics = { workspace = true }
-prisme-hal = { workspace = true, default-features = false }
+prisme-calc = { workspace = true }
+prisme-hal = { workspace = true }
+prisme-shell = { workspace = true }
+prisme-ui = { workspace = true }
 
 [dev-dependencies]
 prisme-hal = { workspace = true, features = ["std"] }
