@@ -1,21 +1,27 @@
-# Critical paths require human review before merge (see AGENTS.md).
-# Replace @maintainer with the GitHub owner once the repo is pushed.
+# Critical paths require human review before merge (see AGENTS.md, "Critical paths").
+# Everything not listed may auto-merge on a fully green gauntlet.
 
 # Boot platform & contract
-/boot/                      @maintainer
-/boot/CONTRACT.md           @maintainer
+/boot/                      @AnCarsenat
 
 # Hardware bring-up with brick / drain risk
-/platform/                  @maintainer
+/platform/dram/             @AnCarsenat
+/platform/nand/             @AnCarsenat
+/platform/power/            @AnCarsenat
 
 # Host-side flashing & recovery (never run by automation)
-/tools/                     @maintainer
+/tools/flash/               @AnCarsenat
+/tools/recovery/            @AnCarsenat
 
-# Release, CI, signing
-/.github/                   @maintainer
+# The gauntlet itself, CI, release, signing
+/tools/gauntlet.sh          @AnCarsenat
+/.github/                   @AnCarsenat
+/deny.toml                  @AnCarsenat
 
-# Legal / safety
-/LICENSE                    @maintainer
-/docs/SECURITY.md           @maintainer
-/AGENTS.md                  @maintainer
-/CLAUDE.md                  @maintainer
+# Legal / safety / workflow
+/LICENSE                    @AnCarsenat
+/NOTICE                     @AnCarsenat
+/docs/SECURITY.md           @AnCarsenat
+/AGENTS.md                  @AnCarsenat
+/CLAUDE.md                  @AnCarsenat
+/CODEOWNERS                 @AnCarsenat

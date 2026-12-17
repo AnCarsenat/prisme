@@ -11,8 +11,8 @@ summary agents must follow in this repo.
 
 ## Always
 - Work on a short-lived branch; one concern per PR; **Conventional Commits**; squash-merge.
-- Make CI green: `cargo fmt`, `clippy -D warnings`, build host + `armv7-unknown-linux-gnueabihf`,
-  tests, `cargo deny`, secret scan, emulator smoke test, size budget.
+- Run **`tools/gauntlet.sh`** before every push; CI runs the same script. Never skip, weaken or
+  silence a stage to get a PR through.
 - Keep `main` green and emulator-bootable. If you red it, **revert first**, fix in a new PR.
 - Add a test or an emulator assertion for behavior you change, or state why not.
 - Everything is **emulator-first**. Do not assume hardware.
@@ -27,9 +27,9 @@ summary agents must follow in this repo.
   note. Never relax a CI gate without human sign-off.
 
 ## Auto-merge is allowed when
-CI is fully green, the PR touches **no critical path**, the diff is scoped, and it's not a major
+the gauntlet is fully green in CI, the PR touches **no critical path**, the diff is scoped, and it's not a major
 dependency bump. Then squash-merge and delete the branch — no human needed.
 
 ## Attribution
 End commit messages with:
-`Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`
+`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
