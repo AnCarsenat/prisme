@@ -237,12 +237,25 @@ fn golden_calc_rpn() {
 fn golden_shell() {
     let mut h = host(LIGHT);
     h.handle(key(Key::D5));
+    type_line(&mut h, "ls");
+    type_line(&mut h, "cat notes.txt");
+    type_line(&mut h, "mkdir work");
+    type_line(&mut h, "cd work");
     type_line(&mut h, "date");
-    type_line(&mut h, "angle deg");
-    press(&mut h, &[Key::Sin, Key::D3, Key::D0]);
-    h.handle(key(Key::Enter));
-    type_line(&mut h, "2+3*4");
+    type_line(&mut h, "battery");
     type_line(&mut h, "foo");
-    press(&mut h, &keys_for("help"));
+    press(&mut h, &keys_for("uname"));
     golden(&h, "shell.png");
+}
+
+#[test]
+fn golden_calc_rpn_plus_timeline() {
+    let mut h = host(LIGHT);
+    h.sys.entry = Entry::RpnPlus;
+    h.handle(key(Key::D2));
+    press(&mut h, &[Key::D5, Key::D5, Key::Minus]);
+    press(&mut h, &[Key::D3, Key::Enter, Key::D4, Key::Plus, Key::D2, Key::Multiply]);
+    h.handle(tap(4 * 53 + 10, 230)); // HIST
+    h.handle(key(Key::Up));
+    golden(&h, "calc-rpn-plus-timeline.png");
 }

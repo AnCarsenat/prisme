@@ -596,7 +596,6 @@ version = "0.1.0"
 dependencies = [
  "embedded-graphics",
  "prisme-hal",
- "prisme-math",
  "prisme-ui",
 ]
 

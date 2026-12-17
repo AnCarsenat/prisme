@@ -83,3 +83,33 @@ fn esc_leaves_when_the_line_is_empty() {
     assert_eq!(c.handle(Event::Key { key: Key::Esc, pressed: true }, &mut s), AppAction::Redraw);
     assert_eq!(c.handle(Event::Key { key: Key::Esc, pressed: true }, &mut s), AppAction::Exit);
 }
+
+fn rpn_plus() -> (Calc, System) {
+    (Calc::new(), System { entry: Entry::RpnPlus, ..System::default() })
+}
+
+#[test]
+fn rpn_plus_empty_levels_are_zero() {
+    let (mut c, mut s) = rpn_plus();
+    press(&mut c, &mut s, &[Key::D5, Key::D5, Key::Minus]);
+    assert_eq!(c.stack(), [-55.0], "55 - gives -55");
+    // Strict RPN refuses the same thing.
+    let (mut c, mut s) = rpn();
+    press(&mut c, &mut s, &[Key::D5, Key::D5, Key::Minus]);
+    assert_eq!(c.stack(), [55.0]);
+}
+
+#[test]
+fn rpn_plus_timeline_goes_back_to_any_state() {
+    let (mut c, mut s) = rpn_plus();
+    // 3 Enter 4 +  ->  7, then 10 *  ->  70
+    press(&mut c, &mut s, &[Key::D3, Key::Enter, Key::D4, Key::Plus, Key::D1, Key::D0, Key::Multiply]);
+    assert_eq!(c.stack(), [70.0]);
+    c.softkey(4, &mut s); // HIST opens the timeline on the newest step
+    press(&mut c, &mut s, &[Key::Up, Key::Up, Key::Enter]); // the step after "+"
+    assert_eq!(c.stack(), [7.0]);
+    // Going back is itself a step: UNDO-like recovery through the timeline again.
+    c.softkey(4, &mut s);
+    press(&mut c, &mut s, &[Key::Up, Key::Enter]);
+    assert_eq!(c.stack(), [70.0], "the later state is still reachable");
+}

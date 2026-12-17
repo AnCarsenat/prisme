@@ -57,7 +57,7 @@ const APPS: [AppInfo; 9] = [
     AppInfo { id: AppId::Calc, name: "Calc", about: "textbook, algebraic or RPN", icon: icons::CALC },
     AppInfo { id: AppId::Graph, name: "Graph", about: "functions and plots", icon: icons::GRAPH },
     AppInfo { id: AppId::Python, name: "Python", about: "scripts and REPL", icon: icons::PYTHON },
-    AppInfo { id: AppId::Shell, name: "Shell", about: "commands and quick sums", icon: icons::SHELL },
+    AppInfo { id: AppId::Shell, name: "Shell", about: "files and system", icon: icons::SHELL },
     AppInfo { id: AppId::Editor, name: "Editor", about: "code and notes", icon: icons::EDITOR },
     AppInfo { id: AppId::Files, name: "Files", about: "programs and data", icon: icons::FILES },
     AppInfo { id: AppId::Settings, name: "Settings", about: "modes, theme, power", icon: icons::SETTINGS },

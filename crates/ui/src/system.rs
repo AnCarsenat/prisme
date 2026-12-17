@@ -68,23 +68,31 @@ impl CasMode {
 }
 
 /// How calculations are entered, as on the HP Prime: **textbook** (expressions shown in 2D —
-/// fractions, exponents, radicals), **algebraic** (one line), or **RPN** (a stack).
+/// fractions, exponents, radicals), **algebraic** (one line), or **RPN** (a stack). **RPN+** is
+/// RPN where empty levels count as 0 (`55 −` gives −55) with a timeline to go back to any
+/// earlier stack.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Entry {
     #[default]
     Textbook,
     Algebraic,
     Rpn,
+    RpnPlus,
 }
 
 impl Entry {
-    /// Next mode, cycling Textbook → Algebraic → RPN.
+    /// Next mode, cycling Textbook → Algebraic → RPN → RPN+.
     pub fn toggled(self) -> Self {
         match self {
             Entry::Textbook => Entry::Algebraic,
             Entry::Algebraic => Entry::Rpn,
-            Entry::Rpn => Entry::Textbook,
+            Entry::Rpn => Entry::RpnPlus,
+            Entry::RpnPlus => Entry::Textbook,
         }
+    }
+
+    pub fn is_rpn(self) -> bool {
+        matches!(self, Entry::Rpn | Entry::RpnPlus)
     }
 
     pub fn short(self) -> &'static str {
@@ -92,6 +100,7 @@ impl Entry {
             Entry::Textbook => "TEXT",
             Entry::Algebraic => "ALG",
             Entry::Rpn => "RPN",
+            Entry::RpnPlus => "RPN+",
         }
     }
 
@@ -100,6 +109,7 @@ impl Entry {
             Entry::Textbook => "Textbook",
             Entry::Algebraic => "Algebraic",
             Entry::Rpn => "RPN",
+            Entry::RpnPlus => "RPN+ (empty = 0)",
         }
     }
 }

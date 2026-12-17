@@ -2,7 +2,8 @@
 //!
 //! - [`eval`]: algebraic expressions with the HP Prime's spelling (`sin(30)`, `2^3`, `5E-3`,
 //!   implicit multiplication `2pi`), honouring the angle mode.
-//! - [`Rpn`]: an RPN stack with SWAP/DROP/DUP/ROT/UNDO.
+//! - [`Rpn`]: an RPN stack with SWAP/DROP/DUP/ROT/UNDO, a timeline of every state to go back to,
+//!   and optional zero-filled empty levels.
 //! - [`format`]: numbers as a calculator shows them (12 significant digits, `E` notation).
 //!
 //! This is the *numeric* engine. Symbolic algebra is Giac's job (ADR-0005).
@@ -17,7 +18,7 @@ mod rpn;
 
 pub use expr::{eval, parse, Ctx, Node};
 pub use format::format;
-pub use rpn::{Op, Rpn};
+pub use rpn::{Op, Rpn, State};
 
 use alloc::string::String;
 

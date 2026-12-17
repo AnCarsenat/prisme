@@ -10,6 +10,10 @@
 //! Enter pushes (empty line: DUP). Operators and function keys act at once, pushing what is typed
 //! first (`3 Enter 4 +`, or `3 Enter 4` then `+`). Backspace on an empty line: DROP.
 //! +/− changes the sign of what is typed, or of level 1. Soft keys: SWAP DROP DUP ROT UNDO CLEAR.
+//!
+//! **RPN+** — the same, except empty levels count as 0 (`55 −` gives −55) and **HIST** opens the
+//! timeline: every step with the stack after it. ↑↓ choose, Enter goes back to that state (the
+//! jump is a new step, so nothing is lost), Esc closes.
 
 #![no_std]
 
@@ -21,6 +25,7 @@ use alloc::vec::Vec;
 use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13, FONT_7X13_BOLD};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::Rectangle;
 use embedded_graphics::primitives::{Line, PrimitiveStyle};
 use prisme_hal::{Event, Framebuffer, Key};
 use prisme_math::{eval, format, parse, Ctx, Node, Op, Rpn};
@@ -44,6 +49,8 @@ pub struct Calc {
     rpn: Rpn,
     /// Last RPN error, shown above the input until the next key.
     message: Option<String>,
+    /// RPN+ timeline view: the selected step, when open.
+    timeline: Option<usize>,
 }
 
 const LINE: i32 = 14;
@@ -134,7 +141,29 @@ impl Calc {
         }
     }
 
+    fn open_timeline(&mut self) {
+        self.timeline = Some(self.rpn.timeline().len() - 1);
+    }
+
+    fn handle_timeline(&mut self, key: Key, sel: usize) -> AppAction {
+        let last = self.rpn.timeline().len() - 1;
+        match key {
+            Key::Up => self.timeline = Some(sel.saturating_sub(1)),
+            Key::Down => self.timeline = Some((sel + 1).min(last)),
+            Key::Enter => {
+                self.rpn.revert(sel);
+                self.timeline = None;
+            }
+            Key::Esc => self.timeline = None,
+            _ => return AppAction::None,
+        }
+        AppAction::Redraw
+    }
+
     fn handle_rpn(&mut self, key: Key, sys: &System) -> AppAction {
+        if let Some(sel) = self.timeline {
+            return self.handle_timeline(key, sel);
+        }
         let letters = self.input.alpha != Alpha::Off;
         if !letters {
             if let Some(op) = rpn_op(key, self.input.shift) {
@@ -265,6 +294,34 @@ impl Calc {
         }
     }
 
+    fn draw_timeline(&self, fb: &mut Framebuffer, sys: &System, sel: usize) {
+        let t = sys.theme;
+        let row = LINE + 2;
+        let top = CONTENT.top_left.y + 2;
+        let bottom = CONTENT.top_left.y + CONTENT.size.height as i32;
+        let rows = ((bottom - top) / row) as usize;
+        let states = self.rpn.timeline();
+        // Keep the selection visible, newest at the bottom.
+        let first = (sel + 1).saturating_sub(rows).min(states.len().saturating_sub(rows));
+        for (k, st) in states.iter().enumerate().skip(first).take(rows) {
+            let y = top + (k - first) as i32 * row;
+            let on = k == sel;
+            let (ink, muted) = if on { (t.sel_ink, t.sel_ink) } else { (t.ink, t.muted) };
+            if on {
+                let _ = Rectangle::new(Point::new(0, y - 1), Size::new(WIDTH_I as u32, row as u32))
+                    .into_styled(PrimitiveStyle::with_fill(t.sel))
+                    .draw(fb);
+            }
+            text(fb, &alloc::format!("{}", k + 1), Point::new(6, y + 1), MonoTextStyle::new(&FONT_6X10, muted));
+            text(fb, &st.label, Point::new(34, y), MonoTextStyle::new(&FONT_7X13, ink));
+            // The top of the stack after this step, level 1 rightmost.
+            let tail: Vec<String> = st.stack.iter().rev().take(3).rev().map(|v| format(*v)).collect();
+            let summary = if st.stack.is_empty() { "empty".into() } else { tail.join("  ") };
+            let st_style = MonoTextStyle::new(&FONT_7X13_BOLD, ink);
+            text(fb, &summary, Point::new(WIDTH_I - 6 - text_width(&summary, st_style), y), st_style);
+        }
+    }
+
     fn draw_rpn(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let val = MonoTextStyle::new(&FONT_7X13_BOLD, t.ink);
@@ -300,6 +357,8 @@ impl App for Calc {
     fn softkeys(&self, sys: &System) -> [&str; 6] {
         match sys.entry {
             Entry::Rpn => ["SWAP", "DROP", "DUP", "ROT", "UNDO", "CLEAR"],
+            Entry::RpnPlus if self.timeline.is_some() => ["", "", "", "", "close", "go back"],
+            Entry::RpnPlus => ["SWAP", "DROP", "DUP", "ROT", "HIST", "CLEAR"],
             Entry::Textbook | Entry::Algebraic => ["ans", "clear", "", "", sys.angle.short(), sys.entry.short()],
         }
     }
@@ -307,16 +366,31 @@ impl App for Calc {
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
         let Event::Key { key, pressed: true } = ev else { return AppAction::None };
         self.message = None;
+        self.rpn.zero_fill = sys.entry == Entry::RpnPlus;
+        if !sys.entry.is_rpn() {
+            self.timeline = None;
+        }
         match sys.entry {
-            Entry::Rpn => self.handle_rpn(key, sys),
+            Entry::Rpn | Entry::RpnPlus => self.handle_rpn(key, sys),
             Entry::Textbook | Entry::Algebraic => self.handle_algebraic(key, sys),
         }
     }
 
     fn softkey(&mut self, index: usize, sys: &mut System) -> AppAction {
         self.message = None;
+        self.rpn.zero_fill = sys.entry == Entry::RpnPlus;
         match sys.entry {
-            Entry::Rpn => {
+            Entry::RpnPlus if self.timeline.is_some() => match index {
+                4 => self.timeline = None,
+                5 => {
+                    if let Some(sel) = self.timeline.take() {
+                        self.rpn.revert(sel);
+                    }
+                }
+                _ => return AppAction::None,
+            },
+            Entry::RpnPlus if index == 4 => self.open_timeline(),
+            Entry::Rpn | Entry::RpnPlus => {
                 if index == 4 {
                     if !self.rpn.undo() {
                         self.message = Some("nothing to undo".into());
@@ -345,11 +419,19 @@ impl App for Calc {
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         let _ = fb.clear(sys.theme.paper);
         match sys.entry {
-            Entry::Rpn => self.draw_rpn(fb, sys),
+            Entry::RpnPlus if self.timeline.is_some() => {
+                self.draw_timeline(fb, sys, self.timeline.unwrap_or(0));
+                return;
+            }
+            Entry::Rpn | Entry::RpnPlus => self.draw_rpn(fb, sys),
             Entry::Textbook => self.draw_algebraic(fb, sys, true),
             Entry::Algebraic => self.draw_algebraic(fb, sys, false),
         }
-        let prefix = if sys.entry == Entry::Rpn { "RPN" } else { "" };
+        let prefix = match sys.entry {
+            Entry::Rpn => "RPN",
+            Entry::RpnPlus => "RPN+",
+            _ => "",
+        };
         draw_line(fb, &self.input, prefix, INPUT_Y, sys);
     }
 }

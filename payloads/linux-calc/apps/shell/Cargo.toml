@@ -1,6 +1,6 @@
 [package]
 name = "prisme-shell"
-description = "Pr1sme Shell app: system commands and quick calculations"
+description = "Pr1sme Shell app: a Linux-style system shell (files, system, settings)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,6 @@ publish = false
 [dependencies]
 embedded-graphics = { workspace = true }
 prisme-hal = { workspace = true }
-prisme-math = { workspace = true }
 prisme-ui = { workspace = true }
 
 [dev-dependencies]
