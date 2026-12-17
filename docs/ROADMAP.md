@@ -1,0 +1,46 @@
+# Roadmap
+
+Phased so that risk is front-loaded into cheap, reversible, emulator-based work, and the expensive
+or brick-risky steps come only after the pipeline that de-risks them exists.
+
+## Phase 0 — Foundations (no hardware)
+- Repo, docs, workflow, CI skeleton. *(this phase)*
+- Cross-compile toolchains: Rust `armv7-unknown-linux-gnueabihf`, C/C++ for the SoC.
+- Emulator harness booting a trivial image; CI runs it. (ADR-0007)
+- Decide and **freeze the boot contract v0** in `boot/CONTRACT.md`. (ADR-0006)
+
+## Phase 1 — Platform bring-up in emulation
+- U-Boot build for the G2 target; SPL + falcon path.
+- FIT image builder + boot menu; list stub payloads.
+- Minimal "hello" payloads (Rust `no_std` and a tiny kernel) booting under the emulator.
+- CI: build FIT, boot in emulator, assert the menu + a payload run.
+
+## Phase 2 — Linux default payload (emulation)
+- Minimal kernel config; tickless; framebuffer; input.
+- Minimal rootfs + single-launcher init.
+- Rust launcher: touch grid, app lifecycle, backlight/battery stubs.
+- Suspend-to-RAM in emulation where modelable; real STR deferred to hardware.
+
+## Phase 3 — CAS
+- Cross-build current upstream Giac for the target. (ADR-0005)
+- Rust FFI crate around libgiac; CAS app in the launcher; Python `cas` binding.
+- Measure RAM/perf; trim Giac feature set to fit. Compare capability vs HP's Giac 1.5.0.
+
+## Phase 4 — Hardware bring-up (gated, human-run)
+- Confirm RAM size / NAND OOB layout on real units. (open questions)
+- Flash via the supported USB path (build 15751) or SDP; verify **HP OS still boots** first.
+- Validate real display, keyboard, touch, and **real suspend/resume + battery**.
+- Establish recovery + known-good restore end to end before anything else.
+
+## Phase 5 — Usability + release
+- App set: graphing, editor, Python polish.
+- Power tuning against the ~10%-of-bare-metal battery target.
+- Signed FIT releases, SBOM, changelog, recovery instructions.
+- Document the payload SDK so third parties can ship firmwares.
+
+## Later / optional
+- Bare-metal payload (B) for instant-on. (ADR-0003)
+- Community firmware registry / menu provisioning.
+
+**Rule:** no phase starts flashing hardware before Phase 4's recovery path is proven. Everything up
+to Phase 3 is emulator-only and safe for autonomous work.

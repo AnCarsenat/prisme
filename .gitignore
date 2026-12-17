@@ -1,0 +1,26 @@
+# Rust
+/target/
+**/target/
+Cargo.lock.bak
+
+# Build artifacts / images
+/out/
+/build/
+*.fit
+*.itb
+*.img
+*.bin.o
+*.elf
+
+# Toolchains / downloaded sources (pinned+fetched, not committed)
+/.toolchains/
+/vendor/
+
+# Emulator / hardware captures
+/tools/emu/run/
+*.log
+
+# Editor / OS
+.directory
+.DS_Store
+*.swp

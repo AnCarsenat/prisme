@@ -1,0 +1,21 @@
+# Critical paths require human review before merge (see AGENTS.md).
+# Replace @maintainer with the GitHub owner once the repo is pushed.
+
+# Boot platform & contract
+/boot/                      @maintainer
+/boot/CONTRACT.md           @maintainer
+
+# Hardware bring-up with brick / drain risk
+/platform/                  @maintainer
+
+# Host-side flashing & recovery (never run by automation)
+/tools/                     @maintainer
+
+# Release, CI, signing
+/.github/                   @maintainer
+
+# Legal / safety
+/LICENSE                    @maintainer
+/docs/SECURITY.md           @maintainer
+/AGENTS.md                  @maintainer
+/CLAUDE.md                  @maintainer

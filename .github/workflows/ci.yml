@@ -1,0 +1,59 @@
+# CI gate (AGENTS.md). Skeleton — jobs activate as the tree fills in.
+# Required for every PR; main must stay green and emulator-bootable.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # - run: cargo fmt --all --check
+      # - run: cargo clippy --all-targets -- -D warnings
+      - run: echo "lint: enable once Rust tree lands (Phase 0/1)"
+
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # - name: cross target
+      #   run: rustup target add armv7-unknown-linux-gnueabihf
+      # - run: cargo build --workspace
+      # - run: cargo build --workspace --target armv7-unknown-linux-gnueabihf
+      # - run: cargo test --workspace
+      - run: echo "build+test: enable with the Rust workspace"
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # - run: cargo deny check          # licenses + RUSTSEC advisories
+      - name: secret scan
+        run: |
+          echo "secret scan: wire up gitleaks/trufflehog"
+          ! git grep -nIE '(BEGIN (RSA|EC|OPENSSH) PRIVATE KEY|AKIA[0-9A-Z]{16})' -- . || (echo "possible secret committed" && exit 1)
+
+  emulator-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # - run: tools/emu/boot-smoke.sh   # boot FIT in emulator, assert menu/payload
+      - run: echo "emulator smoke: enable after the harness lands (Phase 1, ADR-0007)"
+
+  size-budget:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # - run: tools/size-budget.sh
+      - run: echo "size budget: enable with payload/boot artifacts"

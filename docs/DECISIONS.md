@@ -1,0 +1,220 @@
+# Design decisions (ADRs)
+
+This is the most important document in the repo. It records *why* Prisme is shaped the way it is.
+Each decision is reversible only at a cost, so each is argued, not asserted. New decisions append;
+superseded ones are marked, not deleted.
+
+Format: Context → Options → Decision → Consequences.
+
+---
+
+## ADR-0001 — Non-destructive dual-boot is a hard requirement
+
+**Context.** The SoC is open enough to replace everything, but the people who would use Prisme own
+an expensive calculator they still need: for class, for exams, for HP's own apps and CAS. A
+platform that demands wiping HP OS has a tiny audience and a high fear cost.
+
+**Options.**
+- (a) Replace HP OS with Prisme.
+- (b) Boot Prisme *alongside* HP OS, HP OS always intact and always selectable.
+
+**Decision.** (b). HP OS is never modified. The NAND region holding it is treated as read-only by
+every normal operation. A menu selects HP OS or a Prisme payload at power-on.
+
+**Consequences.**
+- Adoption and trust go up; the downside of trying Prisme is "reboot into HP OS", not "lose my
+  calculator".
+- Constrains NAND layout: HP OS region is sacred; Prisme lives in its own slots.
+- Requires chainloading HP OS from our bootloader. The Lefony project proved a shared-bootloader
+  dual-boot works on this hardware; we follow that pattern rather than inventing one.
+- We inherit HP OS's own integrity behavior — we must launch it the way it expects, or it refuses
+  to run. That handoff is a security-critical, human-reviewed path.
+
+---
+
+## ADR-0002 — Platform and payload are separate layers
+
+**Context.** The user asked for (1) multiboot, (2) native code, (3) a default UI with CAS and apps,
+and (4) the ability for other people to develop their own firmware. Bundling all of that into one
+monolith makes every change risky and forces a single OS choice on everyone.
+
+**Options.**
+- (a) One firmware image that does everything.
+- (b) A thin, stable **platform** (bootloader + boot contract + drivers) that *hosts* interchangeable
+  **payloads**, one of which is our default calculator OS.
+
+**Decision.** (b). The platform is the product's spine and public contract. Payloads — including our
+own — are guests.
+
+**Consequences.**
+- Requirement (4) falls out for free: "develop your own firmware" = "ship a conforming payload".
+- The Linux-vs-bare-metal question (ADR-0003) stops being existential: both are just payloads, and
+  the menu can list both. We are not betting the project on one OS.
+- The platform must define and freeze a **boot contract** early (ADR-0006). Churn there breaks
+  everyone's payloads, so it is the most conservative, most reviewed part of the tree.
+- Slightly more up-front structure than a monolith. Worth it.
+
+---
+
+## ADR-0003 — Default payload is Linux, tuned to feel like a calculator
+
+**Context.** The default experience needs a strong CAS, a touch GUI, and native apps, and it must
+use the G2's hardware (color touch, RAM, NAND) — not emulate a weaker device. Two honest paths:
+Linux, or a hand-written bare-metal OS/RTOS.
+
+**Options.**
+- **A. Linux-based.** i.MX6ULL is mainline-supported. Get MMU, multitasking, full libc, and the
+  ability to build **desktop-class Giac/Xcas** and any ARM-Linux app. Risk: boot time and battery —
+  the classic "Linux on a calculator is sluggish and drains overnight" failure.
+- **B. Bare-metal / tiny RTOS.** Best responsiveness, battery, instant-on, total control. Cost: we
+  write the GUI, the app framework, *and* port Giac to bare metal (large C++, manual heap) — a
+  person-year, and the same "build everything from scratch" mountain, just aimed correctly.
+
+**Decision.** **A is the default payload.** B stays a valid future payload (ADR-0002) for an
+instant-on purist build, but is not the first target.
+
+**Why A's weaknesses are engineering problems, not dead ends:**
+- A calculator does not shut down, it **suspends**. i.MX6ULL deep-sleep (DSM) holds DRAM in
+  self-refresh with the CPU off; resume is sub-second. The "off" button maps to suspend-to-RAM, not
+  poweroff — so the common case is instant-on, and cold boot is rare.
+- Cold boot is still made fast: **U-Boot falcon mode** (SPL jumps straight to the kernel), drivers
+  built in (no initramfs module probing), appended DTB, and **no init system** beyond one minimal
+  launcher process. Target: a few seconds.
+- Battery: **tickless kernel** (NO_HZ_IDLE), cpuidle, cpufreq/DVFS, and disciplined backlight
+  control. In active use the LCD backlight dominates and is identical on any firmware; standby is
+  self-refresh leakage. Target: within ~10% of a bare-metal build.
+
+**Consequences.**
+- Fastest path to a real CAS on real hardware; the hard part (Giac) is far easier under Linux than
+  bare metal.
+- We take on kernel config, power management, and a minimal userspace as first-class work, not
+  afterthoughts. Suspend/resume correctness is a headline feature, tracked from day one.
+- If battery or feel ever prove unfixable under Linux, ADR-0002 lets us ship B without throwing away
+  the platform.
+
+---
+
+## ADR-0004 — New code in Rust; keep Giac in C++ via FFI
+
+**Context.** We write a launcher, apps, drivers/glue, and host-side tooling. We also need a CAS.
+
+**Options for new code.** C, C++, or Rust.
+**Options for the CAS.** Rewrite in Rust, use NumWorks' Poincaré, or reuse Giac/Xcas (C++).
+
+**Decision.**
+- **Rust for everything we write**: the launcher and apps (`armv7-unknown-linux-gnueabihf`), host
+  tooling, and — if B happens — a `no_std` bare-metal payload. Memory safety without a GC, strong
+  cross-compilation, good module boundaries for parallel agent work.
+- **Giac/Xcas stays C++**, linked via a thin Rust FFI wrapper. We do **not** rewrite a CAS.
+
+**Why.**
+- Giac is the gold-standard engine and *already the Prime's native CAS*. Poincaré is weaker; a
+  from-scratch Rust CAS is a multi-year research project with no payoff. Reuse wins decisively.
+- Rust's safety matters most exactly where bugs are expensive here: long-running launcher, drivers,
+  suspend/resume, flashing tools.
+- Caveat: Cortex-A7 bare-metal Rust is less turnkey than Cortex-M (we'd own MMU, caches, interrupts).
+  Acceptable, and only relevant if B is pursued.
+
+**Consequences.**
+- A stable C++↔Rust FFI boundary around Giac is a deliverable; it is tested and version-pinned.
+- Build system must cross-compile both Rust and a C++ library and link them. CI covers this.
+
+---
+
+## ADR-0005 — CAS is Giac/Xcas, and the real upgrade is a *newer* Giac
+
+**Context.** The G2's HP firmware already ships Giac/Xcas **1.5.0**. "Add a CAS" is therefore not
+the win — matching HP's CAS is a tie. The only way Prisme's CAS beats native HP is to ship a
+**newer, more capable Giac** than 1.5.0, plus a better scripting/UI around it.
+
+**Decision.** Build a current upstream Giac for the Linux payload and expose it through the launcher
+and a Python `cas`-style binding. Track upstream Giac rather than forking.
+
+**Consequences.**
+- Clear, honest value proposition: not "a CAS" but "a *newer* CAS than HP ships, with native apps".
+- Memory and performance must be measured on-device; a desktop Giac build can be heavy. Trimming
+  features to fit is expected and tracked.
+- GPL-3.0 obligation flows from Giac (ADR-0008).
+
+---
+
+## ADR-0006 — Multiboot via U-Boot + FIT images; a documented boot contract
+
+**Context.** Requirement (4) — let others ship firmware — needs a stable, boring image format and a
+menu, not a bespoke loader.
+
+**Options.**
+- (a) Custom loader + custom image header.
+- (b) **U-Boot** (already ported to the G2) with **FIT images** and its built-in boot menu.
+
+**Decision.** (b). A Prisme firmware = a **FIT image** (standard U-Boot format: multiple components,
+load/entry addresses, hashes, optional signatures, multiple configurations). The boot menu lists
+HP OS, our payloads, community FIT images, and a recovery entry.
+
+**Consequences.**
+- Mostly configuration of an existing, well-understood bootloader — not new trusted code.
+- The **boot contract** (partition map, FIT layout, required nodes, how a payload is handed the
+  display/keyboard/touch state) is a frozen, versioned, human-reviewed spec. Breaking it breaks the
+  ecosystem.
+- FIT hashes give integrity; optional FIT signatures let us refuse corrupt images without imposing a
+  closed root-of-trust on users.
+- Recovery and known-good slots are first-class menu entries, never overwritten by normal updates.
+
+---
+
+## ADR-0007 — Emulator-first development; hardware flashing is a gated human step
+
+**Context.** On-hardware mistakes can brick a device and may need the physical SDP recovery path
+(opening the case). That is slow, risky, and does not scale to autonomous/agent development.
+
+**Decision.** Nearly everything is built and tested in an **emulator** (QEMU-class i.MX6ULL model
+and a display/input harness). CI boots images in the emulator and runs smoke tests. **Flashing to a
+real G2 is a manual, human-run, explicitly gated step**, never done by automation.
+
+**Consequences.**
+- Enables the low-human-intervention workflow in [`AGENTS.md`](../AGENTS.md): agents can build,
+  test, and merge safely because the dangerous action (flashing) is out of their hands.
+- Requires investment in an emulator harness early (roadmap phase 1).
+- Some hardware-specific bugs (real NAND timing, power rails, panel quirks) only surface on device;
+  those are batched into deliberate, logged hardware sessions.
+
+---
+
+## ADR-0008 — License: GPL-3.0-or-later
+
+**Context.** Linking Giac (GPL-3.0) makes any linked work GPL-3.0. U-Boot is GPL-2.0-or-later
+(compatible with GPL-3). The Linux kernel is GPL-2.0-only but is a separate program we run, not link
+into, so it does not relicense our userspace.
+
+**Decision.** Prisme's own code is **GPL-3.0-or-later**. Component licenses are preserved and noted.
+Host-side tools that do not link Giac may be offered under a more permissive license case by case,
+documented per directory.
+
+**Consequences.**
+- Fully open, matches the ecosystem and the author's other projects (PrimeLink, PLEDIT).
+- No proprietary blobs in the tree. Any firmware-derived bytes from HP are never redistributed
+  (ADR-0001, SECURITY).
+
+---
+
+## ADR-0009 — Ethics and exam integrity are an explicit non-goal boundary
+
+**Context.** A device that boots an arbitrary hidden OS is adjacent to exam cheating. We choose a
+clear stance rather than ignore it.
+
+**Decision.** Prisme is an educational and engineering platform. We do **not** build features whose
+purpose is to defeat exam lockdown or to disguise Prisme as HP OS to a proctor. HP's exam
+certification applies to HP OS and is out of scope; running Prisme is the user's responsibility.
+
+**Consequences.**
+- No "fake HP OS" or stealth modes. The boot menu and running OS are honestly identifiable.
+- Documentation states the user's responsibility for where and when they run custom firmware.
+
+---
+
+## Open questions (not yet decided)
+
+- Exact RAM size and NAND OOB layout per G2 revision (affects slot sizing; needs hardware).
+- Whether the USB install path survives beyond HP build 15751, or SDP (case-open) becomes mandatory.
+- Display/input handoff details between U-Boot and a payload (part of freezing the boot contract).
+- Minimum viable Giac feature set that fits comfortably in RAM on-device.
