@@ -29,20 +29,26 @@ This file is binding for human and AI contributors alike.
 - One logical change per commit; rebase to tidy before merge; **squash-merge** PRs to `main`.
 - Sign commits where possible. End agent commits with the configured co-author trailer.
 
-## The CI gate (required for every PR)
+## The gauntlet (required for every PR)
 
-A PR may merge only if all pass:
+`tools/gauntlet.sh` is the gate. CI runs exactly this script (strict mode: a missing tool fails),
+so **run it before pushing** — green locally means green in CI.
 
-1. `cargo fmt --check` and `clippy -D warnings` (Rust); formatters/linters for other languages.
-2. Build: host **and** cross (`armv7-unknown-linux-gnueabihf`, SoC C/C++ where touched).
-3. Unit/integration tests.
-4. `cargo deny` — license policy + RUSTSEC advisories.
-5. Secret scan — no keys/tokens/credentials.
-6. **Emulator smoke test** — the relevant image boots in the emulator and reaches its checkpoint
-   (menu shown / payload runs). (Once Phase 1 lands.)
-7. Image **size budget** check for payload/boot artifacts (no silent bloat).
+| Stage | Checks |
+|---|---|
+| `fmt` | `cargo fmt --check` |
+| `clippy` | `clippy --all-targets -D warnings` |
+| `test` | unit, integration and golden-image tests on the host |
+| `arm` | the same tests built for the device (`armv7-unknown-linux-musleabihf`) and run under `qemu-arm` |
+| `deny` | `cargo deny`: RUSTSEC vulnerabilities, **unmaintained** and yanked crates, licence policy (GPL-3.0-compatible only), sources |
+| `secrets` | private keys and common tokens |
 
-CI target: under ~10 minutes, so small PRs flow.
+Planned: emulator boot smoke test (QEMU `mcimx6ul-evk`, once a boot image exists) and image size
+budget. `tools/gauntlet.sh fmt test` runs only some stages while iterating.
+
+A stage may never be skipped, weakened or silenced (`#[allow]`, `ignore = [...]` in `deny.toml`)
+to get a PR through without human review. Golden images change only with
+`UPDATE_GOLDEN=1 cargo test`, and the new image is reviewed in the PR.
 
 ## Who merges — the automation rule
 
