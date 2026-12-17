@@ -1,0 +1,22 @@
+# Bare-metal boot probe: the smallest image that proves the toolchain and the boot path on the
+# G2's SoC family (i.MX6UL, Cortex-A7). Booted under QEMU by tools/emu/boot-smoke.sh (ADR-0007).
+# Built for armv7a-none-eabi, so it is kept out of the host workspace.
+[package]
+name = "prisme-bootprobe"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "bootprobe"
+path = "src/main.rs"
+test = false
+bench = false
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+debug = false

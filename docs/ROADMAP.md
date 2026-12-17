@@ -4,9 +4,11 @@ Phased so that risk is front-loaded into cheap, reversible, emulator-based work,
 or brick-risky steps come only after the pipeline that de-risks them exists.
 
 ## Phase 0 — Foundations (no hardware)
-- Repo, docs, workflow, CI skeleton. *(this phase)*
+- ~~Repo, docs, workflow, CI~~ — done: the gauntlet runs in CI; `main` is protected.
+- ~~Desktop simulator, hardware-abstraction layer~~ — done (ADR-0010).
 - Cross-compile toolchains: Rust `armv7-unknown-linux-gnueabihf`, C/C++ for the SoC.
-- Emulator harness booting a trivial image; CI runs it. (ADR-0007)
+- ~~Emulator harness booting a trivial image~~ — done: `tools/emu/boot-smoke.sh` boots a bare-metal
+  probe on QEMU `mcimx6ul-evk`. CI runs it once the gauntlet's `emu` stage lands. (ADR-0007)
 - Decide and **freeze the boot contract v0** in `boot/CONTRACT.md`. (ADR-0006)
 
 ## Phase 1 — Platform bring-up in emulation
