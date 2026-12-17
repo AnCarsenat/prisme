@@ -25,8 +25,11 @@ every normal operation. A menu selects HP OS or a Prisme payload at power-on.
 - Adoption and trust go up; the downside of trying Prisme is "reboot into HP OS", not "lose my
   calculator".
 - Constrains NAND layout: HP OS region is sacred; Prisme lives in its own slots.
-- Requires chainloading HP OS from our bootloader. The Lefony project proved a shared-bootloader
-  dual-boot works on this hardware; we follow that pattern rather than inventing one.
+- Requires chainloading HP OS from our bootloader. The Lefony project showed a shared-bootloader
+  dual-boot works on this hardware, so the approach is viable. **We do not copy Lefony's core code**:
+  it is CC BY-NC-SA 4.0, which is incompatible with GPL-3.0 (non-commercial + different
+  share-alike). We reimplement from public hardware knowledge; only Lefony's separately
+  GPL-licensed standalone tools could be reused, after checking each one.
 - We inherit HP OS's own integrity behavior — we must launch it the way it expects, or it refuses
   to run. That handoff is a security-critical, human-reviewed path.
 
@@ -167,8 +170,10 @@ HP OS, our payloads, community FIT images, and a recovery entry.
 **Context.** On-hardware mistakes can brick a device and may need the physical SDP recovery path
 (opening the case). That is slow, risky, and does not scale to autonomous/agent development.
 
-**Decision.** Nearly everything is built and tested in an **emulator** (QEMU-class i.MX6ULL model
-and a display/input harness). CI boots images in the emulator and runs smoke tests. **Flashing to a
+**Decision.** Nearly everything is built and tested in an **emulator**: QEMU's `mcimx6ul-evk`
+machine (i.MX6UL, Cortex-A7, the G2's SoC family) for boot-level work, `qemu-arm` user mode for
+running ARM test binaries, plus a display/input harness for the G2's panel, keyboard and touch,
+which QEMU does not model. CI boots images in the emulator and runs smoke tests. **Flashing to a
 real G2 is a manual, human-run, explicitly gated step**, never done by automation.
 
 **Consequences.**
@@ -215,6 +220,8 @@ certification applies to HP OS and is out of scope; running Prisme is the user's
 ## Open questions (not yet decided)
 
 - Exact RAM size and NAND OOB layout per G2 revision (affects slot sizing; needs hardware).
-- Whether the USB install path survives beyond HP build 15751, or SDP (case-open) becomes mandatory.
+- Install path: Lefony's USB installer needs exact HP build 15751 and its mechanism is not public to
+  us. Until we have our own, the only known path is SDP (case open, test pad). Decides how
+  approachable Pr1sme is for users.
 - Display/input handoff details between U-Boot and a payload (part of freezing the boot contract).
 - Minimum viable Giac feature set that fits comfortably in RAM on-device.

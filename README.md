@@ -109,7 +109,7 @@ See the discussion in [`docs/DECISIONS.md`](docs/DECISIONS.md) (ADR-0003).
 | Display | 320×240, 16-bit color, touch |
 | Input | matrix keyboard + touchscreen |
 | Boot | SoC ROM → SDP (USB) recovery; NAND |
-| Firmware baseline for install | exact HP build **15751** *(the USB entry path depends on it)* |
+| Install path | **open question**: Lefony's USB installer requires exact HP build 15751; whether a USB path exists for Pr1sme, or SDP (case open) is required, is not yet known |
 
 Unverified values are marked; confirming them on real hardware is an early roadmap item.
 
