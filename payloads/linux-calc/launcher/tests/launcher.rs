@@ -226,8 +226,11 @@ fn golden_calc_textbook() {
     type_line(&mut h, "(1+2)/3^2");
     press(&mut h, &[Key::Shift, Key::Square, Key::D2]);
     h.handle(key(Key::Enter));
-    type_line(&mut h, "2^10-1/4");
-    press(&mut h, &keys_for("1+1"));
+    // 2^10 − 1/4, typed in 2D: → leaves the exponent before the minus.
+    press(&mut h, &[Key::D2, Key::Pow, Key::D1, Key::D0, Key::Right, Key::Minus, Key::D1, Key::Divide, Key::D4]);
+    h.handle(key(Key::Enter));
+    // A fraction being typed: the cursor is in the denominator.
+    press(&mut h, &[Key::D1, Key::Plus, Key::Xttn, Key::Divide, Key::D3]);
     golden(&h, "calc-textbook.png");
 }
 
