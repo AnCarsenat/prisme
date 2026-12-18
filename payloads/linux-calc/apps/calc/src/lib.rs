@@ -30,6 +30,7 @@ use embedded_graphics::primitives::{Line, PrimitiveStyle};
 use prisme_hal::{Event, Framebuffer, Key};
 use prisme_math::{eval, format, parse, Ctx, Node, Op, Rpn};
 use prisme_ui::input::{draw_line, Alpha, Input, TextInput};
+use prisme_ui::mathinput::MathInput;
 use prisme_ui::textbook::layout;
 use prisme_ui::{text, text_width, App, AppAction, Entry, System, CONTENT, WIDTH_I};
 
@@ -43,6 +44,8 @@ struct Record {
 #[derive(Default)]
 pub struct Calc {
     input: TextInput,
+    /// Textbook mode types in 2D (fractions, exponents, roots).
+    math: MathInput,
     history: Vec<Record>,
     recall: Option<usize>,
     ans: f64,
@@ -210,7 +213,30 @@ impl Calc {
         }
     }
 
-    fn handle_algebraic(&mut self, key: Key, sys: &System) -> AppAction {
+    fn line_is_empty(&self, textbook: bool) -> bool {
+        if textbook {
+            self.math.is_empty()
+        } else {
+            self.input.text().is_empty()
+        }
+    }
+
+    fn set_line(&mut self, textbook: bool, s: &str) {
+        if textbook {
+            self.math.set_linear(s);
+        } else {
+            self.input.set(s);
+        }
+    }
+
+    fn handle_algebraic(&mut self, key: Key, sys: &System, textbook: bool) -> AppAction {
+        // In textbook mode ↑↓ first move between numerator and denominator; only when the
+        // editor does not use them do they recall history.
+        if textbook && matches!(key, Key::Up | Key::Down) {
+            if let Input::Changed = self.math.key(key) {
+                return AppAction::Redraw;
+            }
+        }
         match key {
             Key::Up | Key::Down => {
                 if self.history.is_empty() {
@@ -223,23 +249,24 @@ impl Calc {
                     (Some(i), _) if i < last => i + 1,
                     _ => {
                         self.recall = None;
-                        self.input.clear();
+                        self.set_line(textbook, "");
                         return AppAction::Redraw;
                     }
                 };
                 self.recall = Some(i);
                 let expr = self.history[i].expr.clone();
-                self.input.set(&expr);
+                self.set_line(textbook, &expr);
                 return AppAction::Redraw;
             }
-            Key::Esc if self.input.text().is_empty() => return AppAction::Exit,
+            Key::Esc if self.line_is_empty(textbook) => return AppAction::Exit,
             Key::Esc => {
-                self.input.clear();
+                self.set_line(textbook, "");
                 return AppAction::Redraw;
             }
             _ => {}
         }
-        match self.input.key(key) {
+        let r = if textbook { self.math.key(key) } else { self.input.key(key) };
+        match r {
             Input::Submit(line) => {
                 self.recall = None;
                 let expr = if line.trim().is_empty() {
@@ -258,14 +285,14 @@ impl Calc {
         }
     }
 
-    fn draw_algebraic(&self, fb: &mut Framebuffer, sys: &System, textbook: bool) {
+    fn draw_algebraic(&self, fb: &mut Framebuffer, sys: &System, textbook: bool, bottom: i32) {
         let t = sys.theme;
         let expr_st = MonoTextStyle::new(&FONT_7X13, t.ink);
         let res_st = MonoTextStyle::new(&FONT_7X13_BOLD, t.ink);
         let err_st = MonoTextStyle::new(&FONT_6X10, t.accent);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
         // Newest entry just above the input, older ones upwards.
-        let mut y = INPUT_Y - 4;
+        let mut y = bottom;
         for r in self.history.iter().rev() {
             // Expression: 2D in textbook mode (when it parsed), one line otherwise.
             let tb = r.tree.as_ref().filter(|_| textbook).map(layout);
@@ -372,7 +399,8 @@ impl App for Calc {
         }
         match sys.entry {
             Entry::Rpn | Entry::RpnPlus => self.handle_rpn(key, sys),
-            Entry::Textbook | Entry::Algebraic => self.handle_algebraic(key, sys),
+            Entry::Textbook => self.handle_algebraic(key, sys, true),
+            Entry::Algebraic => self.handle_algebraic(key, sys, false),
         }
     }
 
@@ -401,12 +429,14 @@ impl App for Calc {
                 }
             }
             Entry::Textbook | Entry::Algebraic => match index {
+                0 if sys.entry == Entry::Textbook => self.math.type_text("ans"),
                 0 => {
                     self.input.set(&alloc::format!("{}ans", self.input.text()));
                 }
                 1 => {
                     self.history.clear();
                     self.input.clear();
+                    self.math.clear();
                 }
                 4 => sys.angle = sys.angle.toggled(),
                 5 => sys.entry = sys.entry.toggled(),
@@ -424,8 +454,20 @@ impl App for Calc {
                 return;
             }
             Entry::Rpn | Entry::RpnPlus => self.draw_rpn(fb, sys),
-            Entry::Textbook => self.draw_algebraic(fb, sys, true),
-            Entry::Algebraic => self.draw_algebraic(fb, sys, false),
+            Entry::Textbook => {
+                // The 2D line sits on the bottom edge and grows upwards; history goes above it.
+                let (_, up, down) = self.math.metrics();
+                let base = (INPUT_Y + 10).min(INPUT_Y + 13 - down);
+                self.draw_algebraic(fb, sys, true, base - up - 6);
+                self.math.draw(fb, 6, base, sys);
+                let mode = self.math.mode();
+                if !mode.is_empty() {
+                    let st = MonoTextStyle::new(&FONT_6X10, sys.theme.muted);
+                    text(fb, mode, Point::new(WIDTH_I - 6 - text_width(mode, st), INPUT_Y + 2), st);
+                }
+                return;
+            }
+            Entry::Algebraic => self.draw_algebraic(fb, sys, false, INPUT_Y - 4),
         }
         let prefix = match sys.entry {
             Entry::Rpn => "RPN",

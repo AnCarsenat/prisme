@@ -13,6 +13,7 @@ extern crate alloc;
 
 pub mod icons;
 pub mod input;
+pub mod mathinput;
 pub mod panel;
 pub mod softkeys;
 pub mod system;

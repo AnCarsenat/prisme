@@ -155,25 +155,8 @@ impl TextInput {
 
     pub fn key(&mut self, key: Key) -> Input {
         match key {
-            Key::Shift => {
-                self.shift = !self.shift;
-                return Input::Changed;
-            }
-            Key::Alpha => {
-                self.alpha = if self.shift {
-                    self.shift = false;
-                    if self.alpha == Alpha::Lower {
-                        Alpha::LowerLock
-                    } else {
-                        Alpha::Lower
-                    }
-                } else {
-                    match self.alpha {
-                        Alpha::Off => Alpha::Upper,
-                        Alpha::Upper => Alpha::UpperLock,
-                        _ => Alpha::Off,
-                    }
-                };
+            Key::Shift | Key::Alpha => {
+                modifier_key(key, &mut self.alpha, &mut self.shift);
                 return Input::Changed;
             }
             Key::Enter => {
@@ -207,27 +190,61 @@ impl TextInput {
             _ => {}
         }
 
-        // A key that types something?
-        let lower = matches!(self.alpha, Alpha::Lower | Alpha::LowerLock);
-        let typed: Option<String> = if self.alpha != Alpha::Off {
-            key.alpha().map(|c| String::from(if lower { c.to_ascii_lowercase() } else { c }))
-        } else if self.shift {
-            shifted(key).map(String::from)
-        } else {
-            plain(key).map(String::from)
-        };
-        match typed {
+        match typed_text(key, &mut self.alpha, &mut self.shift) {
             Some(s) => {
                 self.insert(&s);
-                self.shift = false;
-                if matches!(self.alpha, Alpha::Upper | Alpha::Lower) {
-                    self.alpha = Alpha::Off;
-                }
                 Input::Changed
             }
             None => Input::Unhandled(key),
         }
     }
+}
+
+/// Shift and Alpha, the Prime's way: Shift toggles; Alpha gives one capital, twice caps lock,
+/// again off; Shift then Alpha gives one small letter, twice small-letter lock. Returns true
+/// when `key` was one of them. Shared by every text entry so they all type the same.
+pub fn modifier_key(key: Key, alpha: &mut Alpha, shift: &mut bool) -> bool {
+    match key {
+        Key::Shift => *shift = !*shift,
+        Key::Alpha => {
+            *alpha = if *shift {
+                *shift = false;
+                if *alpha == Alpha::Lower {
+                    Alpha::LowerLock
+                } else {
+                    Alpha::Lower
+                }
+            } else {
+                match *alpha {
+                    Alpha::Off => Alpha::Upper,
+                    Alpha::Upper => Alpha::UpperLock,
+                    _ => Alpha::Off,
+                }
+            };
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// What `key` types with the current modifiers (a letter, a digit, `sin()`, `^2`...), or `None`
+/// for keys that type nothing. Ends Shift and one-shot Alpha when something is typed.
+pub fn typed_text(key: Key, alpha: &mut Alpha, shift: &mut bool) -> Option<String> {
+    let lower = matches!(*alpha, Alpha::Lower | Alpha::LowerLock);
+    let typed: Option<String> = if *alpha != Alpha::Off {
+        key.alpha().map(|c| String::from(if lower { c.to_ascii_lowercase() } else { c }))
+    } else if *shift {
+        shifted(key).map(String::from)
+    } else {
+        plain(key).map(String::from)
+    };
+    if typed.is_some() {
+        *shift = false;
+        if matches!(*alpha, Alpha::Upper | Alpha::Lower) {
+            *alpha = Alpha::Off;
+        }
+    }
+    typed
 }
 
 /// Draw `inp` on one line at `y`: `prefix`, the text (scrolled so the cursor stays visible), a
