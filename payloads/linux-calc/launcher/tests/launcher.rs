@@ -259,3 +259,35 @@ fn golden_calc_rpn_plus_timeline() {
     h.handle(key(Key::Up));
     golden(&h, "calc-rpn-plus-timeline.png");
 }
+
+// ---- Graph ----
+
+#[test]
+fn golden_graph_plot() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D3));
+    golden(&h, "graph-plot.png");
+}
+
+#[test]
+fn golden_graph_trace() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D3));
+    h.handle(key(Key::Enter)); // trace starts at x = 0 on F1
+    for _ in 0..25 {
+        h.handle(key(Key::Right));
+    }
+    golden(&h, "graph-trace.png");
+}
+
+#[test]
+fn golden_graph_symb_and_num() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D3));
+    // Symb: edit F3 to 1/x.
+    h.handle(key(Key::Symb));
+    press(&mut h, &[Key::Down, Key::Down, Key::Enter, Key::D1, Key::Divide, Key::Xttn, Key::Enter]);
+    golden(&h, "graph-symb.png");
+    h.handle(key(Key::Num));
+    golden(&h, "graph-num.png");
+}

@@ -1,0 +1,19 @@
+[package]
+name = "prisme-graph"
+description = "Pr1sme Graph app: functions of x — Symb list, Plot with pan, zoom and trace, Num table"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+embedded-graphics = { workspace = true }
+libm = "0.2"
+prisme-hal = { workspace = true }
+prisme-math = { workspace = true }
+prisme-ui = { workspace = true }
+
+[dev-dependencies]
+prisme-hal = { workspace = true, features = ["std"] }

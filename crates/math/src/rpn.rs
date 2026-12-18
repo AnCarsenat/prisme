@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn functions_follow_the_angle_mode() {
         let mut r = rpn(&[30.0]);
-        r.apply(Op::Func("sin"), &Ctx { degrees: true, ans: 0.0 }).unwrap();
+        r.apply(Op::Func("sin"), &Ctx { degrees: true, ..Ctx::default() }).unwrap();
         assert!(libm::fabs(r.level(1).unwrap() - 0.5) < 1e-12);
     }
 

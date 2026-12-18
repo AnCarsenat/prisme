@@ -565,6 +565,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "prisme-graph"
+version = "0.1.0"
+dependencies = [
+ "embedded-graphics",
+ "libm",
+ "prisme-hal",
+ "prisme-math",
+ "prisme-ui",
+]
+
+[[package]]
 name = "prisme-hal"
 version = "0.1.0"
 dependencies = [
@@ -578,6 +589,7 @@ version = "0.1.0"
 dependencies = [
  "embedded-graphics",
  "prisme-calc",
+ "prisme-graph",
  "prisme-hal",
  "prisme-shell",
  "prisme-ui",
