@@ -132,8 +132,9 @@ next to HP OS, fully reversible, verified at every step — and what it is waiti
 
 ## Try it
 
-The home screen, **Calc** (Textbook, Algebraic, RPN or RPN+), **Graph** (Symb / Plot / Num, trace)
-and **Shell** (a Linux-style system shell) run in a desktop simulator —
+The home screen, **Calc** (Textbook, Algebraic, RPN or RPN+), **Graph** (functions, polar,
+parametric, implicit, inequalities; Fcn analysis), **CAS** (needs Giac, see `crates/cas`) and
+**Shell** (a Linux-style system shell) run in a desktop simulator —
 no calculator needed:
 
 ```

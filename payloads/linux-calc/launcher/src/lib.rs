@@ -298,6 +298,7 @@ impl App for Placeholder {
 /// Create the app for an id.
 pub fn open(id: AppId) -> Box<dyn App> {
     match id {
+        AppId::Cas => Box::new(prisme_cas_app::CasApp::new(prisme_cas::engine())),
         AppId::Calc => Box::new(prisme_calc::Calc::new()),
         AppId::Graph => Box::new(prisme_graph::Graph::new()),
         AppId::Shell => Box::new(prisme_shell::Shell::new()),
@@ -340,6 +341,11 @@ impl Host {
 
     pub fn open(&mut self, id: AppId) {
         self.app = Some(open(id));
+    }
+
+    /// Open a given app instance (tests, and apps built with other engines).
+    pub fn open_app(&mut self, app: Box<dyn App>) {
+        self.app = Some(app);
     }
 
     pub fn draw(&self, fb: &mut Framebuffer) {

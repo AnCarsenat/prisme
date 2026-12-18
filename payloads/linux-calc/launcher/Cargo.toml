@@ -12,6 +12,8 @@ publish = false
 [dependencies]
 embedded-graphics = { workspace = true }
 prisme-calc = { workspace = true }
+prisme-cas = { workspace = true }
+prisme-cas-app = { workspace = true }
 prisme-graph = { workspace = true }
 prisme-hal = { workspace = true }
 prisme-shell = { workspace = true }
@@ -19,3 +21,7 @@ prisme-ui = { workspace = true }
 
 [dev-dependencies]
 prisme-hal = { workspace = true, features = ["std"] }
+
+[features]
+# Build the CAS app with Giac linked in (needs PRISME_GIAC_DIR, see crates/cas).
+giac = ["prisme-cas/giac"]

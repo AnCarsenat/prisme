@@ -340,3 +340,34 @@ fn golden_graph_fcn() {
     h.handle(key(Key::D2)); // intersection of sin(x) and x^2/5-1 nearest to x = 0
     golden(&h, "graph-intersection.png");
 }
+
+// ---- CAS (with a stand-in engine answering like Giac; the real one needs the giac feature) ----
+
+struct GiacLike;
+
+impl prisme_cas::Cas for GiacLike {
+    fn eval(&mut self, input: &str, _: prisme_cas::Settings) -> Result<String, String> {
+        Ok(match input {
+            "factor(x^2-1)" => "(x-1)*(x+1)",
+            "diff(sin(x)^2)" => "2*cos(x)*sin(x)",
+            "int(1/(1+x^2))" => "atan(x)",
+            "simplify(sqrt(8)/2)" => "sqrt(2)",
+            "solve(x^2=2)" => "[-sqrt(2),sqrt(2)]",
+            _ => return Err("not in the stand-in".into()),
+        }
+        .into())
+    }
+    fn name(&self) -> String {
+        "stand-in".into()
+    }
+}
+
+#[test]
+fn golden_cas() {
+    let mut h = host(LIGHT);
+    h.open_app(Box::new(prisme_cas_app::CasApp::new(Box::new(GiacLike))));
+    for line in ["factor(x^2-1)", "diff(sin(x)^2)", "int(1/(1+x^2))", "simplify(sqrt(8)/2)", "solve(x^2=2)"] {
+        type_line(&mut h, line);
+    }
+    golden(&h, "cas.png");
+}
