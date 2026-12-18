@@ -583,6 +583,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "prisme-fs"
+version = "0.1.0"
+
+[[package]]
 name = "prisme-graph"
 version = "0.1.0"
 dependencies = [
@@ -609,9 +613,11 @@ dependencies = [
  "prisme-calc",
  "prisme-cas",
  "prisme-cas-app",
+ "prisme-fs",
  "prisme-graph",
  "prisme-hal",
  "prisme-shell",
+ "prisme-sysapps",
  "prisme-ui",
 ]
 
@@ -627,6 +633,7 @@ name = "prisme-shell"
 version = "0.1.0"
 dependencies = [
  "embedded-graphics",
+ "prisme-fs",
  "prisme-hal",
  "prisme-ui",
 ]
@@ -639,6 +646,16 @@ dependencies = [
  "minifb",
  "prisme-hal",
  "prisme-launcher",
+]
+
+[[package]]
+name = "prisme-sysapps"
+version = "0.1.0"
+dependencies = [
+ "embedded-graphics",
+ "prisme-fs",
+ "prisme-hal",
+ "prisme-ui",
 ]
 
 [[package]]

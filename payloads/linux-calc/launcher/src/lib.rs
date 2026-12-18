@@ -295,13 +295,18 @@ impl App for Placeholder {
     }
 }
 
-/// Create the app for an id.
-pub fn open(id: AppId) -> Box<dyn App> {
+/// Create the app for an id, on the session's filesystem.
+pub fn open(id: AppId, fs: &prisme_fs::SharedFs) -> Box<dyn App> {
+    let cas = prisme_cas::engine();
+    let engine = cas.name();
     match id {
-        AppId::Cas => Box::new(prisme_cas_app::CasApp::new(prisme_cas::engine())),
+        AppId::Cas => Box::new(prisme_cas_app::CasApp::new(cas)),
         AppId::Calc => Box::new(prisme_calc::Calc::new()),
         AppId::Graph => Box::new(prisme_graph::Graph::new()),
-        AppId::Shell => Box::new(prisme_shell::Shell::new()),
+        AppId::Shell => Box::new(prisme_shell::Shell::with_fs(fs.clone())),
+        AppId::Files => Box::new(prisme_sysapps::Files::new(fs.clone())),
+        AppId::Settings => Box::new(prisme_sysapps::Settings::new(&engine)),
+        AppId::About => Box::new(prisme_sysapps::About::new(&engine)),
         other => Box::new(Placeholder(APPS.iter().find(|a| a.id == other).expect("every AppId is in APPS"))),
     }
 }
@@ -315,6 +320,8 @@ pub struct Host {
     /// Shift was pressed and not yet used: Shift+Home opens the status panel.
     shift: bool,
     pressed_softkey: Option<usize>,
+    /// The session's filesystem, shared by Shell and Files.
+    fs: prisme_fs::SharedFs,
 }
 
 /// What the host wants from the platform after an event.
@@ -327,7 +334,15 @@ pub enum HostAction {
 
 impl Host {
     pub fn new(sys: System) -> Self {
-        Self { sys, home: Launcher::new(), app: None, panel: None, shift: false, pressed_softkey: None }
+        Self {
+            sys,
+            home: Launcher::new(),
+            app: None,
+            panel: None,
+            shift: false,
+            pressed_softkey: None,
+            fs: prisme_fs::shared(),
+        }
     }
 
     /// Name of the open app, `None` on the home screen.
@@ -340,7 +355,7 @@ impl Host {
     }
 
     pub fn open(&mut self, id: AppId) {
-        self.app = Some(open(id));
+        self.app = Some(open(id, &self.fs));
     }
 
     /// Open a given app instance (tests, and apps built with other engines).
