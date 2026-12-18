@@ -2,7 +2,7 @@
 //!
 //! - **Alpha**: next key types its capital letter. **Alpha twice**: capitals lock. Alpha again: off.
 //! - **Shift, Alpha**: next key types a small letter. Twice: small letters lock.
-//! - **Shift**: next key types its second function (`asin(`, `sqrt(`, `pi`, ...).
+//! - **Shift**: next key types its second function (`asin(`, `sqrt(`, `pi`, `=`, `<`, `>`...).
 //! - Otherwise keys type what is printed on them: digits, operators, `sin(`, `^2`...
 //! - Backspace deletes before the cursor (Shift+Backspace: after). ←→ move (Shift: line ends).
 //! - Enter submits. Other keys (↑↓, Esc, Menu...) are left to the app.
@@ -96,6 +96,8 @@ fn shifted(key: Key) -> Option<&'static str> {
         Key::Neg => "abs()",
         Key::D3 => "pi",
         Key::Dot => "=",
+        Key::D4 => "<",
+        Key::D5 => ">",
         Key::Multiply => "e",
         _ => return None,
     })
@@ -118,6 +120,15 @@ impl TextInput {
     pub fn set(&mut self, s: &str) {
         self.text = s.into();
         self.cursor = self.text.len();
+    }
+
+    /// Type `s` at the cursor, as if keyed in (ends Shift and one-shot Alpha).
+    pub fn type_text(&mut self, s: &str) {
+        self.insert(s);
+        self.shift = false;
+        if matches!(self.alpha, Alpha::Upper | Alpha::Lower) {
+            self.alpha = Alpha::Off;
+        }
     }
 
     pub fn clear(&mut self) {
@@ -283,6 +294,7 @@ mod tests {
     fn shift_types_second_functions() {
         assert_eq!(typed(&[Key::Shift, Key::Sin]).text(), "asin()");
         assert_eq!(typed(&[Key::Shift, Key::D3, Key::D2]).text(), "pi2", "shift is one-shot");
+        assert_eq!(typed(&[Key::Shift, Key::Dot, Key::Shift, Key::D4, Key::Shift, Key::D5]).text(), "=<>");
     }
 
     #[test]

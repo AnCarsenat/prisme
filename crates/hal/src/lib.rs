@@ -42,6 +42,9 @@ pub enum Event {
     Key { key: Key, pressed: bool },
     /// A touch contact, in panel pixels.
     Touch { x: u16, y: u16, phase: TouchPhase },
+    /// Two-finger pinch around (x, y): `scale_milli` is the change in finger distance, 1000 = none,
+    /// above 1000 = fingers apart (zoom in). The simulator sends it for the mouse wheel.
+    Pinch { x: u16, y: u16, scale_milli: u16 },
 }
 
 /// Battery state, when the backend knows it.

@@ -37,6 +37,19 @@ fn keys_for(s: &str) -> Vec<Key> {
             '.' => Key::Dot,
             ' ' => Key::Space,
             '(' => Key::Paren,
+            ',' => Key::Comma,
+            '=' => {
+                out.push(Key::Shift);
+                Key::Dot
+            }
+            '<' => {
+                out.push(Key::Shift);
+                Key::D4
+            }
+            '>' => {
+                out.push(Key::Shift);
+                Key::D5
+            }
             ')' => Key::Right, // Paren typed "()": step over the closing bracket
             c if c.is_ascii_lowercase() => {
                 out.extend([Key::Shift, Key::Alpha]);
@@ -290,4 +303,40 @@ fn golden_graph_symb_and_num() {
     golden(&h, "graph-symb.png");
     h.handle(key(Key::Num));
     golden(&h, "graph-num.png");
+}
+
+fn graph_lines(h: &mut Host, lines: &[&str]) {
+    h.handle(key(Key::D3));
+    h.handle(key(Key::Symb));
+    for (i, l) in lines.iter().enumerate() {
+        if i > 0 {
+            h.handle(key(Key::Down));
+        }
+        // Enter edits; clear the old line, type the new one.
+        press(h, &[Key::Enter, Key::Shift, Key::Left, Key::Shift, Key::Backspace]);
+        for _ in 0..40 {
+            h.handle(key(Key::Shift));
+            h.handle(key(Key::Backspace));
+        }
+        type_line(h, l);
+    }
+}
+
+#[test]
+fn golden_graph_kinds() {
+    let mut h = host(LIGHT);
+    graph_lines(&mut h, &["y<x/2", "r=4cos(3t)", "(7cos(t),3sin(t))", "x^2+y^2=36"]);
+    golden(&h, "graph-kinds-symb.png");
+    h.handle(key(Key::Plot));
+    golden(&h, "graph-kinds-plot.png");
+}
+
+#[test]
+fn golden_graph_fcn() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D3));
+    h.handle(key(Key::Menu));
+    golden(&h, "graph-fcn-menu.png");
+    h.handle(key(Key::D2)); // intersection of sin(x) and x^2/5-1 nearest to x = 0
+    golden(&h, "graph-intersection.png");
 }

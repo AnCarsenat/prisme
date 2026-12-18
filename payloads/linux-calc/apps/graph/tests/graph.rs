@@ -79,3 +79,141 @@ fn zoom_keys() {
     press(&mut g, &mut s, &[Key::Minus, Key::Minus]);
     assert_eq!((g.win.xmin, g.win.xmax), (-20.0, 20.0));
 }
+
+// ---- v2: equation kinds, analysis, touch ----
+
+use prisme_hal::TouchPhase;
+
+fn tap(g: &mut Graph, s: &mut System, x: u16, y: u16) {
+    for phase in [TouchPhase::Down, TouchPhase::Up] {
+        g.handle(Event::Touch { x, y, phase }, s);
+    }
+}
+
+#[test]
+fn every_kind_of_equation_is_recognised() {
+    let mut g = Graph::new();
+    let cases = [
+        ("y=x^3", "function"),
+        ("r=2cos(3t)", "polar"),
+        ("(cos(t),sin(2t))", "parametric"),
+        ("x^2+y^2=16", "implicit"),
+        ("y<sin(x)", "inequality"),
+    ];
+    for (src, kind) in cases {
+        g.set_function(2, src);
+        assert_eq!(g.kind(2), Some(kind), "{src}");
+    }
+}
+
+#[test]
+fn xttn_types_t_in_polar_lines() {
+    let (mut g, mut s) = (Graph::new(), System::default());
+    press(&mut g, &mut s, &[Key::Symb, Key::Down, Key::Down, Key::Enter]);
+    // r = 2 t: Alpha+R, the = key (Shift .), 2, x t θ n
+    press(&mut g, &mut s, &[Key::Shift, Key::Alpha, Key::D8, Key::Shift, Key::Dot, Key::D2, Key::Xttn, Key::Enter]);
+    assert_eq!(g.function(2), "r=2t");
+    assert_eq!(g.kind(2), Some("polar"));
+}
+
+fn fcn(g: &mut Graph, s: &mut System, digit: Key) {
+    press(g, s, &[Key::Menu, digit]);
+}
+
+#[test]
+fn fcn_root_intersection_extremum_slope_intercept() {
+    let (mut g, mut s) = (Graph::new(), System::default());
+    // Root of sin(x) nearest to x = 3: pi.
+    press(&mut g, &mut s, &[Key::Enter]);
+    for _ in 0..48 {
+        press(&mut g, &mut s, &[Key::Right]);
+    }
+    fcn(&mut g, &mut s, Key::D1);
+    let (_, x) = g.traced().unwrap();
+    assert!((x - std::f64::consts::PI).abs() < 1e-7, "root at pi, got {x}");
+    assert!(g.info().unwrap().starts_with("Root"));
+    // Intersection of sin(x) and x^2/5-1 near there.
+    fcn(&mut g, &mut s, Key::D2);
+    let (_, xi) = g.traced().unwrap();
+    assert!((libm_sin(xi) - (xi * xi / 5.0 - 1.0)).abs() < 1e-7, "on both curves");
+    // Extremum: sin has a maximum at pi/2 near x = 1.5.
+    g.set_function(1, "");
+    press(&mut g, &mut s, &[Key::Esc, Key::Enter]);
+    for _ in 0..24 {
+        press(&mut g, &mut s, &[Key::Right]);
+    }
+    fcn(&mut g, &mut s, Key::D3);
+    let (_, xm) = g.traced().unwrap();
+    assert!((xm - std::f64::consts::FRAC_PI_2).abs() < 1e-4, "maximum at pi/2, got {xm}");
+    assert!(g.info().unwrap().starts_with("Maximum"));
+    // Slope of sin at 0 is 1; y-intercept is 0.
+    fcn(&mut g, &mut s, Key::D5);
+    assert_eq!(g.info(), Some("y-intercept  y=0"));
+    fcn(&mut g, &mut s, Key::D4);
+    assert_eq!(g.info(), Some("Slope at x=0: 1"));
+}
+
+fn libm_sin(x: f64) -> f64 {
+    x.sin()
+}
+
+#[test]
+fn signed_area_takes_two_steps() {
+    let (mut g, mut s) = (Graph::new(), System::default());
+    g.set_function(0, "x");
+    g.set_function(1, "");
+    press(&mut g, &mut s, &[Key::Enter]); // trace at 0
+    fcn(&mut g, &mut s, Key::D6); // mark the start
+    for _ in 0..32 {
+        press(&mut g, &mut s, &[Key::Right]); // to x = 2
+    }
+    fcn(&mut g, &mut s, Key::D6);
+    assert_eq!(g.info(), Some("Area 0..2 = 2"), "integral of x from 0 to 2");
+}
+
+#[test]
+fn no_wrong_answers() {
+    let (mut g, mut s) = (Graph::new(), System::default());
+    g.set_function(0, "x^2+1");
+    g.set_function(1, "");
+    fcn(&mut g, &mut s, Key::D1);
+    assert_eq!(g.info(), Some("F1: no root in view"));
+    g.set_function(0, "1/x");
+    fcn(&mut g, &mut s, Key::D1);
+    assert_eq!(g.info(), Some("F1: no root in view"), "a pole is not a root");
+}
+
+#[test]
+fn touch_tap_traces_the_curve_drag_pans_pinch_zooms() {
+    let (mut g, mut s) = (Graph::new(), System::default());
+    // sin(x) at screen x = 160 + 16 (x = 1) is at y = TOP + 103 - 16*sin(1).
+    let py = (14.0 + 103.0 - 16.0 * 1f64.sin()) as u16;
+    tap(&mut g, &mut s, 176, py);
+    let (f, x) = g.traced().expect("tap on the curve traces it");
+    assert_eq!(f, 0);
+    assert!((x - 1.0).abs() < 0.1);
+    tap(&mut g, &mut s, 20, 30);
+    assert!(g.traced().is_none(), "tap on empty space leaves trace");
+    // Drag right by 32 px: the plane moves right, so xmin goes down by 2 units.
+    let before = g.win;
+    for (x, phase) in [(100, TouchPhase::Down), (116, TouchPhase::Move), (132, TouchPhase::Move), (132, TouchPhase::Up)]
+    {
+        g.handle(Event::Touch { x, y: 100, phase }, &mut s);
+    }
+    assert!((before.xmin - g.win.xmin - 2.0).abs() < 1e-9);
+    assert!(g.traced().is_none(), "a drag is not a tap");
+    // Pinch out (fingers apart) zooms in around the fingers.
+    let span = g.win.xmax - g.win.xmin;
+    g.handle(Event::Pinch { x: 160, y: 117, scale_milli: 2000 }, &mut s);
+    assert!((g.win.xmax - g.win.xmin - span / 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn symb_touch_selects_then_edits_and_toggles() {
+    let (mut g, mut s) = (Graph::new(), System::default());
+    press(&mut g, &mut s, &[Key::Symb]);
+    tap(&mut g, &mut s, 15, 14 + 51 + 25); // the box of F2
+    assert_eq!(g.table(1, &s)[0].1.len(), 1, "F2 hidden: one column left");
+    tap(&mut g, &mut s, 15, 14 + 51 + 25);
+    assert_eq!(g.table(1, &s)[0].1.len(), 2, "shown again");
+}
