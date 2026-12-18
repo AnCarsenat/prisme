@@ -299,6 +299,7 @@ impl App for Placeholder {
 pub fn open(id: AppId) -> Box<dyn App> {
     match id {
         AppId::Calc => Box::new(prisme_calc::Calc::new()),
+        AppId::Graph => Box::new(prisme_graph::Graph::new()),
         AppId::Shell => Box::new(prisme_shell::Shell::new()),
         other => Box::new(Placeholder(APPS.iter().find(|a| a.id == other).expect("every AppId is in APPS"))),
     }

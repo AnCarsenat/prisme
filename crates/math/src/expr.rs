@@ -17,6 +17,9 @@ pub struct Ctx {
     pub degrees: bool,
     /// Value of `ans`: the last result.
     pub ans: f64,
+    /// Value of the variable `x`, when the expression is a function (Graph). `None`: `x` is an
+    /// unknown name.
+    pub x: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -203,7 +206,7 @@ impl Parser {
                     return Ok(Node::Call(lower, bx(x)));
                 }
                 match lower.as_str() {
-                    "pi" | "e" | "ans" => Ok(Node::Name(lower)),
+                    "pi" | "e" | "ans" | "x" => Ok(Node::Name(lower)),
                     _ => Err(Error::UnknownName(name)),
                 }
             }
@@ -243,6 +246,7 @@ impl Node {
             Node::Name(n) => match n.as_str() {
                 "pi" => core::f64::consts::PI,
                 "e" => core::f64::consts::E,
+                "x" => ctx.x.ok_or_else(|| Error::UnknownName("x".into()))?,
                 _ => ctx.ans,
             },
             Node::Neg(a) => -a.eval(ctx)?,
@@ -277,7 +281,7 @@ mod tests {
     }
 
     fn deg(s: &str) -> Result<f64, Error> {
-        eval(s, &Ctx { degrees: true, ans: 0.0 })
+        eval(s, &Ctx { degrees: true, ..Ctx::default() })
     }
 
     fn close(a: f64, b: f64) -> bool {
@@ -319,7 +323,7 @@ mod tests {
         assert_eq!(rad("sqrt(16)+abs(-2)"), Ok(6.0));
         assert!(close(rad("ln(e)").unwrap(), 1.0));
         assert_eq!(rad("log(1000)"), Ok(3.0));
-        assert_eq!(eval("ans*2", &Ctx { degrees: false, ans: 21.0 }), Ok(42.0));
+        assert_eq!(eval("ans*2", &Ctx { ans: 21.0, ..Ctx::default() }), Ok(42.0));
         assert_eq!(rad("PI"), Ok(core::f64::consts::PI), "names are case-insensitive");
     }
 
@@ -330,7 +334,15 @@ mod tests {
         assert!(matches!(*num, Node::Add(..)));
         assert!(matches!(*den, Node::Pow(..)));
         assert!(matches!(parse("2pi").unwrap(), Node::Implicit(..)));
-        assert!(matches!(parse("-x").unwrap_err(), Error::UnknownName(_)));
+        assert!(matches!(parse("-y").unwrap_err(), Error::UnknownName(_)));
+    }
+
+    #[test]
+    fn variable_x() {
+        let at = |x: f64| Ctx { x: Some(x), ..Ctx::default() };
+        assert_eq!(eval("x^2+1", &at(3.0)), Ok(10.0));
+        assert_eq!(eval("2x", &at(4.0)), Ok(8.0), "implicit multiplication");
+        assert_eq!(eval("x", &Ctx::default()), Err(Error::UnknownName("x".into())), "no x outside functions");
     }
 
     #[test]

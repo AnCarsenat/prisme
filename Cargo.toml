@@ -5,6 +5,7 @@ members = [
     "crates/math",
     "crates/ui",
     "payloads/linux-calc/apps/calc",
+    "payloads/linux-calc/apps/graph",
     "payloads/linux-calc/apps/shell",
     "payloads/linux-calc/launcher",
     "tools/sim",
@@ -26,6 +27,7 @@ prisme-launcher = { path = "payloads/linux-calc/launcher" }
 prisme-math = { path = "crates/math" }
 prisme-ui = { path = "crates/ui" }
 prisme-calc = { path = "payloads/linux-calc/apps/calc" }
+prisme-graph = { path = "payloads/linux-calc/apps/graph" }
 prisme-shell = { path = "payloads/linux-calc/apps/shell" }
 
 [profile.release]

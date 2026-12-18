@@ -57,7 +57,7 @@ const LINE: i32 = 14;
 const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - 17;
 
 fn ctx(sys: &System, ans: f64) -> Ctx {
-    Ctx { degrees: sys.angle == prisme_ui::Angle::Deg, ans }
+    Ctx { degrees: sys.angle == prisme_ui::Angle::Deg, ans, x: None }
 }
 
 /// The RPN operation for a key, with Shift giving the second function, as printed on the G2.
