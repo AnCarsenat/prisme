@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/cas",
+    "crates/fs",
     "crates/hal",
     "crates/math",
     "crates/ui",
@@ -9,6 +10,7 @@ members = [
     "payloads/linux-calc/apps/cas",
     "payloads/linux-calc/apps/graph",
     "payloads/linux-calc/apps/shell",
+    "payloads/linux-calc/apps/sysapps",
     "payloads/linux-calc/launcher",
     "tools/sim",
 ]
@@ -25,6 +27,7 @@ embedded-graphics = "0.8"
 png = "0.17"
 minifb = "0.28"
 prisme-cas = { path = "crates/cas" }
+prisme-fs = { path = "crates/fs" }
 prisme-hal = { path = "crates/hal", default-features = false }
 prisme-launcher = { path = "payloads/linux-calc/launcher" }
 prisme-math = { path = "crates/math" }
@@ -33,6 +36,7 @@ prisme-calc = { path = "payloads/linux-calc/apps/calc" }
 prisme-cas-app = { path = "payloads/linux-calc/apps/cas" }
 prisme-graph = { path = "payloads/linux-calc/apps/graph" }
 prisme-shell = { path = "payloads/linux-calc/apps/shell" }
+prisme-sysapps = { path = "payloads/linux-calc/apps/sysapps" }
 
 [profile.release]
 opt-level = "s"

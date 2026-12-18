@@ -15,8 +15,10 @@ prisme-calc = { workspace = true }
 prisme-cas = { workspace = true }
 prisme-cas-app = { workspace = true }
 prisme-graph = { workspace = true }
+prisme-fs = { workspace = true }
 prisme-hal = { workspace = true }
 prisme-shell = { workspace = true }
+prisme-sysapps = { workspace = true }
 prisme-ui = { workspace = true }
 
 [dev-dependencies]

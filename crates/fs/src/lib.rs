@@ -1,12 +1,21 @@
-//! The filesystem the shell works on. A trait, so the device can back it with the real Linux
-//! filesystem; [`MemFs`] keeps files in memory (simulator and tests, until then).
+//! The filesystem Pr1sme apps share (Shell, Files). A trait, so the device can back it with the
+//! real Linux filesystem; [`MemFs`] keeps files in memory (simulator and tests, until then).
 //!
-//! Paths given to a [`Fs`] are absolute and normalised (`/home/user/notes.txt`); the shell
-//! resolves `~`, `.`, `..` and relative paths before calling it.
+//! Apps hold a [`SharedFs`]: one filesystem for the whole session, so a file made in the Shell
+//! shows up in Files and survives leaving the app.
+//!
+//! Paths given to a [`Fs`] are absolute and normalised (`/home/user/notes.txt`); apps resolve
+//! `~`, `.`, `..` and relative paths before calling it.
+
+#![no_std]
+
+extern crate alloc;
 
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 /// Why a filesystem call failed, worded like the Linux tools' messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +45,14 @@ pub struct DirEntry {
     pub name: String,
     pub dir: bool,
     pub size: usize,
+}
+
+/// One filesystem shared by every app of a session.
+pub type SharedFs = Rc<RefCell<dyn Fs>>;
+
+/// A fresh shared filesystem with the starting tree.
+pub fn shared() -> SharedFs {
+    Rc::new(RefCell::new(MemFs::seeded()))
 }
 
 pub trait Fs {

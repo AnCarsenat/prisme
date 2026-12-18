@@ -371,3 +371,28 @@ fn golden_cas() {
     }
     golden(&h, "cas.png");
 }
+
+// ---- Settings, About, Files; one filesystem for the session ----
+
+#[test]
+fn a_file_made_in_the_shell_shows_in_files_and_survives_leaving() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D5)); // Shell
+    type_line(&mut h, "echo hello > memo");
+    h.handle(key(Key::Apps)); // leave the Shell
+    h.handle(key(Key::D5)); // open it again
+    type_line(&mut h, "cat memo");
+    h.handle(key(Key::Apps));
+    h.handle(key(Key::D7)); // Files
+    golden(&h, "files.png");
+}
+
+#[test]
+fn golden_settings_and_about() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D8));
+    golden(&h, "settings.png");
+    h.handle(key(Key::Apps));
+    h.handle(key(Key::D9));
+    golden(&h, "about.png");
+}

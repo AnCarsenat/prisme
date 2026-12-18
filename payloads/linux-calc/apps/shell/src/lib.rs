@@ -5,17 +5,14 @@
 //! redirect output), `date uname uptime whoami hostname battery`, `settings`, `history`, `clear`,
 //! `help`, `exit`. Quotes group words: `echo "two  spaces" > note`.
 //!
-//! The filesystem is a trait ([`fs::Fs`]): in memory for now (simulator, tests), the device's
-//! real Linux filesystem later. ↑↓ recall earlier commands; Esc clears the line, or leaves the
+//! The filesystem is the session's shared [`prisme_fs::SharedFs`]: in memory for now
+//! (simulator, tests), the device's real Linux filesystem later. ↑↓ recall earlier commands; Esc clears the line, or leaves the
 //! shell when it is empty.
 
 #![no_std]
 
 extern crate alloc;
 
-pub mod fs;
-
-use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -28,7 +25,7 @@ use prisme_ui::input::{draw_line, Input, TextInput};
 use prisme_ui::system::weekday;
 use prisme_ui::{text, Angle, App, AppAction, CasMode, Entry, System, CONTENT};
 
-use crate::fs::{Fs, MemFs};
+use prisme_fs::{Fs, SharedFs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -64,7 +61,7 @@ pub struct Shell {
     lines: Vec<(Kind, String)>,
     history: Vec<String>,
     recall: Option<usize>,
-    fs: Box<dyn Fs>,
+    fs: SharedFs,
     cwd: String,
     /// Commands run since the shell started, for `uptime` until the device reports real time.
     ran: usize,
@@ -72,7 +69,7 @@ pub struct Shell {
 
 impl Default for Shell {
     fn default() -> Self {
-        Self::with_fs(Box::new(MemFs::seeded()))
+        Self::with_fs(prisme_fs::shared())
     }
 }
 
@@ -117,8 +114,8 @@ impl Shell {
         Self::default()
     }
 
-    /// A shell on a given filesystem (the device passes the real one).
-    pub fn with_fs(fs: Box<dyn Fs>) -> Self {
+    /// A shell on a given filesystem: the session's shared one (the device passes the real one).
+    pub fn with_fs(fs: SharedFs) -> Self {
         let mut s = Self {
             input: TextInput::new(),
             lines: Vec::new(),
@@ -141,8 +138,8 @@ impl Shell {
         &self.cwd
     }
 
-    pub fn fs(&self) -> &dyn Fs {
-        self.fs.as_ref()
+    pub fn fs(&self) -> core::cell::Ref<'_, dyn Fs> {
+        self.fs.borrow()
     }
 
     /// The working directory as the prompt shows it, `~` for the home folder.
@@ -229,7 +226,8 @@ impl Shell {
             (Ok(Out::Exit), _) => return AppAction::Exit,
             (Ok(Out::Text(t)), Some((file, append))) => {
                 let data = if t.is_empty() { t } else { format!("{t}\n") };
-                if let Err(e) = self.fs.write(&file, &data, append) {
+                let written = self.fs.borrow_mut().write(&file, &data, append);
+                if let Err(e) = written {
                     self.print(Kind::Error, &format!("{file}: {e}"));
                 }
             }
@@ -263,10 +261,10 @@ impl Shell {
             "cd" => {
                 let shown = operands.first().copied().unwrap_or("~");
                 let target = self.resolve(shown);
-                if self.fs.is_dir(&target) {
+                if self.fs.borrow().is_dir(&target) {
                     self.cwd = target;
                     Ok(Out::None)
-                } else if self.fs.exists(&target) {
+                } else if self.fs.borrow().exists(&target) {
                     Err(format!("cd: {shown}: Not a directory"))
                 } else {
                     Err(format!("cd: {shown}: No such file or directory"))
@@ -274,7 +272,7 @@ impl Shell {
             }
             "ls" => {
                 let shown = operands.first().copied().unwrap_or(".");
-                let entries = self.fs.list(&self.resolve(shown)).map_err(|e| format!("ls: {shown}: {e}"))?;
+                let entries = self.fs.borrow().list(&self.resolve(shown)).map_err(|e| format!("ls: {shown}: {e}"))?;
                 if flag("-l") {
                     let out: Vec<String> = entries
                         .iter()
@@ -297,7 +295,7 @@ impl Shell {
                 }
                 let mut all = String::new();
                 for f in &operands {
-                    let data = self.fs.read(&self.resolve(f)).map_err(|e| format!("cat: {f}: {e}"))?;
+                    let data = self.fs.borrow().read(&self.resolve(f)).map_err(|e| format!("cat: {f}: {e}"))?;
                     all.push_str(&data);
                 }
                 text(all.strip_suffix('\n').unwrap_or(&all).into())
@@ -313,12 +311,12 @@ impl Shell {
                         let mut at = String::new();
                         for part in path.split('/').filter(|p| !p.is_empty()) {
                             at = format!("{at}/{part}");
-                            if !self.fs.exists(&at) {
-                                self.fs.mkdir(&at).map_err(|e| format!("mkdir: {d}: {e}"))?;
+                            if !self.fs.borrow().exists(&at) {
+                                self.fs.borrow_mut().mkdir(&at).map_err(|e| format!("mkdir: {d}: {e}"))?;
                             }
                         }
                     } else {
-                        self.fs.mkdir(&path).map_err(|e| format!("mkdir: {d}: {e}"))?;
+                        self.fs.borrow_mut().mkdir(&path).map_err(|e| format!("mkdir: {d}: {e}"))?;
                     }
                 }
                 Ok(Out::None)
@@ -326,8 +324,8 @@ impl Shell {
             "touch" => {
                 for f in &operands {
                     let path = self.resolve(f);
-                    if !self.fs.exists(&path) {
-                        self.fs.write(&path, "", false).map_err(|e| format!("touch: {f}: {e}"))?;
+                    if !self.fs.borrow().exists(&path) {
+                        self.fs.borrow_mut().write(&path, "", false).map_err(|e| format!("touch: {f}: {e}"))?;
                     }
                 }
                 Ok(Out::None)
@@ -339,10 +337,10 @@ impl Shell {
                 let recursive = flag("-r") || flag("-rf") || flag("-R");
                 for p in &operands {
                     let path = self.resolve(p);
-                    if self.fs.is_dir(&path) && !recursive {
+                    if self.fs.borrow().is_dir(&path) && !recursive {
                         return Err(format!("rm: {p}: Is a directory (use rm -r)"));
                     }
-                    self.fs.remove(&path, recursive).map_err(|e| format!("rm: {p}: {e}"))?;
+                    self.fs.borrow_mut().remove(&path, recursive).map_err(|e| format!("rm: {p}: {e}"))?;
                     if self.cwd == path || self.cwd.starts_with(&format!("{path}/")) {
                         self.cwd = "/".into();
                     }
@@ -353,13 +351,13 @@ impl Shell {
                 let [src, dst] = operands[..] else { return Err(format!("{cmd}: usage: {cmd} SRC DST")) };
                 let from = self.resolve(src);
                 let mut to = self.resolve(dst);
-                if self.fs.is_dir(&to) {
-                    to = format!("{}/{}", to.trim_end_matches('/'), fs::name(&from));
+                if self.fs.borrow().is_dir(&to) {
+                    to = format!("{}/{}", to.trim_end_matches('/'), prisme_fs::name(&from));
                 }
-                let data = self.fs.read(&from).map_err(|e| format!("{cmd}: {src}: {e}"))?;
-                self.fs.write(&to, &data, false).map_err(|e| format!("{cmd}: {dst}: {e}"))?;
+                let data = self.fs.borrow().read(&from).map_err(|e| format!("{cmd}: {src}: {e}"))?;
+                self.fs.borrow_mut().write(&to, &data, false).map_err(|e| format!("{cmd}: {dst}: {e}"))?;
                 if cmd == "mv" {
-                    self.fs.remove(&from, false).map_err(|e| format!("mv: {src}: {e}"))?;
+                    self.fs.borrow_mut().remove(&from, false).map_err(|e| format!("mv: {src}: {e}"))?;
                 }
                 Ok(Out::None)
             }
@@ -393,7 +391,7 @@ impl Shell {
     }
 
     fn hostname(&self) -> String {
-        self.fs.read("/etc/hostname").map(|h| h.trim().to_string()).unwrap_or_else(|_| "pr1sme".into())
+        self.fs.borrow().read("/etc/hostname").map(|h| h.trim().to_string()).unwrap_or_else(|_| "pr1sme".into())
     }
 
     fn settings(&self, args: &[&str], sys: &mut System) -> Result<String, String> {
