@@ -43,6 +43,8 @@ fn translate(k: Pc, shift: bool, ctrl: bool) -> Vec<Key> {
             Pc::Key6 => one(Key::Pow),
             Pc::Key8 => one(Key::Multiply),
             Pc::Equal => one(Key::Plus),
+            Pc::Comma => vec![Key::Shift, Key::D4],
+            Pc::Period => vec![Key::Shift, Key::D5],
             Pc::Tab => one(Key::Shift),
             _ => vec![],
         };
@@ -82,6 +84,7 @@ fn translate(k: Pc, shift: bool, ctrl: bool) -> Vec<Key> {
         Pc::Key9 | Pc::NumPad9 => Key::D9,
         Pc::Period | Pc::NumPadDot => Key::Dot,
         Pc::Comma => Key::Comma,
+        Pc::Equal => return vec![Key::Shift, Key::Dot],
         Pc::Space => Key::Space,
         Pc::NumPadPlus => Key::Plus,
         Pc::Minus | Pc::NumPadMinus => Key::Minus,
@@ -181,6 +184,15 @@ impl Sim {
             }
         }
         self.finger_down = down;
+        // Mouse wheel = pinch around the pointer.
+        if let (Some((_, dy)), Some((x, y))) =
+            (self.window.get_scroll_wheel(), self.window.get_mouse_pos(MouseMode::Clamp))
+        {
+            if dy != 0.0 {
+                let scale_milli = if dy > 0.0 { 1250 } else { 800 };
+                self.queue.push_back(Event::Pinch { x: x as u16, y: y as u16, scale_milli });
+            }
+        }
     }
 
     fn blit(&mut self) {

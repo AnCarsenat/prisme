@@ -24,8 +24,8 @@ a lowercase letter is sent as **Shift, Alpha, key**; with PC Shift held, as **Al
 | Alt | Alpha | | F8 / F9 / F10 / F11 | Menu / Vars / Toolbox / Template |
 | a–z / A–Z | small / capital letters | | F12 or Pause | **On** (suspend; any key wakes) |
 | 0–9, `.`, `,`, space | same | | `[` `]` or `(` `)` | ( ) |
-| `+ - * / ^` | operators | | Ctrl+S C T L G | SIN COS TAN LN LOG |
-| left mouse | finger | | Ctrl+P Q N E X A | x^y, x², +/−, EEX, x t θ n, a b/c |
+| `+ - * / ^` `=` `<` `>` | operators, relations | | Ctrl+S C T L G | SIN COS TAN LN LOG |
+| left mouse / wheel | finger / pinch (zoom) | | Ctrl+P Q N E X A | x^y, x², +/−, EEX, x t θ n, a b/c |
 
 ## Known differences from the real G2
 

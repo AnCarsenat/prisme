@@ -1,17 +1,24 @@
-//! Graph: functions of `x`, with the HP Prime's three views on its own keys.
+//! Graph: plot any kind of equation, with the HP Prime's three views on its own keys.
 //!
-//! - **Symb** — up to four functions F1–F4, each shown in textbook notation. ↑↓ choose, Enter
-//!   edits (x t θ n types `x`), the "on/off" soft key hides or shows a function.
-//! - **Plot** — the curves. Arrows pan, + and − zoom, **trace** follows the selected curve with
-//!   ←→ and switches curve with ↑↓, showing x and y.
-//! - **Num** — a table of values. ↑↓ scroll, "step+"/"step−" change the step.
+//! - **Symb** — up to four lines, each shown in textbook notation. The kind comes from how a line
+//!   is written ([`equation`]): `sin(x)`, `r=2cos(3t)`, `(cos(t),sin(t))`, `x^2+y^2=16`,
+//!   `y<sin(x)`. ↑↓ choose, Enter edits (x t θ n types `x`, or `t` in polar and parametric lines),
+//!   the on/off soft key hides a line. Touch: tap a line to select it, tap again to edit, tap the
+//!   box to hide or show it.
+//! - **Plot** — the curves; inequalities shaded. Arrows pan, + and − zoom, Enter traces y = f(x)
+//!   curves (←→ along, ↑↓ between). **Fcn** (soft key or Menu, digits 1–7): root, intersection,
+//!   extremum, slope, y-intercept, signed area, reset view. Touch: drag to pan, pinch (mouse wheel
+//!   in the simulator) to zoom, tap a curve to trace it there.
+//! - **Num** — a table of the y = f(x) lines. ↑↓ or drag scroll, step+/step− change the step.
 //!
-//! The angle mode applies (sin(x) in degrees is a long, slow wave). Esc leaves trace or editing
-//! first, then the app.
+//! The angle mode applies everywhere. Esc closes a menu, leaves trace or editing, then the app.
 
 #![no_std]
 
 extern crate alloc;
+
+pub mod analysis;
+pub mod equation;
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -22,11 +29,14 @@ use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Circle, Line, PrimitiveStyle, Rectangle};
-use prisme_hal::{Event, Framebuffer, Key};
-use prisme_math::{format as fmt_num, parse, Ctx, Node};
-use prisme_ui::input::{draw_line, Input, TextInput};
-use prisme_ui::textbook::layout;
+use embedded_graphics::text::{Baseline, Text};
+use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
+use prisme_math::format as fmt_num;
+use prisme_ui::input::{draw_line, Alpha, Input, TextInput};
+use prisme_ui::textbook::{layout, Lay};
 use prisme_ui::{text, text_width, Angle, App, AppAction, System, CONTENT, WIDTH_I};
+
+use crate::equation::{difference, full_turn, radians, Equation};
 
 const FUNCS: usize = 4;
 const TOP: i32 = CONTENT.top_left.y;
@@ -55,31 +65,42 @@ impl Window {
         (self.xmax - self.xmin) / W as f64
     }
 
+    fn dy(&self) -> f64 {
+        (self.ymax - self.ymin) / H as f64
+    }
+
     /// Screen position of a point (may be far outside the panel).
     fn screen(&self, x: f64, y: f64) -> (f64, f64) {
-        let px = (x - self.xmin) / (self.xmax - self.xmin) * W as f64;
-        let py = TOP as f64 + (self.ymax - y) / (self.ymax - self.ymin) * H as f64;
-        (px, py)
+        ((x - self.xmin) / self.dx(), TOP as f64 + (self.ymax - y) / self.dy())
     }
 
+    /// Plane position of a screen point.
+    fn plane(&self, px: f64, py: f64) -> (f64, f64) {
+        (self.xmin + px * self.dx(), self.ymax - (py - TOP as f64) * self.dy())
+    }
+
+    /// Scale by `factor` keeping (cx, cy) at the same place on screen.
     fn zoom(&mut self, factor: f64, cx: f64, cy: f64) {
-        let (hx, hy) = ((self.xmax - self.xmin) * factor / 2.0, (self.ymax - self.ymin) * factor / 2.0);
-        *self = Window { xmin: cx - hx, xmax: cx + hx, ymin: cy - hy, ymax: cy + hy };
+        *self = Window {
+            xmin: cx - (cx - self.xmin) * factor,
+            xmax: cx + (self.xmax - cx) * factor,
+            ymin: cy - (cy - self.ymin) * factor,
+            ymax: cy + (self.ymax - cy) * factor,
+        };
     }
 
-    fn pan(&mut self, fx: f64, fy: f64) {
-        let (sx, sy) = ((self.xmax - self.xmin) * fx, (self.ymax - self.ymin) * fy);
-        self.xmin += sx;
-        self.xmax += sx;
-        self.ymin += sy;
-        self.ymax += sy;
+    fn shift(&mut self, ux: f64, uy: f64) {
+        self.xmin += ux;
+        self.xmax += ux;
+        self.ymin += uy;
+        self.ymax += uy;
     }
 }
 
 #[derive(Clone, Debug, Default)]
 struct Func {
     src: String,
-    tree: Option<Node>,
+    eq: Option<Equation>,
     on: bool,
     error: Option<String>,
 }
@@ -88,23 +109,30 @@ impl Func {
     fn set(&mut self, src: &str) {
         self.src = src.trim().into();
         self.error = None;
-        self.tree = None;
+        self.eq = None;
+        self.on = false;
         if self.src.is_empty() {
-            self.on = false;
             return;
         }
-        match parse(&self.src) {
-            Ok(t) => {
-                self.tree = Some(t);
+        match equation::read(&self.src) {
+            Ok(eq) => {
+                self.eq = Some(eq);
                 self.on = true;
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.error = Some(e),
         }
     }
 
+    /// y = f(x) for function lines; `None` for other kinds or where undefined.
     fn at(&self, x: f64, degrees: bool) -> Option<f64> {
-        let ctx = Ctx { degrees, ans: 0.0, x: Some(x) };
-        self.tree.as_ref()?.eval(&ctx).ok()
+        match &self.eq {
+            Some(Equation::Function(f)) => f.eval(&equation::ctx(degrees, Some(x), None, None)).ok(),
+            _ => None,
+        }
+    }
+
+    fn is_function(&self) -> bool {
+        matches!(self.eq, Some(Equation::Function(_)))
     }
 }
 
@@ -114,6 +142,9 @@ pub enum View {
     Plot,
     Num,
 }
+
+/// The Fcn menu, like the Prime's.
+const FCN: [&str; 7] = ["Root", "Intersection", "Extremum", "Slope", "y-intercept", "Signed area", "Reset view"];
 
 pub struct Graph {
     funcs: [Func; FUNCS],
@@ -125,6 +156,17 @@ pub struct Graph {
     table_x0: f64,
     table_step: f64,
     table_row: usize,
+    /// Fcn menu open, with its selected item.
+    menu: Option<usize>,
+    /// Fcn item chosen, run once the angle mode is known (after the event).
+    pending: Option<usize>,
+    /// Result of the last analysis, shown in the readout.
+    info: Option<String>,
+    /// Signed area: the first x, and once done the shaded interval.
+    area_mark: Option<f64>,
+    area: Option<(f64, f64)>,
+    /// Touch: last position and whether the finger has moved (a drag, not a tap).
+    touch: Option<(u16, u16, bool)>,
 }
 
 impl Default for Graph {
@@ -139,6 +181,12 @@ impl Default for Graph {
             table_x0: 0.0,
             table_step: 1.0,
             table_row: 0,
+            menu: None,
+            pending: None,
+            info: None,
+            area_mark: None,
+            area: None,
+            touch: None,
         };
         g.funcs[0].set("sin(x)");
         g.funcs[1].set("x^2/5-1");
@@ -146,11 +194,17 @@ impl Default for Graph {
     }
 }
 
-/// One colour per function; the same in both themes.
+/// One colour per line; the same in both themes.
 fn color(i: usize, sys: &System) -> Rgb565 {
     const BLUE: Rgb565 = Rgb565::new(6, 28, 26);
     const GREEN: Rgb565 = Rgb565::new(5, 40, 11);
     [sys.theme.ink, sys.theme.accent, BLUE, GREEN][i % FUNCS]
+}
+
+/// `c` mixed with the paper colour, `a` = share of `c` (for shading).
+fn blend(c: Rgb565, paper: Rgb565, a: f64) -> Rgb565 {
+    let mix = |x: u8, y: u8| (x as f64 * a + y as f64 * (1.0 - a)) as u8;
+    Rgb565::new(mix(c.r(), paper.r()), mix(c.g(), paper.g()), mix(c.b(), paper.b()))
 }
 
 /// A grid step of 1, 2 or 5 × 10ⁿ units that leaves at least `min_px` pixels between lines.
@@ -160,8 +214,8 @@ fn nice_step(units_per_px: f64, min_px: f64) -> f64 {
     [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag)
 }
 
-/// A number short enough for a table cell or the trace readout: up to 6 significant digits, so
-/// a value like 0.99996 is never shown as a misleading "1".
+/// A number short enough for a table cell or the readout: up to 6 significant digits, so a value
+/// like 0.99996 is never shown as a misleading "1".
 fn short(v: f64) -> String {
     if v == 0.0 || !v.is_finite() {
         return fmt_num(v);
@@ -174,6 +228,11 @@ fn short(v: f64) -> String {
     fmt_num(libm::round(v * scale) / scale)
 }
 
+fn line(fb: &mut Framebuffer, a: (f64, f64), b: (f64, f64), style: PrimitiveStyle<Rgb565>) {
+    let c = |v: f64| v.clamp(-4000.0, 4000.0) as i32;
+    let _ = Line::new(Point::new(c(a.0), c(a.1)), Point::new(c(b.0), c(b.1))).into_styled(style).draw(fb);
+}
+
 impl Graph {
     pub fn new() -> Self {
         Self::default()
@@ -183,54 +242,109 @@ impl Graph {
         self.view
     }
 
-    /// Source of function `i` (0-based).
+    /// Source of line `i` (0-based).
     pub fn function(&self, i: usize) -> &str {
         &self.funcs[i].src
+    }
+
+    /// The kind of line `i`, if it parsed.
+    pub fn kind(&self, i: usize) -> Option<&'static str> {
+        self.funcs[i].eq.as_ref().map(Equation::kind)
+    }
+
+    /// Replace line `i`, as if typed in Symb.
+    pub fn set_function(&mut self, i: usize, src: &str) {
+        self.funcs[i].set(src);
     }
 
     pub fn traced(&self) -> Option<(usize, f64)> {
         self.trace.map(|x| (self.sel, x))
     }
 
-    /// Value of function `i` at `x`, with the angle mode.
+    /// The last analysis result, as shown on screen.
+    pub fn info(&self) -> Option<&str> {
+        self.info.as_deref()
+    }
+
+    /// Value of line `i` at `x` (y = f(x) lines only), with the angle mode.
     pub fn value(&self, i: usize, x: f64, sys: &System) -> Option<f64> {
         self.funcs[i].at(x, sys.angle == Angle::Deg)
     }
 
-    /// Rows of the Num view: x, then the value of each function that is on.
+    /// Rows of the Num view: x, then the value of each y = f(x) line that is on.
     pub fn table(&self, rows: usize, sys: &System) -> Vec<(f64, Vec<Option<f64>>)> {
         (0..rows)
             .map(|k| {
                 let x = self.table_x0 + k as f64 * self.table_step;
-                let ys = (0..FUNCS).filter(|&i| self.funcs[i].on).map(|i| self.value(i, x, sys)).collect();
+                let ys = self.table_columns().into_iter().map(|i| self.value(i, x, sys)).collect();
                 (x, ys)
             })
             .collect()
     }
 
-    fn next_on(&self, from: usize, step: isize) -> usize {
+    fn table_columns(&self) -> Vec<usize> {
+        (0..FUNCS).filter(|&i| self.funcs[i].on && self.funcs[i].is_function()).collect()
+    }
+
+    fn next_function(&self, from: usize, step: isize) -> usize {
         (1..=FUNCS)
             .map(|k| (from as isize + step * k as isize).rem_euclid(FUNCS as isize) as usize)
-            .find(|&i| self.funcs[i].on)
+            .find(|&i| self.funcs[i].on && self.funcs[i].is_function())
             .unwrap_or(from)
+    }
+
+    fn go(&mut self, v: View) -> AppAction {
+        self.view = v;
+        self.menu = None;
+        AppAction::Redraw
+    }
+
+    fn key(&mut self, key: Key) -> AppAction {
+        // The Prime's view keys, from any view (not while typing a line).
+        if self.edit.is_none() {
+            match key {
+                Key::Symb => return self.go(View::Symb),
+                Key::Plot => return self.go(View::Plot),
+                Key::Num => return self.go(View::Num),
+                _ => {}
+            }
+        }
+        match self.view {
+            View::Symb => self.handle_symb(key),
+            View::Plot => self.handle_plot(key),
+            View::Num => self.handle_num(key),
+        }
+    }
+
+    // ---- Symb ----
+
+    fn start_edit(&mut self) {
+        let mut inp = TextInput::new();
+        inp.set(&self.funcs[self.sel].src);
+        self.edit = Some(inp);
     }
 
     fn handle_symb(&mut self, key: Key) -> AppAction {
         if let Some(inp) = &mut self.edit {
-            return match key {
-                Key::Esc => {
+            if key == Key::Xttn && inp.alpha == Alpha::Off && !inp.shift {
+                // The variable of this kind of line, as on the Prime.
+                let t = inp.text().trim_start();
+                let var = if t.starts_with("r=") || t.starts_with('(') { "t" } else { "x" };
+                inp.type_text(var);
+                return AppAction::Redraw;
+            }
+            if key == Key::Esc {
+                self.edit = None;
+                return AppAction::Redraw;
+            }
+            return match inp.key(key) {
+                Input::Submit(line) => {
+                    self.funcs[self.sel].set(&line);
                     self.edit = None;
                     AppAction::Redraw
                 }
-                _ => match inp.key(key) {
-                    Input::Submit(line) => {
-                        self.funcs[self.sel].set(&line);
-                        self.edit = None;
-                        AppAction::Redraw
-                    }
-                    Input::Changed => AppAction::Redraw,
-                    Input::Unhandled(_) => AppAction::None,
-                },
+                Input::Changed => AppAction::Redraw,
+                Input::Unhandled(_) => AppAction::None,
             };
         }
         match key {
@@ -243,81 +357,269 @@ impl Graph {
         AppAction::Redraw
     }
 
-    fn start_edit(&mut self) {
-        let mut inp = TextInput::new();
-        inp.set(&self.funcs[self.sel].src);
-        self.edit = Some(inp);
+    fn touch_symb(&mut self, x: u16, y: u16, phase: TouchPhase) -> AppAction {
+        if phase != TouchPhase::Up || self.edit.is_some() {
+            return AppAction::None;
+        }
+        let row = ((y as i32 - TOP) / (H / FUNCS as i32)).clamp(0, FUNCS as i32 - 1) as usize;
+        if x < 24 {
+            let f = &mut self.funcs[row];
+            f.on = !f.on && f.eq.is_some();
+        } else if row == self.sel {
+            self.start_edit();
+        }
+        self.sel = row;
+        AppAction::Redraw
     }
 
+    // ---- Plot ----
+
     fn handle_plot(&mut self, key: Key) -> AppAction {
+        if let Some(i) = self.menu {
+            return self.handle_menu(key, i);
+        }
         let w = self.win;
         match (key, self.trace) {
             (Key::Left, Some(x)) => self.trace = Some(x - w.dx()),
             (Key::Right, Some(x)) => self.trace = Some(x + w.dx()),
-            (Key::Up, Some(_)) => self.sel = self.next_on(self.sel, -1),
-            (Key::Down, Some(_)) => self.sel = self.next_on(self.sel, 1),
-            (Key::Left, None) => self.win.pan(-0.1, 0.0),
-            (Key::Right, None) => self.win.pan(0.1, 0.0),
-            (Key::Up, None) => self.win.pan(0.0, 0.1),
-            (Key::Down, None) => self.win.pan(0.0, -0.1),
-            (Key::Plus, _) => self.zoom(0.5),
-            (Key::Minus, _) => self.zoom(2.0),
+            (Key::Up, Some(_)) => self.sel = self.next_function(self.sel, -1),
+            (Key::Down, Some(_)) => self.sel = self.next_function(self.sel, 1),
+            (Key::Left, None) => self.win.shift(-(w.xmax - w.xmin) / 10.0, 0.0),
+            (Key::Right, None) => self.win.shift((w.xmax - w.xmin) / 10.0, 0.0),
+            (Key::Up, None) => self.win.shift(0.0, (w.ymax - w.ymin) / 10.0),
+            (Key::Down, None) => self.win.shift(0.0, -(w.ymax - w.ymin) / 10.0),
+            (Key::Plus, _) => self.zoom_center(0.5),
+            (Key::Minus, _) => self.zoom_center(2.0),
             (Key::Enter, _) => self.toggle_trace(),
+            (Key::Menu, _) => {
+                self.menu = Some(0);
+                return AppAction::Redraw;
+            }
             (Key::Esc, Some(_)) => self.trace = None,
             (Key::Esc, None) => return AppAction::Exit,
             _ => return AppAction::None,
         }
-        // Keep the traced point on screen.
-        if let Some(x) = self.trace {
-            if x < self.win.xmin || x > self.win.xmax {
-                let c = (self.win.xmax - self.win.xmin) / 2.0;
-                self.win.pan((x - (self.win.xmin + c)) / (2.0 * c), 0.0);
-            }
+        // Moving on clears a result, except while choosing the end of an area.
+        if self.area_mark.is_none() {
+            self.info = None;
         }
+        self.keep_trace_visible();
         AppAction::Redraw
     }
 
-    fn zoom(&mut self, factor: f64) {
-        let (cx, cy) = match self.trace {
-            Some(x) => (x, (self.win.ymin + self.win.ymax) / 2.0),
-            None => ((self.win.xmin + self.win.xmax) / 2.0, (self.win.ymin + self.win.ymax) / 2.0),
-        };
+    fn keep_trace_visible(&mut self) {
+        if let Some(x) = self.trace {
+            if x < self.win.xmin || x > self.win.xmax {
+                let mid = (self.win.xmin + self.win.xmax) / 2.0;
+                self.win.shift(x - mid, 0.0);
+            }
+        }
+    }
+
+    fn zoom_center(&mut self, factor: f64) {
+        let cy = (self.win.ymin + self.win.ymax) / 2.0;
+        let cx = self.trace.unwrap_or((self.win.xmin + self.win.xmax) / 2.0);
         self.win.zoom(factor, cx, cy);
     }
 
     fn toggle_trace(&mut self) {
-        if self.trace.take().is_none() {
-            if !self.funcs[self.sel].on {
-                self.sel = self.next_on(self.sel, 1);
+        if self.trace.take().is_some() {
+            self.info = None;
+            return;
+        }
+        if !(self.funcs[self.sel].on && self.funcs[self.sel].is_function()) {
+            self.sel = self.next_function(self.sel, 1);
+        }
+        if self.funcs[self.sel].on && self.funcs[self.sel].is_function() {
+            let mid = (self.win.xmin + self.win.xmax) / 2.0;
+            self.trace = Some(if self.win.xmin < 0.0 && self.win.xmax > 0.0 { 0.0 } else { mid });
+        }
+    }
+
+    fn handle_menu(&mut self, key: Key, i: usize) -> AppAction {
+        match key {
+            Key::Up => self.menu = Some((i + FCN.len() - 1) % FCN.len()),
+            Key::Down => self.menu = Some((i + 1) % FCN.len()),
+            Key::Enter => self.choose(i),
+            Key::Esc | Key::Menu => self.menu = None,
+            k => match k.digit() {
+                Some(d @ 1..=7) => self.choose(d as usize - 1),
+                _ => return AppAction::None,
+            },
+        }
+        AppAction::Redraw
+    }
+
+    fn choose(&mut self, item: usize) {
+        self.menu = None;
+        self.pending = Some(item);
+    }
+
+    /// Run Fcn item `item` on the selected y = f(x) line, near the traced x.
+    fn analyse(&mut self, item: usize, sys: &System) {
+        let deg = sys.angle == Angle::Deg;
+        if item == 6 {
+            self.win = Window::default();
+            self.info = None;
+            self.area = None;
+            self.area_mark = None;
+            return;
+        }
+        if !(self.funcs[self.sel].on && self.funcs[self.sel].is_function()) {
+            self.sel = self.next_function(self.sel, 1);
+        }
+        let f = &self.funcs[self.sel];
+        if !(f.on && f.is_function()) {
+            self.info = Some("Fcn needs a y = f(x) line".into());
+            return;
+        }
+        let x0 = self.trace.unwrap_or((self.win.xmin + self.win.xmax) / 2.0);
+        let (lo, hi) = (self.win.xmin, self.win.xmax);
+        let fx = |x: f64| f.at(x, deg);
+        let name = format!("F{}", self.sel + 1);
+        let at = |label: &str, x: f64| format!("{label}  x={}  y={}", short(x), fx(x).map_or("undef".into(), short));
+        let (to, msg): (Option<f64>, String) = match item {
+            0 => match analysis::root_near(&fx, x0, lo, hi, W as usize) {
+                Some(x) => (Some(x), at("Root", x)),
+                None => (None, format!("{name}: no root in view")),
+            },
+            1 => {
+                let best = (0..FUNCS)
+                    .filter(|&j| j != self.sel && self.funcs[j].on && self.funcs[j].is_function())
+                    .filter_map(|j| {
+                        let g = &self.funcs[j];
+                        let h = |x: f64| Some(fx(x)? - g.at(x, deg)?);
+                        analysis::root_near(&h, x0, lo, hi, W as usize).map(|x| (j, x))
+                    })
+                    .min_by(|a, b| libm::fabs(a.1 - x0).total_cmp(&libm::fabs(b.1 - x0)));
+                match best {
+                    Some((j, x)) => (Some(x), at(&format!("{name}=F{}", j + 1), x)),
+                    None => (None, format!("{name}: no intersection in view")),
+                }
             }
-            if self.funcs[self.sel].on {
-                // Start at the pixel column nearest x = 0 if visible, else the centre.
-                let mid = (self.win.xmin + self.win.xmax) / 2.0;
-                let x0 = if self.win.xmin < 0.0 && self.win.xmax > 0.0 { 0.0 } else { mid };
-                self.trace = Some(x0);
+            2 => match analysis::extremum_near(&fx, x0, lo, hi, W as usize) {
+                Some((x, max)) => (Some(x), at(if max { "Maximum" } else { "Minimum" }, x)),
+                None => (None, format!("{name}: no extremum in view")),
+            },
+            3 => (
+                Some(x0),
+                analysis::slope(&fx, x0)
+                    .map_or("Slope: undefined".into(), |m| format!("Slope at x={}: {}", short(x0), short(m))),
+            ),
+            4 => match fx(0.0) {
+                Some(y) => (Some(0.0), format!("y-intercept  y={}", short(y))),
+                None => (None, format!("{name}: undefined at x=0")),
+            },
+            _ => match self.area_mark.take() {
+                None => {
+                    self.area_mark = Some(x0);
+                    self.area = None;
+                    (Some(x0), "Area from here: move, then Fcn 6 again".into())
+                }
+                Some(a) => {
+                    self.area = Some((a.min(x0), a.max(x0)));
+                    let v = analysis::area(&fx, a, x0);
+                    (
+                        Some(x0),
+                        v.map_or("Area: undefined in the interval".into(), |v| {
+                            format!("Area {}..{} = {}", short(a), short(x0), short(v))
+                        }),
+                    )
+                }
+            },
+        };
+        if let Some(x) = to {
+            self.trace = Some(x);
+            self.keep_trace_visible();
+        }
+        self.info = Some(msg);
+    }
+
+    fn touch_plot(&mut self, x: u16, y: u16, phase: TouchPhase, sys: &System) -> AppAction {
+        if self.menu.is_some() {
+            if phase == TouchPhase::Up {
+                let row = (y as i32 - (TOP + 23)) / 15;
+                if x as i32 >= W - 170 && (0..FCN.len() as i32).contains(&row) {
+                    self.choose(row as usize);
+                } else {
+                    self.menu = None;
+                }
+                return AppAction::Redraw;
+            }
+            return AppAction::None;
+        }
+        match phase {
+            TouchPhase::Down => {
+                self.touch = Some((x, y, false));
+                AppAction::None
+            }
+            TouchPhase::Move => {
+                let Some((lx, ly, moved)) = self.touch else { return AppAction::None };
+                let (dx, dy) = (x as i32 - lx as i32, y as i32 - ly as i32);
+                if !moved && dx.abs() + dy.abs() < 4 {
+                    return AppAction::None;
+                }
+                // The plane follows the finger.
+                self.win.shift(-dx as f64 * self.win.dx(), dy as f64 * self.win.dy());
+                self.touch = Some((x, y, true));
+                AppAction::Redraw
+            }
+            TouchPhase::Up => {
+                if !matches!(self.touch.take(), Some((_, _, true))) {
+                    self.tap_curve(x, y, sys);
+                }
+                AppAction::Redraw
             }
         }
     }
 
+    /// Tap: trace the y = f(x) curve under the finger, or leave trace when tapping empty space.
+    fn tap_curve(&mut self, x: u16, y: u16, sys: &System) {
+        let (wx, _) = self.win.plane(x as f64, y as f64);
+        let deg = sys.angle == Angle::Deg;
+        let hit = (0..FUNCS)
+            .filter(|&i| self.funcs[i].on && self.funcs[i].is_function())
+            .filter_map(|i| {
+                let py = self.win.screen(wx, self.funcs[i].at(wx, deg)?).1;
+                let d = libm::fabs(py - y as f64);
+                (d < 14.0).then_some((i, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        match hit {
+            Some((i, _)) => {
+                self.sel = i;
+                self.trace = Some(wx);
+            }
+            None => self.trace = None,
+        }
+        self.info = None;
+    }
+
+    // ---- Num ----
+
     const TABLE_ROW: i32 = 14;
     const TABLE_ROWS: usize = ((H - 18) / Self::TABLE_ROW) as usize;
 
-    fn handle_num(&mut self, key: Key) -> AppAction {
-        match key {
-            Key::Up => {
+    fn scroll_table(&mut self, rows: i32) {
+        for _ in 0..rows.abs() {
+            if rows < 0 {
                 if self.table_row == 0 {
                     self.table_x0 -= self.table_step;
                 } else {
                     self.table_row -= 1;
                 }
+            } else if self.table_row + 1 >= Self::TABLE_ROWS {
+                self.table_x0 += self.table_step;
+            } else {
+                self.table_row += 1;
             }
-            Key::Down => {
-                if self.table_row + 1 >= Self::TABLE_ROWS {
-                    self.table_x0 += self.table_step;
-                } else {
-                    self.table_row += 1;
-                }
-            }
+        }
+    }
+
+    fn handle_num(&mut self, key: Key) -> AppAction {
+        match key {
+            Key::Up => self.scroll_table(-1),
+            Key::Down => self.scroll_table(1),
             Key::Plus => self.table_step *= 2.0,
             Key::Minus => self.table_step /= 2.0,
             Key::Esc => return AppAction::Exit,
@@ -326,33 +628,65 @@ impl Graph {
         AppAction::Redraw
     }
 
+    fn touch_num(&mut self, y: u16, phase: TouchPhase) -> AppAction {
+        match phase {
+            TouchPhase::Down => {
+                self.touch = Some((0, y, false));
+                AppAction::None
+            }
+            TouchPhase::Move => {
+                let Some((_, ly, _)) = self.touch else { return AppAction::None };
+                let rows = (ly as i32 - y as i32) / Self::TABLE_ROW;
+                if rows == 0 {
+                    return AppAction::None;
+                }
+                // Dragging up brings later rows, like scrolling a list.
+                self.table_x0 += rows as f64 * self.table_step;
+                self.touch = Some((0, (ly as i32 - rows * Self::TABLE_ROW) as u16, true));
+                AppAction::Redraw
+            }
+            TouchPhase::Up => {
+                if !matches!(self.touch.take(), Some((_, _, true))) {
+                    let row = (y as i32 - TOP - 18) / Self::TABLE_ROW;
+                    if (0..Self::TABLE_ROWS as i32).contains(&row) {
+                        self.table_row = row as usize;
+                    }
+                }
+                AppAction::Redraw
+            }
+        }
+    }
+
+    // ---- drawing ----
+
     fn draw_symb(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let row_h = H / FUNCS as i32;
+        let muted = MonoTextStyle::new(&FONT_7X13, t.muted);
         for (i, f) in self.funcs.iter().enumerate() {
             let y = TOP + i as i32 * row_h;
-            let on_row = i == self.sel;
-            if on_row {
+            let mid = y + row_h / 2;
+            if i == self.sel {
                 let _ = Rectangle::new(Point::new(0, y), Size::new(4, row_h as u32))
                     .into_styled(PrimitiveStyle::with_fill(color(i, sys)))
                     .draw(fb);
             }
-            // On/off box in the function's colour.
-            let boxr = Rectangle::new(Point::new(10, y + row_h / 2 - 5), Size::new(10, 10));
+            let boxr = Rectangle::new(Point::new(10, mid - 5), Size::new(10, 10));
             let style =
                 if f.on { PrimitiveStyle::with_fill(color(i, sys)) } else { PrimitiveStyle::with_stroke(t.muted, 1) };
             let _ = boxr.into_styled(style).draw(fb);
-            let label = format!("F{}(x)=", i + 1);
-            let lx = text(fb, &label, Point::new(28, y + row_h / 2 - 6), MonoTextStyle::new(&FONT_7X13, t.muted));
-            match (&self.edit, &f.tree, &f.error) {
-                (Some(inp), _, _) if on_row => draw_line(fb, inp, "", y + row_h / 2 - 6, sys),
-                (_, Some(tree), _) => {
-                    let l = layout(tree);
-                    l.draw(fb, lx + 4, y + row_h / 2 + (l.up - l.down) / 2, t.ink);
+            let lx = text(fb, &format!("F{}:", i + 1), Point::new(28, mid - 6), muted) + 6;
+            match (&self.edit, &f.eq, &f.error) {
+                (Some(inp), _, _) if i == self.sel => draw_line(fb, inp, "", mid - 6, sys),
+                (_, Some(eq), _) => {
+                    draw_equation(fb, eq, lx, mid, t.ink);
+                    let kind = MonoTextStyle::new(&FONT_6X10, t.muted);
+                    let k = eq.kind();
+                    text(fb, k, Point::new(W - 6 - text_width(k, kind), y + 3), kind);
                 }
                 (_, None, Some(e)) => {
-                    text(fb, &f.src, Point::new(lx + 4, y + row_h / 2 - 12), MonoTextStyle::new(&FONT_7X13, t.ink));
-                    text(fb, e, Point::new(lx + 4, y + row_h / 2 + 3), MonoTextStyle::new(&FONT_6X10, t.accent));
+                    text(fb, &f.src, Point::new(lx, mid - 12), MonoTextStyle::new(&FONT_7X13, t.ink));
+                    text(fb, e, Point::new(lx, mid + 3), MonoTextStyle::new(&FONT_6X10, t.accent));
                 }
                 _ => {}
             }
@@ -362,82 +696,146 @@ impl Graph {
         }
     }
 
-    fn draw_plot(&self, fb: &mut Framebuffer, sys: &System) {
+    fn draw_grid(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let w = &self.win;
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
-        // Grid.
         let step = nice_step(w.dx(), 18.0);
         let mut gx = libm::ceil(w.xmin / step) * step;
         while gx <= w.xmax {
-            let px = w.screen(gx, 0.0).0 as i32;
-            let _ = Line::new(Point::new(px, TOP), Point::new(px, TOP + H - 1)).into_styled(hair).draw(fb);
+            let px = w.screen(gx, 0.0).0;
+            line(fb, (px, TOP as f64), (px, (TOP + H - 1) as f64), hair);
             gx += step;
         }
         let mut gy = libm::ceil(w.ymin / step) * step;
         while gy <= w.ymax {
-            let py = w.screen(0.0, gy).1 as i32;
-            let _ = Line::new(Point::new(0, py), Point::new(W - 1, py)).into_styled(hair).draw(fb);
+            let py = w.screen(0.0, gy).1;
+            line(fb, (0.0, py), ((W - 1) as f64, py), hair);
             gy += step;
         }
-        // Axes, with the grid step written at the end of the x axis.
         let axis = PrimitiveStyle::with_stroke(t.muted, 1);
         let (ox, oy) = w.screen(0.0, 0.0);
         if (0.0..W as f64).contains(&ox) {
-            let _ =
-                Line::new(Point::new(ox as i32, TOP), Point::new(ox as i32, TOP + H - 1)).into_styled(axis).draw(fb);
+            line(fb, (ox, TOP as f64), (ox, (TOP + H - 1) as f64), axis);
         }
         if (TOP as f64..(TOP + H) as f64).contains(&oy) {
-            let _ = Line::new(Point::new(0, oy as i32), Point::new(W - 1, oy as i32)).into_styled(axis).draw(fb);
+            line(fb, (0.0, oy), ((W - 1) as f64, oy), axis);
         }
-        let grid_label = format!("grid {}", fmt_num(step));
+        let label = format!("grid {}", fmt_num(step));
         let st = MonoTextStyle::new(&FONT_6X10, t.muted);
-        text(fb, &grid_label, Point::new(W - 4 - text_width(&grid_label, st), TOP + 3), st);
+        text(fb, &label, Point::new(W - 4 - text_width(&label, st), TOP + 3), st);
+    }
 
-        // Curves, one sample per pixel column; no line across jumps (asymptotes).
-        let degrees = sys.angle == Angle::Deg;
+    fn draw_plot(&self, fb: &mut Framebuffer, sys: &System) {
+        let deg = sys.angle == Angle::Deg;
+        let w = self.win;
+        // Shaded areas go under everything else: inequalities, then the signed area.
         for (i, f) in self.funcs.iter().enumerate().filter(|(_, f)| f.on) {
-            let style =
-                PrimitiveStyle::with_stroke(color(i, sys), if i == self.sel && self.trace.is_some() { 2 } else { 1 });
-            let mut prev: Option<(i32, f64)> = None;
-            for px in 0..W {
-                let x = w.xmin + (px as f64 + 0.5) * w.dx();
-                let cur = f.at(x, degrees).map(|y| (px, w.screen(x, y).1));
-                if let (Some((x0, y0)), Some((x1, y1))) = (prev, cur) {
-                    if libm::fabs(y1 - y0) < H as f64 {
-                        let clamp = |v: f64| v.clamp(-4000.0, 4000.0) as i32;
-                        let _ =
-                            Line::new(Point::new(x0, clamp(y0)), Point::new(x1, clamp(y1))).into_styled(style).draw(fb);
+            if let Some(Equation::Inequality(l, rel, r)) = &f.eq {
+                let shade = blend(color(i, sys), sys.theme.paper, 0.35);
+                for py in (TOP..TOP + H).step_by(2) {
+                    for px in ((py / 2) % 2..W).step_by(2) {
+                        let (x, y) = w.plane(px as f64, py as f64);
+                        if difference(l, r, x, y, deg).is_some_and(|d| rel.holds(d)) {
+                            let _ = Pixel(Point::new(px, py), shade).draw(fb);
+                        }
                     }
                 }
-                prev = cur;
+            }
+        }
+        if let Some((a, b)) = self.area {
+            let f = &self.funcs[self.sel];
+            let shade = PrimitiveStyle::with_stroke(blend(color(self.sel, sys), sys.theme.paper, 0.3), 1);
+            let zero = w.screen(0.0, 0.0).1;
+            let (pa, pb) = (w.screen(a, 0.0).0.max(0.0) as i32, w.screen(b, 0.0).0.min(W as f64) as i32);
+            for px in pa..pb {
+                let x = w.plane(px as f64, 0.0).0;
+                if let Some(y) = f.at(x, deg) {
+                    line(fb, (px as f64, zero), (px as f64, w.screen(x, y).1), shade);
+                }
+            }
+        }
+        self.draw_grid(fb, sys);
+
+        for (i, f) in self.funcs.iter().enumerate().filter(|(_, f)| f.on) {
+            let width = if i == self.sel && self.trace.is_some() { 2 } else { 1 };
+            let style = PrimitiveStyle::with_stroke(color(i, sys), width);
+            match &f.eq {
+                Some(Equation::Function(_)) => {
+                    let mut prev: Option<(f64, f64)> = None;
+                    for px in 0..W {
+                        let x = w.xmin + (px as f64 + 0.5) * w.dx();
+                        let cur = f.at(x, deg).map(|y| (px as f64, w.screen(x, y).1));
+                        if let (Some(a), Some(b)) = (prev, cur) {
+                            if libm::fabs(b.1 - a.1) < H as f64 {
+                                line(fb, a, b, style);
+                            }
+                        }
+                        prev = cur;
+                    }
+                }
+                Some(Equation::Polar(r)) => self.draw_path(fb, style, deg, |t| {
+                    let rr = r.eval(&equation::ctx(deg, None, None, Some(t))).ok()?;
+                    let a = radians(t, deg);
+                    Some((rr * libm::cos(a), rr * libm::sin(a)))
+                }),
+                Some(Equation::Parametric(xe, ye)) => self.draw_path(fb, style, deg, |t| {
+                    let c = equation::ctx(deg, None, None, Some(t));
+                    Some((xe.eval(&c).ok()?, ye.eval(&c).ok()?))
+                }),
+                Some(Equation::Implicit(l, r)) | Some(Equation::Inequality(l, _, r)) => {
+                    contour(fb, &w, style, |x, y| difference(l, r, x, y, deg));
+                }
+                None => {}
             }
         }
 
-        // Trace: a ring on the curve and the coordinates.
         if let Some(x) = self.trace {
-            let label = match self.value(self.sel, x, sys) {
-                Some(y) => {
-                    let (px, py) = w.screen(x, y);
-                    let _ = Circle::with_center(Point::new(px as i32, py as i32), 7)
-                        .into_styled(PrimitiveStyle::with_stroke(color(self.sel, sys), 2))
-                        .draw(fb);
-                    format!("F{}  x={}  y={}", self.sel + 1, short(x), short(y))
-                }
+            let f = &self.funcs[self.sel];
+            if let Some(y) = f.at(x, deg) {
+                let (px, py) = w.screen(x, y);
+                let _ = Circle::with_center(Point::new(px as i32, py as i32), 7)
+                    .into_styled(PrimitiveStyle::with_stroke(color(self.sel, sys), 2))
+                    .draw(fb);
+            }
+            let label = self.info.clone().unwrap_or_else(|| match f.at(x, deg) {
+                Some(y) => format!("F{}  x={}  y={}", self.sel + 1, short(x), short(y)),
                 None => format!("F{}  x={}  undefined", self.sel + 1, short(x)),
-            };
-            let st = MonoTextStyle::new(&FONT_7X13, t.ink);
-            let bw = text_width(&label, st) + 8;
-            let _ = Rectangle::new(Point::new(2, TOP + H - 19), Size::new(bw as u32, 17))
-                .into_styled(PrimitiveStyle::with_fill(t.paper))
-                .draw(fb);
-            text(fb, &label, Point::new(6, TOP + H - 17), st);
+            });
+            readout(fb, &label, sys);
+        } else if let Some(info) = &self.info {
+            readout(fb, info, sys);
+        }
+        if let Some(i) = self.menu {
+            draw_menu(fb, i, sys);
+        }
+    }
+
+    /// A curve given by t ↦ (x, y) over one full turn.
+    fn draw_path(
+        &self,
+        fb: &mut Framebuffer,
+        style: PrimitiveStyle<Rgb565>,
+        deg: bool,
+        p: impl Fn(f64) -> Option<(f64, f64)>,
+    ) {
+        const N: usize = 720;
+        let turn = full_turn(deg);
+        let mut prev: Option<(f64, f64)> = None;
+        for k in 0..=N {
+            let cur = p(turn * k as f64 / N as f64).map(|(x, y)| self.win.screen(x, y));
+            if let (Some(a), Some(b)) = (prev, cur) {
+                if libm::fabs(b.0 - a.0) + libm::fabs(b.1 - a.1) < H as f64 {
+                    line(fb, a, b, style);
+                }
+            }
+            prev = cur;
         }
     }
 
     fn draw_num(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
-        let on: Vec<usize> = (0..FUNCS).filter(|&i| self.funcs[i].on).collect();
+        let on = self.table_columns();
         let cols = 1 + on.len();
         let cw = W / cols as i32;
         let head = MonoTextStyle::new(&FONT_6X10, t.muted);
@@ -472,6 +870,113 @@ impl Graph {
     }
 }
 
+/// Draw an equation in textbook notation, vertically centred on `mid`.
+fn draw_equation(fb: &mut Framebuffer, eq: &Equation, x: i32, mid: i32, ink: Rgb565) {
+    let st = MonoTextStyle::new(&FONT_7X13, ink);
+    let parts: Vec<Result<Lay, &str>> = match eq {
+        Equation::Function(f) => alloc::vec![Ok(layout(f))],
+        Equation::Polar(r) => alloc::vec![Err("r="), Ok(layout(r))],
+        Equation::Parametric(a, b) => alloc::vec![Err("("), Ok(layout(a)), Err(","), Ok(layout(b)), Err(")")],
+        Equation::Implicit(l, r) => alloc::vec![Ok(layout(l)), Err("="), Ok(layout(r))],
+        Equation::Inequality(l, rel, r) => alloc::vec![Ok(layout(l)), Err(rel.symbol()), Ok(layout(r))],
+    };
+    let up = parts.iter().filter_map(|p| p.as_ref().ok()).map(|l| l.up).max().unwrap_or(10);
+    let down = parts.iter().filter_map(|p| p.as_ref().ok()).map(|l| l.down).max().unwrap_or(3);
+    let base = mid + (up - down) / 2;
+    let mut cx = x;
+    for p in &parts {
+        match p {
+            Ok(l) => {
+                l.draw(fb, cx, base, ink);
+                cx += l.w + 2;
+            }
+            Err(s) => {
+                let _ = Text::with_baseline(s, Point::new(cx, base), st, Baseline::Alphabetic).draw(fb);
+                cx += text_width(s, st) + 2;
+            }
+        }
+    }
+}
+
+/// Marching squares on a 3-pixel grid: draws where `g` changes sign. Sign changes across a pole
+/// (values huge on one side) are skipped.
+fn contour(fb: &mut Framebuffer, w: &Window, style: PrimitiveStyle<Rgb565>, g: impl Fn(f64, f64) -> Option<f64>) {
+    const CELL: i32 = 3;
+    let (nx, ny) = ((W / CELL + 1) as usize, (H / CELL + 1) as usize);
+    let mut v: Vec<Option<f64>> = Vec::with_capacity(nx * ny);
+    for j in 0..ny {
+        for i in 0..nx {
+            let (x, y) = w.plane((i as i32 * CELL) as f64, (TOP + j as i32 * CELL) as f64);
+            v.push(g(x, y));
+        }
+    }
+    let at = |i: usize, j: usize| v[j * nx + i];
+    let cs = CELL as f64;
+    for j in 0..ny - 1 {
+        for i in 0..nx - 1 {
+            let (Some(a), Some(b), Some(c), Some(d)) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)) else {
+                continue;
+            };
+            let big = libm::fabs(a).max(libm::fabs(b)).max(libm::fabs(c)).max(libm::fabs(d));
+            let small = libm::fabs(a).min(libm::fabs(b)).min(libm::fabs(c)).min(libm::fabs(d));
+            if big > 1e6 * (1.0 + small) {
+                continue;
+            }
+            let (x0, y0) = ((i as i32 * CELL) as f64, (TOP + j as i32 * CELL) as f64);
+            let mut pts: Vec<(f64, f64)> = Vec::new();
+            let mut edge = |p: f64, q: f64, from: (f64, f64), to: (f64, f64)| {
+                if (p < 0.0) != (q < 0.0) {
+                    let k = p / (p - q);
+                    pts.push((from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k));
+                }
+            };
+            edge(a, b, (x0, y0), (x0 + cs, y0));
+            edge(b, c, (x0 + cs, y0), (x0 + cs, y0 + cs));
+            edge(c, d, (x0 + cs, y0 + cs), (x0, y0 + cs));
+            edge(d, a, (x0, y0 + cs), (x0, y0));
+            for pair in pts.chunks(2) {
+                if let [p, q] = pair {
+                    line(fb, *p, *q, style);
+                }
+            }
+        }
+    }
+}
+
+/// The result / trace line at the bottom of the plot.
+fn readout(fb: &mut Framebuffer, s: &str, sys: &System) {
+    let t = sys.theme;
+    let st = MonoTextStyle::new(&FONT_7X13, t.ink);
+    let bw = (text_width(s, st) + 8).min(W - 4);
+    let _ = Rectangle::new(Point::new(2, TOP + H - 19), Size::new(bw as u32, 17))
+        .into_styled(PrimitiveStyle::with_fill(t.paper))
+        .draw(fb);
+    text(fb, s, Point::new(6, TOP + H - 17), st);
+}
+
+/// The Fcn menu box.
+fn draw_menu(fb: &mut Framebuffer, sel: usize, sys: &System) {
+    let t = sys.theme;
+    let (x, y, w) = (W - 170, TOP + 20, 164);
+    let h = FCN.len() as i32 * 15 + 6;
+    let r = Rectangle::new(Point::new(x, y), Size::new(w as u32, h as u32));
+    let _ = r.into_styled(PrimitiveStyle::with_fill(t.paper)).draw(fb);
+    let _ = r.into_styled(PrimitiveStyle::with_stroke(t.hair, 1)).draw(fb);
+    for (i, item) in FCN.iter().enumerate() {
+        let ry = y + 3 + i as i32 * 15;
+        let on = i == sel;
+        if on {
+            let _ = Rectangle::new(Point::new(x + 1, ry - 1), Size::new(w as u32 - 2, 15))
+                .into_styled(PrimitiveStyle::with_fill(t.sel))
+                .draw(fb);
+        }
+        let ink = if on { t.sel_ink } else { t.ink };
+        let digit = MonoTextStyle::new(&FONT_6X10, if on { ink } else { t.muted });
+        text(fb, &format!("{}", i + 1), Point::new(x + 6, ry + 1), digit);
+        text(fb, item, Point::new(x + 20, ry), MonoTextStyle::new(&FONT_7X13, ink));
+    }
+}
+
 impl App for Graph {
     fn name(&self) -> &str {
         "Graph"
@@ -482,55 +987,82 @@ impl App for Graph {
             View::Symb if self.edit.is_some() => ["", "", "", "", "cancel", "ok"],
             View::Symb => ["edit", "on/off", "", "", "plot", "num"],
             View::Plot => {
-                ["zoom+", "zoom-", if self.trace.is_some() { "untrace" } else { "trace" }, "reset", "symb", "num"]
+                ["zoom+", "zoom-", if self.trace.is_some() { "untrace" } else { "trace" }, "Fcn", "symb", "num"]
             }
             View::Num => ["step+", "step-", "", "", "symb", "plot"],
         }
     }
 
-    fn handle(&mut self, ev: Event, _sys: &mut System) -> AppAction {
-        let Event::Key { key, pressed: true } = ev else { return AppAction::None };
-        // The Prime's view keys, from any view (not while typing a function).
-        if self.edit.is_none() {
-            let to = match key {
-                Key::Symb => Some(View::Symb),
-                Key::Plot => Some(View::Plot),
-                Key::Num => Some(View::Num),
-                _ => None,
-            };
-            if let Some(v) = to {
-                self.view = v;
-                return AppAction::Redraw;
+    fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
+        let action = match ev {
+            Event::Key { key, pressed: true } => self.key(key),
+            Event::Touch { x, y, phase } => match self.view {
+                View::Symb => self.touch_symb(x, y, phase),
+                View::Plot => self.touch_plot(x, y, phase, sys),
+                View::Num => self.touch_num(y, phase),
+            },
+            Event::Pinch { x, y, scale_milli } if self.view == View::Plot && scale_milli > 0 => {
+                let (cx, cy) = self.win.plane(x as f64, y as f64);
+                self.win.zoom(1000.0 / scale_milli as f64, cx, cy);
+                AppAction::Redraw
             }
+            _ => AppAction::None,
+        };
+        if let Some(item) = self.pending.take() {
+            self.analyse(item, sys);
         }
-        match self.view {
-            View::Symb => self.handle_symb(key),
-            View::Plot => self.handle_plot(key),
-            View::Num => self.handle_num(key),
-        }
+        action
     }
 
-    fn softkey(&mut self, index: usize, _sys: &mut System) -> AppAction {
-        match (self.view, index) {
-            (View::Symb, 4) if self.edit.is_some() => self.edit = None,
-            (View::Symb, 5) if self.edit.is_some() => return self.handle_symb(Key::Enter),
-            (View::Symb, 0) => self.start_edit(),
+    fn softkey(&mut self, index: usize, sys: &mut System) -> AppAction {
+        let action = match (self.view, index) {
+            (View::Symb, 4) if self.edit.is_some() => {
+                self.edit = None;
+                AppAction::Redraw
+            }
+            (View::Symb, 5) if self.edit.is_some() => self.handle_symb(Key::Enter),
+            (View::Symb, 0) => {
+                self.start_edit();
+                AppAction::Redraw
+            }
             (View::Symb, 1) => {
                 let f = &mut self.funcs[self.sel];
-                f.on = !f.on && f.tree.is_some();
+                f.on = !f.on && f.eq.is_some();
+                AppAction::Redraw
             }
-            (View::Plot, 0) => self.zoom(0.5),
-            (View::Plot, 1) => self.zoom(2.0),
-            (View::Plot, 2) => self.toggle_trace(),
-            (View::Plot, 3) => self.win = Window::default(),
-            (View::Num, 0) => self.table_step *= 2.0,
-            (View::Num, 1) => self.table_step /= 2.0,
-            (View::Plot | View::Num, 4) => self.view = View::Symb,
-            (View::Symb, 4) | (View::Num, 5) => self.view = View::Plot,
-            (View::Symb | View::Plot, 5) => self.view = View::Num,
-            _ => return AppAction::None,
+            (View::Plot, 0) => {
+                self.zoom_center(0.5);
+                AppAction::Redraw
+            }
+            (View::Plot, 1) => {
+                self.zoom_center(2.0);
+                AppAction::Redraw
+            }
+            (View::Plot, 2) => {
+                self.toggle_trace();
+                AppAction::Redraw
+            }
+            (View::Plot, 3) => {
+                self.menu = if self.menu.is_some() { None } else { Some(0) };
+                AppAction::Redraw
+            }
+            (View::Num, 0) => {
+                self.table_step *= 2.0;
+                AppAction::Redraw
+            }
+            (View::Num, 1) => {
+                self.table_step /= 2.0;
+                AppAction::Redraw
+            }
+            (View::Plot | View::Num, 4) => self.go(View::Symb),
+            (View::Symb, 4) | (View::Num, 5) => self.go(View::Plot),
+            (View::Symb | View::Plot, 5) => self.go(View::Num),
+            _ => AppAction::None,
+        };
+        if let Some(item) = self.pending.take() {
+            self.analyse(item, sys);
         }
-        AppAction::Redraw
+        action
     }
 
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
@@ -550,11 +1082,11 @@ mod tests {
     #[test]
     fn default_window_has_square_pixels() {
         let w = Window::default();
-        let ux = (w.xmax - w.xmin) / W as f64;
-        let uy = (w.ymax - w.ymin) / H as f64;
-        assert!((ux - uy).abs() < 1e-12);
+        assert!((w.dx() - w.dy()).abs() < 1e-12);
         let (px, py) = w.screen(0.0, 0.0);
         assert_eq!((px as i32, py as i32), (W / 2, TOP + H / 2));
+        let (x, y) = w.plane(px, py);
+        assert!(x.abs() < 1e-12 && y.abs() < 1e-12);
     }
 
     #[test]
@@ -575,11 +1107,12 @@ mod tests {
     }
 
     #[test]
-    fn zoom_and_pan() {
+    fn zoom_keeps_the_point_under_the_fingers() {
         let mut w = Window::default();
-        w.zoom(0.5, 0.0, 0.0);
-        assert_eq!((w.xmin, w.xmax), (-5.0, 5.0));
-        w.pan(0.1, 0.0);
-        assert!((w.xmin - -4.0).abs() < 1e-12);
+        w.zoom(0.5, 2.0, 1.0);
+        let (px, py) = w.screen(2.0, 1.0);
+        let (px0, py0) = Window::default().screen(2.0, 1.0);
+        assert!((px - px0).abs() < 1e-9 && (py - py0).abs() < 1e-9);
+        assert!((w.xmax - w.xmin - 10.0).abs() < 1e-12);
     }
 }

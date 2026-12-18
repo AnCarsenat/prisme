@@ -20,6 +20,10 @@ pub struct Ctx {
     /// Value of the variable `x`, when the expression is a function (Graph). `None`: `x` is an
     /// unknown name.
     pub x: Option<f64>,
+    /// Value of `y` (implicit equations and inequalities in Graph).
+    pub y: Option<f64>,
+    /// Value of `t` (parametric curves; the angle θ of polar curves).
+    pub t: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -206,7 +210,7 @@ impl Parser {
                     return Ok(Node::Call(lower, bx(x)));
                 }
                 match lower.as_str() {
-                    "pi" | "e" | "ans" | "x" => Ok(Node::Name(lower)),
+                    "pi" | "e" | "ans" | "x" | "y" | "t" => Ok(Node::Name(lower)),
                     _ => Err(Error::UnknownName(name)),
                 }
             }
@@ -247,6 +251,8 @@ impl Node {
                 "pi" => core::f64::consts::PI,
                 "e" => core::f64::consts::E,
                 "x" => ctx.x.ok_or_else(|| Error::UnknownName("x".into()))?,
+                "y" => ctx.y.ok_or_else(|| Error::UnknownName("y".into()))?,
+                "t" => ctx.t.ok_or_else(|| Error::UnknownName("t".into()))?,
                 _ => ctx.ans,
             },
             Node::Neg(a) => -a.eval(ctx)?,
@@ -334,7 +340,7 @@ mod tests {
         assert!(matches!(*num, Node::Add(..)));
         assert!(matches!(*den, Node::Pow(..)));
         assert!(matches!(parse("2pi").unwrap(), Node::Implicit(..)));
-        assert!(matches!(parse("-y").unwrap_err(), Error::UnknownName(_)));
+        assert!(matches!(parse("-z").unwrap_err(), Error::UnknownName(_)));
     }
 
     #[test]
