@@ -112,6 +112,9 @@ struct Parser {
     toks: Vec<(Tok, usize)>,
     pos: usize,
     end: usize,
+    /// Display mode ([`parse_display`]): any name, any one-argument function, and `2*x` shown
+    /// as `2x`. The tree is for drawing, not evaluating.
+    display: bool,
 }
 
 fn bx(n: Node) -> Box<Node> {
@@ -144,7 +147,12 @@ impl Parser {
             match self.peek() {
                 Some(Tok::Op('*')) => {
                     self.pos += 1;
-                    v = Node::Mul(bx(v), bx(self.unary()?));
+                    let r = self.unary()?;
+                    // In display mode a number times a name reads as juxtaposition: 2x, 3π.
+                    let juxtapose = self.display
+                        && matches!(v, Node::Num(..))
+                        && matches!(r, Node::Name(_) | Node::Call(..) | Node::Pow(..));
+                    v = if juxtapose { Node::Implicit(bx(v), bx(r)) } else { Node::Mul(bx(v), bx(r)) };
                 }
                 Some(Tok::Op('/')) => {
                     self.pos += 1;
@@ -209,8 +217,18 @@ impl Parser {
                     self.close()?;
                     return Ok(Node::Call(lower, bx(x)));
                 }
+                if self.display && self.peek() == Some(&Tok::Open) {
+                    self.pos += 1;
+                    let x = self.expr()?;
+                    if self.peek() == Some(&Tok::Comma) {
+                        return Err(Error::Arity(name));
+                    }
+                    self.close()?;
+                    return Ok(Node::Call(name, bx(x)));
+                }
                 match lower.as_str() {
                     "pi" | "e" | "ans" | "x" | "y" | "t" => Ok(Node::Name(lower)),
+                    _ if self.display => Ok(Node::Name(name)),
                     _ => Err(Error::UnknownName(name)),
                 }
             }
@@ -230,11 +248,22 @@ impl Parser {
 
 /// Parse an algebraic expression into a tree.
 pub fn parse(src: &str) -> Result<Node, Error> {
+    parse_mode(src, false)
+}
+
+/// Parse for display only, e.g. a CAS answer: any name (`a`, `C_0`) and any one-argument
+/// function are accepted, and `2*x` becomes `2x`. Fails on what textbook notation cannot show
+/// (lists, several arguments); callers then show the text as is.
+pub fn parse_display(src: &str) -> Result<Node, Error> {
+    parse_mode(src, true)
+}
+
+fn parse_mode(src: &str, display: bool) -> Result<Node, Error> {
     let toks = lex(src)?;
     if toks.is_empty() {
         return Err(Error::Syntax(0));
     }
-    let mut p = Parser { toks, pos: 0, end: src.len() };
+    let mut p = Parser { toks, pos: 0, end: src.len(), display };
     let v = p.expr()?;
     if p.pos != p.toks.len() {
         return Err(Error::Syntax(p.at()));
@@ -341,6 +370,17 @@ mod tests {
         assert!(matches!(*den, Node::Pow(..)));
         assert!(matches!(parse("2pi").unwrap(), Node::Implicit(..)));
         assert!(matches!(parse("-z").unwrap_err(), Error::UnknownName(_)));
+    }
+
+    #[test]
+    fn display_mode_reads_cas_answers() {
+        assert!(matches!(parse_display("2*a+b").unwrap(), Node::Add(..)));
+        let Node::Add(l, _) = parse_display("2*a+b").unwrap() else { panic!() };
+        assert!(matches!(*l, Node::Implicit(..)), "2*a shows as 2a");
+        assert!(matches!(parse_display("sqrt(2)/2").unwrap(), Node::Div(..)));
+        assert!(matches!(parse_display("erf(x)").unwrap(), Node::Call(..)));
+        assert!(parse_display("[1,2]").is_err(), "lists fall back to text");
+        assert!(parse("a+1").is_err(), "normal parsing still rejects unknown names");
     }
 
     #[test]

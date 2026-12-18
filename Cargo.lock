@@ -565,6 +565,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "prisme-cas"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "prisme-cas-app"
+version = "0.1.0"
+dependencies = [
+ "embedded-graphics",
+ "prisme-cas",
+ "prisme-hal",
+ "prisme-math",
+ "prisme-ui",
+]
+
+[[package]]
 name = "prisme-graph"
 version = "0.1.0"
 dependencies = [
@@ -589,6 +607,8 @@ version = "0.1.0"
 dependencies = [
  "embedded-graphics",
  "prisme-calc",
+ "prisme-cas",
+ "prisme-cas-app",
  "prisme-graph",
  "prisme-hal",
  "prisme-shell",

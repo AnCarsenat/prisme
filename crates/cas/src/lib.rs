@@ -1,0 +1,76 @@
+//! The computer algebra engine behind the CAS app (ADR-0004, ADR-0005).
+//!
+//! [`Cas`] is what the app needs: evaluate one command (`factor(x^2-1)`, `solve(x^2=2,x)`,
+//! `diff(sin(x)^2,x)`, `int(1/x,x)`) with the calculator's settings, and get text back. The
+//! engine is **Giac**, the same one HP's firmware uses, in a newer release; it is linked
+//! through a small C++ shim when the `giac` feature is on ([`giac::Giac`]). Without it,
+//! [`Unavailable`] answers every request with an explanation, so the rest of Pr1sme builds and
+//! runs anywhere.
+
+#![no_std]
+
+extern crate alloc;
+#[cfg(feature = "giac")]
+extern crate std;
+
+use alloc::string::String;
+
+#[cfg(feature = "giac")]
+pub mod giac;
+
+/// Settings a CAS evaluation depends on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    /// Trigonometry in degrees.
+    pub degrees: bool,
+    /// Approximate (decimal) results instead of exact ones.
+    pub approx: bool,
+}
+
+/// A computer algebra engine.
+pub trait Cas {
+    /// Evaluate one command. `Ok` is the result as text (Giac syntax: `2*x+1`, `[x=1,x=-1]`),
+    /// `Err` an error message.
+    fn eval(&mut self, input: &str, settings: Settings) -> Result<String, String>;
+
+    /// Name and version, for About and the status line.
+    fn name(&self) -> String;
+}
+
+/// Stand-in when no engine is built in.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Unavailable;
+
+impl Cas for Unavailable {
+    fn eval(&mut self, _: &str, _: Settings) -> Result<String, String> {
+        Err("no CAS engine in this build (build with the giac feature)".into())
+    }
+
+    fn name(&self) -> String {
+        "none".into()
+    }
+}
+
+/// The engine this build has: Giac when compiled in, otherwise [`Unavailable`].
+pub fn engine() -> alloc::boxed::Box<dyn Cas> {
+    #[cfg(feature = "giac")]
+    {
+        alloc::boxed::Box::new(giac::Giac::new())
+    }
+    #[cfg(not(feature = "giac"))]
+    {
+        alloc::boxed::Box::new(Unavailable)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_explains_itself() {
+        let mut c = Unavailable;
+        let e = c.eval("factor(x^2-1)", Settings::default()).unwrap_err();
+        assert!(e.contains("giac"));
+    }
+}

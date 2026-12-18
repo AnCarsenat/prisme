@@ -1,0 +1,18 @@
+[package]
+name = "prisme-cas"
+description = "Pr1sme CAS engine interface; Giac backend behind the `giac` feature (ADR-0004, ADR-0005)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = []
+# Link Giac (GPL-3.0) through a small C++ shim. Needs a built Giac: set PRISME_GIAC_DIR to its
+# install prefix (include/giac/, lib/libgiac.a). Off by default, so CI builds without Giac.
+giac = ["dep:cc"]
+
+[build-dependencies]
+cc = { version = "1", optional = true }

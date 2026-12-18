@@ -24,7 +24,8 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
 - Suspend-to-RAM in emulation where modelable; real STR deferred to hardware.
 
 ## Phase 3 — CAS
-- Cross-build current upstream Giac for the target. (ADR-0005)
+- CAS app, engine interface and Giac shim — done (`prisme-cas`, `giac` feature).
+- Build Giac 2.1.0 for the host (simulator), then cross-build for the target. (ADR-0005)
 - Rust FFI crate around libgiac; CAS app in the launcher; Python `cas` binding.
 - Measure RAM/perf; trim Giac feature set to fit. Compare capability vs HP's Giac 1.5.0.
 
