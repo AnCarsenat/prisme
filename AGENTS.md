@@ -43,8 +43,20 @@ so **run it before pushing** — green locally means green in CI.
 | `deny` | `cargo deny`: RUSTSEC vulnerabilities, **unmaintained** and yanked crates, licence policy (GPL-3.0-compatible only), sources |
 | `secrets` | private keys and common tokens |
 
-Planned: emulator boot smoke test (QEMU `mcimx6ul-evk`, once a boot image exists) and image size
-budget. `tools/gauntlet.sh fmt test` runs only some stages while iterating.
+### Major changes: `--emu`
+
+`tools/gauntlet.sh --emu` adds the `emu` stage: the bare-metal probe boots on QEMU `mcimx6ul-evk`
+(i.MX6UL, the G2's chip family) and must print its banner. It is **required for major changes**:
+
+- anything under `boot/`, `platform/`, `payloads/baremetal/`, `tools/emu/`, or the toolchain
+  (`rust-toolchain.toml`, `.cargo/`) — CI detects these and adds `--emu` itself;
+- any PR labelled **`major`** — put the label on changes with wide reach (new crates, changes to
+  the HAL or the boot contract, large refactors); CI re-runs when the label is added;
+- every push to `main`.
+
+Run `tools/gauntlet.sh --emu` locally before pushing such a change.
+
+Planned: image size budget. `tools/gauntlet.sh fmt test` runs only some stages while iterating.
 
 A stage may never be skipped, weakened or silenced (`#[allow]`, `ignore = [...]` in `deny.toml`)
 to get a PR through without human review. Golden images change only with
