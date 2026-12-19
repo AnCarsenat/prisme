@@ -22,7 +22,7 @@ extern crate alloc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13, FONT_7X13_BOLD};
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
@@ -287,8 +287,8 @@ impl Calc {
 
     fn draw_algebraic(&self, fb: &mut Framebuffer, sys: &System, textbook: bool, bottom: i32) {
         let t = sys.theme;
-        let expr_st = MonoTextStyle::new(&FONT_7X13, t.ink);
-        let res_st = MonoTextStyle::new(&FONT_7X13_BOLD, t.ink);
+        let expr_st = MonoTextStyle::new(&FONT_6X13, t.ink);
+        let res_st = MonoTextStyle::new(&FONT_6X13, t.ink);
         let err_st = MonoTextStyle::new(&FONT_6X10, t.accent);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
         // Newest entry just above the input, older ones upwards.
@@ -340,19 +340,19 @@ impl Calc {
                     .draw(fb);
             }
             text(fb, &alloc::format!("{}", k + 1), Point::new(6, y + 1), MonoTextStyle::new(&FONT_6X10, muted));
-            text(fb, &st.label, Point::new(34, y), MonoTextStyle::new(&FONT_7X13, ink));
+            text(fb, &st.label, Point::new(34, y), MonoTextStyle::new(&FONT_6X13, ink));
             // The top of the stack after this step, level 1 rightmost.
             let tail: Vec<String> = st.stack.iter().rev().take(3).rev().map(|v| format(*v)).collect();
             let summary = if st.stack.is_empty() { "empty".into() } else { tail.join("  ") };
-            let st_style = MonoTextStyle::new(&FONT_7X13_BOLD, ink);
+            let st_style = MonoTextStyle::new(&FONT_6X13, ink);
             text(fb, &summary, Point::new(WIDTH_I - 6 - text_width(&summary, st_style), y), st_style);
         }
     }
 
     fn draw_rpn(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
-        let val = MonoTextStyle::new(&FONT_7X13_BOLD, t.ink);
-        let lvl = MonoTextStyle::new(&FONT_7X13, t.muted);
+        let val = MonoTextStyle::new(&FONT_6X13, t.ink);
+        let lvl = MonoTextStyle::new(&FONT_6X13, t.muted);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
         let mut y = INPUT_Y - 4;
         if let Some(m) = &self.message {

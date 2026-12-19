@@ -5,7 +5,7 @@
 use alloc::format;
 use alloc::string::String;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13};
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
@@ -108,8 +108,8 @@ impl App for Settings {
                     .draw(fb);
             }
             let (ink, muted) = if on { (t.sel_ink, t.sel_ink) } else { (t.ink, t.muted) };
-            let st = MonoTextStyle::new(&FONT_7X13, ink);
-            text(fb, &format!("{}", i + 1), Point::new(8, y + 3), MonoTextStyle::new(&FONT_7X13, muted));
+            let st = MonoTextStyle::new(&FONT_6X13, ink);
+            text(fb, &format!("{}", i + 1), Point::new(8, y + 3), MonoTextStyle::new(&FONT_6X13, muted));
             text(fb, label, Point::new(26, y + 3), st);
             text(fb, value, Point::new(WIDTH_I - 8 - text_width(value, st), y + 3), st);
             text(fb, about, Point::new(26, y + 17), MonoTextStyle::new(&FONT_6X10, muted));
@@ -131,8 +131,8 @@ impl App for Settings {
         ];
         for (k, (label, value)) in info.iter().enumerate() {
             let y = sep + 5 + k as i32 * 14;
-            let st = MonoTextStyle::new(&FONT_7X13, t.ink);
-            text(fb, label, Point::new(26, y), MonoTextStyle::new(&FONT_7X13, t.muted));
+            let st = MonoTextStyle::new(&FONT_6X13, t.ink);
+            text(fb, label, Point::new(26, y), MonoTextStyle::new(&FONT_6X13, t.muted));
             text(fb, value, Point::new(WIDTH_I - 8 - text_width(value, st), y), st);
         }
     }

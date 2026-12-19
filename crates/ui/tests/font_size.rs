@@ -4,10 +4,13 @@
 //! title bar have 10 px capitals, table digits 9 px. This test finds every `FONT_…` used in the
 //! source tree, renders a capital E in it, and fails if any is taller than 10 px — or if a font
 //! appears that this table does not know, so a new font can't slip in unmeasured.
+//!
+//! The style is deliberately minimal: two sizes, no bold. 6×13 for content (9 px capitals, like
+//! the Prime's table digits), 6×10 for small labels. A third size or a bold face fails here.
 
 use std::path::{Path, PathBuf};
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13, FONT_7X13, FONT_7X13_BOLD};
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::{MonoFont, MonoTextStyle};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
@@ -21,8 +24,6 @@ fn known(name: &str) -> Option<&'static MonoFont<'static>> {
     Some(match name {
         "FONT_6X10" => &FONT_6X10,
         "FONT_6X13" => &FONT_6X13,
-        "FONT_7X13" => &FONT_7X13,
-        "FONT_7X13_BOLD" => &FONT_7X13_BOLD,
         _ => return None,
     })
 }

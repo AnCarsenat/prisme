@@ -9,7 +9,7 @@
 
 use alloc::string::String;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13};
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
@@ -251,9 +251,9 @@ pub fn typed_text(key: Key, alpha: &mut Alpha, shift: &mut bool) -> Option<Strin
 /// bar cursor, and the letter mode at the right edge.
 pub fn draw_line(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, y: i32, sys: &System) {
     let t = sys.theme;
-    let ink = MonoTextStyle::new(&FONT_7X13, t.ink);
-    let muted = MonoTextStyle::new(&FONT_7X13, t.muted);
-    let cw = FONT_7X13.character_size.width as i32;
+    let ink = MonoTextStyle::new(&FONT_6X13, t.ink);
+    let muted = MonoTextStyle::new(&FONT_6X13, t.muted);
+    let cw = FONT_6X13.character_size.width as i32;
     let mut x = 6;
     if !prefix.is_empty() {
         x = text(fb, prefix, Point::new(x, y), muted) + 4;
