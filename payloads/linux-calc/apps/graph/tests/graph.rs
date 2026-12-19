@@ -212,8 +212,73 @@ fn touch_tap_traces_the_curve_drag_pans_pinch_zooms() {
 fn symb_touch_selects_then_edits_and_toggles() {
     let (mut g, mut s) = (Graph::new(), System::default());
     press(&mut g, &mut s, &[Key::Symb]);
-    tap(&mut g, &mut s, 15, 14 + 51 + 25); // the box of F2
+    tap(&mut g, &mut s, 15, 14 + 34 + 17); // the box of F2
     assert_eq!(g.table(1, &s)[0].1.len(), 1, "F2 hidden: one column left");
-    tap(&mut g, &mut s, 15, 14 + 51 + 25);
+    tap(&mut g, &mut s, 15, 14 + 34 + 17);
     assert_eq!(g.table(1, &s)[0].1.len(), 2, "shown again");
+}
+
+// ---- any number of equations ----
+
+#[test]
+fn any_number_of_lines_with_one_empty_at_the_end() {
+    let mut g = Graph::new();
+    assert_eq!(g.lines(), 3, "two examples and an empty line");
+    for i in 0..12 {
+        g.set_function(i, &format!("x+{i}"));
+    }
+    assert_eq!(g.lines(), 13);
+    assert_eq!(g.function(12), "", "always an empty line for the next one");
+    let s = System::default();
+    assert_eq!(g.table(1, &s)[0].1.len(), 12, "every y = f(x) line is in the table");
+}
+
+#[test]
+fn typing_on_the_empty_line_adds_a_new_one() {
+    let (mut g, mut s) = (Graph::new(), System::default());
+    press(&mut g, &mut s, &[Key::Symb, Key::Down, Key::Down, Key::Enter, Key::Xttn, Key::Enter]);
+    assert_eq!(g.function(2), "x");
+    assert_eq!(g.lines(), 4);
+    // ... and Down reaches it, scrolling as needed.
+    for _ in 0..8 {
+        g.set_function(g.lines() - 1, "1");
+    }
+    // From line 3, walk down to the last (empty) line; the list scrolls past what fits.
+    for _ in 0..g.lines() - 3 {
+        press(&mut g, &mut s, &[Key::Down]);
+    }
+    press(&mut g, &mut s, &[Key::Enter, Key::D7, Key::Enter]);
+    assert_eq!(g.function(g.lines() - 2), "7", "the last (empty) line was edited");
+}
+
+#[test]
+fn delete_removes_the_selected_line() {
+    let (mut g, mut s) = (Graph::new(), System::default());
+    press(&mut g, &mut s, &[Key::Symb]);
+    g.softkey(2, &mut s); // delete F1
+    assert_eq!(g.function(0), "x^2/5-1");
+    assert_eq!(g.lines(), 2);
+    g.softkey(2, &mut s);
+    g.softkey(2, &mut s); // the empty line is never deleted
+    assert_eq!(g.lines(), 1);
+    assert_eq!(g.function(0), "");
+}
+
+#[test]
+fn num_scrolls_its_columns() {
+    let (mut g, mut s) = (Graph::new(), System::default());
+    for i in 0..6 {
+        g.set_function(i, &format!("{i}x"));
+    }
+    press(&mut g, &mut s, &[Key::Num]);
+    let draw = |g: &Graph| {
+        let mut fb = prisme_hal::Framebuffer::new();
+        g.draw(&mut fb, &System::default());
+        fb
+    };
+    let before = draw(&g);
+    press(&mut g, &mut s, &[Key::Right]);
+    assert_ne!(draw(&g), before, "right shows the next column");
+    press(&mut g, &mut s, &[Key::Left]);
+    assert_eq!(draw(&g), before);
 }
