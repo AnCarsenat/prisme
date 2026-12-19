@@ -115,19 +115,50 @@ impl Entry {
 }
 
 /// Shared state, owned by the launcher and lent to apps.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct System {
     pub theme: Theme,
     pub angle: Angle,
     pub cas: CasMode,
     pub entry: Entry,
+    /// Screen brightness, 10..=100 (%).
+    pub brightness: u8,
+    /// Exam mode: some apps are blocked and the top bar shows EXAM.
+    pub exam: bool,
     pub battery: Option<Battery>,
     pub clock: Option<Clock>,
+}
+
+impl Default for System {
+    fn default() -> Self {
+        System {
+            theme: Theme::default(),
+            angle: Angle::default(),
+            cas: CasMode::default(),
+            entry: Entry::default(),
+            brightness: 100,
+            exam: false,
+            battery: None,
+            clock: None,
+        }
+    }
 }
 
 impl System {
     pub fn is_dark(&self) -> bool {
         self.theme == crate::theme::DARK
+    }
+
+    /// Back to the default settings (angle, CAS, entry, theme, brightness). Exam mode and the
+    /// clock and battery are not settings and stay as they are.
+    pub fn reset_settings(&mut self) {
+        let d = System::default();
+        *self = System { exam: self.exam, battery: self.battery, clock: self.clock, ..d };
+    }
+
+    /// The backlight level for the brightness setting (0..=255).
+    pub fn backlight(&self) -> u8 {
+        (self.brightness.clamp(10, 100) as u32 * 255 / 100) as u8
     }
 
     pub fn toggle_theme(&mut self) {

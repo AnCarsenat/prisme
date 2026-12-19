@@ -400,6 +400,47 @@ fn golden_settings_and_about() {
     golden(&h, "about.png");
 }
 
+/// Settings with a pinned build, so images don't change with every commit.
+fn pinned_settings(h: &mut Host) {
+    let b = prisme_ui::build::Build::Development { commit: "0123456789ab", modified: false };
+    h.open_app(Box::new(prisme_sysapps::Settings::new("none", b)));
+}
+
+#[test]
+fn golden_settings_tabs() {
+    let mut h = host(LIGHT);
+    pinned_settings(&mut h);
+    h.handle(key(Key::D2));
+    golden(&h, "settings-display.png");
+    h.handle(key(Key::D3));
+    golden(&h, "settings-system.png");
+    h.handle(key(Key::D4));
+    golden(&h, "settings-exam.png");
+}
+
+#[test]
+fn exam_mode_blocks_apps_and_shows_the_badge() {
+    let mut h = host(LIGHT);
+    h.sys.exam = true;
+    golden(&h, "home-exam.png");
+    h.handle(key(Key::D1)); // CAS
+    assert_eq!(h.app_name(), Some("CAS"));
+    let mut fb = Framebuffer::new();
+    h.draw(&mut fb); // the blocked screen, not the CAS
+    h.handle(key(Key::Apps));
+    h.handle(key(Key::D2)); // Calc stays allowed
+    assert_eq!(h.app_name(), Some("Calc"));
+    assert!(prisme_launcher::exam_blocked(AppId::Shell) && !prisme_launcher::exam_blocked(AppId::Graph));
+}
+
+#[test]
+fn brightness_drives_the_backlight() {
+    let mut p = Headless::new();
+    p.tap_key(Key::D8).tap_key(Key::D2).tap_key(Key::Down).tap_key(Key::Minus).tap_key(Key::Minus);
+    run(&mut p, LIGHT);
+    assert_eq!(p.backlight, Some(204), "80 % of 255");
+}
+
 #[test]
 fn golden_editor() {
     let mut h = host(LIGHT);
