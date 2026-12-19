@@ -2,7 +2,9 @@
 # The gauntlet: every check a change must pass before it may merge (AGENTS.md).
 # CI runs exactly this script, so a green local run predicts a green CI run.
 #
-#   tools/gauntlet.sh            run every stage
+#   tools/gauntlet.sh            the everyday stages (fmt clippy test arm deny secrets)
+#   tools/gauntlet.sh --emu      also boot the bare-metal probe on QEMU's i.MX6UL board;
+#                                required for major changes (AGENTS.md)
 #   tools/gauntlet.sh fmt test   run only the named stages
 #
 # GAUNTLET_STRICT=1 (set in CI): a missing tool fails the run instead of skipping the stage.
@@ -81,13 +83,24 @@ stage_secrets() {
     echo "no secrets found"
 }
 
-all=(fmt clippy test arm emu deny secrets)
-stages=("$@")
+all=(fmt clippy test arm deny secrets)
+stages=()
+emu=0
+for a in "$@"; do
+    case $a in
+        --emu) emu=1 ;;
+        *) stages+=("$a") ;;
+    esac
+done
 [ ${#stages[@]} -eq 0 ] && stages=("${all[@]}")
+# --emu adds the emulator boot after the ARM tests.
+if [ $emu = 1 ] && [[ " ${stages[*]} " != *" emu "* ]]; then
+    stages+=(emu)
+fi
 
 for s in "${stages[@]}"; do
     if ! declare -F "stage_$s" >/dev/null; then
-        echo "unknown stage: $s (stages: ${all[*]})"
+        echo "unknown stage: $s (stages: ${all[*]} emu)"
         exit 2
     fi
     say "$s"

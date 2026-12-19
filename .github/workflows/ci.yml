@@ -1,11 +1,17 @@
 # CI = the gauntlet (AGENTS.md). Exactly the script contributors run locally, in strict mode.
 # Actions are pinned to commit SHAs: a moved tag cannot change what runs here.
+#
+# Major changes also boot the bare-metal probe on QEMU (`tools/gauntlet.sh --emu`): a PR labelled
+# `major`, a PR touching the boot level (boot/, platform/, payloads/baremetal/, tools/emu/, the
+# toolchain), and every push to main.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+    # labeled/unlabeled: adding or removing `major` re-runs with or without the emulator.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 permissions:
   contents: read
@@ -24,10 +30,39 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: System packages (qemu-arm for ARM tests, qemu-system-arm for the boot smoke test; X11/Wayland headers for the simulator)
+      - name: Major change? (label, boot-level files, or main)
+        id: major
+        env:
+          EVENT: ${{ github.event_name }}
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'major') }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          emu=""
+          if [ "$EVENT" != pull_request ]; then
+            emu=1
+            why="push to main"
+          elif [ "$LABELLED" = true ]; then
+            emu=1
+            why="label major"
+          else
+            git fetch -q --depth=1 origin "$BASE"
+            touched=$(git diff --name-only "$BASE" HEAD | grep -E '^(boot/|platform/|payloads/baremetal/|tools/emu/|rust-toolchain\.toml|\.cargo/)' || true)
+            if [ -n "$touched" ]; then
+              emu=1
+              why="boot-level files: $(echo $touched)"
+            fi
+          fi
+          echo "emu=$emu" >> "$GITHUB_OUTPUT"
+          echo "Emulator boot test: ${emu:+yes ($why)}${emu:-no}"
+
+      - name: System packages (qemu-arm for ARM tests; X11/Wayland headers for the simulator)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-user qemu-system-arm libxkbcommon-dev libwayland-dev libx11-dev
+          sudo apt-get install -y -qq qemu-user libxkbcommon-dev libwayland-dev libx11-dev
+
+      - name: QEMU system emulator (major changes only)
+        if: steps.major.outputs.emu == '1'
+        run: sudo apt-get install -y -qq qemu-system-arm
 
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
@@ -39,4 +74,6 @@ jobs:
           tool: cargo-deny
 
       - name: Gauntlet
-        run: tools/gauntlet.sh
+        env:
+          EMU: ${{ steps.major.outputs.emu }}
+        run: tools/gauntlet.sh ${EMU:+--emu}
