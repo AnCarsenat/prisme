@@ -75,3 +75,51 @@ fn files_new_folder_rename_delete() {
     press(&mut f, &mut s, &[Key::Enter]);
     assert!(!fs.borrow().exists("/home/user/n"));
 }
+
+// ---- Editor ----
+
+use prisme_sysapps::Editor;
+
+#[test]
+fn editor_types_lines_and_saves_to_the_shared_files() {
+    let fs = prisme_fs::shared();
+    let (mut e, mut s) = (Editor::new(fs.clone()), System::default());
+    press(&mut e, &mut s, &[Key::D1, Key::Plus, Key::D2, Key::Enter, Key::D3]);
+    assert_eq!(e.text(), "1+2\n3");
+    assert!(e.is_dirty());
+    press(&mut e, &mut s, &[Key::Left, Key::Backspace]);
+    assert_eq!(e.text(), "1+23", "backspace at a line start joins the lines");
+    e.softkey(1, &mut s); // save: no name yet, asks for one
+                          // "m": Shift, Alpha, M (the +/- key).
+    press(&mut e, &mut s, &[Key::Shift, Key::Alpha, Key::Neg, Key::Enter]);
+    assert_eq!(fs.borrow().read("/home/user/m").unwrap(), "1+23\n");
+    assert!(!e.is_dirty());
+    assert_eq!(e.path(), Some("/home/user/m"));
+}
+
+#[test]
+fn editor_asks_before_losing_changes() {
+    let fs = prisme_fs::shared();
+    let (mut e, mut s) = (Editor::new(fs), System::default());
+    press(&mut e, &mut s, &[Key::D7]);
+    assert_eq!(
+        e.handle(Event::Key { key: Key::Esc, pressed: true }, &mut s),
+        AppAction::Redraw,
+        "asks, does not leave"
+    );
+    assert_eq!(e.handle(Event::Key { key: Key::Esc, pressed: true }, &mut s), AppAction::Redraw, "Esc: keep editing");
+    assert_eq!(e.text(), "7");
+    e.softkey(5, &mut s); // close: asks again
+    assert_eq!(e.softkey(5, &mut s), AppAction::Exit, "discard leaves");
+}
+
+#[test]
+fn editor_opens_a_file_from_the_list() {
+    let fs = prisme_fs::shared();
+    let (mut e, mut s) = (Editor::new(fs), System::default());
+    e.softkey(0, &mut s); // open: lists files under home
+    press(&mut e, &mut s, &[Key::Enter]); // the first file, notes.txt
+    assert_eq!(e.path(), Some("/home/user/notes.txt"));
+    assert_eq!(e.text(), "Welcome to Pr1sme.\nThis is your home folder.");
+    assert!(!e.is_dirty());
+}

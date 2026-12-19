@@ -399,3 +399,15 @@ fn golden_settings_and_about() {
     h.handle(key(Key::D9));
     golden(&h, "about.png");
 }
+
+#[test]
+fn golden_editor() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D6)); // Editor
+    h.handle(tap(10, 230)); // open
+    h.handle(key(Key::Enter)); // notes.txt
+    press(&mut h, &[Key::Down, Key::Shift, Key::Right, Key::Enter]);
+    type_line(&mut h, "f(x) = x^2 - 2");
+    press(&mut h, &keys_for("roots near 1.41"));
+    golden(&h, "editor.png");
+}

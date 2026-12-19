@@ -305,6 +305,7 @@ pub fn open(id: AppId, fs: &prisme_fs::SharedFs) -> Box<dyn App> {
         AppId::Graph => Box::new(prisme_graph::Graph::new()),
         AppId::Shell => Box::new(prisme_shell::Shell::with_fs(fs.clone())),
         AppId::Files => Box::new(prisme_sysapps::Files::new(fs.clone())),
+        AppId::Editor => Box::new(prisme_sysapps::Editor::new(fs.clone())),
         AppId::Settings => Box::new(prisme_sysapps::Settings::new(&engine)),
         AppId::About => Box::new(prisme_sysapps::About::new(&engine)),
         other => Box::new(Placeholder(APPS.iter().find(|a| a.id == other).expect("every AppId is in APPS"))),
