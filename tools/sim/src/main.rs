@@ -1,205 +1,67 @@
 //! `prisme-sim`: run Pr1sme payload code on the desktop (ADR-0010, tier 1).
 //!
-//! The G2 panel (320×240) in a window scaled 3×. PC keys map to G2 keys (see `keymap`), the
-//! left mouse button is the finger. Suspend shows a dim "sleeping" frame until any key.
+//! The G2 panel (320×240) in a window, scaled. Keys are read as the **characters your keyboard
+//! layout types** (AZERTY, QWERTZ… all work) and turned into the G2 keys that type them; held
+//! keys repeat. The left mouse button is the finger, the wheel is a pinch. Suspend shows a dark
+//! panel until any key.
 //!
-//! `cargo run -p prisme-sim` (options: `-- --dark`, `-- --scale 1|2|4`).
+//! The calculator code runs on its own thread and gets events through a channel, so the window
+//! never drops input while a screen is being drawn.
+//!
+//! `cargo run -p prisme-sim` (options: `-- --dark`, `-- --scale 1|2|3|4`).
 
-use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+mod keymap;
 
-use minifb::{Key as Pc, KeyRepeat, MouseButton, MouseMode, Scale, Window, WindowOptions};
-use prisme_hal::{Battery, Clock, Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
+use std::num::NonZeroU32;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-/// PC key → the G2 keys to tap. Letters are typed the G2 way: Alpha + the key with that letter
-/// (lowercase: Shift, Alpha, key). Ctrl+letter gives the function keys. Keyboard-first apps should
-/// be fully usable from this map; see README.md.
-fn translate(k: Pc, shift: bool, ctrl: bool) -> Vec<Key> {
-    let one = |key| vec![key];
-    if ctrl {
-        return match k {
-            Pc::S => one(Key::Sin),
-            Pc::C => one(Key::Cos),
-            Pc::T => one(Key::Tan),
-            Pc::L => one(Key::Ln),
-            Pc::G => one(Key::Log),
-            Pc::P => one(Key::Pow),
-            Pc::Q => one(Key::Square),
-            Pc::N => one(Key::Neg),
-            Pc::E => one(Key::Eex),
-            Pc::X => one(Key::Xttn),
-            Pc::A => one(Key::AbC),
-            _ => vec![],
-        };
-    }
-    if let Some(c) = letter(k) {
-        let key = Key::for_alpha(c).expect("every letter is on a G2 key");
-        return if shift { vec![Key::Alpha, key] } else { vec![Key::Shift, Key::Alpha, key] };
-    }
-    if shift {
-        // Shifted PC symbols that have their own G2 key.
-        return match k {
-            Pc::Key9 | Pc::Key0 => one(Key::Paren),
-            Pc::Key6 => one(Key::Pow),
-            Pc::Key8 => one(Key::Multiply),
-            Pc::Equal => one(Key::Plus),
-            Pc::Comma => vec![Key::Shift, Key::D4],
-            Pc::Period => vec![Key::Shift, Key::D5],
-            Pc::Tab => one(Key::Shift),
-            _ => vec![],
-        };
-    }
-    one(match k {
-        Pc::Up => Key::Up,
-        Pc::Down => Key::Down,
-        Pc::Left => Key::Left,
-        Pc::Right => Key::Right,
-        Pc::Enter | Pc::NumPadEnter => Key::Enter,
-        Pc::Escape => Key::Esc,
-        Pc::Backspace | Pc::Delete => Key::Backspace,
-        Pc::Home => Key::Home,
-        Pc::Tab => Key::Shift,
-        Pc::LeftAlt | Pc::RightAlt => Key::Alpha,
-        Pc::F1 => Key::Help,
-        Pc::F2 => Key::Apps,
-        Pc::F3 => Key::Symb,
-        Pc::F4 => Key::Plot,
-        Pc::F5 => Key::Num,
-        Pc::F6 => Key::View,
-        Pc::F7 => Key::Cas,
-        Pc::F8 => Key::Menu,
-        Pc::F9 => Key::Vars,
-        Pc::F10 => Key::Toolbox,
-        Pc::F11 => Key::Template,
-        Pc::F12 | Pc::Pause => Key::On,
-        Pc::Key0 | Pc::NumPad0 => Key::D0,
-        Pc::Key1 | Pc::NumPad1 => Key::D1,
-        Pc::Key2 | Pc::NumPad2 => Key::D2,
-        Pc::Key3 | Pc::NumPad3 => Key::D3,
-        Pc::Key4 | Pc::NumPad4 => Key::D4,
-        Pc::Key5 | Pc::NumPad5 => Key::D5,
-        Pc::Key6 | Pc::NumPad6 => Key::D6,
-        Pc::Key7 | Pc::NumPad7 => Key::D7,
-        Pc::Key8 | Pc::NumPad8 => Key::D8,
-        Pc::Key9 | Pc::NumPad9 => Key::D9,
-        Pc::Period | Pc::NumPadDot => Key::Dot,
-        Pc::Comma => Key::Comma,
-        Pc::Equal => return vec![Key::Shift, Key::Dot],
-        Pc::Space => Key::Space,
-        Pc::NumPadPlus => Key::Plus,
-        Pc::Minus | Pc::NumPadMinus => Key::Minus,
-        Pc::NumPadAsterisk => Key::Multiply,
-        Pc::Slash | Pc::NumPadSlash => Key::Divide,
-        Pc::LeftBracket | Pc::RightBracket => Key::Paren,
-        _ => return vec![],
-    })
+use prisme_hal::{Battery, Clock, Event, Framebuffer, Platform, TouchPhase, HEIGHT, WIDTH};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::keyboard::ModifiersState;
+use winit::window::{Window, WindowId};
+
+/// Window → calculator.
+enum ToCalc {
+    Event(Event),
+    /// Any key while suspended.
+    Wake,
+    Closed,
 }
 
-fn letter(k: Pc) -> Option<char> {
-    let letters = [
-        Pc::A,
-        Pc::B,
-        Pc::C,
-        Pc::D,
-        Pc::E,
-        Pc::F,
-        Pc::G,
-        Pc::H,
-        Pc::I,
-        Pc::J,
-        Pc::K,
-        Pc::L,
-        Pc::M,
-        Pc::N,
-        Pc::O,
-        Pc::P,
-        Pc::Q,
-        Pc::R,
-        Pc::S,
-        Pc::T,
-        Pc::U,
-        Pc::V,
-        Pc::W,
-        Pc::X,
-        Pc::Y,
-        Pc::Z,
-    ];
-    letters.iter().position(|&l| l == k).map(|i| (b'A' + i as u8) as char)
+/// Calculator → window.
+#[derive(Debug)]
+enum ToWindow {
+    Frame,
+    Sleep,
 }
 
+/// What the calculator thread sees: a [`Platform`] fed by the window.
 struct Sim {
-    window: Window,
     fb: Framebuffer,
-    frame: Vec<u32>,
-    queue: VecDeque<Event>,
-    finger_down: bool,
+    shown: Arc<Mutex<Vec<u32>>>,
+    rx: Receiver<ToCalc>,
+    proxy: EventLoopProxy<ToWindow>,
+    open: Arc<AtomicBool>,
     backlight: u8,
 }
 
 impl Sim {
-    fn new(scale: Scale) -> Self {
-        let mut window = Window::new(
-            "Pr1sme simulator (HP Prime G2) — F1 Help, F2 Apps, F12 On",
-            WIDTH as usize,
-            HEIGHT as usize,
-            WindowOptions { scale, ..WindowOptions::default() },
-        )
-        .unwrap_or_else(|e| {
-            eprintln!("cannot open a window: {e}");
-            std::process::exit(1)
-        });
-        window.set_target_fps(60);
-        Self {
-            window,
-            fb: Framebuffer::new(),
-            frame: vec![0; (WIDTH * HEIGHT) as usize],
-            queue: VecDeque::new(),
-            finger_down: false,
-            backlight: 255,
-        }
-    }
-
-    /// Pump the window once and turn PC input into G2 events.
-    fn pump(&mut self) {
-        self.window.update_with_buffer(&self.frame, WIDTH as usize, HEIGHT as usize).ok();
-        let shift = self.window.is_key_down(Pc::LeftShift) || self.window.is_key_down(Pc::RightShift);
-        let ctrl = self.window.is_key_down(Pc::LeftCtrl) || self.window.is_key_down(Pc::RightCtrl);
-        for k in self.window.get_keys_pressed(KeyRepeat::Yes) {
-            for key in translate(k, shift, ctrl) {
-                self.queue.push_back(Event::Key { key, pressed: true });
-                self.queue.push_back(Event::Key { key, pressed: false });
-            }
-        }
-        let down = self.window.get_mouse_down(MouseButton::Left);
-        if let Some((x, y)) = self.window.get_mouse_pos(MouseMode::Clamp) {
-            let (x, y) = (x as u16, y as u16);
-            let phase = match (self.finger_down, down) {
-                (false, true) => Some(TouchPhase::Down),
-                (true, true) => Some(TouchPhase::Move),
-                (true, false) => Some(TouchPhase::Up),
-                (false, false) => None,
-            };
-            if let Some(phase) = phase {
-                self.queue.push_back(Event::Touch { x, y, phase });
-            }
-        }
-        self.finger_down = down;
-        // Mouse wheel = pinch around the pointer.
-        if let (Some((_, dy)), Some((x, y))) =
-            (self.window.get_scroll_wheel(), self.window.get_mouse_pos(MouseMode::Clamp))
-        {
-            if dy != 0.0 {
-                let scale_milli = if dy > 0.0 { 1250 } else { 800 };
-                self.queue.push_back(Event::Pinch { x: x as u16, y: y as u16, scale_milli });
-            }
-        }
-    }
-
-    fn blit(&mut self) {
-        let dim = |c: u8| (c as u32 * (self.backlight as u32 + 30).min(255) / 255) as u8;
-        for (dst, [r, g, b]) in self.frame.iter_mut().zip(self.fb.to_rgb888()) {
+    fn publish(&mut self) {
+        let level = (self.backlight as u32 + 30).min(255);
+        let dim = |c: u8| (c as u32 * level / 255) as u8;
+        let mut out = self.shown.lock().expect("frame lock");
+        for (dst, [r, g, b]) in out.iter_mut().zip(self.fb.to_rgb888()) {
             *dst = (dim(r) as u32) << 16 | (dim(g) as u32) << 8 | dim(b) as u32;
         }
+        drop(out);
+        let _ = self.proxy.send_event(ToWindow::Frame);
     }
 }
 
@@ -209,41 +71,46 @@ impl Platform for Sim {
     }
 
     fn present(&mut self) {
-        self.blit();
+        self.publish();
     }
 
     fn next_event(&mut self, timeout_ms: Option<u32>) -> Option<Event> {
-        let deadline = timeout_ms.map(|t| Instant::now() + Duration::from_millis(t as u64));
-        loop {
-            if let Some(ev) = self.queue.pop_front() {
-                return Some(ev);
+        let msg = match timeout_ms {
+            Some(ms) => match self.rx.recv_timeout(Duration::from_millis(ms as u64)) {
+                Ok(m) => m,
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => ToCalc::Closed,
+            },
+            None => self.rx.recv().unwrap_or(ToCalc::Closed),
+        };
+        match msg {
+            ToCalc::Event(e) => Some(e),
+            ToCalc::Wake => None,
+            ToCalc::Closed => {
+                self.open.store(false, Ordering::SeqCst);
+                None
             }
-            if !self.window.is_open() || deadline.is_some_and(|d| Instant::now() >= d) {
-                return None;
-            }
-            self.pump();
         }
     }
 
     fn set_backlight(&mut self, level: u8) {
         self.backlight = level;
-        self.blit();
+        self.publish();
     }
 
     fn suspend(&mut self) {
-        // Show a dark panel until any key, like waking a sleeping calculator.
-        self.frame.fill(0);
-        self.queue.clear();
-        while self.window.is_open() {
-            self.window.update_with_buffer(&self.frame, WIDTH as usize, HEIGHT as usize).ok();
-            if !self.window.get_keys_pressed(KeyRepeat::No).is_empty() || self.window.get_mouse_down(MouseButton::Left)
-            {
-                break;
+        let _ = self.proxy.send_event(ToWindow::Sleep);
+        // Sleep until a key (the window sends Wake) or the window closes.
+        loop {
+            match self.rx.recv() {
+                Ok(ToCalc::Wake) => break,
+                Ok(ToCalc::Closed) | Err(_) => {
+                    self.open.store(false, Ordering::SeqCst);
+                    break;
+                }
+                Ok(ToCalc::Event(_)) => {}
             }
         }
-        // Drop the wake-up key so it doesn't also act.
-        self.window.update();
-        self.queue.clear();
     }
 
     fn battery(&self) -> Option<Battery> {
@@ -262,31 +129,196 @@ impl Platform for Sim {
     }
 
     fn is_open(&self) -> bool {
-        self.window.is_open()
+        self.open.load(Ordering::SeqCst)
     }
 }
 
+/// The window side.
+struct Ui {
+    scale: u32,
+    window: Option<Rc<Window>>,
+    surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
+    shown: Arc<Mutex<Vec<u32>>>,
+    tx: Sender<ToCalc>,
+    modifiers: ModifiersState,
+    cursor: (u16, u16),
+    finger: bool,
+    sleeping: bool,
+}
+
+impl Ui {
+    fn send(&self, e: Event) {
+        let _ = self.tx.send(ToCalc::Event(e));
+    }
+
+    fn panel_pos(&self, x: f64, y: f64) -> (u16, u16) {
+        let s = self.scale as f64 * self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        ((x / s).clamp(0.0, (WIDTH - 1) as f64) as u16, (y / s).clamp(0.0, (HEIGHT - 1) as f64) as u16)
+    }
+
+    fn redraw(&mut self) {
+        let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else { return };
+        let size = window.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
+        if surface.resize(w, h).is_err() {
+            return;
+        }
+        let Ok(mut buf) = surface.buffer_mut() else { return };
+        let frame = self.shown.lock().expect("frame lock");
+        let (bw, bh) = (size.width as usize, size.height as usize);
+        for y in 0..bh {
+            let sy = (y * HEIGHT as usize / bh).min(HEIGHT as usize - 1);
+            for x in 0..bw {
+                let sx = (x * WIDTH as usize / bw).min(WIDTH as usize - 1);
+                buf[y * bw + x] = if self.sleeping { 0 } else { frame[sy * WIDTH as usize + sx] };
+            }
+        }
+        drop(frame);
+        let _ = buf.present();
+    }
+}
+
+impl ApplicationHandler<ToWindow> for Ui {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title("Pr1sme simulator (HP Prime G2) - F1 Help, F2 Apps, F12 On")
+            .with_inner_size(LogicalSize::new(WIDTH * self.scale, HEIGHT * self.scale))
+            .with_resizable(false);
+        let window = match el.create_window(attrs) {
+            Ok(w) => Rc::new(w),
+            Err(e) => {
+                eprintln!("cannot open a window: {e}");
+                el.exit();
+                return;
+            }
+        };
+        let context = softbuffer::Context::new(window.clone()).expect("display connection");
+        self.surface = Some(softbuffer::Surface::new(&context, window.clone()).expect("drawing surface"));
+        self.window = Some(window);
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, msg: ToWindow) {
+        if let ToWindow::Sleep = msg {
+            self.sleeping = true;
+        }
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                let _ = self.tx.send(ToCalc::Closed);
+                el.exit();
+            }
+            WindowEvent::RedrawRequested => self.redraw(),
+            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if self.sleeping {
+                    // Any key wakes the calculator and does nothing else.
+                    if !event.repeat {
+                        self.sleeping = false;
+                        let _ = self.tx.send(ToCalc::Wake);
+                    }
+                    return;
+                }
+                // Held keys repeat: every press, first or repeated, types again.
+                let ctrl = self.modifiers.control_key();
+                for key in keymap::translate(&event.logical_key, event.text.as_deref(), ctrl) {
+                    self.send(Event::Key { key, pressed: true });
+                    self.send(Event::Key { key, pressed: false });
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = self.panel_pos(position.x, position.y);
+                if self.finger {
+                    self.send(Event::Touch { x: self.cursor.0, y: self.cursor.1, phase: TouchPhase::Move });
+                }
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if self.sleeping {
+                    if state == ElementState::Pressed {
+                        self.sleeping = false;
+                        let _ = self.tx.send(ToCalc::Wake);
+                    }
+                    return;
+                }
+                self.finger = state == ElementState::Pressed;
+                let phase = if self.finger { TouchPhase::Down } else { TouchPhase::Up };
+                self.send(Event::Touch { x: self.cursor.0, y: self.cursor.1, phase });
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y as f64,
+                    MouseScrollDelta::PixelDelta(p) => p.y,
+                };
+                if dy != 0.0 {
+                    let scale_milli = if dy > 0.0 { 1250 } else { 800 };
+                    self.send(Event::Pinch { x: self.cursor.0, y: self.cursor.1, scale_milli });
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn usage() -> ! {
+    eprintln!("usage: prisme-sim [--dark] [--scale 1|2|3|4]");
+    std::process::exit(2)
+}
+
 fn main() {
-    let mut scale = Scale::X2;
+    let mut scale = 2;
     let mut theme = prisme_launcher::LIGHT;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--dark" => theme = prisme_launcher::DARK,
-            "--scale" => match args.next().as_deref() {
-                Some("1") => scale = Scale::X1,
-                Some("2") => scale = Scale::X2,
-                Some("4") => scale = Scale::X4,
+            "--scale" => match args.next().and_then(|s| s.parse().ok()) {
+                Some(s @ 1..=4) => scale = s,
                 _ => usage(),
             },
             _ => usage(),
         }
     }
-    let mut sim = Sim::new(scale);
-    prisme_launcher::run(&mut sim, theme);
-}
 
-fn usage() -> ! {
-    eprintln!("usage: prisme-sim [--dark] [--scale 1|2|4]");
-    std::process::exit(2)
+    let event_loop = EventLoop::<ToWindow>::with_user_event().build().unwrap_or_else(|e| {
+        eprintln!("cannot start the window system: {e}");
+        std::process::exit(1)
+    });
+    let shown = Arc::new(Mutex::new(vec![0u32; (WIDTH * HEIGHT) as usize]));
+    let open = Arc::new(AtomicBool::new(true));
+    let (tx, rx) = channel();
+
+    // The calculator runs on its own thread.
+    let mut sim = Sim {
+        fb: Framebuffer::new(),
+        shown: shown.clone(),
+        rx,
+        proxy: event_loop.create_proxy(),
+        open: open.clone(),
+        backlight: 255,
+    };
+    let calc = std::thread::spawn(move || prisme_launcher::run(&mut sim, theme));
+
+    let mut ui = Ui {
+        scale,
+        window: None,
+        surface: None,
+        shown,
+        tx,
+        modifiers: ModifiersState::empty(),
+        cursor: (0, 0),
+        finger: false,
+        sleeping: false,
+    };
+    if let Err(e) = event_loop.run_app(&mut ui) {
+        eprintln!("window system error: {e}");
+    }
+    let _ = ui.tx.send(ToCalc::Closed);
+    let _ = calc.join();
 }
