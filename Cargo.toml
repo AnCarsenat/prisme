@@ -25,7 +25,6 @@ rust-version = "1.80"
 [workspace.dependencies]
 embedded-graphics = "0.8"
 png = "0.17"
-minifb = "0.28"
 prisme-cas = { path = "crates/cas" }
 prisme-fs = { path = "crates/fs" }
 prisme-hal = { path = "crates/hal", default-features = false }

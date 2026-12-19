@@ -10,6 +10,9 @@ publish = false
 
 [dependencies]
 jiff = "0.2"
-minifb = { workspace = true }
+softbuffer = "0.4"
+# Default features minus title-bar font rendering on Wayland (it pulls the unmaintained
+# ttf-parser); decorations stay.
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 prisme-hal = { workspace = true }
 prisme-launcher = { workspace = true }

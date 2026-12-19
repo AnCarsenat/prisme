@@ -6,26 +6,27 @@ standing in for the G2 keyboard, the mouse for the finger.
 ```
 cargo run -p prisme-sim                # light theme (default)
 cargo run -p prisme-sim -- --dark      # dark theme
-cargo run -p prisme-sim -- --scale 4   # bigger window (1, 2 or 4)
+cargo run -p prisme-sim -- --scale 3   # bigger window (1 to 4)
 ```
 
 ## Keys
 
-Letters are typed the G2 way, so what you practise in the simulator works on the calculator:
-a lowercase letter is sent as **Shift, Alpha, key**; with PC Shift held, as **Alpha, key**
-(capital). On the home screen, Alpha + letter jumps to the app starting with it.
+Keys are read as the **characters your keyboard layout types**, so AZERTY, QWERTZ and others
+work; held keys repeat. Letters are typed the G2 way, so what you practise here works on the
+calculator: a small letter is sent as **Shift, Alpha, key**, a capital as **Alpha, key**. On the
+home screen, Alpha + letter jumps to the app starting with it.
 
 | PC | G2 | | PC | G2 |
 |---|---|---|---|---|
 | arrows, Enter, Esc | same | | F1 | Help |
-| Backspace / Delete | Backspace | | F2 | Apps |
-| Home | Home (Shift+Home: status panel) | | F3 / F4 / F5 / F6 | Symb / Plot / Num / View |
+| Backspace / Delete | Backspace / delete after | | F2 | Apps |
+| Home | Home (Tab+Home: status panel) | | F3 / F4 / F5 / F6 | Symb / Plot / Num / View |
 | **Tab** | **Shift** | | F7 | CAS |
 | Alt | Alpha | | F8 / F9 / F10 / F11 | Menu / Vars / Toolbox / Template |
-| a–z / A–Z | small / capital letters | | F12 or Pause | **On** (suspend; any key wakes) |
-| 0–9, `.`, `,`, space | same | | `[` `]` or `(` `)` | ( ) |
-| `+ - * / ^` `=` `<` `>` | operators, relations | | Ctrl+S C T L G | SIN COS TAN LN LOG |
-| left mouse / wheel | finger / pinch (zoom) | | Ctrl+P Q N E X A | x^y, x², +/−, EEX, x t θ n, a b/c |
+| letters, digits, `. , space` | same | | F12 or Pause | **On** (suspend; any key wakes) |
+| `+ - * / ^` `=` `<` `>` | operators, relations | | `(` `[` / `)` `]` | ( ) / step over ) |
+| left mouse / wheel | finger / pinch (zoom) | | Ctrl+S C T L G | SIN COS TAN LN LOG |
+| | | | Ctrl+P Q N E X A | x^y, x², +/−, EEX, x t θ n, a b/c |
 
 ## Known differences from the real G2
 
