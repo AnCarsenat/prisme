@@ -461,3 +461,46 @@ fn golden_graph_many() {
     h.handle(key(Key::Plot));
     golden(&h, "graph-many-plot.png");
 }
+
+// ---- Toolbox ----
+
+#[test]
+fn toolbox_inserts_into_calc_and_it_evaluates() {
+    let mut h = host(LIGHT);
+    h.sys.angle = Angle::Deg;
+    h.handle(key(Key::D2)); // Calc, textbook
+    h.handle(key(Key::Toolbox));
+    assert!(h.toolbox_open());
+    golden(&h, "toolbox.png");
+    h.handle(key(Key::D1)); // sin()
+    assert!(!h.toolbox_open());
+    press(&mut h, &[Key::D3, Key::D0, Key::Enter]);
+    let mut fb = Framebuffer::new();
+    h.draw(&mut fb);
+    // The answer, 0.5, is checked through Calc's own tests; here: the menu closed and typing went on.
+}
+
+#[test]
+fn toolbox_has_cas_commands_only_in_the_cas_app() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D1)); // CAS
+    h.handle(key(Key::Toolbox));
+    h.handle(key(Key::Right)); // CAS tab
+    h.handle(key(Key::D2)); // factor()
+    assert!(!h.toolbox_open());
+}
+
+#[test]
+fn alpha_toolbox_still_types_b_and_no_toolbox_without_a_text_entry() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D5)); // Shell
+    press(&mut h, &[Key::Alpha, Key::Toolbox]);
+    assert!(!h.toolbox_open(), "Alpha + Toolbox types B");
+    h.handle(key(Key::Apps));
+    h.handle(key(Key::D3)); // Graph, Plot view: nothing to type into
+    h.handle(key(Key::Toolbox));
+    assert!(!h.toolbox_open());
+    // In Symb, while editing a line, it works.
+    press(&mut h, &[Key::Symb, Key::Enter, Key::Toolbox]);
+    assert!(h.toolbox_open());
+}

@@ -152,6 +152,11 @@ impl App for CasApp {
         AppAction::Redraw
     }
 
+    fn insert(&mut self, text: &str) -> Option<AppAction> {
+        self.input.type_text(text);
+        Some(AppAction::Redraw)
+    }
+
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let _ = fb.clear(t.paper);

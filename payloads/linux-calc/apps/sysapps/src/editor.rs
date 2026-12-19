@@ -166,7 +166,7 @@ impl Editor {
         self.lines[self.row].char_indices().nth(col).map_or(self.lines[self.row].len(), |(i, _)| i)
     }
 
-    fn insert(&mut self, s: &str) {
+    fn insert_str(&mut self, s: &str) {
         let at = self.byte(self.col);
         self.lines[self.row].insert_str(at, s);
         // "sin()" and "()" leave the cursor inside the brackets.
@@ -291,7 +291,7 @@ impl Editor {
             _ => {
                 self.shift = shift;
                 match typed_text(key, &mut self.alpha, &mut self.shift) {
-                    Some(t) => self.insert(&t),
+                    Some(t) => self.insert_str(&t),
                     None => return AppAction::None,
                 }
             }
@@ -458,6 +458,17 @@ impl App for Editor {
             (Mode::Discard(_), 5) => self.handle(Event::Key { key: Key::Enter, pressed: true }, sys),
             _ => AppAction::None,
         }
+    }
+
+    fn insert(&mut self, text: &str) -> Option<AppAction> {
+        if !matches!(self.mode, Mode::Edit) {
+            return None;
+        }
+        if !text.is_empty() {
+            self.insert_str(text);
+            self.keep_visible();
+        }
+        Some(AppAction::Redraw)
     }
 
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {

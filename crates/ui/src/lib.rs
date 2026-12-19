@@ -20,6 +20,7 @@ pub mod softkeys;
 pub mod system;
 pub mod textbook;
 pub mod theme;
+pub mod toolbox;
 pub mod topbar;
 
 use embedded_graphics::mono_font::MonoTextStyle;
@@ -69,6 +70,12 @@ pub trait App {
 
     /// Draw the content area.
     fn draw(&self, fb: &mut Framebuffer, sys: &System);
+
+    /// Insert text chosen in the Toolbox (`sin()`, `pi`...) at the cursor, if the app has a text
+    /// entry open. Returns `None` when it has nowhere to put it.
+    fn insert(&mut self, _text: &str) -> Option<AppAction> {
+        None
+    }
 }
 
 pub(crate) fn fill(fb: &mut Framebuffer, r: Rectangle, c: Rgb565) {

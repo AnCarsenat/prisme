@@ -46,6 +46,8 @@ pub struct Calc {
     input: TextInput,
     /// Textbook mode types in 2D (fractions, exponents, roots).
     math: MathInput,
+    /// The entry mode was Textbook at the last event (where Toolbox text goes).
+    math_active: bool,
     history: Vec<Record>,
     recall: Option<usize>,
     ans: f64,
@@ -391,6 +393,7 @@ impl App for Calc {
     }
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
+        self.math_active = sys.entry == Entry::Textbook;
         let Event::Key { key, pressed: true } = ev else { return AppAction::None };
         self.message = None;
         self.rpn.zero_fill = sys.entry == Entry::RpnPlus;
@@ -444,6 +447,19 @@ impl App for Calc {
             },
         }
         AppAction::Redraw
+    }
+
+    fn insert(&mut self, text: &str) -> Option<AppAction> {
+        if self.timeline.is_some() {
+            return None;
+        }
+        // Textbook mode types in 2D; the others on one line.
+        if self.math_active {
+            self.math.type_text(text);
+        } else {
+            self.input.type_text(text);
+        }
+        Some(AppAction::Redraw)
     }
 
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
