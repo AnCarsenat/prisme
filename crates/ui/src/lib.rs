@@ -74,6 +74,11 @@ pub(crate) fn fill(fb: &mut Framebuffer, r: Rectangle, c: Rgb565) {
     let _ = r.into_styled(PrimitiveStyle::with_fill(c)).draw(fb);
 }
 
+/// Fill a rectangle with one colour.
+pub fn fill_rect(fb: &mut Framebuffer, r: Rectangle, c: Rgb565) {
+    fill(fb, r, c);
+}
+
 /// Draw `s` with its top-left at `at`; returns the x just after it.
 pub fn text(fb: &mut Framebuffer, s: &str, at: Point, st: MonoTextStyle<'_, Rgb565>) -> i32 {
     Text::with_baseline(s, at, st, Baseline::Top).draw(fb).map_or(at.x, |p| p.x)
