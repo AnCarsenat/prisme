@@ -38,7 +38,11 @@ use prisme_ui::{text, text_width, Angle, App, AppAction, System, CONTENT, WIDTH_
 
 use crate::equation::{difference, full_turn, radians, Equation};
 
-const FUNCS: usize = 4;
+/// Height of one Symb line; the list scrolls past what fits.
+const SYMB_ROW: i32 = 34;
+const SYMB_ROWS: usize = (H / SYMB_ROW) as usize;
+/// Function columns shown at once in Num; ←→ scroll the rest.
+const NUM_COLS: usize = 4;
 const TOP: i32 = CONTENT.top_left.y;
 const H: i32 = CONTENT.size.height as i32;
 const W: i32 = WIDTH_I;
@@ -147,7 +151,10 @@ pub enum View {
 const FCN: [&str; 7] = ["Root", "Intersection", "Extremum", "Slope", "y-intercept", "Signed area", "Reset view"];
 
 pub struct Graph {
-    funcs: [Func; FUNCS],
+    /// Any number of lines; the last one is always empty, ready for a new equation.
+    funcs: Vec<Func>,
+    symb_first: usize,
+    num_first: usize,
     view: View,
     sel: usize,
     edit: Option<TextInput>,
@@ -172,7 +179,9 @@ pub struct Graph {
 impl Default for Graph {
     fn default() -> Self {
         let mut g = Graph {
-            funcs: Default::default(),
+            funcs: Vec::new(),
+            symb_first: 0,
+            num_first: 0,
             view: View::Plot,
             sel: 0,
             edit: None,
@@ -188,8 +197,8 @@ impl Default for Graph {
             area: None,
             touch: None,
         };
-        g.funcs[0].set("sin(x)");
-        g.funcs[1].set("x^2/5-1");
+        g.set_function(0, "sin(x)");
+        g.set_function(1, "x^2/5-1");
         g
     }
 }
@@ -198,7 +207,10 @@ impl Default for Graph {
 fn color(i: usize, sys: &System) -> Rgb565 {
     const BLUE: Rgb565 = Rgb565::new(6, 28, 26);
     const GREEN: Rgb565 = Rgb565::new(5, 40, 11);
-    [sys.theme.ink, sys.theme.accent, BLUE, GREEN][i % FUNCS]
+    const PURPLE: Rgb565 = Rgb565::new(18, 18, 26);
+    const ORANGE: Rgb565 = Rgb565::new(29, 38, 4);
+    const TEAL: Rgb565 = Rgb565::new(2, 38, 20);
+    [sys.theme.ink, sys.theme.accent, BLUE, GREEN, PURPLE, ORANGE, TEAL][i % 7]
 }
 
 /// `c` mixed with the paper colour, `a` = share of `c` (for shading).
@@ -252,9 +264,49 @@ impl Graph {
         self.funcs[i].eq.as_ref().map(Equation::kind)
     }
 
-    /// Replace line `i`, as if typed in Symb.
+    /// Replace line `i`, as if typed in Symb (the list grows as needed).
     pub fn set_function(&mut self, i: usize, src: &str) {
+        while self.funcs.len() <= i {
+            self.funcs.push(Func::default());
+        }
         self.funcs[i].set(src);
+        self.ensure_blank();
+    }
+
+    /// Number of lines, including the empty one at the end.
+    pub fn lines(&self) -> usize {
+        self.funcs.len()
+    }
+
+    /// Keep exactly one empty line at the end, for the next equation.
+    fn ensure_blank(&mut self) {
+        while self.funcs.len() > 1
+            && self.funcs.last().is_some_and(|f| f.src.is_empty())
+            && self.funcs[self.funcs.len() - 2].src.is_empty()
+        {
+            self.funcs.pop();
+        }
+        if !self.funcs.last().is_some_and(|f| f.src.is_empty()) {
+            self.funcs.push(Func::default());
+        }
+        self.sel = self.sel.min(self.funcs.len() - 1);
+    }
+
+    fn delete_line(&mut self) {
+        if self.sel + 1 < self.funcs.len() {
+            self.funcs.remove(self.sel);
+            self.ensure_blank();
+            self.keep_symb_visible();
+        }
+    }
+
+    fn keep_symb_visible(&mut self) {
+        if self.sel < self.symb_first {
+            self.symb_first = self.sel;
+        }
+        if self.sel >= self.symb_first + SYMB_ROWS {
+            self.symb_first = self.sel + 1 - SYMB_ROWS;
+        }
     }
 
     pub fn traced(&self) -> Option<(usize, f64)> {
@@ -283,12 +335,13 @@ impl Graph {
     }
 
     fn table_columns(&self) -> Vec<usize> {
-        (0..FUNCS).filter(|&i| self.funcs[i].on && self.funcs[i].is_function()).collect()
+        (0..self.funcs.len()).filter(|&i| self.funcs[i].on && self.funcs[i].is_function()).collect()
     }
 
     fn next_function(&self, from: usize, step: isize) -> usize {
-        (1..=FUNCS)
-            .map(|k| (from as isize + step * k as isize).rem_euclid(FUNCS as isize) as usize)
+        let n = self.funcs.len();
+        (1..=n)
+            .map(|k| (from as isize + step * k as isize).rem_euclid(n as isize) as usize)
             .find(|&i| self.funcs[i].on && self.funcs[i].is_function())
             .unwrap_or(from)
     }
@@ -340,6 +393,7 @@ impl Graph {
             return match inp.key(key) {
                 Input::Submit(line) => {
                     self.funcs[self.sel].set(&line);
+                    self.ensure_blank();
                     self.edit = None;
                     AppAction::Redraw
                 }
@@ -348,8 +402,15 @@ impl Graph {
             };
         }
         match key {
-            Key::Up => self.sel = (self.sel + FUNCS - 1) % FUNCS,
-            Key::Down => self.sel = (self.sel + 1) % FUNCS,
+            Key::Up => {
+                let n = self.funcs.len();
+                self.sel = (self.sel + n - 1) % n;
+                self.keep_symb_visible();
+            }
+            Key::Down => {
+                self.sel = (self.sel + 1) % self.funcs.len();
+                self.keep_symb_visible();
+            }
             Key::Enter => self.start_edit(),
             Key::Esc => return AppAction::Exit,
             _ => return AppAction::None,
@@ -361,7 +422,10 @@ impl Graph {
         if phase != TouchPhase::Up || self.edit.is_some() {
             return AppAction::None;
         }
-        let row = ((y as i32 - TOP) / (H / FUNCS as i32)).clamp(0, FUNCS as i32 - 1) as usize;
+        let row = self.symb_first + ((y as i32 - TOP).max(0) / SYMB_ROW) as usize;
+        if row >= self.funcs.len() {
+            return AppAction::None;
+        }
         if x < 24 {
             let f = &mut self.funcs[row];
             f.on = !f.on && f.eq.is_some();
@@ -484,7 +548,7 @@ impl Graph {
                 None => (None, format!("{name}: no root in view")),
             },
             1 => {
-                let best = (0..FUNCS)
+                let best = (0..self.funcs.len())
                     .filter(|&j| j != self.sel && self.funcs[j].on && self.funcs[j].is_function())
                     .filter_map(|j| {
                         let g = &self.funcs[j];
@@ -577,7 +641,7 @@ impl Graph {
     fn tap_curve(&mut self, x: u16, y: u16, sys: &System) {
         let (wx, _) = self.win.plane(x as f64, y as f64);
         let deg = sys.angle == Angle::Deg;
-        let hit = (0..FUNCS)
+        let hit = (0..self.funcs.len())
             .filter(|&i| self.funcs[i].on && self.funcs[i].is_function())
             .filter_map(|i| {
                 let py = self.win.screen(wx, self.funcs[i].at(wx, deg)?).1;
@@ -620,6 +684,11 @@ impl Graph {
         match key {
             Key::Up => self.scroll_table(-1),
             Key::Down => self.scroll_table(1),
+            Key::Left => self.num_first = self.num_first.saturating_sub(1),
+            Key::Right => {
+                let max = self.table_columns().len().saturating_sub(NUM_COLS);
+                self.num_first = (self.num_first + 1).min(max);
+            }
             Key::Plus => self.table_step *= 2.0,
             Key::Minus => self.table_step /= 2.0,
             Key::Esc => return AppAction::Exit,
@@ -661,10 +730,10 @@ impl Graph {
 
     fn draw_symb(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
-        let row_h = H / FUNCS as i32;
+        let row_h = SYMB_ROW;
         let muted = MonoTextStyle::new(&FONT_6X13, t.muted);
-        for (i, f) in self.funcs.iter().enumerate() {
-            let y = TOP + i as i32 * row_h;
+        for (i, f) in self.funcs.iter().enumerate().skip(self.symb_first).take(SYMB_ROWS) {
+            let y = TOP + (i - self.symb_first) as i32 * row_h;
             let mid = y + row_h / 2;
             if i == self.sel {
                 let _ = Rectangle::new(Point::new(0, y), Size::new(4, row_h as u32))
@@ -687,6 +756,9 @@ impl Graph {
                 (_, None, Some(e)) => {
                     text(fb, &f.src, Point::new(lx, mid - 12), MonoTextStyle::new(&FONT_6X13, t.ink));
                     text(fb, e, Point::new(lx, mid + 3), MonoTextStyle::new(&FONT_6X10, t.accent));
+                }
+                _ if f.src.is_empty() => {
+                    text(fb, "new equation: Enter", Point::new(lx, mid - 5), MonoTextStyle::new(&FONT_6X10, t.muted));
                 }
                 _ => {}
             }
@@ -835,7 +907,9 @@ impl Graph {
 
     fn draw_num(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
-        let on = self.table_columns();
+        let all = self.table_columns();
+        let first = self.num_first.min(all.len().saturating_sub(NUM_COLS));
+        let on: Vec<usize> = all.iter().copied().skip(first).take(NUM_COLS).collect();
         let cols = 1 + on.len();
         let cw = W / cols as i32;
         let head = MonoTextStyle::new(&FONT_6X10, t.muted);
@@ -859,13 +933,24 @@ impl Graph {
             let ink = MonoTextStyle::new(&FONT_6X13, if on_row { t.sel_ink } else { t.ink });
             let xs = short(*x);
             text(fb, &xs, Point::new(cw - 6 - text_width(&xs, ink), y), ink);
-            for (c, v) in ys.iter().enumerate() {
+            for (c, v) in ys.iter().skip(first).take(NUM_COLS).enumerate() {
                 let s = v.map_or("undef".to_string(), short);
                 text(fb, &s, Point::new((c as i32 + 2) * cw - 6 - text_width(&s, ink), y), ink);
             }
         }
         for c in 1..cols as i32 {
             let _ = Line::new(Point::new(c * cw, TOP), Point::new(c * cw, TOP + H - 1)).into_styled(hair).draw(fb);
+        }
+        // More columns than fit: say how many are hidden on each side (← → scroll).
+        let hidden = (first, all.len().saturating_sub(first + on.len()));
+        if hidden != (0, 0) {
+            let note = format!(
+                "{}{}",
+                if hidden.0 > 0 { "< " } else { "" },
+                if hidden.1 > 0 { format!("{} more >", hidden.1) } else { String::new() }
+            );
+            let st = MonoTextStyle::new(&FONT_6X10, t.accent);
+            text(fb, &note, Point::new(W - 4 - text_width(&note, st), TOP + H - 12), st);
         }
     }
 }
@@ -985,7 +1070,7 @@ impl App for Graph {
     fn softkeys(&self, _: &System) -> [&str; 6] {
         match self.view {
             View::Symb if self.edit.is_some() => ["", "", "", "", "cancel", "ok"],
-            View::Symb => ["edit", "on/off", "", "", "plot", "num"],
+            View::Symb => ["edit", "on/off", "delete", "", "plot", "num"],
             View::Plot => {
                 ["zoom+", "zoom-", if self.trace.is_some() { "untrace" } else { "trace" }, "Fcn", "symb", "num"]
             }
@@ -1023,6 +1108,10 @@ impl App for Graph {
             (View::Symb, 5) if self.edit.is_some() => self.handle_symb(Key::Enter),
             (View::Symb, 0) => {
                 self.start_edit();
+                AppAction::Redraw
+            }
+            (View::Symb, 2) => {
+                self.delete_line();
                 AppAction::Redraw
             }
             (View::Symb, 1) => {

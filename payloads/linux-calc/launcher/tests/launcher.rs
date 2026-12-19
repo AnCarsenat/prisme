@@ -411,3 +411,12 @@ fn golden_editor() {
     press(&mut h, &keys_for("roots near 1.41"));
     golden(&h, "editor.png");
 }
+
+#[test]
+fn golden_graph_many() {
+    let mut h = host(LIGHT);
+    graph_lines(&mut h, &["sin(x)", "cos(x)", "x/4", "-x/4", "x^2/8-3", "3", "-3", "sin(2x)/2"]);
+    golden(&h, "graph-many-symb.png");
+    h.handle(key(Key::Plot));
+    golden(&h, "graph-many-plot.png");
+}
