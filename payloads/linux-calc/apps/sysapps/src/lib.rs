@@ -14,4 +14,4 @@ mod settings;
 pub use about::About;
 pub use editor::Editor;
 pub use files::Files;
-pub use settings::Settings;
+pub use settings::{Settings, EXAM_BLOCKED};

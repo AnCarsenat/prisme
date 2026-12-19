@@ -343,6 +343,29 @@ installer stops rather than guesses.**
 
 ---
 
+## ADR-0014 — Exam mode, and an honest build check
+
+**Context.** Pr1sme will be used where exams happen. A proctor needs to know two things: are the
+risky apps off, and is this firmware the real release or something modified?
+
+**Decision.**
+- **Exam mode** (Settings > Exam, confirmed on entry and exit) blocks CAS, Python, Shell, Editor
+  and Files; the top bar shows a red **EXAM** badge on every screen; blocked apps are greyed on
+  the home screen and refuse to open.
+- **Build check**: at build time the firmware records its commit, whether the tree had local
+  changes, and whether that commit is exactly the latest release tag (`v*`). Only a clean build of
+  the latest release is called "official"; anything else says, in red, that it is not valid for
+  exams.
+
+**Consequences.**
+- This is an *indicator*, not tamper-proofing: someone building from modified source can make it
+  say anything. The real guarantee needs signed release images verified at boot (ADR-0006,
+  ADR-0013); exam mode will show that signature status once it exists.
+- In line with ADR-0009: nothing here hides Pr1sme or imitates HP's exam mode. Which firmware is
+  allowed remains the exam's decision.
+
+---
+
 ## Open questions (not yet decided)
 
 - Exact RAM size and NAND OOB layout per G2 revision (affects slot sizing; needs hardware).

@@ -27,6 +27,8 @@ struct Layout {
     cas: Rectangle,
     pct: Option<Rectangle>,
     battery: Option<Rectangle>,
+    /// "EXAM" badge, in exam mode.
+    exam: Option<Rectangle>,
 }
 
 const PAD: i32 = 4;
@@ -49,7 +51,12 @@ fn layout(sys: &System) -> Layout {
     x -= w + 8;
     let w = text_width(sys.angle.short(), st);
     let angle = Rectangle::new(Point::new(x - w, 0), Size::new(w as u32, BAR_H as u32));
-    Layout { angle, cas, pct, battery }
+    x -= w + 8;
+    let exam = sys.exam.then(|| {
+        let w = text_width("EXAM", st) + 6;
+        Rectangle::new(Point::new(x - w, 1), Size::new(w as u32, BAR_H as u32 - 3))
+    });
+    Layout { angle, cas, pct, battery, exam }
 }
 
 fn percent(b: prisme_hal::Battery) -> alloc::string::String {
@@ -81,6 +88,10 @@ pub fn draw(fb: &mut Framebuffer, sys: &System) {
     }
     text(fb, sys.cas.short(), l.cas.top_left + Point::new(0, TEXT_Y), muted);
     text(fb, sys.angle.short(), l.angle.top_left + Point::new(0, TEXT_Y), muted);
+    if let Some(r) = l.exam {
+        fill(fb, r, t.accent);
+        text(fb, "EXAM", r.top_left + Point::new(3, TEXT_Y - 1), MonoTextStyle::new(&FONT_6X10, t.paper));
+    }
 
     let _ = Line::new(Point::new(0, BAR_H - 1), Point::new(WIDTH as i32 - 1, BAR_H - 1))
         .into_styled(PrimitiveStyle::with_stroke(t.hair, 1))

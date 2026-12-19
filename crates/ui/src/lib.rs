@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod build;
 pub mod icons;
 pub mod input;
 pub mod mathinput;

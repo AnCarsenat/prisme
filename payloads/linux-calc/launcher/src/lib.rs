@@ -186,7 +186,12 @@ impl Launcher {
         for (i, app) in APPS.iter().enumerate() {
             let at = Self::cell(i);
             let on = i == self.selected;
-            let (ink, muted) = if on { (t.sel_ink, t.sel_ink) } else { (t.ink, t.muted) };
+            let blocked = sys.exam && exam_blocked(app.id);
+            let (ink, muted) = match (on, blocked) {
+                (true, _) => (t.sel_ink, t.sel_ink),
+                (false, true) => (t.hair, t.hair),
+                (false, false) => (t.ink, t.muted),
+            };
             if on {
                 let _ = Rectangle::new(at, Size::new(CELL as u32, CELL as u32))
                     .into_styled(PrimitiveStyle::with_fill(t.sel))
@@ -245,8 +250,8 @@ impl Launcher {
     }
 }
 
-/// Apps that don't exist yet: their icon, name and a way back.
-struct Placeholder(&'static AppInfo);
+/// Apps that don't exist yet, or are blocked in exam mode: icon, name, why, and a way back.
+struct Placeholder(&'static AppInfo, &'static str);
 
 impl App for Placeholder {
     fn name(&self) -> &str {
@@ -279,14 +284,18 @@ impl App for Placeholder {
         icons::draw(fb, self.0.icon, Point::new(154, 92), t.ink, t.accent);
         let _ = Text::with_text_style(self.0.name, Point::new(160, 112), MonoTextStyle::new(&FONT_6X13, t.ink), center)
             .draw(fb);
-        let _ = Text::with_text_style(
-            "not built yet",
-            Point::new(160, 132),
-            MonoTextStyle::new(&FONT_6X10, t.muted),
-            center,
-        )
-        .draw(fb);
+        let _ = Text::with_text_style(self.1, Point::new(160, 132), MonoTextStyle::new(&FONT_6X10, t.muted), center)
+            .draw(fb);
     }
+}
+
+fn info(id: AppId) -> &'static AppInfo {
+    APPS.iter().find(|a| a.id == id).expect("every AppId is in APPS")
+}
+
+/// Blocked while exam mode is on (the list is shown in Settings > Exam).
+pub fn exam_blocked(id: AppId) -> bool {
+    prisme_sysapps::EXAM_BLOCKED.contains(&info(id).name)
 }
 
 /// Create the app for an id, on the session's filesystem.
@@ -300,9 +309,9 @@ pub fn open(id: AppId, fs: &prisme_fs::SharedFs) -> Box<dyn App> {
         AppId::Shell => Box::new(prisme_shell::Shell::with_fs(fs.clone())),
         AppId::Files => Box::new(prisme_sysapps::Files::new(fs.clone())),
         AppId::Editor => Box::new(prisme_sysapps::Editor::new(fs.clone())),
-        AppId::Settings => Box::new(prisme_sysapps::Settings::new(&engine)),
+        AppId::Settings => Box::new(prisme_sysapps::Settings::new(&engine, prisme_ui::build::this())),
         AppId::About => Box::new(prisme_sysapps::About::new(&engine)),
-        other => Box::new(Placeholder(APPS.iter().find(|a| a.id == other).expect("every AppId is in APPS"))),
+        other => Box::new(Placeholder(info(other), "not built yet")),
     }
 }
 
@@ -350,7 +359,11 @@ impl Host {
     }
 
     pub fn open(&mut self, id: AppId) {
-        self.app = Some(open(id, &self.fs));
+        self.app = Some(if self.sys.exam && exam_blocked(id) {
+            Box::new(Placeholder(info(id), "not available in exam mode"))
+        } else {
+            open(id, &self.fs)
+        });
     }
 
     /// Open a given app instance (tests, and apps built with other engines).
@@ -482,7 +495,14 @@ pub fn run<P: Platform>(p: &mut P, theme: Theme) {
     let mut host = Host::new(System { theme, ..System::default() });
     let mut dirty = true;
     let mut shown_minute = None;
+    let mut backlight = None;
     while p.is_open() {
+        // Brightness setting -> backlight, whenever it changes.
+        let want = host.sys.backlight();
+        if backlight != Some(want) {
+            p.set_backlight(want);
+            backlight = Some(want);
+        }
         host.sys.clock = p.clock();
         host.sys.battery = p.battery();
         // Redraw when the minute changes so the clock stays right.
@@ -504,7 +524,7 @@ pub fn run<P: Platform>(p: &mut P, theme: Theme) {
             HostAction::Suspend => {
                 p.set_backlight(0);
                 p.suspend();
-                p.set_backlight(255);
+                p.set_backlight(host.sys.backlight());
                 dirty = true;
             }
         }

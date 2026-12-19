@@ -8,18 +8,55 @@ fn press(app: &mut dyn App, s: &mut System, keys: &[Key]) {
     }
 }
 
+fn settings() -> Settings {
+    Settings::new("none", prisme_ui::build::Build::Development { commit: "abc", modified: false })
+}
+
 #[test]
-fn settings_change_every_setting() {
-    let (mut app, mut s) = (Settings::new("none"), System::default());
-    press(&mut app, &mut s, &[Key::D1, Key::D2, Key::D4]);
-    assert_eq!((s.angle, s.cas, s.is_dark()), (Angle::Deg, CasMode::Approx, true));
-    press(&mut app, &mut s, &[Key::D3]);
-    assert_eq!(s.entry, Entry::Algebraic);
-    press(&mut app, &mut s, &[Key::Left]);
-    assert_eq!(s.entry, Entry::Textbook, "left steps back through the entry modes");
-    app.handle(Event::Touch { x: 100, y: 14 + 2 + 30 + 10, phase: TouchPhase::Up }, &mut s);
-    assert_eq!(s.cas, CasMode::Exact, "tap the second row");
+fn settings_tabs_and_calc_settings() {
+    let (mut app, mut s) = (settings(), System::default());
+    press(&mut app, &mut s, &[Key::Enter]); // Calc tab, first row: angle
+    assert_eq!(s.angle, Angle::Deg);
+    press(&mut app, &mut s, &[Key::Down, Key::Enter, Key::Down, Key::Enter]);
+    assert_eq!((s.cas, s.entry), (CasMode::Approx, Entry::Algebraic));
+    press(&mut app, &mut s, &[Key::Right, Key::Enter]); // Display: theme
+    assert!(s.is_dark());
     assert_eq!(app.handle(Event::Key { key: Key::Esc, pressed: true }, &mut s), AppAction::Exit);
+}
+
+#[test]
+fn brightness_steps_and_limits() {
+    let (mut app, mut s) = (settings(), System::default());
+    press(&mut app, &mut s, &[Key::D2, Key::Down]); // Display tab, brightness row
+    assert_eq!(s.brightness, 100);
+    press(&mut app, &mut s, &[Key::Plus]);
+    assert_eq!(s.brightness, 100, "already at the top");
+    for _ in 0..12 {
+        press(&mut app, &mut s, &[Key::Minus]);
+    }
+    assert_eq!(s.brightness, 10, "never fully dark");
+    assert_eq!(s.backlight(), 25);
+}
+
+#[test]
+fn reset_asks_first_and_keeps_exam_mode() {
+    let (mut app, mut s) = (settings(), System { angle: Angle::Deg, exam: true, brightness: 40, ..System::default() });
+    press(&mut app, &mut s, &[Key::D3, Key::Enter]); // System: reset
+    press(&mut app, &mut s, &[Key::Esc]);
+    assert_eq!(s.angle, Angle::Deg, "Esc: nothing reset");
+    press(&mut app, &mut s, &[Key::Enter, Key::Enter]);
+    assert_eq!((s.angle, s.brightness, s.exam), (Angle::Rad, 100, true), "settings reset, exam mode kept");
+}
+
+#[test]
+fn exam_mode_asks_on_the_way_in_and_out() {
+    let (mut app, mut s) = (settings(), System::default());
+    press(&mut app, &mut s, &[Key::D4, Key::Enter]);
+    assert!(!s.exam, "asks first");
+    press(&mut app, &mut s, &[Key::Enter]);
+    assert!(s.exam);
+    press(&mut app, &mut s, &[Key::Enter, Key::Enter]);
+    assert!(!s.exam);
 }
 
 #[test]
@@ -122,4 +159,19 @@ fn editor_opens_a_file_from_the_list() {
     assert_eq!(e.path(), Some("/home/user/notes.txt"));
     assert_eq!(e.text(), "Welcome to Pr1sme.\nThis is your home folder.");
     assert!(!e.is_dirty());
+}
+
+#[test]
+fn settings_touch_tabs_and_rows() {
+    let (mut app, mut s) = (settings(), System::default());
+    let tap = |app: &mut Settings, s: &mut System, x: u16, y: u16| {
+        app.handle(Event::Touch { x, y, phase: TouchPhase::Up }, s);
+    };
+    tap(&mut app, &mut s, 120, 20); // second tab: Display
+    tap(&mut app, &mut s, 50, 14 + 20 + 4); // its first row: theme
+    assert!(s.is_dark());
+    tap(&mut app, &mut s, 60, 14 + 20 + 16 + 4); // brightness, left half: darker
+    assert_eq!(s.brightness, 90);
+    tap(&mut app, &mut s, 260, 14 + 20 + 16 + 4); // right half: brighter
+    assert_eq!(s.brightness, 100);
 }
