@@ -10,7 +10,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13};
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::{MonoFont, MonoTextStyle};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
@@ -51,7 +51,7 @@ fn font(small: bool) -> &'static MonoFont<'static> {
     if small {
         &FONT_6X10
     } else {
-        &FONT_7X13
+        &FONT_6X13
     }
 }
 

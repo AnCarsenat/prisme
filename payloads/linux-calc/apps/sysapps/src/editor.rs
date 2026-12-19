@@ -11,7 +11,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13};
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
@@ -488,7 +488,7 @@ impl App for Editor {
                 if on {
                     fill_rect(fb, Rectangle::new(Point::new(0, y - 1), Size::new(WIDTH_I as u32, 14)), t.sel);
                 }
-                text(fb, f, Point::new(10, y), MonoTextStyle::new(&FONT_7X13, if on { t.sel_ink } else { t.ink }));
+                text(fb, f, Point::new(10, y), MonoTextStyle::new(&FONT_6X13, if on { t.sel_ink } else { t.ink }));
             }
             return;
         }

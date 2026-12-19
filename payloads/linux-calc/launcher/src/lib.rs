@@ -19,7 +19,7 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::format;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13, FONT_7X13_BOLD};
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
@@ -224,10 +224,9 @@ impl Launcher {
         // Bottom line: what the selection is, and how to open things.
         let app = &APPS[self.selected];
         let y = GRID_BOTTOM + 10;
-        let x =
-            Text::with_baseline(app.name, Point::new(6, y), MonoTextStyle::new(&FONT_7X13_BOLD, t.ink), Baseline::Top)
-                .draw(fb)
-                .map_or(6, |p| p.x);
+        let x = Text::with_baseline(app.name, Point::new(6, y), MonoTextStyle::new(&FONT_6X13, t.ink), Baseline::Top)
+            .draw(fb)
+            .map_or(6, |p| p.x);
         let _ = Text::with_baseline(
             app.about,
             Point::new(x + 8, y + 2),
@@ -278,13 +277,8 @@ impl App for Placeholder {
         let _ = fb.clear(t.paper);
         let center = TextStyleBuilder::new().alignment(Alignment::Center).baseline(Baseline::Top).build();
         icons::draw(fb, self.0.icon, Point::new(154, 92), t.ink, t.accent);
-        let _ = Text::with_text_style(
-            self.0.name,
-            Point::new(160, 112),
-            MonoTextStyle::new(&FONT_7X13_BOLD, t.ink),
-            center,
-        )
-        .draw(fb);
+        let _ = Text::with_text_style(self.0.name, Point::new(160, 112), MonoTextStyle::new(&FONT_6X13, t.ink), center)
+            .draw(fb);
         let _ = Text::with_text_style(
             "not built yet",
             Point::new(160, 132),

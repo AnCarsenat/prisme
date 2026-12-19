@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13_BOLD};
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
@@ -110,7 +110,7 @@ impl App for About {
         let _ = fb.clear(t.paper);
         let top = CONTENT.top_left.y + 6;
         icons::draw(fb, icons::LOGO, Point::new(10, top + 3), t.ink, t.accent);
-        text(fb, "Pr1sme", Point::new(28, top), MonoTextStyle::new(&FONT_7X13_BOLD, t.ink));
+        text(fb, "Pr1sme", Point::new(28, top), MonoTextStyle::new(&FONT_6X13, t.ink));
         for (k, l) in self.lines.iter().skip(self.scroll).take(Self::rows()).enumerate() {
             let st = MonoTextStyle::new(&FONT_6X10, if l.starts_with(' ') { t.muted } else { t.ink });
             text(fb, l, Point::new(10, top + 22 + k as i32 * LINE), st);

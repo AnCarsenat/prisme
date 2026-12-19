@@ -8,7 +8,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13};
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
@@ -360,7 +360,7 @@ impl App for Files {
             let icon = if e.dir { icons::FILES } else { icons::EDITOR };
             icons::draw(fb, icon, Point::new(8, y + 2), ink, t.accent);
             let label = if e.dir { format!("{}/", e.name) } else { e.name.clone() };
-            text(fb, &label, Point::new(26, y + 2), MonoTextStyle::new(&FONT_7X13, ink));
+            text(fb, &label, Point::new(26, y + 2), MonoTextStyle::new(&FONT_6X13, ink));
             if !e.dir {
                 let size = format!("{} B", e.size);
                 let st = MonoTextStyle::new(&FONT_6X10, muted);
@@ -381,7 +381,7 @@ impl App for Files {
                         format!("Delete {}?", e.name)
                     }
                 });
-                text(fb, &what, Point::new(6, y + 2), MonoTextStyle::new(&FONT_7X13, t.accent));
+                text(fb, &what, Point::new(6, y + 2), MonoTextStyle::new(&FONT_6X13, t.accent));
             }
             _ => {
                 if let Some(m) = &self.message {

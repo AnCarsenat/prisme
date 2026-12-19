@@ -24,7 +24,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13};
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
@@ -662,7 +662,7 @@ impl Graph {
     fn draw_symb(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let row_h = H / FUNCS as i32;
-        let muted = MonoTextStyle::new(&FONT_7X13, t.muted);
+        let muted = MonoTextStyle::new(&FONT_6X13, t.muted);
         for (i, f) in self.funcs.iter().enumerate() {
             let y = TOP + i as i32 * row_h;
             let mid = y + row_h / 2;
@@ -685,7 +685,7 @@ impl Graph {
                     text(fb, k, Point::new(W - 6 - text_width(k, kind), y + 3), kind);
                 }
                 (_, None, Some(e)) => {
-                    text(fb, &f.src, Point::new(lx, mid - 12), MonoTextStyle::new(&FONT_7X13, t.ink));
+                    text(fb, &f.src, Point::new(lx, mid - 12), MonoTextStyle::new(&FONT_6X13, t.ink));
                     text(fb, e, Point::new(lx, mid + 3), MonoTextStyle::new(&FONT_6X10, t.accent));
                 }
                 _ => {}
@@ -856,7 +856,7 @@ impl Graph {
                     .into_styled(PrimitiveStyle::with_fill(t.sel))
                     .draw(fb);
             }
-            let ink = MonoTextStyle::new(&FONT_7X13, if on_row { t.sel_ink } else { t.ink });
+            let ink = MonoTextStyle::new(&FONT_6X13, if on_row { t.sel_ink } else { t.ink });
             let xs = short(*x);
             text(fb, &xs, Point::new(cw - 6 - text_width(&xs, ink), y), ink);
             for (c, v) in ys.iter().enumerate() {
@@ -872,7 +872,7 @@ impl Graph {
 
 /// Draw an equation in textbook notation, vertically centred on `mid`.
 fn draw_equation(fb: &mut Framebuffer, eq: &Equation, x: i32, mid: i32, ink: Rgb565) {
-    let st = MonoTextStyle::new(&FONT_7X13, ink);
+    let st = MonoTextStyle::new(&FONT_6X13, ink);
     let parts: Vec<Result<Lay, &str>> = match eq {
         Equation::Function(f) => alloc::vec![Ok(layout(f))],
         Equation::Polar(r) => alloc::vec![Err("r="), Ok(layout(r))],
@@ -946,7 +946,7 @@ fn contour(fb: &mut Framebuffer, w: &Window, style: PrimitiveStyle<Rgb565>, g: i
 /// The result / trace line at the bottom of the plot.
 fn readout(fb: &mut Framebuffer, s: &str, sys: &System) {
     let t = sys.theme;
-    let st = MonoTextStyle::new(&FONT_7X13, t.ink);
+    let st = MonoTextStyle::new(&FONT_6X13, t.ink);
     let bw = (text_width(s, st) + 8).min(W - 4);
     let _ = Rectangle::new(Point::new(2, TOP + H - 19), Size::new(bw as u32, 17))
         .into_styled(PrimitiveStyle::with_fill(t.paper))
@@ -973,7 +973,7 @@ fn draw_menu(fb: &mut Framebuffer, sel: usize, sys: &System) {
         let ink = if on { t.sel_ink } else { t.ink };
         let digit = MonoTextStyle::new(&FONT_6X10, if on { ink } else { t.muted });
         text(fb, &format!("{}", i + 1), Point::new(x + 6, ry + 1), digit);
-        text(fb, item, Point::new(x + 20, ry), MonoTextStyle::new(&FONT_7X13, ink));
+        text(fb, item, Point::new(x + 20, ry), MonoTextStyle::new(&FONT_6X13, ink));
     }
 }
 

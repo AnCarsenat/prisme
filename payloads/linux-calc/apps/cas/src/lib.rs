@@ -16,7 +16,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_7X13, FONT_7X13_BOLD};
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
@@ -101,7 +101,7 @@ fn draw_answer(fb: &mut Framebuffer, s: &str, right: i32, top: i32, ink: Rgb565)
             l.height()
         }
         None => {
-            let st = MonoTextStyle::new(&FONT_7X13_BOLD, ink);
+            let st = MonoTextStyle::new(&FONT_6X13, ink);
             text(fb, s, Point::new(right - text_width(s, st), top), st);
             LINE
         }
@@ -171,7 +171,7 @@ impl App for CasApp {
             match &entry {
                 Some(l) => l.draw(fb, 6, y + 1 + l.up, t.ink),
                 None => {
-                    text(fb, &r.input, Point::new(6, y + 1), MonoTextStyle::new(&FONT_7X13, t.ink));
+                    text(fb, &r.input, Point::new(6, y + 1), MonoTextStyle::new(&FONT_6X13, t.ink));
                 }
             }
             let ay = y + entry_h;
