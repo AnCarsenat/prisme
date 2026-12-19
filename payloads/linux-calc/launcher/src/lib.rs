@@ -26,6 +26,7 @@ use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
 use prisme_hal::{Event, Framebuffer, Key, Platform, TouchPhase, WIDTH};
 use prisme_ui::panel::{Panel, PanelAction};
+use prisme_ui::toolbox::{Toolbox, ToolboxAction};
 use prisme_ui::topbar::{self, TopBarHit};
 use prisme_ui::{icons, softkeys, App, AppAction, System, BAR_H};
 
@@ -326,6 +327,8 @@ pub struct Host {
     pressed_softkey: Option<usize>,
     /// The session's filesystem, shared by Shell and Files.
     fs: prisme_fs::SharedFs,
+    /// The Toolbox menu, when open over an app.
+    toolbox: Option<Toolbox>,
 }
 
 /// What the host wants from the platform after an event.
@@ -346,6 +349,7 @@ impl Host {
             shift: false,
             pressed_softkey: None,
             fs: prisme_fs::shared(),
+            toolbox: None,
         }
     }
 
@@ -356,6 +360,10 @@ impl Host {
 
     pub fn panel_open(&self) -> bool {
         self.panel.is_some()
+    }
+
+    pub fn toolbox_open(&self) -> bool {
+        self.toolbox.is_some()
     }
 
     pub fn open(&mut self, id: AppId) {
@@ -379,6 +387,9 @@ impl Host {
                 topbar::draw(fb, &self.sys);
                 softkeys::draw(fb, &self.sys.theme, &app.softkeys(&self.sys), self.pressed_softkey);
             }
+        }
+        if let Some(tb) = &self.toolbox {
+            tb.draw(fb, &self.sys);
         }
         if let Some(p) = &self.panel {
             p.draw(fb, &self.sys);
@@ -418,6 +429,24 @@ impl Host {
                 Key::Shift => self.shift = !self.shift,
                 _ => self.shift = false,
             }
+        }
+
+        if let Some(tb) = &mut self.toolbox {
+            return match tb.handle(ev) {
+                ToolboxAction::None => HostAction::None,
+                ToolboxAction::Redraw => HostAction::Redraw,
+                ToolboxAction::Close => {
+                    self.toolbox = None;
+                    HostAction::Redraw
+                }
+                ToolboxAction::Insert(text) => {
+                    self.toolbox = None;
+                    if let Some(app) = &mut self.app {
+                        app.insert(text);
+                    }
+                    HostAction::Redraw
+                }
+            };
         }
 
         if let Some(p) = &mut self.panel {
@@ -475,6 +504,16 @@ impl Host {
         match &mut self.app {
             Some(app) => {
                 let a = app.handle(ev, &mut self.sys);
+                // The Toolbox key: the app had no use for it (with Alpha on it types B), so
+                // open the Toolbox if the app has a text entry to insert into.
+                if a == AppAction::None {
+                    if let Event::Key { key: Key::Toolbox, pressed: true } = ev {
+                        if app.insert("").is_some() {
+                            self.toolbox = Some(Toolbox::new(app.name() == "CAS"));
+                            return HostAction::Redraw;
+                        }
+                    }
+                }
                 self.app_action(a)
             }
             None => match self.home.handle(ev) {

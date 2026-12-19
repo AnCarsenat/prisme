@@ -113,3 +113,13 @@ fn rpn_plus_timeline_goes_back_to_any_state() {
     press(&mut c, &mut s, &[Key::Up, Key::Enter]);
     assert_eq!(c.stack(), [70.0], "the later state is still reachable");
 }
+
+#[test]
+fn toolbox_text_goes_into_the_current_input() {
+    let mut c = Calc::new();
+    let mut s = System { angle: Angle::Deg, ..System::default() };
+    press(&mut c, &mut s, &[Key::Left]); // any key: Calc notes the entry mode (textbook)
+    c.insert("sin()");
+    press(&mut c, &mut s, &[Key::D3, Key::D0, Key::Enter]);
+    assert_eq!(c.last_result(), Some(&Ok("0.5".into())));
+}

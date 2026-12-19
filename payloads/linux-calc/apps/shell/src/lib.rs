@@ -503,6 +503,11 @@ impl App for Shell {
         self.run(cmd, sys)
     }
 
+    fn insert(&mut self, text: &str) -> Option<AppAction> {
+        self.input.type_text(text);
+        Some(AppAction::Redraw)
+    }
+
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let _ = fb.clear(t.paper);

@@ -1154,6 +1154,13 @@ impl App for Graph {
         action
     }
 
+    fn insert(&mut self, text: &str) -> Option<AppAction> {
+        // Only while a line is being edited in Symb.
+        let inp = self.edit.as_mut()?;
+        inp.type_text(text);
+        Some(AppAction::Redraw)
+    }
+
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         let _ = fb.clear(sys.theme.paper);
         match self.view {
