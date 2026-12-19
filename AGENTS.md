@@ -40,9 +40,21 @@ so **run it before pushing** — green locally means green in CI.
 | `clippy` | `clippy --all-targets -D warnings` |
 | `test` | unit, integration and golden-image tests on the host |
 | `arm` | the same tests built for the device (`armv7-unknown-linux-musleabihf`) and run under `qemu-arm` |
-| `emu` | the bare-metal boot probe boots on QEMU `mcimx6ul-evk` (i.MX6UL) and prints its banner |
 | `deny` | `cargo deny`: RUSTSEC vulnerabilities, **unmaintained** and yanked crates, licence policy (GPL-3.0-compatible only), sources |
 | `secrets` | private keys and common tokens |
+
+### Major changes: `--emu`
+
+`tools/gauntlet.sh --emu` adds the `emu` stage: the bare-metal probe boots on QEMU `mcimx6ul-evk`
+(i.MX6UL, the G2's chip family) and must print its banner. It is **required for major changes**:
+
+- anything under `boot/`, `platform/`, `payloads/baremetal/`, `tools/emu/`, or the toolchain
+  (`rust-toolchain.toml`, `.cargo/`) — CI detects these and adds `--emu` itself;
+- any PR labelled **`major`** — put the label on changes with wide reach (new crates, changes to
+  the HAL or the boot contract, large refactors); CI re-runs when the label is added;
+- every push to `main`.
+
+Run `tools/gauntlet.sh --emu` locally before pushing such a change.
 
 Planned: image size budget. `tools/gauntlet.sh fmt test` runs only some stages while iterating.
 
