@@ -4,7 +4,8 @@
 //! fractions stacked, exponents raised, radicals drawn.
 //!
 //! **Algebraic** — history on the left, results right-aligned (the TI home-screen layout). Type an
-//! expression, Enter evaluates; Enter on an empty line repeats the last one; ↑↓ recall.
+//! expression, Enter evaluates; Enter on an empty line repeats the last one. Up browses the history
+//! (Up/Down along it, Left/Right input or result, Enter copies to the line).
 //!
 //! **RPN** — a stack, level 1 at the bottom next to the input line, values right-aligned.
 //! Enter pushes (empty line: DUP). Operators and function keys act at once, pushing what is typed
@@ -34,7 +35,7 @@ use prisme_ui::input::{draw_line, Alpha, Input, TextInput};
 use prisme_ui::mathinput::MathInput;
 use prisme_ui::picker::{Picked, Picker};
 use prisme_ui::textbook::layout;
-use prisme_ui::{text, text_width, App, AppAction, Entry, System, CONTENT, WIDTH_I};
+use prisme_ui::{fill_rect, text, text_width, App, AppAction, Entry, System, CONTENT, WIDTH_I};
 
 struct Record {
     expr: String,
@@ -53,7 +54,6 @@ pub struct Calc {
     /// The entry mode was Textbook at the last event (where Toolbox text goes).
     math_active: bool,
     history: Vec<Record>,
-    recall: Option<usize>,
     ans: f64,
     rpn: Rpn,
     /// Last RPN error, shown above the input until the next key.
@@ -68,6 +68,8 @@ pub struct Calc {
     vars: [Option<f64>; 26],
     /// The Vars key's menu, when open.
     vars_menu: Option<Picker>,
+    /// Browsing the history: (entry, on its result rather than its input).
+    browse: Option<(usize, bool)>,
 }
 
 const LINE: i32 = prisme_ui::font::ROW;
@@ -302,33 +304,49 @@ impl Calc {
 
     fn handle_algebraic(&mut self, key: Key, sys: &System, textbook: bool) -> AppAction {
         // In textbook mode ↑↓ first move between numerator and denominator; only when the
-        // editor does not use them do they recall history.
+        // editor does not use them do they browse the history.
         if textbook && matches!(key, Key::Up | Key::Down) {
             if let Input::Changed = self.math.key(key) {
                 return AppAction::Redraw;
             }
         }
-        match key {
-            Key::Up | Key::Down => {
-                if self.history.is_empty() {
-                    return AppAction::None;
-                }
-                let last = self.history.len() - 1;
-                let i = match (self.recall, key) {
-                    (None, Key::Up) => last,
-                    (Some(i), Key::Up) => i.saturating_sub(1),
-                    (Some(i), _) if i < last => i + 1,
-                    _ => {
-                        self.recall = None;
-                        self.set_line(textbook, "");
-                        return AppAction::Redraw;
+        // Browsing the history (as on HP OS): Up/Down go through it, Left/Right pick the input
+        // or the result, Enter copies it to the entry line, Esc (or any other key) leaves.
+        if let Some((i, result)) = self.browse {
+            match key {
+                Key::Up => self.browse = Some((i.saturating_sub(1), result)),
+                Key::Down => self.browse = (i + 1 < self.history.len()).then_some((i + 1, result)),
+                Key::Left => self.browse = Some((i, false)),
+                Key::Right => self.browse = Some((i, true)),
+                Key::Enter => {
+                    self.browse = None;
+                    let r = &self.history[i];
+                    let copy = match (result, r.value) {
+                        (true, Some(v)) => prisme_math::format(v),
+                        (true, None) => return AppAction::Redraw, // an error: nothing to copy
+                        (false, _) => r.expr.clone(),
+                    };
+                    if textbook {
+                        self.math.type_text(&copy);
+                    } else {
+                        self.input.type_text(&copy);
                     }
-                };
-                self.recall = Some(i);
-                let expr = self.history[i].expr.clone();
-                self.set_line(textbook, &expr);
+                }
+                Key::Esc => self.browse = None,
+                _ => {
+                    // Typing goes on in the entry line.
+                    self.browse = None;
+                    return self.handle_algebraic(key, sys, textbook);
+                }
+            }
+            return AppAction::Redraw;
+        }
+        match key {
+            Key::Up if !self.history.is_empty() => {
+                self.browse = Some((self.history.len() - 1, true));
                 return AppAction::Redraw;
             }
+            Key::Up | Key::Down => return AppAction::None,
             Key::Esc if self.line_is_empty(textbook) => return AppAction::Exit,
             Key::Esc => {
                 self.set_line(textbook, "");
@@ -339,7 +357,6 @@ impl Calc {
         let r = if textbook { self.math.key(key) } else { self.input.key(key) };
         match r {
             Input::Submit(line) => {
-                self.recall = None;
                 let expr = if line.trim().is_empty() {
                     match self.history.last() {
                         Some(r) => r.expr.clone(),
@@ -362,9 +379,21 @@ impl Calc {
         let res_st = MonoTextStyle::new(BODY, t.ink);
         let err_st = MonoTextStyle::new(LABEL, t.accent);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
+        let height = |r: &Record| {
+            let expr_h = r.tree.as_ref().filter(|_| textbook).map_or(LINE, |t| layout(t).height() + 2);
+            expr_h + LINE + 3
+        };
+        // While browsing, skip newer entries until the chosen one is on screen.
+        let mut end = self.history.len();
+        if let Some((i, _)) = self.browse {
+            let room = bottom - CONTENT.top_left.y;
+            while end > i + 1 && self.history[i..end].iter().map(height).sum::<i32>() > room {
+                end -= 1;
+            }
+        }
         // Newest entry just above the input, older ones upwards.
         let mut y = bottom;
-        for r in self.history.iter().rev() {
+        for (idx, r) in self.history[..end].iter().enumerate().rev() {
             // Expression: 2D in textbook mode (when it parsed), one line otherwise.
             let tb = r.tree.as_ref().filter(|_| textbook).map(layout);
             let expr_h = tb.as_ref().map_or(LINE, |l| l.height() + 2);
@@ -372,10 +401,20 @@ impl Calc {
             if y < CONTENT.top_left.y {
                 break;
             }
+            let chosen = self.browse.filter(|(i, _)| *i == idx).map(|(_, res)| res);
+            // The chosen part on a highlight, as HP OS shows the history selection.
+            let mark = |fb: &mut Framebuffer, x: i32, top: i32, w: i32, h: i32| {
+                fill_rect(fb, Rectangle::new(Point::new(x - 2, top), Size::new((w + 4) as u32, h as u32)), t.sel);
+            };
+            let expr_ink = if chosen == Some(false) { t.sel_ink } else { t.ink };
+            if chosen == Some(false) {
+                let w = tb.as_ref().map_or_else(|| text_width(&r.expr, expr_st), |l| l.w);
+                mark(fb, 6, y, w, expr_h);
+            }
             match &tb {
-                Some(l) => l.draw(fb, 6, y + 1 + l.up, t.ink),
+                Some(l) => l.draw(fb, 6, y + 1 + l.up, expr_ink),
                 None => {
-                    text(fb, &r.expr, Point::new(6, y + 1), expr_st);
+                    text(fb, &r.expr, Point::new(6, y + 1), MonoTextStyle::new(BODY, expr_ink));
                 }
             }
             let ry = y + expr_h;
@@ -383,7 +422,14 @@ impl Calc {
                 Ok(v) => {
                     // In the current Number Format, so changing it updates the history.
                     let v = r.value.map(|x| sys.number(x)).unwrap_or_else(|| v.clone());
-                    text(fb, &v, Point::new(WIDTH_I - 6 - text_width(&v, res_st), ry + 1), res_st);
+                    let w = text_width(&v, res_st);
+                    let ink = if chosen == Some(true) {
+                        mark(fb, WIDTH_I - 6 - w, ry, w, LINE + 1);
+                        t.sel_ink
+                    } else {
+                        t.ink
+                    };
+                    text(fb, &v, Point::new(WIDTH_I - 6 - w, ry + 1), MonoTextStyle::new(BODY, ink));
                 }
                 Err(e) => {
                     text(fb, e, Point::new(WIDTH_I - 6 - text_width(e, err_st), ry + 1), err_st);

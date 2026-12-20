@@ -6,7 +6,8 @@
 //! topic: Algebra, Rewrite, Calculus, Solve, Integer, Polynomial, Matrix, Complex, Probability,
 //! Plot. Entries and answers are drawn in textbook notation when they can
 //! be, as text otherwise (lists, several arguments). Enter on an empty line repeats the last
-//! entry; ↑↓ recall; Esc clears, then leaves.
+//! entry; Up browses the history (Up/Down along it, Left/Right entry or answer, Enter copies to
+//! the entry line); Esc clears, then leaves.
 //!
 //! The angle mode and the Exact/Approx setting (top bar, status panel) go to the engine.
 //!
@@ -100,7 +101,6 @@ pub struct CasApp {
     engine: Box<dyn Cas>,
     input: TextInput,
     history: Vec<Record>,
-    recall: Option<usize>,
     /// Names offered while one is typed.
     complete: Completion,
     /// The 2D entry, used when the Entry setting is Textbook.
@@ -109,6 +109,8 @@ pub struct CasApp {
     two_d: bool,
     /// The Vars key's menu, when open.
     vars_menu: Option<Picker>,
+    /// Browsing the history: (entry, on its result rather than its input).
+    browse: Option<(usize, bool)>,
 }
 
 impl CasApp {
@@ -117,11 +119,11 @@ impl CasApp {
             engine,
             input: TextInput::new(),
             history: Vec::new(),
-            recall: None,
             complete: Completion::new(),
             math: MathInput::new(),
             two_d: false,
             vars_menu: None,
+            browse: None,
         }
     }
 
@@ -232,27 +234,6 @@ impl CasApp {
             return Err(format!("plot: no numbers for {f} there (undefined, or unknown function?)"));
         }
         Ok(Plot { a, b, ys })
-    }
-
-    fn recall(&mut self, key: Key) -> AppAction {
-        if self.history.is_empty() {
-            return AppAction::None;
-        }
-        let last = self.history.len() - 1;
-        let i = match (self.recall, key) {
-            (None, Key::Up) => last,
-            (Some(i), Key::Up) => i.saturating_sub(1),
-            (Some(i), _) if i < last => i + 1,
-            _ => {
-                self.recall = None;
-                self.clear_line();
-                return AppAction::Redraw;
-            }
-        };
-        self.recall = Some(i);
-        let s = self.history[i].input.clone();
-        self.set_line(&s);
-        AppAction::Redraw
     }
 }
 
@@ -415,6 +396,13 @@ fn wrap_math(s: &str, px: i32) -> Vec<String> {
 }
 
 impl Shown {
+    fn width(&self, st: MonoTextStyle<'_, Rgb565>) -> i32 {
+        match self {
+            Shown::Pretty(l) => l.w,
+            Shown::Lines(v) => v.iter().map(|l| text_width(l, st)).max().unwrap_or(0),
+        }
+    }
+
     fn height(&self) -> i32 {
         match self {
             Shown::Pretty(l) => l.height() + 2,
@@ -440,10 +428,50 @@ impl Shown {
 }
 
 impl CasApp {
+    /// Browsing the history (as on HP OS): Up/Down go through it, Left/Right pick the entry or
+    /// the answer, Enter copies it to the entry line, Esc (or any other key) leaves.
+    fn browse_key(&mut self, key: Key, i: usize, answer: bool) -> Option<AppAction> {
+        match key {
+            Key::Up => self.browse = Some((i.saturating_sub(1), answer)),
+            Key::Down => self.browse = (i + 1 < self.history.len()).then_some((i + 1, answer)),
+            Key::Left => self.browse = Some((i, false)),
+            Key::Right => self.browse = Some((i, true)),
+            Key::Enter => {
+                self.browse = None;
+                let r = &self.history[i];
+                let copy = match (answer, &r.result) {
+                    (true, Ok(s)) if r.plot.is_none() => s.clone(),
+                    (true, _) => return Some(AppAction::Redraw),
+                    (false, _) => r.input.clone(),
+                };
+                self.type_in(&copy);
+            }
+            Key::Esc => self.browse = None,
+            _ => {
+                self.browse = None;
+                return None; // the key goes on to the entry
+            }
+        }
+        Some(AppAction::Redraw)
+    }
+
     fn handle_key(&mut self, ev: Event, sys: &mut System) -> AppAction {
         let Event::Key { key, pressed: true } = ev else { return AppAction::None };
+        if let Some((i, answer)) = self.browse {
+            if let Some(a) = self.browse_key(key, i, answer) {
+                return a;
+            }
+        }
         match key {
-            Key::Up | Key::Down => return self.recall(key),
+            // In 2D entry ↑↓ first move between numerator and denominator.
+            Key::Up | Key::Down if self.two_d && matches!(self.math.key(key), Input::Changed) => {
+                return AppAction::Redraw;
+            }
+            Key::Up if !self.history.is_empty() => {
+                self.browse = Some((self.history.len() - 1, true));
+                return AppAction::Redraw;
+            }
+            Key::Up | Key::Down => return AppAction::None,
             Key::Esc if self.line_is_empty() => return AppAction::Exit,
             Key::Esc => {
                 self.clear_line();
@@ -454,7 +482,6 @@ impl CasApp {
         let r = if self.two_d { self.math.key(key) } else { self.input.key(key) };
         match r {
             Input::Submit(line) => {
-                self.recall = None;
                 let entry = if line.trim().is_empty() {
                     match self.history.last() {
                         Some(r) => r.input.clone(),
@@ -480,7 +507,6 @@ impl App for CasApp {
     fn clear(&mut self, _: &mut System) -> bool {
         self.history.clear();
         self.clear_line();
-        self.recall = None;
         true
     }
 
@@ -552,7 +578,26 @@ impl App for CasApp {
         let _ = fb.clear(t.paper);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
         let mut y = self.entry_top() - 2;
-        for r in self.history.iter().rev() {
+        // While browsing, skip newer entries until the chosen one is on screen.
+        let mut end = self.history.len();
+        if let Some((i, _)) = self.browse {
+            let body = MonoTextStyle::new(BODY, t.ink);
+            let _ = body;
+            let height = |r: &Record| {
+                let e = shown(&r.input, sys.textbook).height();
+                let a = match (&r.plot, &r.result) {
+                    (Some(_), _) => PLOT_H + 4,
+                    (None, Ok(s)) => shown(&reformat(s, sys), sys.textbook).height(),
+                    (None, Err(e)) => shown(e, false).height(),
+                };
+                e + a + 3
+            };
+            let room = y - CONTENT.top_left.y;
+            while end > i + 1 && self.history[i..end].iter().map(height).sum::<i32>() > room {
+                end -= 1;
+            }
+        }
+        for (idx, r) in self.history[..end].iter().enumerate().rev() {
             let body = MonoTextStyle::new(BODY, t.ink);
             let err = MonoTextStyle::new(LABEL, t.accent);
             let entry = shown(&r.input, sys.textbook);
@@ -570,10 +615,27 @@ impl App for CasApp {
             if y < CONTENT.top_left.y {
                 break;
             }
-            entry.draw(fb, y + 1, false, body, t.ink);
+            // The chosen part on a highlight, as HP OS shows the history selection.
+            let chosen = self.browse.filter(|(i, _)| *i == idx).map(|(_, a)| a);
+            let mark = |fb: &mut Framebuffer, x: i32, top: i32, w: i32, h: i32| {
+                let r = Rectangle::new(Point::new(x - 2, top), Size::new((w + 4) as u32, h as u32));
+                let _ = r.into_styled(PrimitiveStyle::with_fill(t.sel)).draw(fb);
+            };
+            if chosen == Some(false) {
+                mark(fb, 6, y, entry.width(body), entry_h);
+                entry.draw(fb, y + 1, false, MonoTextStyle::new(BODY, t.sel_ink), t.sel_ink);
+            } else {
+                entry.draw(fb, y + 1, false, body, t.ink);
+            }
             let ay = y + entry_h;
             match (&r.plot, &r.result) {
                 (Some(p), _) => draw_plot(fb, p, ay + 2, sys),
+                (None, Ok(_)) if chosen == Some(true) => {
+                    let w = answer.width(body);
+                    let x = if matches!(answer, Shown::Lines(ref v) if v.len() > 1) { 6 } else { WIDTH_I - 6 - w };
+                    mark(fb, x, ay, w, answer_h);
+                    answer.draw(fb, ay + 1, true, MonoTextStyle::new(BODY, t.sel_ink), t.sel_ink);
+                }
                 (None, Ok(_)) => answer.draw(fb, ay + 1, true, body, t.ink),
                 (None, Err(_)) => answer.draw(fb, ay + 1, true, err, t.accent),
             }
