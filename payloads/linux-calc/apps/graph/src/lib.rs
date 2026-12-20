@@ -1347,7 +1347,7 @@ impl App for Graph {
             View::Symb if self.edit.is_some() => ["", "", "", "", "cancel", "ok"],
             View::Symb => ["edit", "on/off", "delete", "", "plot", "num"],
             View::Plot => {
-                ["zoom+", "zoom-", if self.trace.is_some() { "untrace" } else { "trace" }, "Fcn", "symb", "menu"]
+                ["zoom+", "zoom-", if self.trace.is_some() { "untrace" } else { "trace" }, ">Fcn", "symb", "menu"]
             }
             View::Num => ["step+", "step-", "", "", "symb", "plot"],
         }

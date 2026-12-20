@@ -132,7 +132,7 @@ impl Form {
         match (&self.edit, self.list, self.fields.get(self.sel).map(|f| &f.value)) {
             (Some(_), _, _) => ["", "", "", "", "cancel", "OK"],
             (_, Some(_), _) => ["", "", "", "", "cancel", "OK"],
-            (_, _, Some(Value::Toggle(_))) => ["\u{221a}", "", "", "", "", ""],
+            (_, _, Some(Value::Toggle(_))) => ["toggle", "", "", "", "", ""],
             (_, _, Some(Value::Choice(_))) => ["Choose", "", "", "", "", ""],
             _ => ["Edit", "", "", "", "", ""],
         }

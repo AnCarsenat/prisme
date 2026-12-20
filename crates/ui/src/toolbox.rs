@@ -1,110 +1,159 @@
-//! The Toolbox key, as on the HP Prime: a menu of functions and commands that inserts the choice
-//! at the cursor of the app's text entry. Functions arrive as `name()` with the cursor inside.
+//! The Toolbox key, as on HP OS: pop-up menus of functions and commands, with numbered items and
+//! cascading sub-menus, that insert the choice at the cursor of the app's text entry. Functions
+//! arrive as `name()` with the cursor inside.
 //!
-//! Tabs: **Math**, **CAS** (only in the CAS app, where the engine understands them) and
-//! **Const**; in the Python app, **Python** (syntax without a key), **Math** and **Const**. Keys: ←→ change tab, ↑↓ choose, Enter or a digit 1–9 inserts, Esc or Toolbox
-//! closes. Touch: tap a tab, tap an item.
+//! Tabs are soft keys along the bottom, as on the Prime: **Math**, **CAS** (only in the CAS app,
+//! where the engine understands them), **Const** and **Catlg** (everything, A to Z); in the
+//! Python app **Python**, **Math**, **Const**.
+//!
+//! Keys: ↑↓ choose (wrapping), → or Enter opens a sub-menu, ← or Esc closes one, Enter inserts,
+//! a digit 1–9 picks that item, Toolbox goes to the next tab, Esc on the first menu closes the
+//! Toolbox. Touch: tap an item, tap a tab, tap outside to close. The line above the soft keys
+//! shows what the highlighted item inserts.
+
+use alloc::vec::Vec;
 
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
-use prisme_hal::{Event, Framebuffer, Key, TouchPhase, WIDTH};
+use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
+use prisme_hal::{Event, Framebuffer, Key, TouchPhase, HEIGHT, WIDTH};
 
-use crate::font::LABEL;
-use crate::{fill, text, text_width, System, BAR_H};
+use crate::font::{BODY, CW, LABEL, ROW};
+use crate::{fill, softkeys, text, System, BAR_H, HELP_H, SOFT_H};
 
-/// (what is typed, what it does)
-type Item = (&'static str, &'static str);
+/// A menu line: something to insert, or a sub-menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// (what is typed, what it is called)
+    Item(&'static str, &'static str),
+    Sub(&'static str, &'static [Entry]),
+}
 
-const MATH: &[Item] = &[
-    ("sin()", "sine"),
-    ("cos()", "cosine"),
-    ("tan()", "tangent"),
-    ("asin()", "inverse sine"),
-    ("acos()", "inverse cosine"),
-    ("atan()", "inverse tangent"),
-    ("sqrt()", "square root"),
-    ("ln()", "natural logarithm"),
-    ("log()", "logarithm base 10"),
-    ("exp()", "e to the power"),
-    ("abs()", "absolute value"),
-    ("floor()", "round down"),
-    ("ceil()", "round up"),
-    ("round()", "round to nearest"),
+use Entry::{Item, Sub};
+
+impl Entry {
+    fn label(&self) -> &'static str {
+        match self {
+            Item(_, l) | Sub(l, _) => l,
+        }
+    }
+}
+
+const NUMBERS: &[Entry] = &[
+    Item("abs()", "Absolute Value"),
+    Item("floor()", "Floor"),
+    Item("ceil()", "Ceiling"),
+    Item("round()", "Round"),
+    Item("sqrt()", "Square Root"),
+];
+const TRIG: &[Entry] = &[
+    Item("sin()", "Sine"),
+    Item("cos()", "Cosine"),
+    Item("tan()", "Tangent"),
+    Item("asin()", "Arcsine"),
+    Item("acos()", "Arccosine"),
+    Item("atan()", "Arctangent"),
+];
+const HYPER: &[Entry] = &[
+    Item("sinh()", "Hyperbolic Sine"),
+    Item("cosh()", "Hyperbolic Cosine"),
+    Item("tanh()", "Hyperbolic Tangent"),
+    Item("asinh()", "Inverse Hyp. Sine"),
+    Item("acosh()", "Inverse Hyp. Cosine"),
+    Item("atanh()", "Inverse Hyp. Tangent"),
+];
+const EXPLOG: &[Entry] = &[
+    Item("ln()", "Natural Log"),
+    Item("log()", "Log Base 10"),
+    Item("exp()", "e to the Power"),
+    Item("10^", "10 to the Power"),
+];
+const MATH: &[Entry] =
+    &[Sub("Numbers", NUMBERS), Sub("Trigonometry", TRIG), Sub("Hyperbolic", HYPER), Sub("Exp and Log", EXPLOG)];
+
+const ALGEBRA: &[Entry] = &[
+    Item("simplify()", "Simplify"),
+    Item("factor()", "Factor"),
+    Item("expand()", "Expand"),
+    Item("partfrac()", "Partial Fraction"),
+    Item("normal()", "Normal Form"),
+    Item("subst()", "Substitute"),
+];
+const CALCULUS: &[Entry] = &[
+    Item("diff()", "Differentiate"),
+    Item("int()", "Integrate"),
+    Item("limit()", "Limit"),
+    Item("sum()", "Sum"),
+    Item("series()", "Series"),
+];
+const SOLVE: &[Entry] =
+    &[Item("solve()", "Solve"), Item("fsolve()", "Numerical Solve"), Item("desolve()", "Differential Eq.")];
+const POLY: &[Entry] =
+    &[Item("gcd()", "GCD"), Item("lcm()", "LCM"), Item("degree()", "Degree"), Item("roots()", "Roots")];
+const PLOT: &[Entry] = &[Item("plot()", "Function"), Item("plotfunc()", "Function (plotfunc)")];
+const CAS: &[Entry] = &[
+    Sub("Algebra", ALGEBRA),
+    Sub("Calculus", CALCULUS),
+    Sub("Solve", SOLVE),
+    Sub("Polynomial", POLY),
+    Sub("Plot", PLOT),
 ];
 
-const CAS: &[Item] = &[
-    ("simplify()", "simplify an expression"),
-    ("factor()", "factor"),
-    ("expand()", "expand"),
-    ("solve()", "solve an equation"),
-    ("diff()", "derivative"),
-    ("int()", "integral"),
-    ("limit()", "limit"),
-    ("sum()", "sum of a sequence"),
-    ("partfrac()", "partial fractions"),
-    ("normal()", "normal form"),
-];
+const CONST: &[Entry] = &[Item("pi", "pi  3.14159..."), Item("e", "e  2.71828..."), Item("ans", "Last Answer")];
 
 /// Python: what has no key on the keyboard.
-const PYTHON: &[Item] = &[
-    (":", "colon, ends def/for/if"),
-    ("\"\"", "string"),
-    ("def ", "define a function"),
-    ("return ", "return a value"),
-    ("for ", "loop over"),
-    (" in ", "in"),
-    ("range()", "0, 1, ... n-1"),
-    ("while ", "loop while true"),
-    ("if ", "if"),
-    ("elif ", "else if"),
-    ("else:", "otherwise"),
-    ("print()", "print"),
-    ("==", "equal?"),
-    ("!=", "not equal?"),
-    ("<=", "at most"),
-    (">=", "at least"),
-    (" and ", "both"),
-    (" or ", "either"),
-    ("not ", "negation"),
-    ("True", "true"),
-    ("False", "false"),
-    ("[]", "list"),
-    ("len()", "length"),
-    ("import ", "import a module"),
-    ("_", "underscore"),
-    ("#", "comment"),
+const PY_SYNTAX: &[Entry] = &[
+    Item(":", "Colon (ends def/for/if)"),
+    Item("\"\"", "String"),
+    Item("[]", "List"),
+    Item("_", "Underscore"),
+    Item("#", "Comment"),
 ];
+const PY_KEYWORDS: &[Entry] = &[
+    Item("def ", "def (function)"),
+    Item("return ", "return"),
+    Item("for ", "for"),
+    Item(" in ", "in"),
+    Item("range()", "range"),
+    Item("while ", "while"),
+    Item("if ", "if"),
+    Item("elif ", "elif"),
+    Item("else:", "else"),
+    Item("import ", "import"),
+    Item("print()", "print"),
+    Item("len()", "len"),
+];
+const PY_LOGIC: &[Entry] = &[
+    Item("==", "Equal"),
+    Item("!=", "Not Equal"),
+    Item("<=", "At Most"),
+    Item(">=", "At Least"),
+    Item(" and ", "and"),
+    Item(" or ", "or"),
+    Item("not ", "not"),
+    Item("True", "True"),
+    Item("False", "False"),
+];
+const PYTHON: &[Entry] = &[Sub("Syntax", PY_SYNTAX), Sub("Keywords", PY_KEYWORDS), Sub("Logic", PY_LOGIC)];
 
 /// Python's names for the maths (with `from math import *` done).
-const PY_MATH: &[Item] = &[
-    ("sin()", "sine"),
-    ("cos()", "cosine"),
-    ("tan()", "tangent"),
-    ("asin()", "inverse sine"),
-    ("acos()", "inverse cosine"),
-    ("atan()", "inverse tangent"),
-    ("sqrt()", "square root"),
-    ("ln()", "natural logarithm"),
-    ("log10()", "logarithm base 10"),
-    ("exp()", "e to the power"),
-    ("abs()", "absolute value"),
-    ("floor()", "round down"),
-    ("ceil()", "round up"),
-    ("round()", "round to nearest"),
-    ("//", "integer division"),
-    ("%", "remainder"),
+const PY_NUMBERS: &[Entry] = &[
+    Item("abs()", "Absolute Value"),
+    Item("floor()", "Floor"),
+    Item("ceil()", "Ceiling"),
+    Item("round()", "Round"),
+    Item("sqrt()", "Square Root"),
+    Item("//", "Integer Division"),
+    Item("%", "Remainder"),
 ];
-
-const PY_CONST: &[Item] = &[("pi", "3.14159..."), ("e", "2.71828...")];
-
-const CONST: &[Item] = &[("pi", "3.14159..."), ("e", "2.71828..."), ("ans", "last answer")];
-
-const ROW: i32 = crate::font::LROW + 2;
-const TOP: i32 = BAR_H + 3;
-const LIST_TOP: i32 = TOP + crate::font::LROW + 6;
-/// Items shown at once: the list ends above the soft keys.
-const SHOWN: usize = ((prisme_hal::HEIGHT as i32 - crate::SOFT_H - 6 - LIST_TOP) / ROW) as usize;
+const PY_EXPLOG: &[Entry] = &[
+    Item("ln()", "Natural Log"),
+    Item("log10()", "Log Base 10"),
+    Item("exp()", "e to the Power"),
+    Item("**", "Power"),
+];
+const PY_MATH: &[Entry] = &[Sub("Numbers", PY_NUMBERS), Sub("Trigonometry", TRIG), Sub("Exp and Log", PY_EXPLOG)];
+const PY_CONST: &[Entry] = &[Item("pi", "pi  3.14159..."), Item("e", "e  2.71828...")];
 
 /// What the Toolbox did with an event.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,25 +166,65 @@ pub enum ToolboxAction {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toolbox {
-    tabs: &'static [(&'static str, &'static [Item])],
+    tabs: Vec<(&'static str, Vec<Entry>)>,
     tab: usize,
-    sel: usize,
-    first: usize,
+    /// The selected line of each open menu, outermost first.
+    path: Vec<usize>,
 }
 
-const WITH_CAS: &[(&str, &[Item])] = &[("Math", MATH), ("CAS", CAS), ("Const", CONST)];
-const WITHOUT_CAS: &[(&str, &[Item])] = &[("Math", MATH), ("Const", CONST)];
-const FOR_PYTHON: &[(&str, &[Item])] = &[("Python", PYTHON), ("Math", PY_MATH), ("Const", PY_CONST)];
+/// Every item under `entries`, flattened.
+fn leaves(entries: &[Entry], out: &mut Vec<Entry>) {
+    for e in entries {
+        match e {
+            Item(..) => out.push(*e),
+            Sub(_, s) => leaves(s, out),
+        }
+    }
+}
+
+fn code_key(e: &Entry) -> alloc::string::String {
+    match e {
+        Item(code, _) => code.trim().to_ascii_lowercase(),
+        Sub(l, _) => (*l).into(),
+    }
+}
+
+/// Catlg: every item of the other tabs, A to Z, once.
+fn catalog(tabs: &[(&'static str, Vec<Entry>)]) -> Vec<Entry> {
+    let mut all = Vec::new();
+    for (_, t) in tabs {
+        leaves(t, &mut all);
+    }
+    all.sort_by_key(code_key);
+    all.dedup_by_key(|e| code_key(e));
+    all
+}
+
+/// Lines shown at once in a menu (it scrolls).
+const SHOWN: usize = ((HEIGHT as i32 - SOFT_H - HELP_H - BAR_H - 6) / ROW) as usize;
+const MENU_TOP: i32 = BAR_H + 2;
+
+fn width(m: &[Entry]) -> i32 {
+    m.iter().map(|e| e.label().len() as i32).max().unwrap_or(4) * CW + 24
+}
 
 impl Toolbox {
     /// `cas`: show the CAS commands (only the CAS app can run them).
     pub fn new(cas: bool) -> Self {
-        Toolbox { tabs: if cas { WITH_CAS } else { WITHOUT_CAS }, tab: 0, sel: 0, first: 0 }
+        let mut tabs: Vec<(&'static str, Vec<Entry>)> = alloc::vec![("Math", MATH.to_vec())];
+        if cas {
+            tabs.push(("CAS", CAS.to_vec()));
+        }
+        tabs.push(("Const", CONST.to_vec()));
+        let cat = catalog(&tabs);
+        tabs.push(("Catlg", cat));
+        Toolbox { tabs, tab: 0, path: alloc::vec![0] }
     }
 
     /// For the Python app: Python syntax first, then the maths under Python's names.
     pub fn python() -> Self {
-        Toolbox { tabs: FOR_PYTHON, tab: 0, sel: 0, first: 0 }
+        let tabs = alloc::vec![("Python", PYTHON.to_vec()), ("Math", PY_MATH.to_vec()), ("Const", PY_CONST.to_vec())];
+        Toolbox { tabs, tab: 0, path: alloc::vec![0] }
     }
 
     /// Names of the tabs, for tests.
@@ -143,116 +232,175 @@ impl Toolbox {
         self.tabs.iter().map(|t| t.0)
     }
 
-    fn items(&self) -> &'static [Item] {
-        self.tabs[self.tab].1
+    /// The entries of the menu at `level` (0: the tab's own).
+    fn menu(&self, level: usize) -> &[Entry] {
+        let mut m: &[Entry] = &self.tabs[self.tab].1;
+        for &i in &self.path[..level] {
+            match m.get(i) {
+                Some(Sub(_, s)) => m = s,
+                _ => return &[],
+            }
+        }
+        m
+    }
+
+    fn depth(&self) -> usize {
+        self.path.len() - 1
+    }
+
+    fn current(&self) -> Option<Entry> {
+        self.menu(self.depth()).get(*self.path.last()?).copied()
     }
 
     fn set_tab(&mut self, t: usize) {
         self.tab = t % self.tabs.len();
-        self.sel = 0;
-        self.first = 0;
+        self.path = alloc::vec![0];
     }
 
-    fn keep_visible(&mut self) {
-        if self.sel < self.first {
-            self.first = self.sel;
+    /// Enter on the highlighted line: open its sub-menu or insert it.
+    fn activate(&mut self) -> ToolboxAction {
+        match self.current() {
+            Some(Item(code, _)) => ToolboxAction::Insert(code),
+            Some(Sub(..)) => {
+                self.path.push(0);
+                ToolboxAction::Redraw
+            }
+            None => ToolboxAction::None,
         }
-        if self.sel >= self.first + SHOWN {
-            self.first = self.sel + 1 - SHOWN;
-        }
+    }
+
+    /// The first line shown of the menu at `level` (menus longer than the screen scroll).
+    fn first(&self, level: usize) -> usize {
+        self.path[level].saturating_sub(SHOWN - 1)
     }
 
     pub fn handle(&mut self, ev: Event) -> ToolboxAction {
-        let n = self.items().len();
+        let n = self.menu(self.depth()).len().max(1);
+        let depth = self.depth();
         match ev {
             Event::Key { key, pressed: true } => match key {
-                Key::Esc | Key::Toolbox => ToolboxAction::Close,
-                Key::Left => {
-                    self.set_tab(self.tab + self.tabs.len() - 1);
-                    ToolboxAction::Redraw
-                }
-                Key::Right => {
-                    self.set_tab(self.tab + 1);
-                    ToolboxAction::Redraw
-                }
                 Key::Up => {
-                    self.sel = (self.sel + n - 1) % n;
-                    self.keep_visible();
+                    self.path[depth] = (self.path[depth] + n - 1) % n;
                     ToolboxAction::Redraw
                 }
                 Key::Down => {
-                    self.sel = (self.sel + 1) % n;
-                    self.keep_visible();
+                    self.path[depth] = (self.path[depth] + 1) % n;
                     ToolboxAction::Redraw
                 }
-                Key::Enter => ToolboxAction::Insert(self.items()[self.sel].0),
+                Key::Right if matches!(self.current(), Some(Sub(..))) => self.activate(),
+                Key::Enter => self.activate(),
+                Key::Left | Key::Esc if depth > 0 => {
+                    self.path.pop();
+                    ToolboxAction::Redraw
+                }
+                Key::Esc => ToolboxAction::Close,
+                Key::Toolbox => {
+                    self.set_tab(self.tab + 1);
+                    ToolboxAction::Redraw
+                }
                 k => match k.digit() {
-                    // Digits pick among the items shown.
-                    Some(d @ 1..=9) if self.first + (d as usize) <= n => {
-                        ToolboxAction::Insert(self.items()[self.first + d as usize - 1].0)
+                    Some(d @ 1..=9) if (d as usize) <= n => {
+                        self.path[depth] = d as usize - 1;
+                        self.activate()
                     }
                     _ => ToolboxAction::None,
                 },
             },
             Event::Touch { x, y, phase: TouchPhase::Up } => {
-                let (x, y) = (x as i32, y as i32);
-                if (TOP..LIST_TOP).contains(&y) {
-                    let tw = WIDTH as i32 / self.tabs.len() as i32;
-                    self.set_tab((x / tw) as usize);
-                    return ToolboxAction::Redraw;
+                if let Some(i) = softkeys::hit(x, y) {
+                    return match i {
+                        i if i < self.tabs.len() => {
+                            self.set_tab(i);
+                            ToolboxAction::Redraw
+                        }
+                        5 => self.activate(),
+                        _ => ToolboxAction::None,
+                    };
                 }
-                let row = (y - LIST_TOP) / ROW;
-                let i = self.first + row.max(0) as usize;
-                if y >= LIST_TOP && row < SHOWN as i32 && i < n {
-                    ToolboxAction::Insert(self.items()[i].0)
-                } else {
-                    ToolboxAction::Close
+                // The deepest menu under the finger.
+                for level in (0..=depth).rev() {
+                    let r = self.rect(level);
+                    if r.contains(Point::new(x as i32, y as i32)) {
+                        let row = (y as i32 - r.top_left.y - 1) / ROW;
+                        let i = self.first(level) + row.max(0) as usize;
+                        if i < self.menu(level).len() {
+                            self.path.truncate(level + 1);
+                            self.path[level] = i;
+                            return self.activate();
+                        }
+                        return ToolboxAction::None;
+                    }
                 }
+                ToolboxAction::Close
             }
             _ => ToolboxAction::None,
         }
     }
 
-    /// Draw over the app, below the top bar.
+    /// Where the menu at `level` is drawn: each sub-menu cascades to the right of its parent,
+    /// level with the line that opened it (as far as the screen allows).
+    fn rect(&self, level: usize) -> Rectangle {
+        let (mut x, mut y) = (0, MENU_TOP);
+        for l in 1..=level {
+            let pw = width(self.menu(l - 1));
+            let row = (self.path[l - 1] - self.first(l - 1)) as i32;
+            let m = self.menu(l);
+            let h = m.len().min(SHOWN) as i32 * ROW + 2;
+            x = (x + pw - 8).min(WIDTH as i32 - width(m));
+            y = (y + row * ROW).min(HEIGHT as i32 - SOFT_H - HELP_H - h);
+        }
+        let m = self.menu(level);
+        let h = m.len().min(SHOWN) as i32 * ROW + 2;
+        Rectangle::new(Point::new(x, y), Size::new(width(m) as u32, h as u32))
+    }
+
+    /// Soft keys: the tabs, and OK.
+    fn softkeys(&self) -> [&'static str; 6] {
+        let mut k = ["", "", "", "", "", "OK"];
+        for (i, (name, _)) in self.tabs.iter().enumerate().take(5) {
+            k[i] = name;
+        }
+        k
+    }
+
+    /// Draw over the app.
     pub fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
-        let w = WIDTH as i32;
-        let h = LIST_TOP - TOP + SHOWN as i32 * ROW + 4;
-        fill(fb, Rectangle::new(Point::new(0, TOP - 4), Size::new(w as u32, (h + 4) as u32)), t.paper);
-        let hair = PrimitiveStyle::with_stroke(t.hair, 1);
-        let tw = w / self.tabs.len() as i32;
-        for (i, (name, _)) in self.tabs.iter().enumerate() {
-            let on = i == self.tab;
-            let st = MonoTextStyle::new(LABEL, if on { t.ink } else { t.muted });
-            let x = i as i32 * tw;
-            text(fb, name, Point::new(x + (tw - text_width(name, st)) / 2, TOP + 2), st);
-            if on {
-                fill(
-                    fb,
-                    Rectangle::new(Point::new(x + 8, TOP + crate::font::LH + 2), Size::new((tw - 16) as u32, 1)),
-                    t.accent,
-                );
+        for level in 0..=self.depth() {
+            let r = self.rect(level);
+            fill(fb, r, t.paper);
+            let _ = r.into_styled(PrimitiveStyle::with_stroke(t.ink, 1)).draw(fb);
+            let first = self.first(level);
+            let deepest = level == self.depth();
+            for (k, e) in self.menu(level).iter().enumerate().skip(first).take(SHOWN) {
+                let y = r.top_left.y + 1 + (k - first) as i32 * ROW;
+                let on = k == self.path[level];
+                if on {
+                    let hl = Rectangle::new(Point::new(r.top_left.x + 1, y), Size::new(r.size.width - 2, ROW as u32));
+                    fill(fb, hl, if deepest { t.sel } else { t.hair });
+                }
+                let ink = if on && deepest { t.sel_ink } else { t.ink };
+                if k < 9 {
+                    let n = alloc::format!("{}", k + 1);
+                    text(fb, &n, Point::new(r.top_left.x + 3, y + 2), MonoTextStyle::new(LABEL, ink));
+                }
+                let st = MonoTextStyle::new(BODY, ink);
+                text(fb, e.label(), Point::new(r.top_left.x + 12, y + 1), st);
+                if let Sub(..) = e {
+                    text(fb, ">", Point::new(r.top_left.x + r.size.width as i32 - 9, y + 1), st);
+                }
             }
         }
-        let _ = Line::new(Point::new(0, LIST_TOP - 3), Point::new(w - 1, LIST_TOP - 3)).into_styled(hair).draw(fb);
-        for (k, (name, about)) in self.items().iter().enumerate().skip(self.first).take(SHOWN) {
-            let y = LIST_TOP + (k - self.first) as i32 * ROW;
-            let on = k == self.sel;
-            if on {
-                fill(fb, Rectangle::new(Point::new(0, y - 2), Size::new(w as u32, ROW as u32)), t.sel);
-            }
-            let (ink, muted) = if on { (t.sel_ink, t.sel_ink) } else { (t.ink, t.muted) };
-            text(fb, &alloc::format!("{}", k - self.first + 1), Point::new(8, y), MonoTextStyle::new(LABEL, muted));
-            text(fb, name, Point::new(8 + 4 * crate::font::LW, y), MonoTextStyle::new(LABEL, ink));
-            text(
-                fb,
-                about,
-                Point::new(w - 8 - text_width(about, MonoTextStyle::new(LABEL, muted)), y),
-                MonoTextStyle::new(LABEL, muted),
-            );
-        }
-        let bottom = TOP - 4 + h + 3;
-        let _ = Line::new(Point::new(0, bottom), Point::new(w - 1, bottom)).into_styled(hair).draw(fb);
+        // What the highlighted item inserts, then the tabs as soft keys.
+        let y = HEIGHT as i32 - SOFT_H - HELP_H;
+        fill(fb, Rectangle::new(Point::new(0, y), Size::new(WIDTH, HELP_H as u32)), t.paper);
+        let hint = match self.current() {
+            Some(Item(code, _)) => alloc::format!("inserts {}", code.trim()),
+            Some(Sub(..)) => "Enter or > : open".into(),
+            None => alloc::string::String::new(),
+        };
+        text(fb, &hint, Point::new(4, y + 1), MonoTextStyle::new(LABEL, t.muted));
+        softkeys::draw(fb, &t, &self.softkeys(), Some(self.tab));
     }
 }
 
@@ -264,45 +412,78 @@ mod tests {
         Event::Key { key: k, pressed: true }
     }
 
+    fn tap(x: u16, y: u16) -> Event {
+        Event::Touch { x, y, phase: TouchPhase::Up }
+    }
+
     #[test]
     fn cas_commands_only_where_they_run() {
-        assert_eq!(Toolbox::new(true).tab_names().collect::<alloc::vec::Vec<_>>(), ["Math", "CAS", "Const"]);
-        assert_eq!(Toolbox::new(false).tab_names().collect::<alloc::vec::Vec<_>>(), ["Math", "Const"]);
+        assert_eq!(Toolbox::new(true).tab_names().collect::<Vec<_>>(), ["Math", "CAS", "Const", "Catlg"]);
+        assert_eq!(Toolbox::new(false).tab_names().collect::<Vec<_>>(), ["Math", "Const", "Catlg"]);
     }
 
     #[test]
-    fn keys_choose_and_insert() {
+    fn numbered_cascading_menus() {
         let mut t = Toolbox::new(true);
-        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert("sin()"));
-        assert_eq!(t.handle(key(Key::D7)), ToolboxAction::Insert("sqrt()"));
+        // Math > 2 Trigonometry > 1 Sine.
+        assert_eq!(t.handle(key(Key::D2)), ToolboxAction::Redraw, "opens the sub-menu");
+        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert("sin()"));
+        // Back out with Esc, then Numbers > Square Root with the arrows.
+        t.handle(key(Key::Esc));
+        t.handle(key(Key::Up));
         t.handle(key(Key::Right));
-        t.handle(key(Key::Down));
-        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert("factor()"));
-        t.handle(key(Key::Right));
-        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert("pi"));
-        assert_eq!(t.handle(key(Key::D9)), ToolboxAction::None, "only three constants");
-        assert_eq!(t.handle(key(Key::Toolbox)), ToolboxAction::Close);
-    }
-
-    #[test]
-    fn long_lists_scroll() {
-        let mut t = Toolbox::python();
-        assert!(PYTHON.len() > SHOWN + 2, "the test needs a list longer than the screen");
-        let down = SHOWN + 1;
-        for _ in 0..down {
+        for _ in 0..4 {
             t.handle(key(Key::Down));
         }
-        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert(PYTHON[down].0));
-        let first = down + 1 - SHOWN;
-        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert(PYTHON[first].0), "digit 1 is the first one shown");
+        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert("sqrt()"));
+        // Up at the top wraps to the bottom.
+        t.handle(key(Key::Left));
+        t.handle(key(Key::Down)); // Trigonometry
+        t.handle(key(Key::Enter));
+        t.handle(key(Key::Up));
+        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert("atan()"));
+        // Esc closes one level, then the Toolbox.
+        assert_eq!(t.handle(key(Key::Esc)), ToolboxAction::Redraw);
+        assert_eq!(t.handle(key(Key::Esc)), ToolboxAction::Close);
     }
 
     #[test]
-    fn taps() {
+    fn tabs_are_soft_keys_and_the_toolbox_key_cycles() {
         let mut t = Toolbox::new(true);
-        let tap = |x, y| Event::Touch { x, y, phase: TouchPhase::Up };
-        assert_eq!(t.handle(tap(160, (TOP + 5) as u16)), ToolboxAction::Redraw, "second tab");
-        assert_eq!(t.handle(tap(50, (LIST_TOP + 2) as u16)), ToolboxAction::Insert("simplify()"));
-        assert_eq!(t.handle(tap(50, 230)), ToolboxAction::Close, "outside the list closes");
+        assert_eq!(t.handle(tap(53 + 10, 232)), ToolboxAction::Redraw, "CAS tab");
+        t.handle(key(Key::D2)); // Calculus
+        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert("diff()"));
+        t.handle(key(Key::Toolbox)); // Const
+        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert("pi"));
+        assert_eq!(t.handle(key(Key::D9)), ToolboxAction::None, "only three constants");
+    }
+
+    #[test]
+    fn catalog_lists_everything_once_a_to_z() {
+        let t = Toolbox::new(true);
+        let codes: Vec<&str> = t.tabs[3].1.iter().map(|e| if let Item(c, _) = e { *c } else { "" }).collect();
+        assert!(codes.contains(&"diff()") && codes.contains(&"sin()") && codes.contains(&"pi"));
+        let mut sorted = codes.clone();
+        sorted.sort_by_key(|c| c.trim().to_ascii_lowercase());
+        assert_eq!(codes, sorted);
+        let mut unique = codes.clone();
+        unique.dedup();
+        assert_eq!(unique.len(), codes.len());
+    }
+
+    #[test]
+    fn long_menus_scroll_and_taps_pick() {
+        let mut t = Toolbox::python();
+        t.handle(key(Key::D2)); // Keywords: 12 items
+        for _ in 0..11 {
+            t.handle(key(Key::Down));
+        }
+        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert("len()"));
+        let mut t = Toolbox::python();
+        t.handle(key(Key::D1)); // Syntax
+        let r = t.rect(1);
+        let y = (r.top_left.y + 1 + ROW / 2) as u16;
+        assert_eq!(t.handle(tap((r.top_left.x + 20) as u16, y)), ToolboxAction::Insert(":"));
+        assert_eq!(t.handle(tap(310, 120)), ToolboxAction::Close, "outside closes");
     }
 }
