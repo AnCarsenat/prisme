@@ -23,8 +23,8 @@ does not start under Wine 11 (it calls WinRT DNS-SD discovery, which Wine does n
 | 9 | Menus pop up with **numbered** items and cascading sub-menus; digits and first letters jump; ↑ at top wraps | flat list | done |
 | 10 | Toolbox tabs (**Math / CAS / App / Catlg**) are soft keys at the bottom | tabs at the top | done |
 | 11 | Soft keys: **menu buttons** (open a menu) look different from **command buttons** | all the same | done |
-| 12 | Settings are **input forms** with pages ("Page 1/3"): text fields, choose lists (✓ on the current value), toggles; Enter on a field opens its list | tabs of rows | step 4 |
-| 13 | Tap the right of the title bar: **Quick Settings** (angle, calendar) | taps change angle / CAS directly, panel | step 4 |
+| 12 | Settings are **input forms** with pages ("Page 1/3"): text fields, choose lists (✓ on the current value), toggles; Enter on a field opens its list | tabs of rows | done |
+| 13 | Tap the right of the title bar: **Quick Settings** (angle, calendar) | taps change angle / CAS directly, panel | kept ours: one tap instead of two |
 
 ## Pr1sme does it better: keep
 

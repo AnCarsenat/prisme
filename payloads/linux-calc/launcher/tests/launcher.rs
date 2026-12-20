@@ -253,7 +253,7 @@ fn golden_home_dark() {
 #[test]
 fn golden_status_panel() {
     let mut h = host(LIGHT);
-    press(&mut h, &[Key::Shift, Key::Home]);
+    h.handle(tap(30, 6)); // the time in the top bar
     golden(&h, "panel.png");
 }
 
@@ -698,8 +698,10 @@ fn golden_exam_settings_and_password() {
     h.handle(key(Key::Enter));
     press(&mut h, &[Key::D1, Key::D2, Key::D3, Key::D4, Key::Enter]);
     assert_eq!(h.sys.exam_cfg.pin_len, 4);
-    h.handle(key(Key::Down)); // Time limit: none -> 30 min -> 1 h
-    press(&mut h, &[Key::Enter, Key::Enter]);
+    h.handle(key(Key::Down)); // Time limit: Enter opens the list (none, 30 min, 1 h, ...)
+    h.handle(key(Key::Enter));
+    golden(&h, "settings-exam-list.png");
+    press(&mut h, &[Key::Down, Key::Down, Key::Enter]);
     assert_eq!(h.sys.exam_cfg.limit, 60);
     h.handle(key(Key::Down)); // CAS: blocked -> allowed
     h.handle(key(Key::Enter));

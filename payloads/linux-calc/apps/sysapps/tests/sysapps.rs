@@ -13,13 +13,19 @@ fn settings() -> Settings {
 }
 
 #[test]
-fn settings_tabs_and_calc_settings() {
+fn settings_pages_and_choice_lists() {
     let (mut app, mut s) = (settings(), System::default());
-    press(&mut app, &mut s, &[Key::Enter]); // Calc tab, first row: angle
+    // Enter opens the list under the field (HP OS input form); Down, Enter picks.
+    press(&mut app, &mut s, &[Key::Enter, Key::Down, Key::Enter]);
     assert_eq!(s.angle, Angle::Deg);
     press(&mut app, &mut s, &[Key::Down, Key::Enter, Key::Down, Key::Enter]);
-    assert_eq!((s.cas, s.entry), (CasMode::Approx, Entry::Algebraic));
-    press(&mut app, &mut s, &[Key::Right, Key::Enter]); // Display: theme
+    assert_eq!(s.cas, CasMode::Approx);
+    press(&mut app, &mut s, &[Key::Down, Key::Enter, Key::D2]); // a digit picks directly
+    assert_eq!(s.entry, Entry::Algebraic);
+    press(&mut app, &mut s, &[Key::Enter, Key::Esc]); // Esc closes the list, changes nothing
+    assert_eq!(s.entry, Entry::Algebraic);
+    app.softkey(2, &mut s); // Page 2/4: Display
+    press(&mut app, &mut s, &[Key::Enter, Key::Down, Key::Enter]);
     assert!(s.is_dark());
     assert_eq!(app.handle(Event::Key { key: Key::Esc, pressed: true }, &mut s), AppAction::Exit);
 }
@@ -162,16 +168,17 @@ fn editor_opens_a_file_from_the_list() {
 }
 
 #[test]
-fn settings_touch_tabs_and_rows() {
+fn settings_touch_fields_and_lists() {
     let (mut app, mut s) = (settings(), System::default());
     let tap = |app: &mut Settings, s: &mut System, x: u16, y: u16| {
         app.handle(Event::Touch { x, y, phase: TouchPhase::Up }, s);
     };
-    tap(&mut app, &mut s, 120, 20); // second tab: Display
-    tap(&mut app, &mut s, 50, 14 + 20 + 4); // its first row: theme
+    app.softkey(2, &mut s); // Display page
+    tap(&mut app, &mut s, 200, 22); // the Theme field: its list opens below it
+    tap(&mut app, &mut s, 200, 46); // second option: Dark
     assert!(s.is_dark());
-    tap(&mut app, &mut s, 60, 14 + 20 + 16 + 4); // brightness, left half: darker
+    tap(&mut app, &mut s, 140, 36); // brightness, left half: darker
     assert_eq!(s.brightness, 90);
-    tap(&mut app, &mut s, 260, 14 + 20 + 16 + 4); // right half: brighter
+    tap(&mut app, &mut s, 260, 36); // right half: brighter
     assert_eq!(s.brightness, 100);
 }
