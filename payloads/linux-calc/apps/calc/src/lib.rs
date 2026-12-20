@@ -27,11 +27,12 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use embedded_graphics::primitives::{Line, PrimitiveStyle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
-use prisme_math::{eval, format, parse, Ctx, Node, Op, Rpn};
+use prisme_math::{eval, parse, Ctx, Node, Op, Rpn};
 use prisme_ui::complete::{Completed, Completion};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{draw_line, Alpha, Input, TextInput};
 use prisme_ui::mathinput::MathInput;
+use prisme_ui::picker::{Picked, Picker};
 use prisme_ui::textbook::layout;
 use prisme_ui::{text, text_width, App, AppAction, Entry, System, CONTENT, WIDTH_I};
 
@@ -40,6 +41,8 @@ struct Record {
     /// Parsed once, for textbook display.
     tree: Option<Node>,
     result: Result<String, String>,
+    /// The value, so the Number Format setting applies to past results too.
+    value: Option<f64>,
 }
 
 #[derive(Default)]
@@ -61,6 +64,10 @@ pub struct Calc {
     complete: Completion,
     /// The system as of the last event (for Toolbox text, which arrives without it).
     last_sys: System,
+    /// Home variables A..Z (`A:=5`, `5=>A`), as on HP OS.
+    vars: [Option<f64>; 26],
+    /// The Vars key's menu, when open.
+    vars_menu: Option<Picker>,
 }
 
 const LINE: i32 = prisme_ui::font::ROW;
@@ -115,13 +122,52 @@ impl Calc {
         self.history.last().map(|r| &r.result)
     }
 
+    /// The value of variable `name` (A..Z), for tests and the Vars menu.
+    pub fn var(&self, name: &str) -> Option<f64> {
+        prisme_math::var_index(name).and_then(|i| self.vars[i])
+    }
+
+    /// The variables that are set, as ("A", value).
+    pub fn vars(&self) -> Vec<(String, f64)> {
+        (0..26).filter_map(|i| self.vars[i].map(|v| (String::from((b'A' + i as u8) as char), v))).collect()
+    }
+
     fn evaluate(&mut self, expr: String, sys: &System) {
+        // Assignments, as on HP OS: A:=expr, or expr=>A (the Sto key).
+        let (name, rhs) = match (expr.split_once(":="), expr.rsplit_once("=>")) {
+            (Some((name, rhs)), _) => (Some(name.trim()), rhs),
+            (None, Some((lhs, name))) => (Some(name.trim()), lhs),
+            _ => (None, ""),
+        };
+        let target = name.and_then(prisme_math::var_index).map(|i| (i, String::from(rhs)));
+        if name.is_some() && target.is_none() {
+            // An assignment to something that is not a Home variable: say what is allowed.
+            let msg = "Home variables are A to Z (not E, T, X, Y); the CAS takes any name";
+            self.history.push(Record { expr, tree: None, result: Err(msg.into()), value: None });
+            return;
+        }
+        if let Some((i, rhs)) = target {
+            let r = parse(&rhs).and_then(|t| t.eval(&Ctx { vars: self.vars, ..ctx(sys, self.ans) }));
+            if let Ok(v) = r {
+                self.vars[i] = Some(v);
+                self.ans = v;
+            }
+            let value = r.as_ref().ok().copied();
+            let result = r.map(|v| sys.number(v)).map_err(|e| e.to_string());
+            self.history.push(Record { expr, tree: None, result, value });
+            return;
+        }
         let parsed = parse(&expr);
-        let result = parsed.as_ref().map_err(Clone::clone).and_then(|t| t.eval(&ctx(sys, self.ans))).map(|v| {
-            self.ans = v;
-            format(v)
-        });
-        self.history.push(Record { expr, tree: parsed.ok(), result: result.map_err(|e| e.to_string()) });
+        let value = parsed.as_ref().ok().and_then(|t| t.eval(&Ctx { vars: self.vars, ..ctx(sys, self.ans) }).ok());
+        let result = parsed
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|t| t.eval(&Ctx { vars: self.vars, ..ctx(sys, self.ans) }))
+            .map(|v| {
+                self.ans = v;
+                sys.number(v)
+            });
+        self.history.push(Record { expr, tree: parsed.ok(), result: result.map_err(|e| e.to_string()), value });
         if self.history.len() > 200 {
             self.history.remove(0);
         }
@@ -134,7 +180,7 @@ impl Calc {
         if typed.is_empty() {
             return true;
         }
-        match eval(typed, &ctx(sys, self.rpn.level(1).unwrap_or(0.0))) {
+        match eval(typed, &Ctx { vars: self.vars, ..ctx(sys, self.rpn.level(1).unwrap_or(0.0)) }) {
             Ok(v) => {
                 // Keep what was typed: an expression stays visible on its level.
                 let typed = String::from(typed);
@@ -335,7 +381,9 @@ impl Calc {
             let ry = y + expr_h;
             match &r.result {
                 Ok(v) => {
-                    text(fb, v, Point::new(WIDTH_I - 6 - text_width(v, res_st), ry + 1), res_st);
+                    // In the current Number Format, so changing it updates the history.
+                    let v = r.value.map(|x| sys.number(x)).unwrap_or_else(|| v.clone());
+                    text(fb, &v, Point::new(WIDTH_I - 6 - text_width(&v, res_st), ry + 1), res_st);
                 }
                 Err(e) => {
                     text(fb, e, Point::new(WIDTH_I - 6 - text_width(e, err_st), ry + 1), err_st);
@@ -367,7 +415,7 @@ impl Calc {
             text(fb, &alloc::format!("{}", k + 1), Point::new(6, y + 1), MonoTextStyle::new(LABEL, muted));
             text(fb, &st.label, Point::new(34, y), MonoTextStyle::new(BODY, ink));
             // The top of the stack after this step, level 1 rightmost.
-            let tail: Vec<String> = st.stack.iter().rev().take(3).rev().map(|v| format(*v)).collect();
+            let tail: Vec<String> = st.stack.iter().rev().take(3).rev().map(|v| sys.number(*v)).collect();
             let summary = if st.stack.is_empty() { "empty".into() } else { tail.join("  ") };
             let st_style = MonoTextStyle::new(BODY, ink);
             text(fb, &summary, Point::new(WIDTH_I - 6 - text_width(&summary, st_style), y), st_style);
@@ -394,7 +442,7 @@ impl Calc {
             if v.is_none() && n > 4 {
                 break;
             }
-            let s = v.map(format);
+            let s = v.map(|v| sys.number(v));
             let lay = v.and_then(|_| {
                 let e = &exprs[exprs.len() - n];
                 (Some(e) != s.as_ref()).then(|| parse(e).ok().map(|t| layout(&t))).flatten()
@@ -478,13 +526,36 @@ impl App for Calc {
             Entry::Rpn => ["SWAP", "DROP", "DUP", "ROT", "UNDO", "CLEAR"],
             Entry::RpnPlus if self.timeline.is_some() => ["", "", "", "", "close", "go back"],
             Entry::RpnPlus => ["SWAP", "DROP", "DUP", "ROT", "HIST", "CLEAR"],
-            Entry::Textbook | Entry::Algebraic => ["ans", "clear", "", "", sys.angle.short(), sys.entry.short()],
+            Entry::Textbook | Entry::Algebraic => ["ans", "clear", "Sto>", "", sys.angle.short(), sys.entry.short()],
         }
     }
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
         self.math_active = sys.entry == Entry::Textbook;
         self.last_sys = *sys;
+        if let Some(m) = &mut self.vars_menu {
+            return match m.handle(ev) {
+                Picked::None => AppAction::None,
+                Picked::Redraw => AppAction::Redraw,
+                Picked::Close => {
+                    self.vars_menu = None;
+                    AppAction::Redraw
+                }
+                Picked::Insert(t) => {
+                    self.vars_menu = None;
+                    self.insert(&t);
+                    AppAction::Redraw
+                }
+            };
+        }
+        // Vars (without Alpha, which types A): the variables set so far.
+        let plain =
+            if self.math_active { self.math.alpha == Alpha::Off && !self.math.shift } else { self.input.plain() };
+        if matches!(ev, Event::Key { key: Key::Vars, pressed: true }) && plain && self.timeline.is_none() {
+            let items = self.vars().into_iter().map(|(n, v)| (alloc::format!("{n} = {}", sys.number(v)), n)).collect();
+            self.vars_menu = Some(Picker::new("Home variables", items, "None yet: A:=5, or 5 Sto> A"));
+            return AppAction::Redraw;
+        }
         if !sys.entry.is_rpn() {
             // Function names offered as they are typed.
             let done = match ev {
@@ -547,6 +618,9 @@ impl App for Calc {
                     self.input.clear();
                     self.math.clear();
                 }
+                // Sto: store what is typed into a variable (type its letter, then Enter).
+                2 if sys.entry == Entry::Textbook => self.math.type_text("=>"),
+                2 => self.input.type_text("=>"),
                 4 => sys.angle = sys.angle.toggled(),
                 5 => sys.entry = sys.entry.toggled(),
                 _ => return AppAction::None,
@@ -583,6 +657,15 @@ impl App for Calc {
     }
 
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
+        self.draw_main(fb, sys);
+        if let Some(m) = &self.vars_menu {
+            m.draw(fb, sys);
+        }
+    }
+}
+
+impl Calc {
+    fn draw_main(&self, fb: &mut Framebuffer, sys: &System) {
         let _ = fb.clear(sys.theme.paper);
         match sys.entry {
             Entry::RpnPlus if self.timeline.is_some() => {
@@ -595,7 +678,7 @@ impl App for Calc {
                 let (_, up, down) = self.math.metrics();
                 let ch = prisme_ui::font::CH;
                 let base = (INPUT_Y + ch - 3).min(INPUT_Y + ch - down);
-                self.draw_algebraic(fb, sys, true, base - up - 6);
+                self.draw_algebraic(fb, sys, sys.textbook, base - up - 6);
                 self.math.draw(fb, 6, base, sys);
                 let mode = self.math.mode();
                 if !mode.is_empty() {
@@ -605,7 +688,7 @@ impl App for Calc {
                 self.complete.draw(fb, self.entry_top(sys), sys);
                 return;
             }
-            Entry::Algebraic => self.draw_algebraic(fb, sys, false, INPUT_Y - 4),
+            Entry::Algebraic => self.draw_algebraic(fb, sys, sys.textbook, INPUT_Y - 4),
         }
         let prefix = match sys.entry {
             Entry::Rpn => "RPN",

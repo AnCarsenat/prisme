@@ -16,6 +16,7 @@ use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
+use prisme_math::NumFormat;
 use prisme_ui::build::Build;
 use prisme_ui::font::LABEL;
 use prisme_ui::system::{duration, long_date, time, ExamData, EXAM_APPS, EXAM_LIMITS};
@@ -35,6 +36,9 @@ enum Action {
     Angle,
     Cas,
     Entry,
+    NumFormat,
+    Decimals,
+    Textbook,
     Theme,
     Brightness,
     Reset,
@@ -102,7 +106,14 @@ impl Settings {
                 Row::Act(Action::Angle, "Angle measure", sys.angle.long().into()),
                 Row::Act(Action::Cas, "CAS results", sys.cas.long().into()),
                 Row::Act(Action::Entry, "Entry", sys.entry.long().into()),
-            ],
+                Row::Act(Action::NumFormat, "Number format", sys.num_format.name().into()),
+                Row::Act(Action::Decimals, "Decimals", format!("{}", sys.num_format.digits())),
+                Row::Act(Action::Textbook, "Textbook display", String::from(if sys.textbook { "On" } else { "Off" })),
+            ]
+            .into_iter()
+            // Decimals mean nothing in Standard: the field appears with the other formats.
+            .filter(|r| !(matches!(r, Row::Act(Action::Decimals, ..)) && sys.num_format == NumFormat::Standard))
+            .collect(),
             1 => alloc::vec![
                 Row::Act(Action::Theme, "Theme", if sys.is_dark() { "Dark" } else { "Light" }.into()),
                 Row::Act(Action::Brightness, "Brightness", format!("{}%", sys.brightness)),
@@ -199,6 +210,17 @@ impl Settings {
                 (all.iter().map(|e| String::from(e.long())).collect(), all.iter().position(|e| *e == sys.entry)?)
             }
             Action::Theme => (o(&["Light", "Dark"]), sys.is_dark() as usize),
+            Action::NumFormat => (
+                o(&["Standard", "Fixed", "Scientific", "Engineering"]),
+                match sys.num_format {
+                    NumFormat::Standard => 0,
+                    NumFormat::Fixed(_) => 1,
+                    NumFormat::Sci(_) => 2,
+                    NumFormat::Eng(_) => 3,
+                },
+            ),
+            Action::Decimals => ((0..=11).map(|d| format!("{d}")).collect(), sys.num_format.digits() as usize),
+            Action::Textbook => (o(&["Off", "On"]), sys.textbook as usize),
             Action::ExamData => {
                 let all = [ExamData::Keep, ExamData::Hide, ExamData::Erase];
                 (
@@ -219,6 +241,21 @@ impl Settings {
             Action::Angle => sys.angle = if i == 1 { Angle::Deg } else { Angle::Rad },
             Action::Cas => sys.cas = if i == 1 { CasMode::Approx } else { CasMode::Exact },
             Action::Entry => sys.entry = [Entry::Textbook, Entry::Algebraic, Entry::Rpn, Entry::RpnPlus][i.min(3)],
+            Action::NumFormat => {
+                let d = sys.num_format.digits();
+                sys.num_format =
+                    [NumFormat::Standard, NumFormat::Fixed(d), NumFormat::Sci(d), NumFormat::Eng(d)][i.min(3)];
+            }
+            Action::Decimals => {
+                let d = i.min(11) as u8;
+                sys.num_format = match sys.num_format {
+                    NumFormat::Standard => NumFormat::Fixed(d),
+                    NumFormat::Fixed(_) => NumFormat::Fixed(d),
+                    NumFormat::Sci(_) => NumFormat::Sci(d),
+                    NumFormat::Eng(_) => NumFormat::Eng(d),
+                };
+            }
+            Action::Textbook => sys.textbook = i == 1,
             Action::Theme => {
                 if (i == 1) != sys.is_dark() {
                     sys.toggle_theme();
@@ -240,7 +277,13 @@ impl Settings {
             return;
         }
         match a {
-            Action::Angle | Action::Cas | Action::Entry | Action::Theme => {}
+            Action::Angle
+            | Action::Cas
+            | Action::Entry
+            | Action::Theme
+            | Action::NumFormat
+            | Action::Decimals
+            | Action::Textbook => {}
             Action::Brightness => {
                 sys.brightness =
                     if up { (sys.brightness + 10).min(100) } else { sys.brightness.saturating_sub(10).max(10) };
@@ -363,6 +406,9 @@ impl App for Settings {
             Action::Angle => "Trigonometry in radians or degrees",
             Action::Cas => "CAS results exact (sqrt(2)) or decimal (1.41421)",
             Action::Entry => "Textbook (2D), algebraic (one line), RPN or RPN+",
+            Action::NumFormat => "Standard, or fixed decimals, scientific, engineering",
+            Action::Decimals => "Decimals for Fixed, Scientific and Engineering",
+            Action::Textbook => "Results and history in 2D, or on one line",
             Action::Theme => "Light or dark paper",
             Action::Brightness => "+ and -, or tap the left or right half",
             Action::Reset => "Angle, CAS, entry, theme, brightness to defaults",

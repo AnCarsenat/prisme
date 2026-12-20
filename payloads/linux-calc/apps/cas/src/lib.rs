@@ -29,12 +29,14 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_cas::{Cas, Settings};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
-use prisme_math::parse_display;
 use prisme_ui::complete::{Completed, Completion};
 use prisme_ui::font::{BODY, LABEL, LH};
+use prisme_ui::input::Alpha;
 use prisme_ui::input::{draw_line, Input, TextInput};
-use prisme_ui::textbook::{layout, Lay};
-use prisme_ui::{text, text_width, Angle, App, AppAction, CasMode, System, CONTENT, WIDTH_I};
+use prisme_ui::mathinput::MathInput;
+use prisme_ui::picker::{Picked, Picker};
+use prisme_ui::textbook::Lay;
+use prisme_ui::{text, text_width, Angle, App, AppAction, CasMode, Entry, System, CONTENT, WIDTH_I};
 
 /// The commands on the soft keys, typed as `name()`, and their labels (fit a 53 px key).
 const COMMANDS: [&str; 5] = ["simplify", "factor", "solve", "diff", "int"];
@@ -101,11 +103,87 @@ pub struct CasApp {
     recall: Option<usize>,
     /// Names offered while one is typed.
     complete: Completion,
+    /// The 2D entry, used when the Entry setting is Textbook.
+    math: MathInput,
+    /// Entry is Textbook (as of the last event).
+    two_d: bool,
+    /// The Vars key's menu, when open.
+    vars_menu: Option<Picker>,
 }
 
 impl CasApp {
     pub fn new(engine: Box<dyn Cas>) -> Self {
-        Self { engine, input: TextInput::new(), history: Vec::new(), recall: None, complete: Completion::new() }
+        Self {
+            engine,
+            input: TextInput::new(),
+            history: Vec::new(),
+            recall: None,
+            complete: Completion::new(),
+            math: MathInput::new(),
+            two_d: false,
+            vars_menu: None,
+        }
+    }
+
+    // ---- the entry line: one line, or 2D in Textbook entry ----
+
+    /// Follow the Entry setting; what was typed is carried over when it changes.
+    fn sync(&mut self, sys: &System) {
+        let two_d = sys.entry == Entry::Textbook;
+        if two_d != self.two_d {
+            let line = if self.two_d { self.math.to_linear() } else { self.input.text().into() };
+            self.two_d = two_d;
+            self.clear_line();
+            self.set_line(&line);
+        }
+    }
+
+    fn line_is_empty(&self) -> bool {
+        if self.two_d {
+            self.math.is_empty()
+        } else {
+            self.input.text().is_empty()
+        }
+    }
+
+    fn clear_line(&mut self) {
+        self.input.clear();
+        self.math.clear();
+    }
+
+    fn set_line(&mut self, s: &str) {
+        if self.two_d {
+            self.math.set_linear(s);
+        } else {
+            self.input.set(s);
+        }
+    }
+
+    fn type_in(&mut self, s: &str) {
+        if self.two_d {
+            self.math.type_text(s);
+        } else {
+            self.input.type_text(s);
+        }
+    }
+
+    fn word(&self) -> String {
+        if self.two_d {
+            self.math.word()
+        } else {
+            self.input.word().into()
+        }
+    }
+
+    /// Top of the entry (the 2D line grows upwards from the bottom).
+    fn entry_top(&self) -> i32 {
+        if self.two_d {
+            let (_, up, down) = self.math.metrics();
+            let ch = prisme_ui::font::CH;
+            (INPUT_Y + ch - 3).min(INPUT_Y + ch - down) - up - 2
+        } else {
+            INPUT_Y - 2
+        }
     }
 
     /// The last answer (or error).
@@ -155,13 +233,13 @@ impl CasApp {
             (Some(i), _) if i < last => i + 1,
             _ => {
                 self.recall = None;
-                self.input.clear();
+                self.clear_line();
                 return AppAction::Redraw;
             }
         };
         self.recall = Some(i);
         let s = self.history[i].input.clone();
-        self.input.set(&s);
+        self.set_line(&s);
         AppAction::Redraw
     }
 }
@@ -235,9 +313,53 @@ fn short(v: f64) -> String {
     }
 }
 
-/// Textbook layout when the text reads as one expression, `None` otherwise.
+/// Textbook layout (expressions, lists, matrices, equations), `None` if it does not read as maths.
 fn pretty(s: &str) -> Option<Lay> {
-    parse_display(s).ok().map(|n| layout(&n))
+    prisme_ui::textbook::display(s)
+}
+
+/// Decimal numbers in a CAS answer, in the Number Format setting (exact parts untouched).
+fn reformat(s: &str, sys: &System) -> String {
+    if sys.num_format == prisme_math::NumFormat::Standard {
+        return s.into();
+    }
+    let mut out = String::new();
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let starts_number =
+            b[i].is_ascii_digit() && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'));
+        if !starts_number {
+            out.push(b[i] as char);
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < b.len() && (b[j].is_ascii_digit() || b[j] == b'.') {
+            j += 1;
+        }
+        // An exponent: e-5, E+3.
+        if j < b.len() && (b[j] == b'e' || b[j] == b'E') {
+            let mut k = j + 1;
+            if k < b.len() && (b[k] == b'-' || b[k] == b'+') {
+                k += 1;
+            }
+            if k < b.len() && b[k].is_ascii_digit() {
+                while k < b.len() && b[k].is_ascii_digit() {
+                    k += 1;
+                }
+                j = k;
+            }
+        }
+        let tok = &s[i..j];
+        // Only decimals: integers and fractions stay exact.
+        match tok.parse::<f64>() {
+            Ok(v) if tok.contains(['.', 'e', 'E']) => out.push_str(&sys.number(v)),
+            _ => out.push_str(tok),
+        }
+        i = j;
+    }
+    out
 }
 
 /// Draw `s` right-aligned at `right` with its baseline at `base`: textbook if possible.
@@ -250,8 +372,8 @@ enum Shown {
 
 const WIDTH_AVAIL: i32 = WIDTH_I - 12;
 
-fn shown(s: &str, cw: i32) -> Shown {
-    match pretty(s) {
+fn shown(s: &str, cw: i32, textbook: bool) -> Shown {
+    match pretty(s).filter(|_| textbook) {
         Some(l) if l.w <= WIDTH_AVAIL => Shown::Pretty(l),
         _ => {
             let cols = (WIDTH_AVAIL / cw).max(1) as usize;
@@ -291,14 +413,15 @@ impl CasApp {
         let Event::Key { key, pressed: true } = ev else { return AppAction::None };
         match key {
             Key::Up | Key::Down => return self.recall(key),
-            Key::Esc if self.input.text().is_empty() => return AppAction::Exit,
+            Key::Esc if self.line_is_empty() => return AppAction::Exit,
             Key::Esc => {
-                self.input.clear();
+                self.clear_line();
                 return AppAction::Redraw;
             }
             _ => {}
         }
-        match self.input.key(key) {
+        let r = if self.two_d { self.math.key(key) } else { self.input.key(key) };
+        match r {
             Input::Submit(line) => {
                 self.recall = None;
                 let entry = if line.trim().is_empty() {
@@ -325,7 +448,7 @@ impl App for CasApp {
 
     fn clear(&mut self, _: &mut System) -> bool {
         self.history.clear();
-        self.input.clear();
+        self.clear_line();
         self.recall = None;
         true
     }
@@ -335,35 +458,61 @@ impl App for CasApp {
     }
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
+        self.sync(sys);
+        if let Some(m) = &mut self.vars_menu {
+            return match m.handle(ev) {
+                Picked::None => AppAction::None,
+                Picked::Redraw => AppAction::Redraw,
+                Picked::Close => {
+                    self.vars_menu = None;
+                    AppAction::Redraw
+                }
+                Picked::Insert(t) => {
+                    self.vars_menu = None;
+                    self.type_in(&t);
+                    AppAction::Redraw
+                }
+            };
+        }
+        // Vars (without Alpha, which types A): what was defined with := (or =>).
+        let plain = if self.two_d { self.math.alpha == Alpha::Off && !self.math.shift } else { self.input.plain() };
+        if matches!(ev, Event::Key { key: Key::Vars, pressed: true }) && plain {
+            let items = self.engine.variables().into_iter().map(|(n, v)| (format!("{n} = {v}"), n)).collect();
+            self.vars_menu = Some(Picker::new("CAS variables", items, "None yet: a:=5, f(x):=x^2, or 5=>a"));
+            return AppAction::Redraw;
+        }
         let done = match ev {
             Event::Key { key, pressed: true } => self.complete.key(key),
-            Event::Touch { x, y, phase: TouchPhase::Up } => self.complete.tap(x as i32, y as i32, INPUT_Y - 2),
+            Event::Touch { x, y, phase: TouchPhase::Up } => self.complete.tap(x as i32, y as i32, self.entry_top()),
             _ => Completed::NotMine,
         };
         match done {
             Completed::Redraw => return AppAction::Redraw,
             Completed::Insert(s) => {
-                self.input.type_text(&s);
-                self.complete.update(self.input.word(), true);
+                self.type_in(&s);
+                let w = self.word();
+                self.complete.update(&w, true);
                 return AppAction::Redraw;
             }
             Completed::NotMine => {}
         }
         let a = self.handle_key(ev, sys);
-        self.complete.update(self.input.word(), true);
+        let w = self.word();
+        self.complete.update(&w, true);
         a
     }
 
-    fn softkey(&mut self, index: usize, _: &mut System) -> AppAction {
+    fn softkey(&mut self, index: usize, sys: &mut System) -> AppAction {
+        self.sync(sys);
         if index >= COMMANDS.len() {
             return AppAction::Toolbox;
         }
-        self.input.type_text(&alloc::format!("{}()", COMMANDS[index]));
+        self.type_in(&alloc::format!("{}()", COMMANDS[index]));
         AppAction::Redraw
     }
 
     fn insert(&mut self, text: &str) -> Option<AppAction> {
-        self.input.type_text(text);
+        self.type_in(text);
         Some(AppAction::Redraw)
     }
 
@@ -371,16 +520,16 @@ impl App for CasApp {
         let t = sys.theme;
         let _ = fb.clear(t.paper);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
-        let mut y = INPUT_Y - 4;
+        let mut y = self.entry_top() - 2;
         for r in self.history.iter().rev() {
             let body = MonoTextStyle::new(BODY, t.ink);
             let err = MonoTextStyle::new(LABEL, t.accent);
-            let entry = shown(&r.input, prisme_ui::font::CW);
+            let entry = shown(&r.input, prisme_ui::font::CW, sys.textbook);
             let entry_h = entry.height();
             let answer = match &r.result {
-                Ok(s) => shown(s, prisme_ui::font::CW),
+                Ok(s) => shown(&reformat(s, sys), prisme_ui::font::CW, sys.textbook),
                 // Errors: plain text in the small font, wrapped.
-                Err(e) => match shown(e, prisme_ui::font::LW) {
+                Err(e) => match shown(e, prisme_ui::font::LW, false) {
                     Shown::Pretty(_) => Shown::Lines(alloc::vec![e.clone()]),
                     lines => lines,
                 },
@@ -400,8 +549,19 @@ impl App for CasApp {
             let sep = ay + answer_h + 1;
             let _ = Line::new(Point::new(6, sep), Point::new(WIDTH_I - 6, sep)).into_styled(hair).draw(fb);
         }
-        draw_line(fb, &self.input, "", INPUT_Y, sys);
-        self.complete.draw(fb, INPUT_Y - 2, sys);
+        if self.two_d {
+            let (_, up, down) = self.math.metrics();
+            let ch = prisme_ui::font::CH;
+            let base = (INPUT_Y + ch - 3).min(INPUT_Y + ch - down);
+            let _ = up;
+            self.math.draw(fb, 6, base, sys);
+        } else {
+            draw_line(fb, &self.input, "", INPUT_Y, sys);
+        }
+        self.complete.draw(fb, self.entry_top(), sys);
+        if let Some(m) = &self.vars_menu {
+            m.draw(fb, sys);
+        }
     }
 }
 

@@ -25,6 +25,7 @@ prisme-sysapps = { workspace = true }
 prisme-ui = { workspace = true }
 
 [dev-dependencies]
+prisme-math = { workspace = true }
 prisme-hal = { workspace = true, features = ["std"] }
 
 [features]

@@ -64,6 +64,11 @@ fn keys_for(s: &str) -> Vec<Key> {
                 out.push(Key::Alpha);
                 Key::for_alpha(c.to_ascii_lowercase()).unwrap()
             }
+            // Other Alpha legends: # : " _ ;
+            c if Key::for_alpha(c).is_some() => {
+                out.push(Key::Alpha);
+                Key::for_alpha(c).unwrap()
+            }
             c => panic!("no key for {c:?}"),
         };
         out.push(k);
@@ -416,6 +421,7 @@ impl prisme_cas::Cas for GiacLike {
 #[test]
 fn golden_cas() {
     let mut h = host(LIGHT);
+    h.sys.entry = Entry::Algebraic;
     h.open_app(Box::new(prisme_cas_app::CasApp::new(Box::new(GiacLike))));
     for line in ["factor(x^2-1)", "diff(sin(x)^2)", "int(1/(1+x^2))", "simplify(sqrt(8)/2)", "solve(x^2=2)"] {
         type_line(&mut h, line);
@@ -561,14 +567,19 @@ fn alpha_toolbox_still_types_b_and_no_toolbox_without_a_text_entry() {
 #[test]
 fn real_giac_in_the_cas_app() {
     let mut h = host(LIGHT);
+    h.sys.entry = Entry::Algebraic;
     h.handle(key(Key::D1)); // CAS
-    for line in ["factor(x^4-1)", "expand((x+y+1)^5)", "eigenvects([[1,2],[3,4]])", "solve(x^3=1,x)"] {
+    for line in ["a:=5", "f(x):=x^2+a", "f(3)", "inv([[1,2],[3,4]])", "solve(x^2=2,x)"] {
         type_line(&mut h, line);
     }
     let mut fb = Framebuffer::new();
     h.draw(&mut fb);
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../target/real-cas.png");
     write_png(&fb, &out).unwrap();
+    h.handle(key(Key::Vars));
+    let mut fb = Framebuffer::new();
+    h.draw(&mut fb);
+    write_png(&fb, &out.with_file_name("real-cas-vars.png")).unwrap();
 }
 
 // ---- Python (a scripted stand-in: the real interpreter's version would change the images) ----
@@ -824,6 +835,7 @@ impl prisme_cas::Cas for Plotter {
 #[test]
 fn golden_cas_plots() {
     let mut h = host(LIGHT);
+    h.sys.entry = Entry::Algebraic;
     h.open_app(Box::new(prisme_cas_app::CasApp::new(Box::new(Plotter))));
     type_line(&mut h, "plot(sin(x),x=-pi..pi)");
     type_line(&mut h, "plot(1/x)");
@@ -932,4 +944,63 @@ fn golden_rpn_expressions() {
     press(&mut h, &[Key::D2, Key::Enter, Key::D1, Key::D0, Key::Pow]); // 2^10
     press(&mut h, &[Key::Paren, Key::D1, Key::Plus, Key::D2, Key::Right]); // typing (1+2)
     golden(&h, "rpn-expressions.png");
+}
+/// Answers like Giac's for the display test.
+struct Shapes;
+
+impl prisme_cas::Cas for Shapes {
+    fn eval(&mut self, input: &str, _: prisme_cas::Settings) -> Result<String, String> {
+        Ok(match input {
+            "inv([[1,2],[3,4]])" => "[[-2,1],[3/2,-1/2]]",
+            "solve(x^2=2,x)" => "[x=-sqrt(2),x=sqrt(2)]",
+            "evalf(pi)" => "3.14159265359",
+            _ => return Err("not in the stand-in".into()),
+        }
+        .into())
+    }
+    fn name(&self) -> String {
+        "stand-in".into()
+    }
+}
+
+#[test]
+fn golden_cas_display_types() {
+    let mut h = host(LIGHT);
+    h.sys.entry = Entry::Algebraic; // typed as one line here
+    h.open_app(Box::new(prisme_cas_app::CasApp::new(Box::new(Shapes))));
+    for l in ["inv([[1,2],[3,4]])", "solve(x^2=2,x)", "evalf(pi)"] {
+        type_line(&mut h, l);
+    }
+    h.sys.num_format = prisme_math::NumFormat::Fixed(2);
+    golden(&h, "cas-display.png"); // matrix, list of equations, 3.14 in Fixed 2
+    h.sys.textbook = false;
+    golden(&h, "cas-display-linear.png");
+}
+
+#[test]
+fn golden_cas_textbook_entry() {
+    let mut h = host(LIGHT);
+    h.open_app(Box::new(prisme_cas_app::CasApp::new(Box::new(GiacLike))));
+    // factor(x^2-1) typed in 2D: x, ^, 2, Right (out of the exponent), -1.
+    h.handle(tap(53 + 10, 232)); // factor()
+    press(&mut h, &[Key::Xttn, Key::Pow, Key::D2, Key::Right, Key::Minus, Key::D1]);
+    golden(&h, "cas-2d-entry.png");
+    h.handle(key(Key::Enter));
+    golden(&h, "cas-2d-done.png");
+}
+
+#[test]
+fn golden_home_variables() {
+    let mut h = host(LIGHT);
+    h.sys.entry = Entry::Algebraic;
+    h.handle(key(Key::Home));
+    type_line(&mut h, "A:=5");
+    press(&mut h, &keys_for("2*A+1"));
+    h.handle(key(Key::Enter));
+    press(&mut h, &keys_for("7"));
+    h.handle(tap(2 * 53 + 10, 232)); // Sto>
+    press(&mut h, &keys_for("B"));
+    h.handle(key(Key::Enter));
+    h.handle(key(Key::Vars));
+    golden(&h, "home-vars.png");
 }
