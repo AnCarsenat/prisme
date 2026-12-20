@@ -472,6 +472,12 @@ impl Calc {
     fn update_completion(&mut self) {
         let w = if self.math_active { self.math.word() } else { self.input.word().into() };
         self.complete.update(&w, false);
+        let call = if self.math_active {
+            self.math.call_context()
+        } else {
+            prisme_ui::complete::call_context(self.input.before_cursor())
+        };
+        self.complete.set_call(call, false);
     }
 
     /// Top of the entry line (the completion list sits just above it).
@@ -653,6 +659,7 @@ impl App for Calc {
         } else {
             self.input.type_text(text);
         }
+        self.update_completion();
         Some(AppAction::Redraw)
     }
 

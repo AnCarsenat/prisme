@@ -19,6 +19,7 @@ pub mod form;
 pub mod icons;
 pub mod input;
 pub mod mathinput;
+pub mod menu;
 pub mod panel;
 pub mod picker;
 pub mod procs;

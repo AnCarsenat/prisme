@@ -269,6 +269,7 @@ pub struct Toolbox {
     tab: usize,
     /// The selected line of each open menu, outermost first.
     path: Vec<usize>,
+    keys: crate::menu::MenuKeys,
 }
 
 /// Every item under `entries`, flattened.
@@ -317,7 +318,7 @@ impl Toolbox {
         tabs.push(("Const", CONST.to_vec()));
         let cat = catalog(&tabs);
         tabs.push(("Catlg", cat));
-        Toolbox { tabs, tab: 0, path: alloc::vec![0] }
+        Toolbox { tabs, tab: 0, path: alloc::vec![0], keys: Default::default() }
     }
 
     /// For the CAS app: opens on the CAS tab, the commands first (Math, Const, Catlg one tap away).
@@ -330,7 +331,7 @@ impl Toolbox {
     /// For the Python app: Python syntax first, then the maths under Python's names.
     pub fn python() -> Self {
         let tabs = alloc::vec![("Python", PYTHON.to_vec()), ("Math", PY_MATH.to_vec()), ("Const", PY_CONST.to_vec())];
-        Toolbox { tabs, tab: 0, path: alloc::vec![0] }
+        Toolbox { tabs, tab: 0, path: alloc::vec![0], keys: Default::default() }
     }
 
     /// Names of the tabs, for tests.
@@ -404,9 +405,9 @@ impl Toolbox {
                     self.set_tab(self.tab + 1);
                     ToolboxAction::Redraw
                 }
-                k => match k.digit() {
-                    Some(d @ 1..=9) if (d as usize) <= n => {
-                        self.path[depth] = d as usize - 1;
+                k => match self.keys.key(k) {
+                    crate::menu::MenuKey::Pick(i) if i < n => {
+                        self.path[depth] = i;
                         self.activate()
                     }
                     _ => ToolboxAction::None,
@@ -486,8 +487,8 @@ impl Toolbox {
                     fill(fb, hl, if deepest { t.sel } else { t.hair });
                 }
                 let ink = if on && deepest { t.sel_ink } else { t.ink };
-                if k < 9 {
-                    let n = alloc::format!("{}", k + 1);
+                if let Some(c) = crate::menu::label(k) {
+                    let n = alloc::format!("{c}");
                     text(fb, &n, Point::new(r.top_left.x + 3, y + 2), MonoTextStyle::new(LABEL, ink));
                 }
                 let st = MonoTextStyle::new(BODY, ink);

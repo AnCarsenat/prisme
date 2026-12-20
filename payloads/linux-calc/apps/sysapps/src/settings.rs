@@ -368,9 +368,9 @@ impl Settings {
                 self.pick = None;
             }
             Key::Esc => self.pick = None,
-            k => match k.digit() {
-                Some(d) if (1..=n as u8).contains(&d) => {
-                    Self::choose(a, d as usize - 1, sys);
+            k => match prisme_ui::menu::pick(k) {
+                Some(i) if i < n => {
+                    Self::choose(a, i, sys);
                     self.pick = None;
                 }
                 _ => return AppAction::None,

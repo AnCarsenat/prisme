@@ -41,6 +41,8 @@ pub struct Completion {
     sel: usize,
     /// Esc pressed for this word: stay hidden until it changes.
     dismissed: Option<String>,
+    /// The function whose brackets the cursor is in, and which argument (0-based).
+    call: Option<(&'static Doc, usize)>,
 }
 
 impl Completion {
@@ -59,6 +61,15 @@ impl Completion {
         if self.dismissed.as_deref() != Some(word) {
             self.dismissed = None;
         }
+    }
+
+    /// The function the cursor is inside (see [`call_context`]), for its argument hint.
+    pub fn set_call(&mut self, ctx: Option<(String, usize)>, cas: bool) {
+        self.call = ctx.and_then(|(name, arg)| {
+            crate::catalog::lookup(&name)
+                .filter(|d| !d.args.is_empty() && (cas || d.at == crate::catalog::Where::Home))
+                .map(|d| (d, arg))
+        });
     }
 
     pub fn visible(&self) -> bool {
@@ -132,9 +143,13 @@ impl Completion {
         }
     }
 
-    /// Draw the list just above `bottom` (the entry line's top).
+    /// Draw the list just above `bottom` (the entry line's top); or, inside a function's
+    /// brackets, its arguments with the current one in the accent colour.
     pub fn draw(&self, fb: &mut Framebuffer, bottom: i32, sys: &System) {
         if !self.visible() {
+            if let Some((d, arg)) = self.call {
+                self.draw_call(fb, d, arg, bottom, sys);
+            }
             return;
         }
         let t = sys.theme;
@@ -184,6 +199,55 @@ impl Completion {
             }
         }
     }
+}
+
+impl Completion {
+    fn draw_call(&self, fb: &mut Framebuffer, d: &Doc, arg: usize, bottom: i32, sys: &System) {
+        let t = sys.theme;
+        let lw = crate::font::LW;
+        let y = bottom - crate::font::LROW - 1;
+        let band = Rectangle::new(Point::new(0, y - 2), Size::new(WIDTH_I as u32, crate::font::LROW as u32 + 2));
+        fill(fb, band, t.paper);
+        let muted = MonoTextStyle::new(LABEL, t.muted);
+        let mut x = 6;
+        let mut put = |fb: &mut Framebuffer, s: &str, st: MonoTextStyle<'_, embedded_graphics::pixelcolor::Rgb565>| {
+            text(fb, s, Point::new(x, y), st);
+            x += s.len() as i32 * lw;
+        };
+        put(fb, &alloc::format!("{}(", d.name), muted);
+        let args: Vec<&str> = d.args.split(", ").collect();
+        for (k, a) in args.iter().enumerate() {
+            if k > 0 {
+                put(fb, ", ", muted);
+            }
+            // Optional arguments are written [, a, b]: the brackets are part of the text.
+            let st = if k == arg.min(args.len() - 1) { MonoTextStyle::new(LABEL, t.accent) } else { muted };
+            put(fb, a, st);
+        }
+        put(fb, &alloc::format!("): {}", d.about), muted);
+    }
+}
+
+/// The function whose brackets end `before` (the text up to the cursor), and how many commas
+/// precede the cursor inside them: `limit(sin(x)/x, x` is ("limit", 1).
+pub fn call_context(before: &str) -> Option<(String, usize)> {
+    let mut depth = 0i32;
+    let mut commas = 0;
+    for (i, c) in before.char_indices().rev() {
+        match c {
+            ')' | ']' => depth += 1,
+            '[' if depth > 0 => depth -= 1,
+            '(' if depth > 0 => depth -= 1,
+            '[' => return None, // inside a list, not a call
+            '(' => {
+                let name = word_before(before, i);
+                return (!name.is_empty()).then(|| (String::from(name), commas));
+            }
+            ',' if depth == 0 => commas += 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// "factor(expr)" or "pi".
@@ -274,5 +338,20 @@ mod tests {
         let mut c = Completion::new();
         c.update("an", false);
         assert_eq!(c.key(Key::Right), Completed::Insert("s".into()));
+    }
+
+    #[test]
+    fn inside_a_call() {
+        assert_eq!(call_context("limit(sin(x)/x, x"), Some(("limit".into(), 1)));
+        assert_eq!(call_context("2+limit("), Some(("limit".into(), 0)));
+        assert_eq!(call_context("int(f(x), x, 0, "), Some(("int".into(), 3)));
+        assert_eq!(call_context("sin(x)+1"), None, "closed: outside");
+        assert_eq!(call_context("det([[1,2],[3,"), None, "inside a matrix");
+        assert_eq!(call_context("(1+2"), None, "a bracket, not a call");
+        let mut c = Completion::new();
+        c.set_call(call_context("limit(x"), true);
+        assert!(c.call.is_some());
+        c.set_call(call_context("limit(x"), false);
+        assert!(c.call.is_none(), "limit is a CAS command: no hint in Calc");
     }
 }

@@ -175,6 +175,18 @@ impl CasApp {
         }
     }
 
+    /// The names offered, and the hint for the function the cursor is in.
+    fn update_completion(&mut self) {
+        let w = self.word();
+        self.complete.update(&w, true);
+        let call = if self.two_d {
+            self.math.call_context()
+        } else {
+            prisme_ui::complete::call_context(self.input.before_cursor())
+        };
+        self.complete.set_call(call, true);
+    }
+
     /// Top of the entry (the 2D line grows upwards from the bottom).
     fn entry_top(&self) -> i32 {
         if self.two_d {
@@ -490,15 +502,13 @@ impl App for CasApp {
             Completed::Redraw => return AppAction::Redraw,
             Completed::Insert(s) => {
                 self.type_in(&s);
-                let w = self.word();
-                self.complete.update(&w, true);
+                self.update_completion();
                 return AppAction::Redraw;
             }
             Completed::NotMine => {}
         }
         let a = self.handle_key(ev, sys);
-        let w = self.word();
-        self.complete.update(&w, true);
+        self.update_completion();
         a
     }
 
@@ -508,11 +518,13 @@ impl App for CasApp {
             return AppAction::Toolbox;
         }
         self.type_in(&alloc::format!("{}()", COMMANDS[index]));
+        self.update_completion();
         AppAction::Redraw
     }
 
     fn insert(&mut self, text: &str) -> Option<AppAction> {
         self.type_in(text);
+        self.update_completion();
         Some(AppAction::Redraw)
     }
 

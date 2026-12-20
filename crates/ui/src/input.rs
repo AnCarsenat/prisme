@@ -141,6 +141,11 @@ impl TextInput {
         self.cursor = start + s.len().saturating_sub(back);
     }
 
+    /// The text before the cursor (for the argument hint).
+    pub fn before_cursor(&self) -> &str {
+        self.text.get(..self.cursor).unwrap_or("")
+    }
+
     /// The name being typed just before the cursor (for autocompletion).
     pub fn word(&self) -> &str {
         crate::complete::word_before(&self.text, self.cursor)

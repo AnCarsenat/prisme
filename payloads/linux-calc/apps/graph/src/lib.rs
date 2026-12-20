@@ -654,8 +654,8 @@ impl Graph {
             Key::Down => self.menu = Some((i + 1) % FCN.len()),
             Key::Enter => self.choose(i),
             Key::Esc | Key::Menu => self.menu = None,
-            k => match k.digit() {
-                Some(d @ 1..=7) => self.choose(d as usize - 1),
+            k => match prisme_ui::menu::pick(k) {
+                Some(i) if i < FCN.len() => self.choose(i),
                 _ => return AppAction::None,
             },
         }
@@ -1291,7 +1291,8 @@ fn draw_menu(fb: &mut Framebuffer, sel: usize, sys: &System) {
         }
         let ink = if on { t.sel_ink } else { t.ink };
         let digit = MonoTextStyle::new(LABEL, if on { ink } else { t.muted });
-        text(fb, &format!("{}", i + 1), Point::new(x + 6, ry + 1), digit);
+        let c = prisme_ui::menu::label(i).unwrap_or(' ');
+        text(fb, &format!("{c}"), Point::new(x + 6, ry + 1), digit);
         text(fb, item, Point::new(x + 20, ry + 1), MonoTextStyle::new(BODY, ink));
     }
 }

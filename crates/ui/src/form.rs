@@ -272,9 +272,9 @@ impl Form {
                     FormAction::Changed
                 }
                 Key::Esc => self.cancel(),
-                k => match k.digit() {
-                    Some(d) if (1..=n as u8).contains(&d) => {
-                        self.list = Some(d as usize - 1);
+                k => match crate::menu::pick(k) {
+                    Some(i) if i < n => {
+                        self.list = Some(i);
                         self.key(Key::Enter)
                     }
                     _ => FormAction::None,
