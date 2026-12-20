@@ -176,7 +176,10 @@ impl Completion {
             let st = MonoTextStyle::new(LABEL, t.muted);
             let hint = "> : complete";
             let x = r.top_left.x + r.size.width as i32 + 4;
-            if x + hint.len() as i32 * crate::font::LW < WIDTH_I {
+            let w = hint.len() as i32 * crate::font::LW;
+            if x + w < WIDTH_I {
+                let back = Rectangle::new(Point::new(x - 2, bottom - ROW), Size::new(w as u32 + 4, ROW as u32));
+                fill(fb, back, t.paper);
                 text(fb, hint, Point::new(x, bottom - ROW + 1), st);
             }
         }

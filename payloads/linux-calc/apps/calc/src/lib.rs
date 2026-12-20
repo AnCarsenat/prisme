@@ -134,11 +134,18 @@ impl Calc {
 
     fn evaluate(&mut self, expr: String, sys: &System) {
         // Assignments, as on HP OS: A:=expr, or expr=>A (the Sto key).
-        let target = match (expr.split_once(":="), expr.rsplit_once("=>")) {
-            (Some((name, rhs)), _) => prisme_math::var_index(name.trim()).map(|i| (i, String::from(rhs))),
-            (None, Some((lhs, name))) => prisme_math::var_index(name.trim()).map(|i| (i, String::from(lhs))),
-            _ => None,
+        let (name, rhs) = match (expr.split_once(":="), expr.rsplit_once("=>")) {
+            (Some((name, rhs)), _) => (Some(name.trim()), rhs),
+            (None, Some((lhs, name))) => (Some(name.trim()), lhs),
+            _ => (None, ""),
         };
+        let target = name.and_then(prisme_math::var_index).map(|i| (i, String::from(rhs)));
+        if name.is_some() && target.is_none() {
+            // An assignment to something that is not a Home variable: say what is allowed.
+            let msg = "Home variables are A to Z (not E, T, X, Y); the CAS takes any name";
+            self.history.push(Record { expr, tree: None, result: Err(msg.into()), value: None });
+            return;
+        }
         if let Some((i, rhs)) = target {
             let r = parse(&rhs).and_then(|t| t.eval(&Ctx { vars: self.vars, ..ctx(sys, self.ans) }));
             if let Ok(v) = r {

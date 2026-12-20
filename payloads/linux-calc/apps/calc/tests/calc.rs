@@ -162,4 +162,9 @@ fn home_variables_store_and_use() {
     press(&mut c, &mut s, &[Key::Enter]);
     assert_eq!(c.var("B"), Some(7.0));
     assert_eq!(c.vars(), [("A".to_string(), 5.0), ("B".to_string(), 7.0)]);
+    // a lowercase name is not a Home variable: a clear error, nothing stored.
+    press(&mut c, &mut s, &[Key::Shift, Key::Alpha, Key::for_alpha('q').unwrap()]);
+    c.insert(":=");
+    press(&mut c, &mut s, &[Key::D1, Key::Enter]);
+    assert!(matches!(c.last_result(), Some(Err(e)) if e.starts_with("Home variables are A to Z")));
 }
