@@ -13,7 +13,9 @@ extern crate alloc;
 #[cfg(feature = "giac")]
 extern crate std;
 
+use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 #[cfg(feature = "giac")]
 pub mod giac;
@@ -35,6 +37,20 @@ pub trait Cas {
 
     /// Name and version, for About and the status line.
     fn name(&self) -> String;
+
+    /// Values of `expr` at `n + 1` evenly spaced points of `var` from `a` to `b`, for plots;
+    /// `None` where it is undefined. One engine call: Giac's `seq`.
+    fn sample(&mut self, expr: &str, var: &str, a: f64, b: f64, n: usize) -> Result<Vec<Option<f64>>, String> {
+        let cmd = format!("seq(evalf(subst({expr},{var}=({a})+k*(({b})-({a}))/{n})),k,0,{n})");
+        let out = self.eval(&cmd, Settings { degrees: false, approx: true })?;
+        let inner = out.trim().trim_start_matches('[').trim_end_matches(']');
+        let values: Vec<Option<f64>> =
+            inner.split(',').map(|v| v.trim().parse::<f64>().ok().filter(|x| x.is_finite())).collect();
+        if values.len() != n + 1 {
+            return Err(format!("cannot plot {expr}"));
+        }
+        Ok(values)
+    }
 }
 
 /// Stand-in when no engine is built in.

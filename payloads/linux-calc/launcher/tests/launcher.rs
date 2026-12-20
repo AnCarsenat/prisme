@@ -55,6 +55,10 @@ fn keys_for(s: &str) -> Vec<Key> {
                 out.extend([Key::Shift, Key::Alpha]);
                 Key::for_alpha(c).unwrap()
             }
+            c if c.is_ascii_uppercase() => {
+                out.push(Key::Alpha);
+                Key::for_alpha(c.to_ascii_lowercase()).unwrap()
+            }
             c => panic!("no key for {c:?}"),
         };
         out.push(k);
@@ -513,7 +517,7 @@ fn alpha_toolbox_still_types_b_and_no_toolbox_without_a_text_entry() {
 fn real_giac_in_the_cas_app() {
     let mut h = host(LIGHT);
     h.handle(key(Key::D1)); // CAS
-    for line in ["factor(x^4-1)", "diff(x^2*sin(x))", "int(1/(1+x^2))", "solve(x^2-3x+2=0)", "limit(sin(x)/x,x,0)"] {
+    for line in ["factor(x^4-1)", "diff(x^2*sin(x))", "plot(x^3-3*x,x=-2.5..2.5)", "plot(Gamma(x),x=-4..4)"] {
         type_line(&mut h, line);
     }
     let mut fb = Framebuffer::new();
@@ -739,4 +743,44 @@ fn blocked_apps_follow_the_settings() {
     h.draw(&mut fb);
     assert!(prisme_launcher::exam_blocked(AppId::Calc, &h.sys));
     assert!(!prisme_launcher::exam_blocked(AppId::Graph, &h.sys));
+}
+
+// ---- CAS drawing ----
+
+/// Answers bounds and samples a few functions itself, as Giac would.
+struct Plotter;
+
+impl prisme_cas::Cas for Plotter {
+    fn eval(&mut self, input: &str, _: prisme_cas::Settings) -> Result<String, String> {
+        match input {
+            "-pi" => Ok("-3.14159265359".into()),
+            "pi" => Ok("3.14159265359".into()),
+            s => s.parse::<f64>().map(|v| v.to_string()).map_err(|_| "not in the stand-in".into()),
+        }
+    }
+    fn name(&self) -> String {
+        "stand-in".into()
+    }
+    fn sample(&mut self, f: &str, _: &str, a: f64, b: f64, n: usize) -> Result<Vec<Option<f64>>, String> {
+        let g: fn(f64) -> Option<f64> = match f {
+            "sin(x)" => |x| Some(x.sin()),
+            "x^3-3*x" => |x| Some(x * x * x - 3.0 * x),
+            "1/x" => |x| (x != 0.0).then(|| 1.0 / x),
+            "sqrt(-1-x^2)" => |_| None,
+            _ => return Err("not in the stand-in".into()),
+        };
+        Ok((0..=n).map(|k| g(a + (b - a) * k as f64 / n as f64)).collect())
+    }
+}
+
+#[test]
+fn golden_cas_plots() {
+    let mut h = host(LIGHT);
+    h.open_app(Box::new(prisme_cas_app::CasApp::new(Box::new(Plotter))));
+    type_line(&mut h, "plot(sin(x),x=-pi..pi)");
+    type_line(&mut h, "plot(1/x)");
+    golden(&h, "cas-plot.png");
+    type_line(&mut h, "plot(sqrt(-1-x^2))"); // nothing to draw: an error, not a blank box
+    let app = h.app_name();
+    assert_eq!(app, Some("CAS"));
 }
