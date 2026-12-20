@@ -1016,3 +1016,33 @@ fn argument_hint_inside_a_call() {
     press(&mut h, &[Key::Xttn, Key::Right, Key::Divide, Key::Xttn, Key::Right, Key::Comma]); // ... sin(x)/x,
     golden(&h, "cas-arg-hint.png"); // limit(expr, [x], a): the second argument
 }
+
+#[test]
+fn browsing_the_history_copies_inputs_and_results() {
+    let mut h = host(LIGHT);
+    h.sys.entry = Entry::Algebraic;
+    h.handle(key(Key::Home));
+    type_line(&mut h, "2+3");
+    type_line(&mut h, "6*7");
+    h.handle(key(Key::Up)); // on 42, the last result
+    h.handle(key(Key::Up)); // on 5
+    golden(&h, "home-browse-result.png");
+    h.handle(key(Key::Left)); // on 2+3
+    golden(&h, "home-browse-input.png");
+    h.handle(key(Key::Enter)); // copied to the line
+    press(&mut h, &keys_for("*2"));
+    h.handle(key(Key::Enter));
+    // 2+3*2 = 8: the copied input went on the line, typing followed.
+    golden(&h, "home-browse-done.png");
+}
+
+#[test]
+fn browsing_the_cas_history() {
+    let mut h = host(LIGHT);
+    h.sys.entry = Entry::Algebraic;
+    h.open_app(Box::new(prisme_cas_app::CasApp::new(Box::new(GiacLike))));
+    type_line(&mut h, "factor(x^2-1)");
+    type_line(&mut h, "solve(x^2=2)");
+    press(&mut h, &[Key::Up, Key::Up]); // the factored answer
+    golden(&h, "cas-browse.png");
+}
