@@ -33,7 +33,6 @@ use prisme_math::format as fmt_num;
 use prisme_ui::form::{Field, Form, FormAction, Value};
 use prisme_ui::input::{draw_line_in, Alpha, Input, TextInput};
 use prisme_ui::softkeys;
-use prisme_ui::textbook::{layout, Lay};
 use prisme_ui::{text, text_width, Angle, App, AppAction, System, CONTENT, WIDTH_I};
 
 use crate::equation::{difference, full_turn, radians, Equation};
@@ -41,7 +40,8 @@ use prisme_ui::font::{BODY, LABEL};
 
 /// Height of one Symb line; the list scrolls past what fits.
 /// Tall enough for a fraction in an equation.
-const SYMB_ROW: i32 = 2 * prisme_ui::font::ROW + 6;
+/// One line per equation: shown as typed (linear), as HP OS lists them.
+const SYMB_ROW: i32 = prisme_ui::font::ROW + 8;
 const SYMB_ROWS: usize = ((H - prisme_ui::HELP_H) / SYMB_ROW) as usize;
 /// Function columns shown at once in Num; ←→ scroll the rest.
 const NUM_COLS: usize = 4;
@@ -916,16 +916,27 @@ impl Graph {
                     text_base
                 }
                 (_, Some(eq), _) => {
-                    let base = draw_equation(fb, eq, lx, mid, t.ink);
+                    // As typed, on one line; cut with an ellipsis if longer than the field.
+                    let base = text_base;
+                    let room = W - 8 - lx - text_width(eq.kind(), MonoTextStyle::new(LABEL, t.muted)) - 8;
+                    let n = prisme_ui::font::fit(&f.src, room);
+                    let shown: String = if n < f.src.chars().count() {
+                        f.src.chars().take(n.saturating_sub(1)).chain(core::iter::once('.')).collect()
+                    } else {
+                        f.src.clone()
+                    };
+                    text(fb, &shown, Point::new(lx, base - body_up), MonoTextStyle::new(BODY, t.ink));
                     let kind = MonoTextStyle::new(LABEL, t.muted);
                     let k = eq.kind();
                     text(fb, k, Point::new(W - 6 - text_width(k, kind), base - label_up), kind);
                     base
                 }
                 (_, None, Some(e)) => {
-                    let base = mid - 1;
+                    // The line as typed, the error on the right in the accent colour.
+                    let base = text_base;
                     text(fb, &f.src, Point::new(lx, base - body_up), MonoTextStyle::new(BODY, t.ink));
-                    text(fb, e, Point::new(lx, base + 3), MonoTextStyle::new(LABEL, t.accent));
+                    let st = MonoTextStyle::new(LABEL, t.accent);
+                    text(fb, e, Point::new(W - 8 - text_width(e, st), base - label_up), st);
                     base
                 }
                 _ if f.src.is_empty() => {
@@ -1154,34 +1165,6 @@ impl Graph {
             text(fb, &note, Point::new(W - 4 - text_width(&note, st), TOP + H - prisme_ui::font::LROW - 2), st);
         }
     }
-}
-
-/// Draw an equation in textbook notation, vertically centred on `mid`. Returns its baseline.
-fn draw_equation(fb: &mut Framebuffer, eq: &Equation, x: i32, mid: i32, ink: Rgb565) -> i32 {
-    let st = MonoTextStyle::new(BODY, ink);
-    let parts: Vec<Result<Lay, &str>> = match eq {
-        Equation::Function(f) => alloc::vec![Ok(layout(f))],
-        Equation::Polar(r) => alloc::vec![Err("r="), Ok(layout(r))],
-        Equation::Parametric(a, b) => alloc::vec![Err("("), Ok(layout(a)), Err(","), Ok(layout(b)), Err(")")],
-        Equation::Implicit(l, r) => alloc::vec![Ok(layout(l)), Err("="), Ok(layout(r))],
-        Equation::Inequality(l, rel, r) => alloc::vec![Ok(layout(l)), Err(rel.symbol()), Ok(layout(r))],
-    };
-    let up = parts.iter().filter_map(|p| p.as_ref().ok()).map(|l| l.up).max().unwrap_or(10);
-    let down = parts.iter().filter_map(|p| p.as_ref().ok()).map(|l| l.down).max().unwrap_or(3);
-    let base = mid + (up - down) / 2;
-    let mut cx = x;
-    for p in &parts {
-        match p {
-            Ok(l) => {
-                l.draw(fb, cx, base, ink);
-                cx += l.w + 2;
-            }
-            Err(s) => {
-                cx = text(fb, s, Point::new(cx, base - prisme_ui::font::BASELINE), st) + 1;
-            }
-        }
-    }
-    base
 }
 
 /// Marching squares on a 3-pixel grid: draws where `g` changes sign. Sign changes across a pole

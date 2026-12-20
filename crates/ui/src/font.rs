@@ -43,11 +43,35 @@ pub const ROW: i32 = CH + 2;
 /// Line pitch of labels.
 pub const LROW: i32 = CH + 1;
 
-fn glyph(c: char) -> (u8, u8, &'static [u8]) {
-    let g = crate::prisme_sans::GLYPHS;
+type Table = &'static [(char, u8, u8, &'static [u8])];
+
+fn glyph_in(g: Table, c: char) -> (u8, u8, &'static [u8]) {
     let i = g.binary_search_by_key(&c, |e| e.0).or_else(|_| g.binary_search_by_key(&'?', |e| e.0));
     let (_, top, w, rows) = g[i.unwrap_or(0)];
     (top, w, rows)
+}
+
+fn glyph(c: char) -> (u8, u8, &'static [u8]) {
+    glyph_in(crate::prisme_sans::GLYPHS, c)
+}
+
+/// Prisme Sans Small, for exponents: a 7 px line, caps 5 px, baseline 5 px from the top.
+pub const SMALL_CH: i32 = 7;
+pub const SMALL_BASELINE: i32 = 5;
+
+fn small_glyph(c: char) -> (u8, u8, &'static [u8]) {
+    // Not every character has a small form: borrow the normal one's width as a box then.
+    glyph_in(crate::prisme_sans::SMALL_GLYPHS, c)
+}
+
+/// Where the next character after `s` starts, in the small face.
+pub fn small_advance(s: &str) -> i32 {
+    s.chars().map(|c| small_glyph(c).1 as i32 + 1).sum()
+}
+
+/// Draw `s` in the small face with its top-left at (x, y); returns the x after it.
+pub fn draw_small(fb: &mut Framebuffer, s: &str, x: i32, y: i32, color: Rgb565) -> i32 {
+    draw_with(fb, s, x, y, color, small_glyph)
 }
 
 /// Width of `s` in pixels (each character's width plus a one-pixel gap; none after the last).
@@ -59,6 +83,17 @@ pub fn width(s: &str) -> i32 {
 /// Draw `s` with its top-left at (x, y). Returns the x after the text (with the gap), so
 /// texts can follow one another.
 pub fn draw(fb: &mut Framebuffer, s: &str, x: i32, y: i32, color: Rgb565) -> i32 {
+    draw_with(fb, s, x, y, color, glyph)
+}
+
+fn draw_with(
+    fb: &mut Framebuffer,
+    s: &str,
+    x: i32,
+    y: i32,
+    color: Rgb565,
+    glyph: fn(char) -> (u8, u8, &'static [u8]),
+) -> i32 {
     let mut cx = x;
     for c in s.chars() {
         let (top, w, rows) = glyph(c);
@@ -164,6 +199,19 @@ mod tests {
         for c in ('!'..='~').filter(|c| *c != '?').chain("πθ√≤≥≠×÷²°±∞→éèàçù".chars()) {
             assert_ne!(glyph(c).2, glyph('?').2, "{c} has its own glyph");
         }
+    }
+
+    #[test]
+    fn small_face_covers_exponents() {
+        let g = crate::prisme_sans::SMALL_GLYPHS;
+        assert!(g.windows(2).all(|w| w[0].0 < w[1].0), "sorted");
+        for (c, top, _, rows) in g {
+            assert!(*top as usize + rows.len() <= SMALL_CH as usize, "{c} fits");
+        }
+        for c in "0123456789+-*/()=.xyznkabcπ".chars() {
+            assert_ne!(small_glyph(c).2, small_glyph('?').2, "{c}");
+        }
+        assert_ne!(small_glyph('0'), small_glyph('O'));
     }
 
     #[test]

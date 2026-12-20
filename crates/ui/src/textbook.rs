@@ -10,15 +10,12 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::{MonoFont, MonoTextStyle};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
-use embedded_graphics::text::{Baseline, Text};
 use prisme_hal::Framebuffer;
 use prisme_math::Node;
 
-use crate::font::{BODY, LABEL, SMALL};
 use crate::{fill, icons};
 
 /// A laid-out box. `up` and `down` are pixels above and below the baseline.
@@ -55,21 +52,12 @@ const ROW_GAP: i32 = 2;
 const PI_BIG: icons::Bitmap = &["#######", ".#...#.", ".#...#.", ".#...#.", ".#...#.", "#....##"];
 const PI_SMALL: icons::Bitmap = &["#####", ".#.#.", ".#.#.", ".#.#.", "#..##"];
 
-/// The small face (exponents): monospace metrics from the font.
-fn font(small: bool) -> &'static MonoFont<'static> {
-    let _ = BODY;
-    if small {
-        SMALL
-    } else {
-        LABEL
-    }
-}
-
 /// (width, up, down) of one character: Prisme Sans for normal text, the small face raised.
 fn glyph_metrics(c: char, small: bool) -> (i32, i32, i32) {
     if small {
-        let f = SMALL;
-        (f.character_size.width as i32, f.baseline as i32, f.character_size.height as i32 - f.baseline as i32)
+        let mut b = [0u8; 4];
+        let w = crate::font::small_advance(c.encode_utf8(&mut b));
+        (w, crate::font::SMALL_BASELINE, crate::font::SMALL_CH - crate::font::SMALL_BASELINE)
     } else {
         (crate::font::char_width(c) + 1, crate::font::BASELINE, crate::font::CH - crate::font::BASELINE)
     }
@@ -78,7 +66,7 @@ fn glyph_metrics(c: char, small: bool) -> (i32, i32, i32) {
 /// Height of normal or small text.
 fn line_height(small: bool) -> i32 {
     if small {
-        SMALL.character_size.height as i32
+        crate::font::SMALL_CH
     } else {
         crate::font::CH
     }
@@ -93,11 +81,10 @@ impl Lay {
     fn text(s: impl Into<String>, small: bool) -> Lay {
         let s: String = s.into();
         let (w, up, down) = if small {
-            let f = font(true);
             (
-                s.len() as i32 * f.character_size.width as i32,
-                f.baseline as i32,
-                f.character_size.height as i32 - f.baseline as i32,
+                crate::font::small_advance(&s),
+                crate::font::SMALL_BASELINE,
+                crate::font::SMALL_CH - crate::font::SMALL_BASELINE,
             )
         } else {
             (crate::font::advance(&s), crate::font::BASELINE, crate::font::CH - crate::font::BASELINE)
@@ -191,8 +178,7 @@ impl Lay {
         match &self.kind {
             Kind::Text(s, small) => {
                 if *small {
-                    let st = MonoTextStyle::new(font(true), color);
-                    let _ = Text::with_baseline(s, Point::new(x, base), st, Baseline::Alphabetic).draw(fb);
+                    crate::font::draw_small(fb, s, x, base - crate::font::SMALL_BASELINE, color);
                 } else {
                     crate::font::draw(fb, s, x, base - crate::font::BASELINE, color);
                 }
@@ -234,6 +220,15 @@ impl Lay {
                 line(fb, (x + 4, bottom), (x + 7, top));
                 line(fb, (x + 7, top), (x + self.w - 1, top));
                 inner.draw(fb, x + 9, base, color);
+            }
+            // One line tall: the font's own curved brackets read better than drawn ones.
+            Kind::Paren(inner)
+                if inner.up <= crate::font::BASELINE && inner.down <= crate::font::CH - crate::font::BASELINE =>
+            {
+                let y = base - crate::font::BASELINE;
+                crate::font::draw(fb, "(", x + 1, y, color);
+                inner.draw(fb, x + 4, base, color);
+                crate::font::draw(fb, ")", x + self.w - 4, y, color);
             }
             Kind::Paren(inner) => {
                 let (top, bottom) = (base - self.up, base + self.down - 1);

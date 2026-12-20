@@ -17,14 +17,11 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::{MonoFont, MonoTextStyle};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
-use embedded_graphics::text::{Baseline, Text};
 use prisme_hal::{Framebuffer, Key};
 
-use crate::font::{BODY, LABEL, SMALL};
 use crate::input::{modifier_key, typed_text, Alpha, Input};
 use crate::{fill, System};
 
@@ -482,21 +479,12 @@ struct Colors {
     caret: Rgb565,
 }
 
-/// The small face (exponents): monospace metrics from the font.
-fn font(small: bool) -> &'static MonoFont<'static> {
-    let _ = BODY;
-    if small {
-        SMALL
-    } else {
-        LABEL
-    }
-}
-
 /// (width, up, down) of one character: Prisme Sans for normal text, the small face raised.
 fn glyph_metrics(c: char, small: bool) -> (i32, i32, i32) {
     if small {
-        let f = SMALL;
-        (f.character_size.width as i32, f.baseline as i32, f.character_size.height as i32 - f.baseline as i32)
+        let mut b = [0u8; 4];
+        let w = crate::font::small_advance(c.encode_utf8(&mut b));
+        (w, crate::font::SMALL_BASELINE, crate::font::SMALL_CH - crate::font::SMALL_BASELINE)
     } else {
         (crate::font::char_width(c) + 1, crate::font::BASELINE, crate::font::CH - crate::font::BASELINE)
     }
@@ -505,7 +493,7 @@ fn glyph_metrics(c: char, small: bool) -> (i32, i32, i32) {
 /// Height of normal or small text.
 fn line_height(small: bool) -> i32 {
     if small {
-        SMALL.character_size.height as i32
+        crate::font::SMALL_CH
     } else {
         crate::font::CH
     }
@@ -522,7 +510,7 @@ fn raise(small: bool) -> i32 {
 /// Metrics of an empty slot's box (an average character).
 fn char_metrics(small: bool) -> (i32, i32, i32) {
     let (_, up, down) = glyph_metrics('n', small);
-    (if small { font(true).character_size.width as i32 } else { 6 }, up, down)
+    (if small { 4 } else { 6 }, up, down)
 }
 
 /// An empty slot is shown as a small box, except the whole line when it is empty.
@@ -630,9 +618,7 @@ fn draw_item<'a>(
         Item::Ch(ch) => {
             let mut b = [0u8; 4];
             if small {
-                let st = MonoTextStyle::new(font(true), c.ink);
-                let _ =
-                    Text::with_baseline(ch.encode_utf8(&mut b), Point::new(x, base), st, Baseline::Alphabetic).draw(fb);
+                crate::font::draw_small(fb, ch.encode_utf8(&mut b), x, base - crate::font::SMALL_BASELINE, c.ink);
             } else {
                 crate::font::draw(fb, ch.encode_utf8(&mut b), x, base - crate::font::BASELINE, c.ink);
             }
