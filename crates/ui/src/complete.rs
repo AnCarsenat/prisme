@@ -15,7 +15,7 @@ use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use prisme_hal::{Framebuffer, Key};
 
 use crate::catalog::{complete, help_line, Doc};
-use crate::font::{BODY, CW, LABEL, ROW};
+use crate::font::{BODY, LABEL, ROW};
 use crate::{fill, text, System, WIDTH_I};
 
 /// Lines shown at once.
@@ -120,7 +120,7 @@ impl Completion {
     }
 
     fn rect(&self, bottom: i32) -> Rectangle {
-        let w = self.matches.iter().map(|d| label(d).len() as i32).max().unwrap_or(4) * CW + 10;
+        let w = self.matches.iter().map(|d| crate::font::width(&label(d))).max().unwrap_or(20) + 10;
         let w = w.min(WIDTH_I - 8);
         let h = self.matches.len().min(SHOWN) as i32 * ROW + 2;
         Rectangle::new(Point::new(4, bottom - h), Size::new(w as u32, h as u32))
@@ -172,13 +172,13 @@ impl Completion {
             let x = r.top_left.x + 4;
             text(fb, &self.word, Point::new(x, y + 1), MonoTextStyle::new(BODY, ink));
             let rest = &label(d)[self.word.len()..];
-            let x2 = x + self.word.len() as i32 * CW;
+            let x2 = x + crate::font::advance(&self.word);
             text(fb, rest, Point::new(x2, y + 1), MonoTextStyle::new(BODY, if on { ink } else { t.muted }));
         }
         // The highlighted command's help, on a line just above the list.
         if let Some(mut h) = self.help() {
             // Without the example if the whole line does not fit.
-            if h.len() as i32 * crate::font::LW > WIDTH_I - 12 {
+            if crate::font::width(&h) > WIDTH_I - 12 {
                 h = crate::catalog::help_short(self.matches[self.sel.min(self.matches.len() - 1)]);
             }
             let y = r.top_left.y - crate::font::LROW - 1;
@@ -191,7 +191,7 @@ impl Completion {
             let st = MonoTextStyle::new(LABEL, t.muted);
             let hint = "> : complete";
             let x = r.top_left.x + r.size.width as i32 + 4;
-            let w = hint.len() as i32 * crate::font::LW;
+            let w = crate::font::width(hint);
             if x + w < WIDTH_I {
                 let back = Rectangle::new(Point::new(x - 2, bottom - ROW), Size::new(w as u32 + 4, ROW as u32));
                 fill(fb, back, t.paper);
@@ -204,15 +204,13 @@ impl Completion {
 impl Completion {
     fn draw_call(&self, fb: &mut Framebuffer, d: &Doc, arg: usize, bottom: i32, sys: &System) {
         let t = sys.theme;
-        let lw = crate::font::LW;
         let y = bottom - crate::font::LROW - 1;
         let band = Rectangle::new(Point::new(0, y - 2), Size::new(WIDTH_I as u32, crate::font::LROW as u32 + 2));
         fill(fb, band, t.paper);
         let muted = MonoTextStyle::new(LABEL, t.muted);
         let mut x = 6;
         let mut put = |fb: &mut Framebuffer, s: &str, st: MonoTextStyle<'_, embedded_graphics::pixelcolor::Rgb565>| {
-            text(fb, s, Point::new(x, y), st);
-            x += s.len() as i32 * lw;
+            x = text(fb, s, Point::new(x, y), st);
         };
         put(fb, &alloc::format!("{}(", d.name), muted);
         let args: Vec<&str> = d.args.split(", ").collect();

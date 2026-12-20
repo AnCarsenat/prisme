@@ -406,6 +406,26 @@ which a proctor sees (no badge). Persisting exam state across a restart comes wi
 storage work. The password stops a student leaving by accident or casually, not a determined one
 with a computer; proctors rely on the badge, not on it.
 
+## ADR-0017 — Prisme Sans: our own proportional bitmap font
+
+**Context.** The UI used embedded-graphics' X11 fixed fonts (6×9, 5×7): monospace, ASCII only,
+0 and O alike, I l 1 | close. HP OS uses proportional text; a maths device needs every
+confusable character told apart. Candidate fonts were compared side by side; the two that
+passed (simple1, mercutio) come with licences we could not confirm, which a GPL project can't
+ship on trust.
+
+**Decision.** Pr1sme draws its own font, **Prisme Sans** (`tools/font/prisme_sans.py`, the
+source; `crates/ui/src/prisme_sans.rs`, generated), GPL-3.0-or-later like the rest:
+- proportional; caps 7 px, x-height 5, descenders 2 (a 10 px line); digits all 5 px wide;
+- 0 slashed / O round, I serifed / l tailed / 1 flagged / | below the baseline, 5/S, 2/Z, 8/B,
+  rn/m, x/× all distinct (tested);
+- maths symbols (π θ √ ≤ ≥ ≠ × ÷ ² ³ ° ± ∞ →) and French accents.
+- Code and the terminal (Shell, Python, Editor) draw the same glyphs in fixed 6 px cells
+  (`font::CODE`), so columns and indentation line up. Exponents keep a small 5×7 face.
+
+**Consequences.** One font to maintain, ours to extend (more scripts, sizes). Every width is
+measured (`font::width`, `fit`, `wrap`); no screen assumes a character width any more.
+
 ## Open questions (not yet decided)
 
 - Exact RAM size and NAND OOB layout per G2 revision (affects slot sizing; needs hardware).

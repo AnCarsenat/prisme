@@ -22,6 +22,7 @@ pub mod mathinput;
 pub mod menu;
 pub mod panel;
 pub mod picker;
+mod prisme_sans;
 pub mod procs;
 pub mod softkeys;
 pub mod system;
@@ -46,7 +47,7 @@ pub const WIDTH_I: i32 = WIDTH as i32;
 /// Top bar height.
 pub const BAR_H: i32 = 14;
 /// Soft-key menu height.
-pub const SOFT_H: i32 = font::LH + 8;
+pub const SOFT_H: i32 = 15;
 
 /// Height of the help line drawn above the soft keys (see `App::help`).
 pub const HELP_H: i32 = font::LROW + 2;
@@ -121,10 +122,23 @@ pub fn fill_rect(fb: &mut Framebuffer, r: Rectangle, c: Rgb565) {
 
 /// Draw `s` with its top-left at `at`; returns the x just after it.
 pub fn text(fb: &mut Framebuffer, s: &str, at: Point, st: MonoTextStyle<'_, Rgb565>) -> i32 {
-    Text::with_baseline(s, at, st, Baseline::Top).draw(fb).map_or(at.x, |p| p.x)
+    let color = st.text_color.unwrap_or(Rgb565::BLACK);
+    if font::is(st.font, font::SMALL) {
+        return Text::with_baseline(s, at, st, Baseline::Top).draw(fb).map_or(at.x, |p| p.x);
+    }
+    if font::is(st.font, font::CODE) {
+        return font::draw_mono(fb, s, at.x, at.y, color);
+    }
+    font::draw(fb, s, at.x, at.y, color)
 }
 
 /// Width in pixels of `s` in a monospace style.
 pub fn text_width(s: &str, st: MonoTextStyle<'_, Rgb565>) -> i32 {
-    s.chars().count() as i32 * st.font.character_size.width as i32
+    if font::is(st.font, font::SMALL) {
+        return s.chars().count() as i32 * st.font.character_size.width as i32;
+    }
+    if font::is(st.font, font::CODE) {
+        return s.chars().count() as i32 * font::MONO_W;
+    }
+    font::width(s)
 }

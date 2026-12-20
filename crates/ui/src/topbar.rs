@@ -46,10 +46,13 @@ fn layout(sys: &System) -> Layout {
         pct = Some(Rectangle::new(Point::new(x - w, 0), Size::new(w as u32, BAR_H as u32)));
         x -= w + 10;
     }
-    let w = text_width(sys.cas.short(), st);
+    // Each mode gets the width of its widest value, so tapping it again hits the same place
+    // (Prisme Sans is proportional: RAD and DEG differ).
+    let widest = |a: &str, b: &str| text_width(a, st).max(text_width(b, st));
+    let w = widest(crate::CasMode::Exact.short(), crate::CasMode::Approx.short());
     let cas = Rectangle::new(Point::new(x - w, 0), Size::new(w as u32, BAR_H as u32));
     x -= w + 8;
-    let w = text_width(sys.angle.short(), st);
+    let w = widest(crate::Angle::Rad.short(), crate::Angle::Deg.short());
     let angle = Rectangle::new(Point::new(x - w, 0), Size::new(w as u32, BAR_H as u32));
     x -= w + 8;
     let exam = sys.exam.then(|| {
@@ -85,10 +88,11 @@ pub fn draw(fb: &mut Framebuffer, sys: &System, title: &str) {
             left = text(fb, &date, Point::new(x + 6, TEXT_Y), muted);
         }
     }
-    let room = ((right - left - 12) / crate::font::LW).max(0) as usize;
-    if room >= 3 && !title.is_empty() {
-        let shown: alloc::string::String = if title.chars().count() > room {
-            title.chars().take(room - 1).chain(core::iter::once('.')).collect()
+    let px = right - left - 12;
+    if px >= 15 && !title.is_empty() {
+        let shown: alloc::string::String = if crate::font::width(title) > px {
+            let n = crate::font::fit(title, px - crate::font::width(".")).max(1);
+            title.chars().take(n).chain(core::iter::once('.')).collect()
         } else {
             title.into()
         };
@@ -167,12 +171,14 @@ mod tests {
     }
 
     #[test]
-    fn layout_follows_the_mode_labels() {
+    fn modes_stay_put_when_they_change() {
+        // Proportional text: each mode keeps the slot of its widest value, so a second tap in
+        // the same place toggles it back.
         let mut s = sys();
-        let rad = layout(&s).angle;
+        let before = layout(&s);
         s.angle = Angle::Deg;
-        assert_eq!(layout(&s).angle.size, rad.size, "RAD and DEG are the same width");
         s.cas = crate::CasMode::Approx;
-        assert!(layout(&s).angle.top_left.x < rad.top_left.x, "APPROX is wider and pushes the angle left");
+        let after = layout(&s);
+        assert_eq!((after.angle, after.cas), (before.angle, before.cas));
     }
 }

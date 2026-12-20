@@ -18,7 +18,7 @@ use embedded_graphics::text::{Baseline, Text};
 use prisme_hal::Framebuffer;
 use prisme_math::Node;
 
-use crate::font::{BODY, LABEL};
+use crate::font::{BODY, LABEL, SMALL};
 use crate::{fill, icons};
 
 /// A laid-out box. `up` and `down` are pixels above and below the baseline.
@@ -55,38 +55,60 @@ const ROW_GAP: i32 = 2;
 const PI_BIG: icons::Bitmap = &["#######", ".#...#.", ".#...#.", ".#...#.", ".#...#.", "#....##"];
 const PI_SMALL: icons::Bitmap = &["#####", ".#.#.", ".#.#.", ".#.#.", "#..##"];
 
+/// The small face (exponents): monospace metrics from the font.
 fn font(small: bool) -> &'static MonoFont<'static> {
+    let _ = BODY;
     if small {
-        LABEL
+        SMALL
     } else {
-        BODY
+        LABEL
+    }
+}
+
+/// (width, up, down) of one character: Prisme Sans for normal text, the small face raised.
+fn glyph_metrics(c: char, small: bool) -> (i32, i32, i32) {
+    if small {
+        let f = SMALL;
+        (f.character_size.width as i32, f.baseline as i32, f.character_size.height as i32 - f.baseline as i32)
+    } else {
+        (crate::font::char_width(c) + 1, crate::font::BASELINE, crate::font::CH - crate::font::BASELINE)
+    }
+}
+
+/// Height of normal or small text.
+fn line_height(small: bool) -> i32 {
+    if small {
+        SMALL.character_size.height as i32
+    } else {
+        crate::font::CH
     }
 }
 
 /// Height of the fraction bar and multiplication dot above the baseline (the maths axis).
 fn axis(small: bool) -> i32 {
-    font(small).character_size.height as i32 / 3
+    line_height(small) / 3
 }
 
 impl Lay {
     fn text(s: impl Into<String>, small: bool) -> Lay {
-        let s = s.into();
-        let f = font(small);
-        let w = s.len() as i32 * f.character_size.width as i32;
-        let up = f.baseline as i32;
-        let down = f.character_size.height as i32 - up;
+        let s: String = s.into();
+        let (w, up, down) = if small {
+            let f = font(true);
+            (
+                s.len() as i32 * f.character_size.width as i32,
+                f.baseline as i32,
+                f.character_size.height as i32 - f.baseline as i32,
+            )
+        } else {
+            (crate::font::advance(&s), crate::font::BASELINE, crate::font::CH - crate::font::BASELINE)
+        };
         Lay { kind: Kind::Text(s, small), w, up, down }
     }
 
     fn pi(small: bool) -> Lay {
         let bm = if small { PI_SMALL } else { PI_BIG };
-        let f = font(small);
-        Lay {
-            kind: Kind::Pi(small),
-            w: bm[0].len() as i32 + 2,
-            up: f.baseline as i32,
-            down: f.character_size.height as i32 - f.baseline as i32,
-        }
+        let (_, up, down) = glyph_metrics('p', small);
+        Lay { kind: Kind::Pi(small), w: bm[0].len() as i32 + 2, up, down }
     }
 
     fn gap() -> Lay {
@@ -168,8 +190,12 @@ impl Lay {
         };
         match &self.kind {
             Kind::Text(s, small) => {
-                let st = MonoTextStyle::new(font(*small), color);
-                let _ = Text::with_baseline(s, Point::new(x, base), st, Baseline::Alphabetic).draw(fb);
+                if *small {
+                    let st = MonoTextStyle::new(font(true), color);
+                    let _ = Text::with_baseline(s, Point::new(x, base), st, Baseline::Alphabetic).draw(fb);
+                } else {
+                    crate::font::draw(fb, s, x, base - crate::font::BASELINE, color);
+                }
             }
             Kind::Pi(small) => {
                 let bm = if *small { PI_SMALL } else { PI_BIG };

@@ -333,7 +333,7 @@ impl Form {
         if let Some(cur) = self.list {
             let f = &self.fields[self.sel];
             let top = self.list_top();
-            let w = f.options.iter().map(|o| o.len() as i32).max().unwrap_or(4) * crate::font::CW + 30;
+            let w = f.options.iter().map(|o| crate::font::width(o)).max().unwrap_or(20) + 30;
             let r = Rectangle::new(
                 Point::new(field_x, top),
                 Size::new(w as u32, (f.options.len() as i32 * ROW + 2) as u32),

@@ -278,23 +278,55 @@ pub fn draw_line(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, y: i32, sy
     draw_line_in(fb, inp, prefix, 6, crate::WIDTH_I - 6, y, sys);
 }
 
+/// [`draw_line`] in fixed-width cells, for code and the terminal (Shell, Python).
+pub fn draw_code_line(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, y: i32, sys: &System) {
+    let t = sys.theme;
+    let code = MonoTextStyle::new(crate::font::CODE, t.ink);
+    let mut x = 6;
+    if !prefix.is_empty() {
+        x = text(fb, prefix, Point::new(x, y), MonoTextStyle::new(crate::font::CODE, t.muted)) + 2;
+    }
+    let cw = crate::font::MONO_W;
+    let mode = inp.mode();
+    let mode_w = if mode.is_empty() { 0 } else { text_width(mode, MonoTextStyle::new(LABEL, t.ink)) + 10 };
+    let cols = ((crate::WIDTH_I - 6 - mode_w - x) / cw).max(1) as usize;
+    let cursor = inp.text.get(..inp.cursor).unwrap_or("").chars().count();
+    let first = cursor.saturating_sub(cols.saturating_sub(1));
+    let shown: String = inp.text.chars().skip(first).take(cols).collect();
+    text(fb, &shown, Point::new(x, y), code);
+    let cx = x + (cursor - first) as i32 * cw;
+    fill(fb, Rectangle::new(Point::new(cx, y - 1), Size::new(1, crate::font::CH as u32 + 1)), t.accent);
+    if !mode.is_empty() {
+        let st = MonoTextStyle::new(LABEL, t.sel_ink);
+        let w = text_width(mode, st) + 6;
+        let bx = crate::WIDTH_I - 4 - w;
+        fill(fb, Rectangle::new(Point::new(bx, y - 1), Size::new(w as u32, crate::font::LH as u32 + 2)), t.sel);
+        text(fb, mode, Point::new(bx + 3, y), st);
+    }
+}
+
 /// [`draw_line`] between `left` and `right` (a field of an input form).
 pub fn draw_line_in(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, left: i32, right: i32, y: i32, sys: &System) {
     let t = sys.theme;
     let ink = MonoTextStyle::new(BODY, t.ink);
     let muted = MonoTextStyle::new(BODY, t.muted);
-    let cw = BODY.character_size.width as i32;
     let mut x = left;
     if !prefix.is_empty() {
         x = text(fb, prefix, Point::new(x, y), muted) + 4;
     }
     let mode = inp.mode();
     let mode_w = if mode.is_empty() { 0 } else { text_width(mode, MonoTextStyle::new(LABEL, t.ink)) + 10 };
-    let cols = ((right - mode_w - x) / cw).max(1) as usize;
-    let first = inp.cursor.saturating_sub(cols.saturating_sub(1));
-    let shown: String = inp.text.chars().skip(first).take(cols).collect();
+    // Proportional text: scroll so the cursor stays in view, measuring the real glyphs.
+    let room = (right - mode_w - x - 2).max(4);
+    let before = inp.text.get(..inp.cursor).unwrap_or("");
+    let mut first = 0;
+    while first < before.len() && crate::font::advance(&before[first..]) > room {
+        first += before[first..].chars().next().map_or(1, char::len_utf8);
+    }
+    let rest = &inp.text[first..];
+    let shown: String = rest.chars().take(crate::font::fit(rest, room)).collect();
     text(fb, &shown, Point::new(x, y), ink);
-    let cx = x + (inp.cursor - first) as i32 * cw;
+    let cx = x + crate::font::advance(&before[first..]);
     fill(fb, Rectangle::new(Point::new(cx, y - 1), Size::new(1, crate::font::CH as u32 + 1)), t.accent);
     if !mode.is_empty() {
         let st = MonoTextStyle::new(LABEL, t.sel_ink);

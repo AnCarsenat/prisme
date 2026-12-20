@@ -27,7 +27,7 @@ use prisme_fs::SharedFs;
 use prisme_hal::{Event, Framebuffer, Key};
 use prisme_python::Python;
 use prisme_ui::font::{BODY, LABEL};
-use prisme_ui::input::{draw_line, Input, TextInput};
+use prisme_ui::input::{Input, TextInput};
 use prisme_ui::{fill_rect, text, App, AppAction, System, CONTENT, WIDTH_I};
 
 const LABELS: [&str; 6] = ["run", "def", "for", "if", "print", "reset"];
@@ -37,7 +37,7 @@ pub const PROGRAMS: &str = "/home/user/programs";
 const LINE: i32 = prisme_ui::font::ROW;
 const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - prisme_ui::font::ROW - 2;
 /// Characters per console line (6 px margins).
-const COLS: usize = ((WIDTH_I - 12) / prisme_ui::font::CW) as usize;
+const COLS: usize = ((WIDTH_I - 12) / prisme_ui::font::MONO_W) as usize;
 const MAX_LINES: usize = 400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,10 +321,10 @@ impl App for PythonApp {
                 Kind::Err => t.accent,
                 Kind::Info => t.muted,
             };
-            text(fb, line, Point::new(6, top + i as i32 * LINE), MonoTextStyle::new(BODY, ink));
+            text(fb, line, Point::new(6, top + i as i32 * LINE), MonoTextStyle::new(prisme_ui::font::CODE, ink));
         }
         let prompt = if self.block.is_empty() { ">>>" } else { "..." };
-        draw_line(fb, &self.input, prompt, INPUT_Y, sys);
+        prisme_ui::input::draw_code_line(fb, &self.input, prompt, INPUT_Y, sys);
 
         if let Some(p) = &self.picker {
             // A list over the console, as the Prime's menus.

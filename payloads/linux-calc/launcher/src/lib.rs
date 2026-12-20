@@ -23,7 +23,7 @@ use alloc::vec::Vec;
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
-use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
+use embedded_graphics::text::{Alignment, Baseline, TextStyleBuilder};
 use prisme_hal::{Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::panel::{Panel, PanelAction};
@@ -292,7 +292,7 @@ impl Launcher {
         topbar::draw(fb, sys, "Application Library");
         let order = self.order();
 
-        let center = TextStyleBuilder::new().alignment(Alignment::Center).baseline(Baseline::Top).build();
+        let _center = TextStyleBuilder::new().alignment(Alignment::Center).baseline(Baseline::Top).build();
         for (i, app) in order.iter().map(|&j| &APPS[j]).enumerate() {
             let at = Self::cell(i);
             let on = i == self.selected;
@@ -307,17 +307,11 @@ impl Launcher {
                     .into_styled(PrimitiveStyle::with_fill(t.sel))
                     .draw(fb);
             }
-            let _ = Text::with_baseline(
-                &format!("{}", i + 1),
-                at + Point::new(5, 4),
-                MonoTextStyle::new(LABEL, muted),
-                Baseline::Top,
-            )
-            .draw(fb);
+            prisme_ui::text(fb, &format!("{}", i + 1), at + Point::new(5, 3), MonoTextStyle::new(LABEL, muted));
             icons::draw(fb, app.icon, at + Point::new((CELL - 12) / 2, 19), ink, t.accent);
-            let _ =
-                Text::with_text_style(app.name, at + Point::new(CELL / 2, 40), MonoTextStyle::new(BODY, ink), center)
-                    .draw(fb);
+            let name = MonoTextStyle::new(BODY, ink);
+            let nx = CELL / 2 - prisme_ui::text_width(app.name, name) / 2;
+            prisme_ui::text(fb, app.name, at + Point::new(nx, 38), name);
         }
 
         // Hairline grid.
@@ -335,23 +329,19 @@ impl Launcher {
         // Bottom line: what the selection is, and how to open things.
         let app = &APPS[order[self.selected]];
         let y = GRID_BOTTOM + 6;
-        let x = Text::with_baseline(app.name, Point::new(6, y), MonoTextStyle::new(BODY, t.ink), Baseline::Top)
-            .draw(fb)
-            .map_or(6, |p| p.x);
+        let x = prisme_ui::text(fb, app.name, Point::new(6, y), MonoTextStyle::new(BODY, t.ink));
         if !self.asking_reset {
             let about = MonoTextStyle::new(LABEL, t.muted);
-            let _ = Text::with_baseline(app.about, Point::new(x + 8, y + 2), about, Baseline::Top).draw(fb);
+            prisme_ui::text(fb, app.about, Point::new(x + 6, y), about);
         }
-        let right = TextStyleBuilder::new().alignment(Alignment::Right).baseline(Baseline::Top).build();
         let hint = if self.asking_reset {
             format!("Reset {}? Its data is lost.", app.name)
         } else {
             format!("{}, 1-9 open", self.sort.name())
         };
         let ink = if self.asking_reset { t.accent } else { t.muted };
-        let _ =
-            Text::with_text_style(&hint, Point::new(WIDTH as i32 - 6, y + 2), MonoTextStyle::new(LABEL, ink), right)
-                .draw(fb);
+        let st = MonoTextStyle::new(LABEL, ink);
+        prisme_ui::text(fb, &hint, Point::new(WIDTH as i32 - 6 - prisme_ui::text_width(&hint, st), y), st);
         softkeys::draw(fb, &t, &self.softkeys(), None);
     }
 }
@@ -386,12 +376,12 @@ impl App for Placeholder {
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let _ = fb.clear(t.paper);
-        let center = TextStyleBuilder::new().alignment(Alignment::Center).baseline(Baseline::Top).build();
         icons::draw(fb, self.0.icon, Point::new(154, 92), t.ink, t.accent);
-        let _ =
-            Text::with_text_style(self.0.name, Point::new(160, 112), MonoTextStyle::new(BODY, t.ink), center).draw(fb);
-        let _ =
-            Text::with_text_style(self.1, Point::new(160, 132), MonoTextStyle::new(LABEL, t.muted), center).draw(fb);
+        for (s, st, y) in
+            [(self.0.name, MonoTextStyle::new(BODY, t.ink), 112), (self.1, MonoTextStyle::new(LABEL, t.muted), 130)]
+        {
+            prisme_ui::text(fb, s, Point::new(160 - prisme_ui::text_width(s, st) / 2, y), st);
+        }
     }
 }
 
@@ -639,7 +629,7 @@ impl Host {
                         let strip = Rectangle::new(Point::new(0, y), Size::new(WIDTH, prisme_ui::HELP_H as u32));
                         let _ = strip.into_styled(PrimitiveStyle::with_fill(t.paper)).draw(fb);
                         let st = MonoTextStyle::new(LABEL, t.muted);
-                        let _ = Text::with_baseline(&help, Point::new(4, y + 1), st, Baseline::Top).draw(fb);
+                        prisme_ui::text(fb, &help, Point::new(4, y), st);
                     }
                     softkeys::draw(fb, &self.sys.theme, &app.softkeys(&self.sys), self.pressed_softkey);
                 }

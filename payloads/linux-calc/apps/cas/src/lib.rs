@@ -384,15 +384,34 @@ enum Shown {
 
 const WIDTH_AVAIL: i32 = WIDTH_I - 12;
 
-fn shown(s: &str, cw: i32, textbook: bool) -> Shown {
+fn shown(s: &str, textbook: bool) -> Shown {
     match pretty(s).filter(|_| textbook) {
         Some(l) if l.w <= WIDTH_AVAIL => Shown::Pretty(l),
-        _ => {
-            let cols = (WIDTH_AVAIL / cw).max(1) as usize;
-            let chars: Vec<char> = s.chars().collect();
-            Shown::Lines(chars.chunks(cols).map(|c| c.iter().collect()).collect())
+        // Wrapped to the width, breaking after an operator or a comma where possible.
+        _ => Shown::Lines(wrap_math(s, WIDTH_AVAIL)),
+    }
+}
+
+/// Lines of `s` no wider than `px`, broken after `+ - * , =` when one is on the line.
+fn wrap_math(s: &str, px: i32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    let mut brk: Option<usize> = None; // byte index in cur just after the last break point
+    for c in s.chars() {
+        cur.push(c);
+        if prisme_ui::font::width(&cur) > px && cur.chars().count() > 1 {
+            let at = brk.filter(|&b| b < cur.len()).unwrap_or(cur.len() - c.len_utf8());
+            let rest = cur.split_off(at);
+            lines.push(core::mem::take(&mut cur));
+            cur = rest;
+            brk = None;
+        }
+        if matches!(c, '+' | '-' | '*' | ',' | '=') {
+            brk = Some(cur.len());
         }
     }
+    lines.push(cur);
+    lines
 }
 
 impl Shown {
@@ -536,12 +555,12 @@ impl App for CasApp {
         for r in self.history.iter().rev() {
             let body = MonoTextStyle::new(BODY, t.ink);
             let err = MonoTextStyle::new(LABEL, t.accent);
-            let entry = shown(&r.input, prisme_ui::font::CW, sys.textbook);
+            let entry = shown(&r.input, sys.textbook);
             let entry_h = entry.height();
             let answer = match &r.result {
-                Ok(s) => shown(&reformat(s, sys), prisme_ui::font::CW, sys.textbook),
+                Ok(s) => shown(&reformat(s, sys), sys.textbook),
                 // Errors: plain text in the small font, wrapped.
-                Err(e) => match shown(e, prisme_ui::font::LW, false) {
+                Err(e) => match shown(e, false) {
                     Shown::Pretty(_) => Shown::Lines(alloc::vec![e.clone()]),
                     lines => lines,
                 },

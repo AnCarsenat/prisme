@@ -5,13 +5,13 @@
 //! source tree, renders a capital E in it, and fails if any is taller than 10 px — or if a font
 //! appears that this table does not know, so a new font can't slip in unmeasured.
 //!
-//! The style is deliberately minimal and dense: two sizes, no bold. 6×9 for content, 5×7 for
-//! labels, both chosen in one place, `crates/ui/src/font.rs`; screens use `font::BODY` and
-//! `font::LABEL`. A font named anywhere else, a third size or a bold face fails here.
+//! Text is drawn in Prisme Sans (one size, caps 7 px; see `prisme_ui::font`); the embedded-graphics
+//! fonts named in `crates/ui/src/font.rs` are only markers, plus one small face for exponents.
+//! A font named anywhere else, or one more, fails here; so does Prisme Sans growing past the Prime.
 
 use std::path::{Path, PathBuf};
 
-use embedded_graphics::mono_font::ascii::{FONT_5X7, FONT_6X10, FONT_6X9};
+use embedded_graphics::mono_font::ascii::{FONT_5X7, FONT_6X10, FONT_6X12, FONT_6X9};
 use embedded_graphics::mono_font::{MonoFont, MonoTextStyle};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
@@ -23,7 +23,10 @@ const PRIME_CAP_PX: u32 = 10;
 
 fn known(name: &str) -> Option<&'static MonoFont<'static>> {
     Some(match name {
+        // Markers for Prisme Sans (never drawn) and the small face for exponents.
         "FONT_6X9" => &FONT_6X9,
+        "FONT_6X10" => &FONT_6X10,
+        "FONT_6X12" => &FONT_6X12,
         "FONT_5X7" => &FONT_5X7,
         _ => return None,
     })
@@ -71,7 +74,7 @@ fn no_font_is_larger_than_the_prime() {
             }
         }
     }
-    assert_eq!(used.len(), 2, "two text sizes, no more: {used:?}");
+    assert_eq!(used.len(), 4, "BODY, LABEL, CODE markers and the SMALL face, no more: {used:?}");
     assert!(!used.is_empty(), "found no fonts: is the scan looking in the right place?");
     for name in &used {
         let font = known(name).unwrap_or_else(|| panic!("{name}: unknown font, measure it and add it to this test"));
@@ -85,4 +88,13 @@ fn the_measurement_works() {
     // Sanity check on the method itself: the 6×10 font's capitals are 7 px.
     assert_eq!(cap_height(&FONT_6X10), 7);
     assert!(cap_height(&embedded_graphics::mono_font::ascii::FONT_10X20) > PRIME_CAP_PX, "a big font must fail");
+}
+
+#[test]
+fn prisme_sans_is_no_larger_than_the_prime() {
+    let mut fb = Framebuffer::new();
+    prisme_ui::font::draw(&mut fb, "E", 10, 10, Rgb565::WHITE);
+    let cap = (0..40).filter(|&y| (0..40).any(|x| fb.pixel(x, y) == Some(Rgb565::WHITE))).count() as u32;
+    assert_eq!(cap, 7);
+    assert!(cap <= PRIME_CAP_PX);
 }

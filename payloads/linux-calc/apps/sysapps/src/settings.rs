@@ -169,19 +169,19 @@ impl Settings {
     /// Each row with its top y; notes wrap to the screen width (so they take more than one line).
     fn layout(&self, sys: &System) -> Vec<(i32, Row)> {
         const NOTE_LINE: i32 = prisme_ui::font::LROW;
-        const COLS: usize = ((WIDTH_I - 20) / prisme_ui::font::LW) as usize;
+        const PX: i32 = WIDTH_I - 20;
         let mut y = ROWS_TOP;
         let mut out = Vec::new();
         for r in self.rows(sys) {
             match r {
                 Row::Note(s) => {
-                    for line in wrap(&s, COLS) {
+                    for line in prisme_ui::font::wrap(&s, PX) {
                         out.push((y, Row::Note(line)));
                         y += NOTE_LINE;
                     }
                 }
                 Row::Warn(s) => {
-                    for line in wrap(&s, COLS) {
+                    for line in prisme_ui::font::wrap(&s, PX) {
                         out.push((y, Row::Warn(line)));
                         y += NOTE_LINE;
                     }
@@ -574,7 +574,7 @@ impl App for Settings {
             if let Some((opts, chosen)) = Self::options(a, sys) {
                 let top = self.pick_top(sys);
                 let row = prisme_ui::font::ROW;
-                let w = opts.iter().map(|o| o.len() as i32).max().unwrap_or(4) * prisme_ui::font::LW + 24;
+                let w = opts.iter().map(|o| prisme_ui::font::width(o)).max().unwrap_or(20) + 24;
                 let x = field_x.min(WIDTH_I - 4 - w);
                 let r = Rectangle::new(Point::new(x, top), Size::new(w as u32, (opts.len() as i32 * row + 2) as u32));
                 fill_rect(fb, r, t.paper);
@@ -614,35 +614,5 @@ impl App for Settings {
             let _ = Line::new(Point::new(0, y - 3), Point::new(WIDTH_I - 1, y - 3)).into_styled(hair).draw(fb);
             text(fb, &q, Point::new(10, y), MonoTextStyle::new(LABEL, t.accent));
         }
-    }
-}
-
-/// Split `s` into lines of at most `cols` characters, at spaces.
-fn wrap(s: &str, cols: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut cur = String::new();
-    for word in s.split(' ') {
-        if !cur.is_empty() && cur.chars().count() + 1 + word.chars().count() > cols {
-            lines.push(core::mem::take(&mut cur));
-        }
-        if !cur.is_empty() {
-            cur.push(' ');
-        }
-        cur.push_str(word);
-    }
-    if !cur.is_empty() {
-        lines.push(cur);
-    }
-    lines
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wrapping() {
-        assert_eq!(wrap("aa bb cc", 5), ["aa bb", "cc"]);
-        assert_eq!(wrap("short", 50), ["short"]);
     }
 }

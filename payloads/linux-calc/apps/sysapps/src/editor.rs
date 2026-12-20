@@ -25,7 +25,7 @@ const TOP: i32 = CONTENT.top_left.y;
 const LINE_H: i32 = prisme_ui::font::ROW;
 const TEXT_TOP: i32 = TOP + prisme_ui::font::LROW + 5;
 const ROWS: usize = ((CONTENT.size.height as i32 - prisme_ui::font::LROW - 6) / LINE_H) as usize;
-const CHAR_W: i32 = prisme_ui::font::CW;
+const CHAR_W: i32 = prisme_ui::font::MONO_W;
 
 /// What to do once unsaved changes are dealt with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -517,7 +517,7 @@ impl App for Editor {
             Line::new(Point::new(gutter - 3, TEXT_TOP - 2), Point::new(gutter - 3, TOP + CONTENT.size.height as i32))
                 .into_styled(hair)
                 .draw(fb);
-        let ink = MonoTextStyle::new(BODY, t.ink);
+        let ink = MonoTextStyle::new(prisme_ui::font::CODE, t.ink);
         let cols = ((WIDTH_I - gutter - 4) / CHAR_W) as usize;
         for (k, l) in self.lines.iter().enumerate().skip(self.top).take(ROWS) {
             let y = TEXT_TOP + (k - self.top) as i32 * LINE_H;
