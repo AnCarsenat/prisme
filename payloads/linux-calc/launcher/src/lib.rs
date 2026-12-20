@@ -85,15 +85,58 @@ pub enum Action {
     None,
     Redraw,
     Launch(AppId),
+    /// Back to its first-use state: the host drops what the app kept (HP OS: Reset).
+    Reset(AppId),
     Suspend,
 }
 
-/// Home screen state.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Order of the Application Library (HP OS: Sort).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    /// The built-in order; digits 1-9 always open the same app.
+    #[default]
+    Fixed,
+    Alphabetical,
+    /// Most recently used first.
+    Recent,
+}
+
+impl Sort {
+    fn next(self) -> Self {
+        match self {
+            Sort::Fixed => Sort::Alphabetical,
+            Sort::Alphabetical => Sort::Recent,
+            Sort::Recent => Sort::Fixed,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Sort::Fixed => "fixed order",
+            Sort::Alphabetical => "A to Z",
+            Sort::Recent => "recent first",
+        }
+    }
+}
+
+/// The Application Library: the home screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launcher {
+    /// Position in [`Self::order`].
     selected: usize,
     /// Alpha was pressed: the next key is a letter and jumps to the app starting with it.
     alpha: bool,
+    sort: Sort,
+    /// Apps by last use, most recent first.
+    recent: Vec<AppId>,
+    /// Reset asked, waiting for OK.
+    asking_reset: bool,
+}
+
+impl Default for Launcher {
+    fn default() -> Self {
+        Self { selected: 0, alpha: false, sort: Sort::Fixed, recent: Vec::new(), asking_reset: false }
+    }
 }
 
 impl Launcher {
@@ -102,7 +145,60 @@ impl Launcher {
     }
 
     pub fn selected(&self) -> AppId {
-        APPS[self.selected].id
+        APPS[self.order()[self.selected]].id
+    }
+
+    pub fn sort(&self) -> Sort {
+        self.sort
+    }
+
+    /// Indexes into `APPS`, in display order.
+    fn order(&self) -> Vec<usize> {
+        let mut o: Vec<usize> = (0..APPS.len()).collect();
+        match self.sort {
+            Sort::Fixed => {}
+            Sort::Alphabetical => o.sort_by_key(|&i| APPS[i].name),
+            Sort::Recent => o.sort_by_key(|&i| self.recent.iter().position(|r| *r == APPS[i].id).unwrap_or(usize::MAX)),
+        }
+        o
+    }
+
+    /// The host opened `id`: remember it for the recent order.
+    pub fn used(&mut self, id: AppId) {
+        self.recent.retain(|r| *r != id);
+        self.recent.insert(0, id);
+    }
+
+    fn launch(&mut self, pos: usize) -> Action {
+        self.selected = pos;
+        Action::Launch(self.selected())
+    }
+
+    pub fn softkeys(&self) -> [&'static str; 6] {
+        if self.asking_reset {
+            ["", "", "", "", "cancel", "OK"]
+        } else {
+            ["Reset", "Sort", "", "", "", "Start"]
+        }
+    }
+
+    fn softkey(&mut self, i: usize) -> Action {
+        match (self.asking_reset, i) {
+            (true, 4) => self.asking_reset = false,
+            (true, 5) => {
+                self.asking_reset = false;
+                return Action::Reset(self.selected());
+            }
+            (false, 0) => self.asking_reset = true,
+            (false, 1) => {
+                let id = self.selected();
+                self.sort = self.sort.next();
+                self.selected = self.order().iter().position(|&j| APPS[j].id == id).unwrap_or(0);
+            }
+            (false, 5) => return self.launch(self.selected),
+            _ => return Action::None,
+        }
+        Action::Redraw
     }
 
     /// Top-left corner of cell `i`.
@@ -117,19 +213,27 @@ impl Launcher {
             return None;
         }
         let i = ((y - GRID_TOP) / CELL) as usize * COLS + (x / CELL) as usize;
+        // Position in display order.
         (i < APPS.len()).then_some(i)
     }
 
     pub fn handle(&mut self, ev: Event) -> Action {
         match ev {
-            Event::Key { key, pressed: true } => self.key(key),
-            Event::Touch { x, y, phase: TouchPhase::Up } => match Self::hit(x, y) {
-                Some(i) => {
-                    self.selected = i;
-                    Action::Launch(APPS[i].id)
-                }
-                None => Action::None,
+            Event::Key { key, pressed: true } if self.asking_reset => match key {
+                Key::Enter => self.softkey(5),
+                Key::Esc => self.softkey(4),
+                _ => Action::None,
             },
+            Event::Key { key, pressed: true } => self.key(key),
+            Event::Touch { x, y, phase: TouchPhase::Up } => {
+                if let Some(i) = softkeys::hit(x, y) {
+                    return self.softkey(i);
+                }
+                match Self::hit(x, y) {
+                    Some(i) if !self.asking_reset => self.launch(i),
+                    _ => Action::None,
+                }
+            }
             _ => Action::None,
         }
     }
@@ -146,7 +250,7 @@ impl Launcher {
         if core::mem::take(&mut self.alpha) {
             // Alpha + letter: select the first app whose name starts with it.
             let Some(c) = key.alpha() else { return Action::None };
-            return match APPS.iter().position(|a| a.name.starts_with(c)) {
+            return match self.order().iter().position(|&j| APPS[j].name.starts_with(c)) {
                 Some(j) if j != self.selected => {
                     self.selected = j;
                     Action::Redraw
@@ -165,14 +269,11 @@ impl Launcher {
                 .map(|k| (i + (GRID_ROWS as usize - k) * COLS) % cells)
                 .find(|&j| j < n)
                 .unwrap_or(i),
-            Key::Enter => return Action::Launch(APPS[i].id),
+            Key::Enter => return self.launch(i),
             Key::On => return Action::Suspend,
             k => {
                 return match k.digit() {
-                    Some(d) if (1..=n as u8).contains(&d) => {
-                        self.selected = d as usize - 1;
-                        Action::Launch(APPS[self.selected].id)
-                    }
+                    Some(d) if (1..=n as u8).contains(&d) => self.launch(d as usize - 1),
                     _ => Action::None,
                 }
             }
@@ -188,10 +289,11 @@ impl Launcher {
     pub fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let _ = fb.clear(t.paper);
-        topbar::draw(fb, sys);
+        topbar::draw(fb, sys, "Application Library");
+        let order = self.order();
 
         let center = TextStyleBuilder::new().alignment(Alignment::Center).baseline(Baseline::Top).build();
-        for (i, app) in APPS.iter().enumerate() {
+        for (i, app) in order.iter().map(|&j| &APPS[j]).enumerate() {
             let at = Self::cell(i);
             let on = i == self.selected;
             let blocked = sys.exam && exam_blocked(app.id, sys);
@@ -231,22 +333,26 @@ impl Launcher {
         }
 
         // Bottom line: what the selection is, and how to open things.
-        let app = &APPS[self.selected];
-        let y = GRID_BOTTOM + 10;
+        let app = &APPS[order[self.selected]];
+        let y = GRID_BOTTOM + 6;
         let x = Text::with_baseline(app.name, Point::new(6, y), MonoTextStyle::new(BODY, t.ink), Baseline::Top)
             .draw(fb)
             .map_or(6, |p| p.x);
-        let _ =
-            Text::with_baseline(app.about, Point::new(x + 8, y + 2), MonoTextStyle::new(LABEL, t.muted), Baseline::Top)
-                .draw(fb);
+        if !self.asking_reset {
+            let about = MonoTextStyle::new(LABEL, t.muted);
+            let _ = Text::with_baseline(app.about, Point::new(x + 8, y + 2), about, Baseline::Top).draw(fb);
+        }
         let right = TextStyleBuilder::new().alignment(Alignment::Right).baseline(Baseline::Top).build();
-        let _ = Text::with_text_style(
-            "1-9 open",
-            Point::new(WIDTH as i32 - 6, y + 2),
-            MonoTextStyle::new(LABEL, t.muted),
-            right,
-        )
-        .draw(fb);
+        let hint = if self.asking_reset {
+            format!("Reset {}? Its data is lost.", app.name)
+        } else {
+            format!("{}, 1-9 open", self.sort.name())
+        };
+        let ink = if self.asking_reset { t.accent } else { t.muted };
+        let _ =
+            Text::with_text_style(&hint, Point::new(WIDTH as i32 - 6, y + 2), MonoTextStyle::new(LABEL, ink), right)
+                .draw(fb);
+        softkeys::draw(fb, &t, &self.softkeys(), None);
     }
 }
 
@@ -494,6 +600,7 @@ impl Host {
     /// Open an app: the kept one if it ran before (with its data), else a new one.
     pub fn open(&mut self, id: AppId) {
         self.leave();
+        self.home.used(id);
         if self.sys.exam && exam_blocked(id, &self.sys) {
             self.app = Some(Box::new(Placeholder(info(id), "not available in exam mode")));
             let pid = self.pid();
@@ -524,7 +631,7 @@ impl Host {
             None => self.home.draw(fb, &self.sys),
             Some(app) => {
                 app.draw(fb, &self.sys);
-                topbar::draw(fb, &self.sys);
+                topbar::draw(fb, &self.sys, &app.title(&self.sys));
                 softkeys::draw(fb, &self.sys.theme, &app.softkeys(&self.sys), self.pressed_softkey);
             }
         }
@@ -562,16 +669,33 @@ impl Host {
         if let Event::Key { key, pressed: true } = ev {
             match key {
                 Key::On => return HostAction::Suspend,
-                Key::Home if self.shift => {
+                // As on HP OS: Shift+Home = settings, Home = the Home view (the calculator),
+                // CAS = the CAS, Apps = the Application Library, Shift+Esc = Clear.
+                Key::Home | Key::Cas | Key::Esc if self.shift && self.panel.is_none() => {
                     self.shift = false;
                     // The app saw Shift too; a second Shift cancels its pending shift.
                     if let Some(app) = &mut self.app {
                         app.handle(Event::Key { key: Key::Shift, pressed: true }, &mut self.sys);
                     }
-                    self.panel = Some(Panel::new());
+                    match key {
+                        Key::Esc => {
+                            if let Some(app) = &mut self.app {
+                                app.clear(&mut self.sys);
+                            }
+                        }
+                        _ => self.open(AppId::Settings),
+                    }
                     return HostAction::Redraw;
                 }
-                Key::Apps | Key::Home if self.panel.is_none() && self.app.is_some() => {
+                Key::Home | Key::Cas if self.panel.is_none() && self.toolbox.is_none() => {
+                    let id = if key == Key::Home { AppId::Calc } else { AppId::Cas };
+                    if self.fg.0 != Some(id) {
+                        self.open(id);
+                    }
+                    self.shift = false;
+                    return HostAction::Redraw;
+                }
+                Key::Apps if self.panel.is_none() && self.app.is_some() => {
                     self.leave();
                     self.shift = false;
                     return HostAction::Redraw;
@@ -674,6 +798,10 @@ impl Host {
                 Action::Redraw => HostAction::Redraw,
                 Action::Launch(id) => {
                     self.open(id);
+                    HostAction::Redraw
+                }
+                Action::Reset(id) => {
+                    self.background.retain(|k| k.id != id);
                     HostAction::Redraw
                 }
                 Action::Suspend => HostAction::Suspend,

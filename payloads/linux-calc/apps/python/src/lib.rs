@@ -242,6 +242,11 @@ impl App for PythonApp {
         "Python"
     }
 
+    fn clear(&mut self, _: &mut System) -> bool {
+        self.console.clear();
+        true
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         LABELS
     }

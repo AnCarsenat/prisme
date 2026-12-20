@@ -19,8 +19,8 @@ home screen, Alpha + letter jumps to the app starting with it.
 | PC | G2 | | PC | G2 |
 |---|---|---|---|---|
 | arrows, Enter, Esc | same | | F1 | Help |
-| Backspace / Delete | Backspace / delete after | | F2 | Apps |
-| Home | Home (Tab+Home: status panel) | | F3 / F4 / F5 / F6 | Symb / Plot / Num / View |
+| Backspace / Delete | Backspace / delete after | | F2 | Apps (Application Library) |
+| Home | Home view (Tab+Home: Settings) | | F3 / F4 / F5 / F6 | Symb / Plot / Num / View |
 | **Tab** | **Shift** | | F7 | CAS |
 | Alt | Alpha | | F8 / F9 / F10 / F11 | Menu / Vars / Toolbox / Template |
 | letters, digits, `. , space` | same | | F12 or Pause | **On** (suspend; any key wakes) |

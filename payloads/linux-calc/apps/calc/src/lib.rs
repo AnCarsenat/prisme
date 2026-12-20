@@ -383,6 +383,22 @@ impl App for Calc {
         "Calc"
     }
 
+    fn title(&self, _: &System) -> String {
+        "Home".into()
+    }
+
+    fn clear(&mut self, sys: &mut System) -> bool {
+        match sys.entry {
+            Entry::Rpn | Entry::RpnPlus => self.rpn_apply(Op::Clear, sys),
+            _ => {
+                self.history.clear();
+                self.input.clear();
+                self.math.clear();
+            }
+        }
+        true
+    }
+
     fn softkeys(&self, sys: &System) -> [&str; 6] {
         match sys.entry {
             Entry::Rpn => ["SWAP", "DROP", "DUP", "ROT", "UNDO", "CLEAR"],
