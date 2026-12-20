@@ -31,7 +31,9 @@ use embedded_graphics::primitives::{Circle, Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Baseline, Text};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_math::format as fmt_num;
-use prisme_ui::input::{draw_line, Alpha, Input, TextInput};
+use prisme_ui::form::{Field, Form, FormAction, Value};
+use prisme_ui::input::{draw_line_in, Alpha, Input, TextInput};
+use prisme_ui::softkeys;
 use prisme_ui::textbook::{layout, Lay};
 use prisme_ui::{text, text_width, Angle, App, AppAction, System, CONTENT, WIDTH_I};
 
@@ -41,11 +43,13 @@ use prisme_ui::font::{BODY, LABEL};
 /// Height of one Symb line; the list scrolls past what fits.
 /// Tall enough for a fraction in an equation.
 const SYMB_ROW: i32 = 2 * prisme_ui::font::ROW + 6;
-const SYMB_ROWS: usize = (H / SYMB_ROW) as usize;
+const SYMB_ROWS: usize = ((H - prisme_ui::HELP_H) / SYMB_ROW) as usize;
 /// Function columns shown at once in Num; ←→ scroll the rest.
 const NUM_COLS: usize = 4;
 const TOP: i32 = CONTENT.top_left.y;
 const H: i32 = CONTENT.size.height as i32;
+/// The plot uses the whole screen under the top bar (HP OS); the soft keys come with Menu.
+const PH: i32 = prisme_hal::HEIGHT as i32 - TOP;
 const W: i32 = WIDTH_I;
 
 /// The visible part of the plane.
@@ -60,7 +64,7 @@ pub struct Window {
 impl Default for Window {
     /// x from −10 to 10, y chosen so a unit is as tall as it is wide.
     fn default() -> Self {
-        let half_y = 10.0 * H as f64 / W as f64;
+        let half_y = 10.0 * PH as f64 / W as f64;
         Window { xmin: -10.0, xmax: 10.0, ymin: -half_y, ymax: half_y }
     }
 }
@@ -71,7 +75,7 @@ impl Window {
     }
 
     fn dy(&self) -> f64 {
-        (self.ymax - self.ymin) / H as f64
+        (self.ymax - self.ymin) / PH as f64
     }
 
     /// Screen position of a point (may be far outside the panel).
@@ -175,6 +179,16 @@ pub struct Graph {
     area: Option<(f64, f64)>,
     /// Touch: last position and whether the finger has moved (a drag, not a tap).
     touch: Option<(u16, u16, bool)>,
+    /// Plot view: soft keys shown (Menu); hidden by default, the plot is full screen.
+    plot_menu: bool,
+    /// Shift was pressed: Symb/Plot/Num open their setup forms.
+    shift: bool,
+    /// A setup form open over a view (Shift+Symb / Plot / Num).
+    setup: Option<(View, Form)>,
+    /// Angle measure for this app (Symbolic Setup); `None`: the system's.
+    angle: Option<Angle>,
+    grid: bool,
+    axes: bool,
 }
 
 impl Default for Graph {
@@ -197,6 +211,12 @@ impl Default for Graph {
             area_mark: None,
             area: None,
             touch: None,
+            plot_menu: false,
+            shift: false,
+            setup: None,
+            angle: None,
+            grid: true,
+            axes: true,
         };
         g.set_function(0, "sin(x)");
         g.set_function(1, "x^2/5-1");
@@ -321,7 +341,7 @@ impl Graph {
 
     /// Value of line `i` at `x` (y = f(x) lines only), with the angle mode.
     pub fn value(&self, i: usize, x: f64, sys: &System) -> Option<f64> {
-        self.funcs[i].at(x, sys.angle == Angle::Deg)
+        self.funcs[i].at(x, self.degrees(sys))
     }
 
     /// Rows of the Num view: x, then the value of each y = f(x) line that is on.
@@ -353,14 +373,96 @@ impl Graph {
         AppAction::Redraw
     }
 
+    /// Degrees, from this app's Symbolic Setup or the system.
+    fn degrees(&self, sys: &System) -> bool {
+        self.angle.unwrap_or(sys.angle) == Angle::Deg
+    }
+
+    /// The setup form of a view, on the current values.
+    fn setup_form(&self, v: View) -> Form {
+        let d = Window::default();
+        match v {
+            View::Symb => {
+                let i = match self.angle {
+                    None => 0,
+                    Some(Angle::Rad) => 1,
+                    Some(Angle::Deg) => 2,
+                };
+                Form::new(alloc::vec![Field::choice(
+                    "Angle Measure",
+                    "Choose angle measure",
+                    &["System", "Radians", "Degrees"],
+                    i
+                )
+                .with_default(Value::Choice(0))])
+            }
+            View::Plot => Form::new(alloc::vec![
+                Field::number("X min", "Enter minimum horizontal value", self.win.xmin)
+                    .with_default(Value::Number(d.xmin)),
+                Field::number("X max", "Enter maximum horizontal value", self.win.xmax)
+                    .with_default(Value::Number(d.xmax)),
+                Field::number("Y min", "Enter minimum vertical value", self.win.ymin)
+                    .with_default(Value::Number(d.ymin)),
+                Field::number("Y max", "Enter maximum vertical value", self.win.ymax)
+                    .with_default(Value::Number(d.ymax)),
+                Field::toggle("Grid", "Show the grid", self.grid).with_default(Value::Toggle(true)),
+                Field::toggle("Axes", "Show the axes", self.axes).with_default(Value::Toggle(true)),
+            ]),
+            View::Num => Form::new(alloc::vec![
+                Field::number("Num Start", "Enter starting value for table", self.table_x0)
+                    .with_default(Value::Number(0.0)),
+                Field::number("Num Step", "Enter increment between rows", self.table_step)
+                    .with_default(Value::Number(1.0)),
+            ]),
+        }
+    }
+
+    /// Take the setup form's values (ignoring ranges that make no sense).
+    fn apply_setup(&mut self) {
+        let Some((v, f)) = &self.setup else { return };
+        match v {
+            View::Symb => self.angle = [None, Some(Angle::Rad), Some(Angle::Deg)][f.choice("Angle Measure").min(2)],
+            View::Plot => {
+                let (a, b, c, d) = (f.number("X min"), f.number("X max"), f.number("Y min"), f.number("Y max"));
+                if a < b && c < d {
+                    self.win = Window { xmin: a, xmax: b, ymin: c, ymax: d };
+                }
+                self.grid = f.toggle("Grid");
+                self.axes = f.toggle("Axes");
+            }
+            View::Num => {
+                self.table_x0 = f.number("Num Start");
+                let step = f.number("Num Step");
+                if step.is_finite() && step != 0.0 {
+                    self.table_step = step;
+                }
+            }
+        }
+    }
+
     fn key(&mut self, key: Key) -> AppAction {
-        // The Prime's view keys, from any view (not while typing a line).
+        if self.setup.is_some() {
+            return self.key_setup(key);
+        }
+        // The Prime's view keys, from any view (not while typing a line); with Shift, their setup.
         if self.edit.is_none() {
-            match key {
-                Key::Symb => return self.go(View::Symb),
-                Key::Plot => return self.go(View::Plot),
-                Key::Num => return self.go(View::Num),
-                _ => {}
+            if key == Key::Shift {
+                self.shift = !self.shift;
+                return AppAction::None;
+            }
+            let shift = core::mem::take(&mut self.shift);
+            let v = match key {
+                Key::Symb => Some(View::Symb),
+                Key::Plot => Some(View::Plot),
+                Key::Num => Some(View::Num),
+                _ => None,
+            };
+            if let Some(v) = v {
+                if shift {
+                    self.setup = Some((v, self.setup_form(v)));
+                    return AppAction::Redraw;
+                }
+                return self.go(v);
             }
         }
         match self.view {
@@ -437,6 +539,51 @@ impl Graph {
         AppAction::Redraw
     }
 
+    // ---- Setup forms ----
+
+    fn key_setup(&mut self, key: Key) -> AppAction {
+        // The view keys leave the setup for their view, as on HP OS.
+        let go = match key {
+            Key::Symb => Some(View::Symb),
+            Key::Plot => Some(View::Plot),
+            Key::Num => Some(View::Num),
+            _ => None,
+        };
+        if key == Key::Shift {
+            self.shift = !self.shift;
+            return AppAction::None;
+        }
+        let shift = core::mem::take(&mut self.shift);
+        if let Some(v) = go {
+            self.apply_setup();
+            if shift {
+                self.setup = Some((v, self.setup_form(v)));
+                return AppAction::Redraw;
+            }
+            self.setup = None;
+            return self.go(v);
+        }
+        let Some((_, form)) = &mut self.setup else { return AppAction::None };
+        let a = form.handle(Event::Key { key, pressed: true }, &System::default());
+        self.form_action(a)
+    }
+
+    fn form_action(&mut self, a: FormAction) -> AppAction {
+        match a {
+            FormAction::None => AppAction::None,
+            FormAction::Redraw => AppAction::Redraw,
+            FormAction::Changed => {
+                self.apply_setup();
+                AppAction::Redraw
+            }
+            FormAction::Close => {
+                self.apply_setup();
+                self.setup = None;
+                AppAction::Redraw
+            }
+        }
+    }
+
     // ---- Plot ----
 
     fn handle_plot(&mut self, key: Key) -> AppAction {
@@ -457,7 +604,7 @@ impl Graph {
             (Key::Minus, _) => self.zoom_center(2.0),
             (Key::Enter, _) => self.toggle_trace(),
             (Key::Menu, _) => {
-                self.menu = Some(0);
+                self.plot_menu = !self.plot_menu;
                 return AppAction::Redraw;
             }
             (Key::Esc, Some(_)) => self.trace = None,
@@ -522,7 +669,7 @@ impl Graph {
 
     /// Run Fcn item `item` on the selected y = f(x) line, near the traced x.
     fn analyse(&mut self, item: usize, sys: &System) {
-        let deg = sys.angle == Angle::Deg;
+        let deg = self.degrees(sys);
         if item == 6 {
             self.win = Window::default();
             self.info = None;
@@ -603,8 +750,9 @@ impl Graph {
     fn touch_plot(&mut self, x: u16, y: u16, phase: TouchPhase, sys: &System) -> AppAction {
         if self.menu.is_some() {
             if phase == TouchPhase::Up {
-                let row = (y as i32 - (TOP + 23)) / 15;
-                if x as i32 >= W - 170 && (0..FCN.len() as i32).contains(&row) {
+                let (mx, my, _, mrow) = menu_geom();
+                let row = (y as i32 - (my + 3)) / mrow;
+                if x as i32 >= mx && y as i32 >= my + 3 && (0..FCN.len() as i32).contains(&row) {
                     self.choose(row as usize);
                 } else {
                     self.menu = None;
@@ -612,6 +760,16 @@ impl Graph {
                 return AppAction::Redraw;
             }
             return AppAction::None;
+        }
+        // The Menu tab, bottom right, while the soft keys are hidden.
+        if !self.plot_menu
+            && phase == TouchPhase::Up
+            && softkeys::hit(x, y) == Some(5)
+            && !matches!(self.touch, Some((_, _, true)))
+        {
+            self.touch = None;
+            self.plot_menu = true;
+            return AppAction::Redraw;
         }
         match phase {
             TouchPhase::Down => {
@@ -641,7 +799,7 @@ impl Graph {
     /// Tap: trace the y = f(x) curve under the finger, or leave trace when tapping empty space.
     fn tap_curve(&mut self, x: u16, y: u16, sys: &System) {
         let (wx, _) = self.win.plane(x as f64, y as f64);
-        let deg = sys.angle == Angle::Deg;
+        let deg = self.degrees(sys);
         let hit = (0..self.funcs.len())
             .filter(|&i| self.funcs[i].on && self.funcs[i].is_function())
             .filter_map(|i| {
@@ -755,7 +913,7 @@ impl Graph {
             let text_base = mid - prisme_ui::font::CH / 2 + body_up;
             let base = match (&self.edit, &f.eq, &f.error) {
                 (Some(inp), _, _) if i == self.sel => {
-                    draw_line(fb, inp, "", text_base - body_up, sys);
+                    draw_line_in(fb, inp, "", lx, W - 7, text_base - body_up, sys);
                     text_base
                 }
                 (_, Some(eq), _) => {
@@ -779,9 +937,29 @@ impl Graph {
                 _ => text_base,
             };
             text(fb, &name, Point::new(26, base - body_up), muted);
+            // The field, as on HP OS: outlined, darker on the selected line.
+            let field =
+                Rectangle::new(Point::new(lx - 3, y + 3), Size::new((W - 4 - (lx - 3)) as u32, (row_h - 6) as u32));
+            let edge = if i == self.sel { t.ink } else { t.hair };
+            let _ = field.into_styled(PrimitiveStyle::with_stroke(edge, 1)).draw(fb);
             let _ = Line::new(Point::new(0, y + row_h - 1), Point::new(W - 1, y + row_h - 1))
                 .into_styled(PrimitiveStyle::with_stroke(t.hair, 1))
                 .draw(fb);
+        }
+        // Empty slots below, to the bottom of the list, like F1..F9 on HP OS.
+        let shown = self.funcs.len().saturating_sub(self.symb_first).min(SYMB_ROWS);
+        for r in shown..SYMB_ROWS {
+            let y = TOP + r as i32 * row_h;
+            let mid = y + row_h / 2;
+            let name = format!("F{}:", self.symb_first + r + 1);
+            let lx = 26 + text_width(&name, muted) + 4;
+            let _ = Rectangle::new(Point::new(10, mid - 4), Size::new(8, 8))
+                .into_styled(PrimitiveStyle::with_stroke(t.hair, 1))
+                .draw(fb);
+            text(fb, &name, Point::new(26, mid - prisme_ui::font::CH / 2), MonoTextStyle::new(BODY, t.hair));
+            let field =
+                Rectangle::new(Point::new(lx - 3, y + 3), Size::new((W - 4 - (lx - 3)) as u32, (row_h - 6) as u32));
+            let _ = field.into_styled(PrimitiveStyle::with_stroke(t.hair, 1)).draw(fb);
         }
     }
 
@@ -790,13 +968,13 @@ impl Graph {
         let w = &self.win;
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
         let step = nice_step(w.dx(), 18.0);
-        let mut gx = libm::ceil(w.xmin / step) * step;
+        let mut gx = if self.grid { libm::ceil(w.xmin / step) * step } else { f64::INFINITY };
         while gx <= w.xmax {
             let px = w.screen(gx, 0.0).0;
-            line(fb, (px, TOP as f64), (px, (TOP + H - 1) as f64), hair);
+            line(fb, (px, TOP as f64), (px, (TOP + PH - 1) as f64), hair);
             gx += step;
         }
-        let mut gy = libm::ceil(w.ymin / step) * step;
+        let mut gy = if self.grid { libm::ceil(w.ymin / step) * step } else { f64::INFINITY };
         while gy <= w.ymax {
             let py = w.screen(0.0, gy).1;
             line(fb, (0.0, py), ((W - 1) as f64, py), hair);
@@ -804,10 +982,10 @@ impl Graph {
         }
         let axis = PrimitiveStyle::with_stroke(t.muted, 1);
         let (ox, oy) = w.screen(0.0, 0.0);
-        if (0.0..W as f64).contains(&ox) {
-            line(fb, (ox, TOP as f64), (ox, (TOP + H - 1) as f64), axis);
+        if self.axes && (0.0..W as f64).contains(&ox) {
+            line(fb, (ox, TOP as f64), (ox, (TOP + PH - 1) as f64), axis);
         }
-        if (TOP as f64..(TOP + H) as f64).contains(&oy) {
+        if self.axes && (TOP as f64..(TOP + PH) as f64).contains(&oy) {
             line(fb, (0.0, oy), ((W - 1) as f64, oy), axis);
         }
         let label = format!("grid {}", fmt_num(step));
@@ -816,13 +994,13 @@ impl Graph {
     }
 
     fn draw_plot(&self, fb: &mut Framebuffer, sys: &System) {
-        let deg = sys.angle == Angle::Deg;
+        let deg = self.degrees(sys);
         let w = self.win;
         // Shaded areas go under everything else: inequalities, then the signed area.
         for (i, f) in self.funcs.iter().enumerate().filter(|(_, f)| f.on) {
             if let Some(Equation::Inequality(l, rel, r)) = &f.eq {
                 let shade = blend(color(i, sys), sys.theme.paper, 0.35);
-                for py in (TOP..TOP + H).step_by(2) {
+                for py in (TOP..TOP + PH).step_by(2) {
                     for px in ((py / 2) % 2..W).step_by(2) {
                         let (x, y) = w.plane(px as f64, py as f64);
                         if difference(l, r, x, y, deg).is_some_and(|d| rel.holds(d)) {
@@ -856,7 +1034,7 @@ impl Graph {
                         let x = w.xmin + (px as f64 + 0.5) * w.dx();
                         let cur = f.at(x, deg).map(|y| (px as f64, w.screen(x, y).1));
                         if let (Some(a), Some(b)) = (prev, cur) {
-                            if libm::fabs(b.1 - a.1) < H as f64 {
+                            if libm::fabs(b.1 - a.1) < PH as f64 {
                                 line(fb, a, b, style);
                             }
                         }
@@ -879,6 +1057,8 @@ impl Graph {
             }
         }
 
+        // Above the soft keys when they are shown, else at the very bottom.
+        let bottom = if self.plot_menu { prisme_hal::HEIGHT as i32 - prisme_ui::SOFT_H } else { TOP + PH };
         if let Some(x) = self.trace {
             let f = &self.funcs[self.sel];
             if let Some(y) = f.at(x, deg) {
@@ -891,12 +1071,15 @@ impl Graph {
                 Some(y) => format!("F{}  x={}  y={}", self.sel + 1, short(x), short(y)),
                 None => format!("F{}  x={}  undefined", self.sel + 1, short(x)),
             });
-            readout(fb, &label, sys);
+            readout(fb, &label, sys, bottom);
         } else if let Some(info) = &self.info {
-            readout(fb, info, sys);
+            readout(fb, info, sys, bottom);
         }
         if let Some(i) = self.menu {
             draw_menu(fb, i, sys);
+        }
+        if !self.plot_menu {
+            menu_tab(fb, sys);
         }
     }
 
@@ -914,7 +1097,7 @@ impl Graph {
         for k in 0..=N {
             let cur = p(turn * k as f64 / N as f64).map(|(x, y)| self.win.screen(x, y));
             if let (Some(a), Some(b)) = (prev, cur) {
-                if libm::fabs(b.0 - a.0) + libm::fabs(b.1 - a.1) < H as f64 {
+                if libm::fabs(b.0 - a.0) + libm::fabs(b.1 - a.1) < PH as f64 {
                     line(fb, a, b, style);
                 }
             }
@@ -1007,7 +1190,7 @@ fn draw_equation(fb: &mut Framebuffer, eq: &Equation, x: i32, mid: i32, ink: Rgb
 /// (values huge on one side) are skipped.
 fn contour(fb: &mut Framebuffer, w: &Window, style: PrimitiveStyle<Rgb565>, g: impl Fn(f64, f64) -> Option<f64>) {
     const CELL: i32 = 3;
-    let (nx, ny) = ((W / CELL + 1) as usize, (H / CELL + 1) as usize);
+    let (nx, ny) = ((W / CELL + 1) as usize, (PH / CELL + 1) as usize);
     let mut v: Vec<Option<f64>> = Vec::with_capacity(nx * ny);
     for j in 0..ny {
         for i in 0..nx {
@@ -1049,23 +1232,51 @@ fn contour(fb: &mut Framebuffer, w: &Window, style: PrimitiveStyle<Rgb565>, g: i
 }
 
 /// The result / trace line at the bottom of the plot.
-fn readout(fb: &mut Framebuffer, s: &str, sys: &System) {
+/// The result / trace line at the bottom of the plot, above the soft keys if they are shown.
+fn readout(fb: &mut Framebuffer, s: &str, sys: &System, bottom: i32) {
     let t = sys.theme;
     let st = MonoTextStyle::new(BODY, t.ink);
-    let bw = (text_width(s, st) + 8).min(W - 4);
+    let bw = (text_width(s, st) + 8).min(W - 60);
     let h = prisme_ui::font::ROW + 4;
-    let _ = Rectangle::new(Point::new(2, TOP + H - h - 2), Size::new(bw as u32, h as u32))
+    let _ = Rectangle::new(Point::new(2, bottom - h - 1), Size::new(bw as u32, h as u32))
         .into_styled(PrimitiveStyle::with_fill(t.paper))
         .draw(fb);
-    text(fb, s, Point::new(6, TOP + H - h + 1), st);
+    text(fb, s, Point::new(6, bottom - h + 2), st);
+}
+
+/// The Menu tab at the bottom right of a full-screen plot (HP OS).
+fn menu_tab(fb: &mut Framebuffer, sys: &System) {
+    let t = sys.theme;
+    let st = MonoTextStyle::new(LABEL, t.ink);
+    let w = softkeys::KEY_W;
+    let r = Rectangle::new(
+        Point::new(W - w, prisme_hal::HEIGHT as i32 - prisme_ui::SOFT_H),
+        Size::new(w as u32, prisme_ui::SOFT_H as u32),
+    );
+    let _ = r.into_styled(PrimitiveStyle::with_fill(t.paper)).draw(fb);
+    let _ = r.into_styled(PrimitiveStyle::with_stroke(t.hair, 1)).draw(fb);
+    text(
+        fb,
+        "Menu",
+        Point::new(
+            W - w + (w - text_width("Menu", st)) / 2,
+            r.top_left.y + (prisme_ui::SOFT_H - prisme_ui::font::LH) / 2 + 1,
+        ),
+        st,
+    );
+}
+
+/// Where the Fcn menu is: x, y, width, row height.
+fn menu_geom() -> (i32, i32, i32, i32) {
+    let row = prisme_ui::font::ROW + 3;
+    let w = FCN.iter().map(|s| s.len() as i32).max().unwrap_or(10) * prisme_ui::font::CW + 30;
+    (W - w - 6, TOP + 16, w, row)
 }
 
 /// The Fcn menu box.
 fn draw_menu(fb: &mut Framebuffer, sel: usize, sys: &System) {
     let t = sys.theme;
-    let row = prisme_ui::font::ROW + 3;
-    let w = FCN.iter().map(|s| s.len() as i32).max().unwrap_or(10) * prisme_ui::font::CW + 30;
-    let (x, y) = (W - w - 6, TOP + 16);
+    let (x, y, w, row) = menu_geom();
     let h = FCN.len() as i32 * row + 6;
     let r = Rectangle::new(Point::new(x, y), Size::new(w as u32, h as u32));
     let _ = r.into_styled(PrimitiveStyle::with_fill(t.paper)).draw(fb);
@@ -1091,20 +1302,52 @@ impl App for Graph {
     }
 
     fn title(&self, _: &System) -> String {
-        match self.view {
-            View::Symb => "Graph Symbolic View",
-            View::Plot => "Graph Plot",
-            View::Num => "Graph Numeric View",
+        match (&self.setup, self.view) {
+            (Some((View::Symb, _)), _) => "Graph Symbolic Setup",
+            (Some((View::Plot, _)), _) => "Graph Plot Setup",
+            (Some((View::Num, _)), _) => "Graph Numeric Setup",
+            (None, View::Symb) => "Graph Symbolic View",
+            (None, View::Plot) => "Graph Plot",
+            (None, View::Num) => "Graph Numeric View",
         }
         .into()
     }
 
+    fn help(&self, _: &System) -> Option<String> {
+        if let Some((_, f)) = &self.setup {
+            return Some(f.help().into());
+        }
+        match self.view {
+            View::Symb if self.edit.is_some() => Some("Enter equation: y=..., r=..., (x(t),y(t)), x^2+y^2=r^2".into()),
+            View::Symb if self.funcs.get(self.sel).is_some_and(|f| f.src.is_empty()) => {
+                Some("Enter: new equation".into())
+            }
+            View::Symb => Some("Enter: edit   on/off: show in Plot   Shift+Symb: setup".into()),
+            _ => None,
+        }
+    }
+
+    fn softkeys_shown(&self) -> bool {
+        self.setup.is_some() || self.view != View::Plot || self.plot_menu
+    }
+
+    fn clear(&mut self, _: &mut System) -> bool {
+        // Clear in a setup form: every field back to its default.
+        let Some((_, f)) = &mut self.setup else { return false };
+        f.reset();
+        self.apply_setup();
+        true
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
+        if let Some((_, f)) = &self.setup {
+            return f.softkeys();
+        }
         match self.view {
             View::Symb if self.edit.is_some() => ["", "", "", "", "cancel", "ok"],
             View::Symb => ["edit", "on/off", "delete", "", "plot", "num"],
             View::Plot => {
-                ["zoom+", "zoom-", if self.trace.is_some() { "untrace" } else { "trace" }, "Fcn", "symb", "num"]
+                ["zoom+", "zoom-", if self.trace.is_some() { "untrace" } else { "trace" }, "Fcn", "symb", "menu"]
             }
             View::Num => ["step+", "step-", "", "", "symb", "plot"],
         }
@@ -1113,6 +1356,11 @@ impl App for Graph {
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
         let action = match ev {
             Event::Key { key, pressed: true } => self.key(key),
+            Event::Touch { .. } if self.setup.is_some() => {
+                let Some((_, f)) = &mut self.setup else { unreachable!() };
+                let a = f.handle(ev, sys);
+                self.form_action(a)
+            }
             Event::Touch { x, y, phase } => match self.view {
                 View::Symb => self.touch_symb(x, y, phase),
                 View::Plot => self.touch_plot(x, y, phase, sys),
@@ -1132,6 +1380,10 @@ impl App for Graph {
     }
 
     fn softkey(&mut self, index: usize, sys: &mut System) -> AppAction {
+        if let Some((_, f)) = &mut self.setup {
+            let a = f.softkey(index);
+            return self.form_action(a);
+        }
         let action = match (self.view, index) {
             (View::Symb, 4) if self.edit.is_some() => {
                 self.edit = None;
@@ -1177,7 +1429,11 @@ impl App for Graph {
             }
             (View::Plot | View::Num, 4) => self.go(View::Symb),
             (View::Symb, 4) | (View::Num, 5) => self.go(View::Plot),
-            (View::Symb | View::Plot, 5) => self.go(View::Num),
+            (View::Plot, 5) => {
+                self.plot_menu = false;
+                AppAction::Redraw
+            }
+            (View::Symb, 5) => self.go(View::Num),
             _ => AppAction::None,
         };
         if let Some(item) = self.pending.take() {
@@ -1195,6 +1451,9 @@ impl App for Graph {
 
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         let _ = fb.clear(sys.theme.paper);
+        if let Some((_, f)) = &self.setup {
+            return f.draw(fb, sys);
+        }
         match self.view {
             View::Symb => self.draw_symb(fb, sys),
             View::Plot => self.draw_plot(fb, sys),
@@ -1212,7 +1471,7 @@ mod tests {
         let w = Window::default();
         assert!((w.dx() - w.dy()).abs() < 1e-12);
         let (px, py) = w.screen(0.0, 0.0);
-        assert_eq!((px as i32, py as i32), (W / 2, TOP + H / 2));
+        assert_eq!((px as i32, py as i32), (W / 2, TOP + PH / 2));
         let (x, y) = w.plane(px, py);
         assert!(x.abs() < 1e-12 && y.abs() < 1e-12);
     }

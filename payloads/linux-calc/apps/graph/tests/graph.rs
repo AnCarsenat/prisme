@@ -116,8 +116,10 @@ fn xttn_types_t_in_polar_lines() {
     assert_eq!(g.kind(2), Some("polar"));
 }
 
+/// The Fcn soft key (shown with Menu), then an item by its digit.
 fn fcn(g: &mut Graph, s: &mut System, digit: Key) {
-    press(g, s, &[Key::Menu, digit]);
+    g.softkey(3, s);
+    press(g, s, &[digit]);
 }
 
 #[test]

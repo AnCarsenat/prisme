@@ -1,0 +1,357 @@
+//! Input forms, as on HP OS: a page of labelled fields. A **number** field is typed (Enter edits,
+//! Enter again stores; `pi`, `-2*pi` and the like are worked out); a **choice** field opens a
+//! list with ✓ on the current value; a **toggle** flips. ↑↓ choose a field, Esc closes a list or
+//! the form, Shift+Esc (the app's Clear) puts every field back to its default. Touch: tap a field
+//! to select it, tap it again to change it. Each field has a help line, shown by the host above
+//! the soft keys.
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use embedded_graphics::mono_font::MonoTextStyle;
+use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
+use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
+
+use crate::font::{BODY, CH, LABEL, ROW};
+use crate::input::{draw_line_in, Input, TextInput};
+use crate::{fill, text, text_width, System, CONTENT, WIDTH_I};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Number(f64),
+    /// Index into the field's options.
+    Choice(usize),
+    Toggle(bool),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    pub label: &'static str,
+    pub help: &'static str,
+    pub value: Value,
+    pub default: Value,
+    /// For choices.
+    pub options: &'static [&'static str],
+}
+
+impl Field {
+    pub fn number(label: &'static str, help: &'static str, v: f64) -> Self {
+        Field { label, help, value: Value::Number(v), default: Value::Number(v), options: &[] }
+    }
+
+    pub fn choice(label: &'static str, help: &'static str, options: &'static [&'static str], i: usize) -> Self {
+        Field { label, help, value: Value::Choice(i), default: Value::Choice(i), options }
+    }
+
+    pub fn toggle(label: &'static str, help: &'static str, on: bool) -> Self {
+        Field { label, help, value: Value::Toggle(on), default: Value::Toggle(on), options: &[] }
+    }
+
+    /// The default differs from the starting value (when a form opens on current settings).
+    pub fn with_default(mut self, d: Value) -> Self {
+        self.default = d;
+        self
+    }
+
+    fn shown(&self) -> String {
+        match &self.value {
+            Value::Number(v) => number(*v),
+            Value::Choice(i) => self.options.get(*i).copied().unwrap_or("").into(),
+            Value::Toggle(on) => (if *on { "[x]" } else { "[ ]" }).into(),
+        }
+    }
+}
+
+/// Up to 10 significant digits, no trailing zeros.
+fn number(v: f64) -> String {
+    if v == libm::trunc(v) && v.abs() < 1e12 {
+        return alloc::format!("{}", v as i64);
+    }
+    let s = alloc::format!("{v:.10}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// What a form did with an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormAction {
+    None,
+    Redraw,
+    /// A field's value changed (the app may apply it at once).
+    Changed,
+    Close,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Form {
+    pub fields: Vec<Field>,
+    sel: usize,
+    edit: Option<TextInput>,
+    /// Choice list open, with its highlighted option.
+    list: Option<usize>,
+    error: Option<&'static str>,
+}
+
+const TOP: i32 = CONTENT.top_left.y + 4;
+const FIELD_H: i32 = ROW + 4;
+const LABEL_RIGHT: i32 = 118;
+
+impl Form {
+    pub fn new(fields: Vec<Field>) -> Self {
+        Form { fields, sel: 0, edit: None, list: None, error: None }
+    }
+
+    pub fn value(&self, label: &str) -> Option<&Value> {
+        self.fields.iter().find(|f| f.label == label).map(|f| &f.value)
+    }
+
+    pub fn number(&self, label: &str) -> f64 {
+        match self.value(label) {
+            Some(Value::Number(v)) => *v,
+            _ => f64::NAN,
+        }
+    }
+
+    pub fn choice(&self, label: &str) -> usize {
+        match self.value(label) {
+            Some(Value::Choice(i)) => *i,
+            _ => 0,
+        }
+    }
+
+    pub fn toggle(&self, label: &str) -> bool {
+        matches!(self.value(label), Some(Value::Toggle(true)))
+    }
+
+    /// The selected field's help, or what is wrong with what was typed.
+    pub fn help(&self) -> &'static str {
+        self.error.unwrap_or_else(|| self.fields.get(self.sel).map_or("", |f| f.help))
+    }
+
+    pub fn softkeys(&self) -> [&'static str; 6] {
+        match (&self.edit, self.list, self.fields.get(self.sel).map(|f| &f.value)) {
+            (Some(_), _, _) => ["", "", "", "", "cancel", "OK"],
+            (_, Some(_), _) => ["", "", "", "", "cancel", "OK"],
+            (_, _, Some(Value::Toggle(_))) => ["\u{221a}", "", "", "", "", ""],
+            (_, _, Some(Value::Choice(_))) => ["Choose", "", "", "", "", ""],
+            _ => ["Edit", "", "", "", "", ""],
+        }
+    }
+
+    /// Every field back to its default (Clear).
+    pub fn reset(&mut self) {
+        for f in &mut self.fields {
+            f.value = f.default.clone();
+        }
+        self.edit = None;
+        self.list = None;
+        self.error = None;
+    }
+
+    pub fn softkey(&mut self, i: usize) -> FormAction {
+        match (self.edit.is_some() || self.list.is_some(), i) {
+            (true, 4) => self.cancel(),
+            (true, 5) => self.key(Key::Enter),
+            (false, 0) => self.activate(),
+            _ => FormAction::None,
+        }
+    }
+
+    fn cancel(&mut self) -> FormAction {
+        self.edit = None;
+        self.list = None;
+        FormAction::Redraw
+    }
+
+    /// Enter on the selected field.
+    fn activate(&mut self) -> FormAction {
+        self.error = None;
+        let Some(f) = self.fields.get_mut(self.sel) else { return FormAction::None };
+        match &mut f.value {
+            Value::Number(v) => {
+                let mut inp = TextInput::new();
+                inp.set(&number(*v));
+                self.edit = Some(inp);
+                FormAction::Redraw
+            }
+            Value::Choice(i) => {
+                self.list = Some(*i);
+                FormAction::Redraw
+            }
+            Value::Toggle(on) => {
+                *on = !*on;
+                FormAction::Changed
+            }
+        }
+    }
+
+    pub fn handle(&mut self, ev: Event, sys: &System) -> FormAction {
+        match ev {
+            Event::Key { key, pressed: true } => self.key_with(key, sys),
+            Event::Touch { x: _, y, phase: TouchPhase::Up } => {
+                let y = y as i32;
+                if y < TOP || self.edit.is_some() {
+                    return FormAction::None;
+                }
+                if let Some(cur) = self.list {
+                    // A tap in the open list picks that option.
+                    let n = self.fields[self.sel].options.len();
+                    let top = self.list_top();
+                    let i = (y - top) / ROW;
+                    if (0..n as i32).contains(&i) && y >= top {
+                        self.list = Some(i as usize);
+                        return self.key(Key::Enter);
+                    }
+                    let _ = cur;
+                    return self.cancel();
+                }
+                let i = ((y - TOP) / FIELD_H) as usize;
+                if i >= self.fields.len() {
+                    return FormAction::None;
+                }
+                if i == self.sel {
+                    self.activate()
+                } else {
+                    self.sel = i;
+                    self.error = None;
+                    FormAction::Redraw
+                }
+            }
+            _ => FormAction::None,
+        }
+    }
+
+    fn key(&mut self, key: Key) -> FormAction {
+        self.key_with(key, &System::default())
+    }
+
+    fn key_with(&mut self, key: Key, sys: &System) -> FormAction {
+        if let Some(inp) = &mut self.edit {
+            return match key {
+                Key::Esc => self.cancel(),
+                _ => match inp.key(key) {
+                    Input::Submit(s) => {
+                        let ctx = prisme_math::Ctx { degrees: sys.angle == crate::Angle::Deg, ..Default::default() };
+                        match prisme_math::eval(&s, &ctx).ok() {
+                            Some(v) if v.is_finite() => {
+                                self.fields[self.sel].value = Value::Number(v);
+                                self.edit = None;
+                                self.error = None;
+                                FormAction::Changed
+                            }
+                            _ => {
+                                self.error = Some("Not a number: try again or Esc");
+                                self.edit = Some({
+                                    let mut i = TextInput::new();
+                                    i.set(&s);
+                                    i
+                                });
+                                FormAction::Redraw
+                            }
+                        }
+                    }
+                    Input::Changed => FormAction::Redraw,
+                    Input::Unhandled(_) => FormAction::None,
+                },
+            };
+        }
+        if let Some(i) = self.list {
+            let n = self.fields[self.sel].options.len();
+            return match key {
+                Key::Up => {
+                    self.list = Some((i + n - 1) % n);
+                    FormAction::Redraw
+                }
+                Key::Down => {
+                    self.list = Some((i + 1) % n);
+                    FormAction::Redraw
+                }
+                Key::Enter => {
+                    self.fields[self.sel].value = Value::Choice(i);
+                    self.list = None;
+                    FormAction::Changed
+                }
+                Key::Esc => self.cancel(),
+                k => match k.digit() {
+                    Some(d) if (1..=n as u8).contains(&d) => {
+                        self.list = Some(d as usize - 1);
+                        self.key(Key::Enter)
+                    }
+                    _ => FormAction::None,
+                },
+            };
+        }
+        let n = self.fields.len();
+        match key {
+            Key::Up => self.sel = (self.sel + n - 1) % n,
+            Key::Down => self.sel = (self.sel + 1) % n,
+            Key::Enter => return self.activate(),
+            Key::Esc => return FormAction::Close,
+            // Typing a digit or a sign on a number field starts editing it, as on HP OS.
+            k if matches!(self.fields[self.sel].value, Value::Number(_))
+                && (k.digit().is_some() || matches!(k, Key::Neg | Key::Minus | Key::Dot)) =>
+            {
+                let mut inp = TextInput::new();
+                let _ = inp.key(k);
+                self.edit = Some(inp);
+            }
+            _ => return FormAction::None,
+        }
+        self.error = None;
+        FormAction::Redraw
+    }
+
+    fn list_top(&self) -> i32 {
+        TOP + self.sel as i32 * FIELD_H + FIELD_H
+    }
+
+    pub fn draw(&self, fb: &mut Framebuffer, sys: &System) {
+        let t = sys.theme;
+        let label = MonoTextStyle::new(LABEL, t.muted);
+        let field_x = LABEL_RIGHT + 6;
+        for (i, f) in self.fields.iter().enumerate() {
+            let y = TOP + i as i32 * FIELD_H;
+            let on = i == self.sel;
+            let l = alloc::format!("{}:", f.label);
+            text(fb, &l, Point::new(LABEL_RIGHT - text_width(&l, label), y + 3), label);
+            let w = WIDTH_I - 6 - field_x;
+            let r = Rectangle::new(Point::new(field_x, y), Size::new(w as u32, (FIELD_H - 2) as u32));
+            let _ = r.into_styled(PrimitiveStyle::with_stroke(if on { t.ink } else { t.hair }, 1)).draw(fb);
+            match (&self.edit, on) {
+                (Some(inp), true) => {
+                    fill(fb, r, t.paper);
+                    let _ = r.into_styled(PrimitiveStyle::with_stroke(t.accent, 1)).draw(fb);
+                    draw_line_in(fb, inp, "", field_x + 4, field_x + w - 4, y + (FIELD_H - 2 - CH) / 2, sys);
+                }
+                _ => {
+                    let st = MonoTextStyle::new(BODY, t.ink);
+                    text(fb, &f.shown(), Point::new(field_x + 4, y + (FIELD_H - 2 - CH) / 2), st);
+                }
+            }
+        }
+        // The open choice list, under its field.
+        if let Some(cur) = self.list {
+            let f = &self.fields[self.sel];
+            let top = self.list_top();
+            let w = f.options.iter().map(|o| o.len() as i32).max().unwrap_or(4) * crate::font::CW + 30;
+            let r = Rectangle::new(
+                Point::new(field_x, top),
+                Size::new(w as u32, (f.options.len() as i32 * ROW + 2) as u32),
+            );
+            fill(fb, r, t.paper);
+            let _ = r.into_styled(PrimitiveStyle::with_stroke(t.ink, 1)).draw(fb);
+            for (k, o) in f.options.iter().enumerate() {
+                let y = top + 1 + k as i32 * ROW;
+                let hl = k == cur;
+                if hl {
+                    fill(fb, Rectangle::new(Point::new(field_x + 1, y), Size::new(w as u32 - 2, ROW as u32)), t.sel);
+                }
+                let ink = if hl { t.sel_ink } else { t.ink };
+                if f.value == Value::Choice(k) {
+                    text(fb, "*", Point::new(field_x + 4, y + 1), MonoTextStyle::new(BODY, ink));
+                }
+                text(fb, o, Point::new(field_x + 16, y + 1), MonoTextStyle::new(BODY, ink));
+            }
+        }
+    }
+}

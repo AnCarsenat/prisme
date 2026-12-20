@@ -379,7 +379,9 @@ fn golden_graph_kinds() {
 fn golden_graph_fcn() {
     let mut h = host(LIGHT);
     h.handle(key(Key::D3));
-    h.handle(key(Key::Menu));
+    h.handle(key(Key::Menu)); // the soft keys, as on HP OS
+    golden(&h, "graph-plot-menu.png");
+    h.handle(tap(3 * 53 + 10, 230)); // Fcn
     golden(&h, "graph-fcn-menu.png");
     h.handle(key(Key::D2)); // intersection of sin(x) and x^2/5-1 nearest to x = 0
     golden(&h, "graph-intersection.png");
@@ -820,4 +822,22 @@ fn golden_cas_plots() {
     type_line(&mut h, "plot(sqrt(-1-x^2))"); // nothing to draw: an error, not a blank box
     let app = h.app_name();
     assert_eq!(app, Some("CAS"));
+}
+
+#[test]
+fn golden_graph_setup_forms() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D3)); // Graph, Plot view
+    press(&mut h, &[Key::Shift, Key::Plot]);
+    assert_eq!(h.app_name(), Some("Graph"));
+    // X max: type 5, Enter.
+    press(&mut h, &[Key::Down, Key::D5, Key::Enter]);
+    golden(&h, "graph-plot-setup.png");
+    press(&mut h, &[Key::Shift, Key::Esc]); // Clear: defaults again
+    press(&mut h, &[Key::Shift, Key::Symb]);
+    h.handle(key(Key::Enter)); // the Angle Measure list
+    golden(&h, "graph-symb-setup.png");
+    press(&mut h, &[Key::Down, Key::Down, Key::Enter, Key::Esc]); // Degrees
+    h.handle(key(Key::Symb));
+    golden(&h, "graph-symb-help.png");
 }
