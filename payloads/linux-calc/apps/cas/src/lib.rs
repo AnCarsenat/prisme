@@ -7,23 +7,28 @@
 //! entry; ↑↓ recall; Esc clears, then leaves.
 //!
 //! The angle mode and the Exact/Approx setting (top bar, status panel) go to the engine.
+//!
+//! **Drawing**: `plot(f)` or `plot(f, x=a..b)` (also `plotfunc`) draws the curve in the history,
+//! from the engine's own values of `f`, so anything it can evaluate can be drawn
+//! (`plot(diff(x^3-3x))`, `plot(Gamma(x), x=-4..4)`). Default range: −10..10.
 
 #![no_std]
 
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{Line, PrimitiveStyle};
+use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_cas::{Cas, Settings};
 use prisme_hal::{Event, Framebuffer, Key};
 use prisme_math::parse_display;
-use prisme_ui::font::{BODY, LABEL};
+use prisme_ui::font::{BODY, LABEL, LH};
 use prisme_ui::input::{draw_line, Input, TextInput};
 use prisme_ui::textbook::{layout, Lay};
 use prisme_ui::{text, text_width, Angle, App, AppAction, CasMode, System, CONTENT, WIDTH_I};
@@ -38,6 +43,51 @@ const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - prisme_ui
 struct Record {
     input: String,
     result: Result<String, String>,
+    plot: Option<Plot>,
+}
+
+/// A drawn function: its values at evenly spaced points from `a` to `b`.
+struct Plot {
+    a: f64,
+    b: f64,
+    ys: Vec<Option<f64>>,
+}
+
+/// Points sampled for a plot (about one per 2 px).
+const SAMPLES: usize = 150;
+const PLOT_H: i32 = 64;
+
+/// `plot(f)`, `plot(f, x=a..b)`: (f, variable, a, b as typed).
+fn plot_command(input: &str) -> Option<(String, String, String, String)> {
+    let s = input.trim();
+    let inner = s.strip_prefix("plotfunc(").or_else(|| s.strip_prefix("plot("))?.strip_suffix(')')?;
+    // Split at the top-level comma.
+    let mut depth = 0;
+    let mut cut = None;
+    for (i, c) in inner.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                cut = Some(i);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (f, range) = match cut {
+        Some(i) => (&inner[..i], Some(inner[i + 1..].trim())),
+        None => (inner, None),
+    };
+    let (var, a, b) = match range {
+        None => ("x".into(), "-10".into(), "10".into()),
+        Some(r) => {
+            let (v, r) = r.split_once('=').unwrap_or(("x", r));
+            let (a, b) = r.split_once("..")?;
+            (v.trim().into(), a.trim().into(), b.trim().into())
+        }
+    };
+    Some((f.trim().into(), var, a, b))
 }
 
 pub struct CasApp {
@@ -59,11 +109,33 @@ impl CasApp {
 
     fn evaluate(&mut self, input: String, sys: &System) {
         let settings = Settings { degrees: sys.angle == Angle::Deg, approx: sys.cas == CasMode::Approx };
-        let result = self.engine.eval(&input, settings);
-        self.history.push(Record { input, result });
+        let (result, plot) = match plot_command(&input) {
+            Some(cmd) => match self.plot(&cmd) {
+                Ok(p) => (Ok(String::new()), Some(p)),
+                Err(e) => (Err(e), None),
+            },
+            None => (self.engine.eval(&input, settings), None),
+        };
+        self.history.push(Record { input, result, plot });
         if self.history.len() > 100 {
             self.history.remove(0);
         }
+    }
+
+    fn plot(&mut self, (f, var, a, b): &(String, String, String, String)) -> Result<Plot, String> {
+        let approx = Settings { degrees: false, approx: true };
+        let num = |e: &mut Box<dyn Cas>, s: &str| -> Result<f64, String> {
+            e.eval(s, approx)?.trim().parse::<f64>().map_err(|_| format!("plot: {s} is not a number"))
+        };
+        let (a, b) = (num(&mut self.engine, a)?, num(&mut self.engine, b)?);
+        if a.partial_cmp(&b) != Some(core::cmp::Ordering::Less) {
+            return Err("plot: the range must go from small to large".into());
+        }
+        let ys = self.engine.sample(f, var, a, b, SAMPLES)?;
+        if ys.iter().all(Option::is_none) {
+            return Err(format!("plot: no numbers for {f} there (undefined, or unknown function?)"));
+        }
+        Ok(Plot { a, b, ys })
     }
 
     fn recall(&mut self, key: Key) -> AppAction {
@@ -85,6 +157,75 @@ impl CasApp {
         let s = self.history[i].input.clone();
         self.input.set(&s);
         AppAction::Redraw
+    }
+}
+
+/// A plot in the history: a framed box, axes where they fall inside, the curve, the ranges.
+fn draw_plot(fb: &mut Framebuffer, p: &Plot, top: i32, sys: &System) {
+    let t = sys.theme;
+    let (x0, w) = (6, WIDTH_I - 12);
+    let frame = Rectangle::new(Point::new(x0, top), Size::new(w as u32, PLOT_H as u32));
+    let _ = frame.into_styled(PrimitiveStyle::with_stroke(t.hair, 1)).draw(fb);
+    // y range from the values, ignoring the extreme 3% on each side (poles), with a margin.
+    let mut v: Vec<f64> = p.ys.iter().flatten().copied().collect();
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
+    let cut = v.len() * 3 / 100;
+    let (mut lo, mut hi) = (v[cut], v[v.len() - 1 - cut]);
+    if hi - lo < 1e-9 {
+        lo -= 1.0;
+        hi += 1.0;
+    }
+    let pad = (hi - lo) * 0.08;
+    let (lo, hi) = (lo - pad, hi + pad);
+    let inner_h = (PLOT_H - 2) as f64;
+    let sx = |x: f64| x0 as f64 + 1.0 + (x - p.a) / (p.b - p.a) * (w - 2) as f64;
+    let sy = |y: f64| top as f64 + 1.0 + (hi - y) / (hi - lo) * inner_h;
+    let axis = PrimitiveStyle::with_stroke(t.muted, 1);
+    if p.a < 0.0 && p.b > 0.0 {
+        let x = sx(0.0) as i32;
+        let _ = Line::new(Point::new(x, top + 1), Point::new(x, top + PLOT_H - 2)).into_styled(axis).draw(fb);
+    }
+    if lo < 0.0 && hi > 0.0 {
+        let y = sy(0.0) as i32;
+        let _ = Line::new(Point::new(x0 + 1, y), Point::new(x0 + w - 2, y)).into_styled(axis).draw(fb);
+    }
+    let curve = PrimitiveStyle::with_stroke(t.accent, 1);
+    let n = p.ys.len() - 1;
+    let clip = |y: f64| y.clamp((top + 1) as f64, (top + PLOT_H - 2) as f64) as i32;
+    let mut prev: Option<(f64, f64)> = None;
+    for (i, y) in p.ys.iter().enumerate() {
+        let x = p.a + (p.b - p.a) * i as f64 / n as f64;
+        let pt = y.map(|y| (sx(x), sy(y)));
+        if let (Some((px, py)), Some((cx, cy))) = (prev, pt) {
+            // Do not join across a pole (a jump of more than the box height).
+            if (cy - py).abs() < inner_h {
+                let _ = Line::new(Point::new(px as i32, clip(py)), Point::new(cx as i32, clip(cy)))
+                    .into_styled(curve)
+                    .draw(fb);
+            }
+        }
+        prev = pt;
+    }
+    let st = MonoTextStyle::new(LABEL, t.muted);
+    // Range labels on a paper backing, so the curve and axes don't run through them.
+    let label = |fb: &mut Framebuffer, s: &str, x: i32, y: i32| {
+        let r = Rectangle::new(Point::new(x - 1, y - 1), Size::new(text_width(s, st) as u32 + 2, LH as u32 + 2));
+        let _ = r.into_styled(PrimitiveStyle::with_fill(t.paper)).draw(fb);
+        text(fb, s, Point::new(x, y), st);
+    };
+    let range = format!("x: {} .. {}", short(p.a), short(p.b));
+    label(fb, &range, x0 + 3, top + PLOT_H - LH - 3);
+    let yr = format!("y: {} .. {}", short(lo), short(hi));
+    label(fb, &yr, x0 + w - 3 - text_width(&yr, st), top + 3);
+}
+
+/// A bound for a plot label: few digits.
+fn short(v: f64) -> String {
+    let r = libm::round(v * 100.0) / 100.0;
+    if r == libm::trunc(r) && r.abs() < 1e9 {
+        format!("{}", r as i64)
+    } else {
+        format!("{r}")
     }
 }
 
@@ -165,9 +306,10 @@ impl App for CasApp {
         for r in self.history.iter().rev() {
             let entry = pretty(&r.input);
             let entry_h = entry.as_ref().map_or(LINE, |l| l.height() + 2);
-            let answer_h = match &r.result {
-                Ok(s) => pretty(s).map_or(LINE, |l| l.height() + 2),
-                Err(_) => LINE,
+            let answer_h = match (&r.plot, &r.result) {
+                (Some(_), _) => PLOT_H + 4,
+                (None, Ok(s)) => pretty(s).map_or(LINE, |l| l.height() + 2),
+                (None, Err(_)) => LINE,
             };
             y -= entry_h + answer_h + 3;
             if y < CONTENT.top_left.y {
@@ -180,11 +322,12 @@ impl App for CasApp {
                 }
             }
             let ay = y + entry_h;
-            match &r.result {
-                Ok(s) => {
+            match (&r.plot, &r.result) {
+                (Some(p), _) => draw_plot(fb, p, ay + 2, sys),
+                (None, Ok(s)) => {
                     draw_answer(fb, s, WIDTH_I - 6, ay + 1, t.ink);
                 }
-                Err(e) => {
+                (None, Err(e)) => {
                     let st = MonoTextStyle::new(LABEL, t.accent);
                     text(fb, e, Point::new((WIDTH_I - 6 - text_width(e, st)).max(6), ay + 1), st);
                 }
@@ -193,5 +336,26 @@ impl App for CasApp {
             let _ = Line::new(Point::new(6, sep), Point::new(WIDTH_I - 6, sep)).into_styled(hair).draw(fb);
         }
         draw_line(fb, &self.input, "", INPUT_Y, sys);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cmd(s: &str) -> Option<(String, String, String, String)> {
+        plot_command(s)
+    }
+
+    #[test]
+    fn plot_commands() {
+        let t = |f: &str, v: &str, a: &str, b: &str| Some((f.into(), v.into(), a.into(), b.into()));
+        assert_eq!(cmd("plot(sin(x))"), t("sin(x)", "x", "-10", "10"));
+        assert_eq!(cmd("plot(sin(x), x=-pi..pi)"), t("sin(x)", "x", "-pi", "pi"));
+        assert_eq!(cmd("plotfunc(t^2,t=0..3)"), t("t^2", "t", "0", "3"));
+        assert_eq!(cmd("plot(max(x,1),x=0..2)"), t("max(x,1)", "x", "0", "2"), "comma inside brackets");
+        assert_eq!(cmd("plot(f,0..1)"), t("f", "x", "0", "1"));
+        assert_eq!(cmd("factor(x)"), None);
+        assert_eq!(cmd("plot(x,1)"), None, "a second argument must be a range");
     }
 }

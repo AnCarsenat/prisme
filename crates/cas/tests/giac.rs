@@ -48,3 +48,15 @@ fn errors_come_back_as_errors() {
 fn version() {
     assert!(Giac::new().name().starts_with("Giac 2."), "{}", Giac::new().name());
 }
+
+#[test]
+fn sampling_for_plots() {
+    let mut g = Giac::new();
+    let ys = g.sample("x^2", "x", -1.0, 1.0, 4).unwrap();
+    assert_eq!(ys, [Some(1.0), Some(0.25), Some(0.0), Some(0.25), Some(1.0)]);
+    // A pole and a range with no real values: None, not an error.
+    let ys = g.sample("1/x", "x", -1.0, 1.0, 2).unwrap();
+    assert_eq!((ys[0], ys[1], ys[2]), (Some(-1.0), None, Some(1.0)));
+    let ys = g.sample("ln(x)", "x", -2.0, -1.0, 2).unwrap();
+    assert!(ys.iter().all(Option::is_none), "{ys:?}");
+}
