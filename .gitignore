@@ -24,3 +24,6 @@ Cargo.lock.bak
 .directory
 .DS_Store
 *.swp
+
+# QEMU core dumps from crashed emulated test runs
+*.core

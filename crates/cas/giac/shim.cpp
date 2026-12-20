@@ -1,11 +1,12 @@
-// C ABI over Giac for Rust (ADR-0004). One context for the program; exceptions never cross the
-// boundary. GPL-3.0-or-later, like Giac.
+// C ABI over Giac for Rust (ADR-0004). One context for the program, one evaluation at a time
+// (each call sets the angle mode on the shared context); exceptions never cross the boundary. GPL-3.0-or-later, like Giac.
 #include <giac/config.h>
 #include <giac/giac.h>
 
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <mutex>
 #include <string>
 
 using namespace giac;
@@ -23,6 +24,8 @@ static char *dup(const std::string &s) {
 
 extern "C" char *prisme_giac_eval(const char *input, int degrees, int approx, int *is_error) {
     *is_error = 0;
+    static std::mutex lock;
+    std::lock_guard<std::mutex> guard(lock);
     try {
         context *c = ctx();
         angle_radian(!degrees, c);
