@@ -53,7 +53,7 @@ jobs:
             fi
           fi
           echo "emu=$emu" >> "$GITHUB_OUTPUT"
-          echo "Emulator boot test: ${emu:+yes ($why)}${emu:-no}"
+          if [ -n "$emu" ]; then echo "Emulator boot test: yes ($why)"; else echo "Emulator boot test: no"; fi
 
       - name: System packages (qemu-arm for ARM tests; X11/Wayland headers for the simulator)
         run: |
