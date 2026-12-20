@@ -152,6 +152,16 @@ PRISME_GIAC_DIR=~/.cache/prisme/giac/install cargo run -p prisme-sim --features 
 PRISME_GIAC_DIR=~/.cache/prisme/giac/install cargo test -p prisme-cas --features giac
 ```
 
+For the calculator itself (ARMv7, static musl), `tools/giac/build-arm.sh` cross-builds GMP, MPFR
+and Giac with Bootlin's toolchain, every download checked against a pinned SHA-256; the CAS tests
+then run on emulated ARM:
+
+```
+tools/giac/build-arm.sh
+tools/giac/arm-env.sh cargo test -p prisme-cas --features giac --target armv7-unknown-linux-musleabihf \
+    --target-dir target/arm-giac
+```
+
 Keys and limits: [`tools/sim/README.md`](tools/sim/README.md). Tests run on your machine and on
 emulated ARM (`qemu-arm`):
 
