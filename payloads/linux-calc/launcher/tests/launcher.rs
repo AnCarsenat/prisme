@@ -515,6 +515,7 @@ fn toolbox_inserts_into_calc_and_it_evaluates() {
     h.handle(key(Key::D2)); // Calc, textbook
     h.handle(key(Key::Toolbox));
     assert!(h.toolbox_open());
+    h.handle(key(Key::D2)); // Trigonometry: a cascading sub-menu
     golden(&h, "toolbox.png");
     h.handle(key(Key::D1)); // sin()
     assert!(!h.toolbox_open());
@@ -529,8 +530,8 @@ fn toolbox_has_cas_commands_only_in_the_cas_app() {
     let mut h = host(LIGHT);
     h.handle(key(Key::D1)); // CAS
     h.handle(key(Key::Toolbox));
-    h.handle(key(Key::Right)); // CAS tab
-    h.handle(key(Key::D2)); // factor()
+    h.handle(key(Key::Toolbox)); // the Toolbox key again: CAS tab
+    press(&mut h, &[Key::D1, Key::D2]); // Algebra > factor()
     assert!(!h.toolbox_open());
 }
 
@@ -616,6 +617,7 @@ fn golden_python_run_and_toolbox() {
     h.handle(key(Key::Enter)); // hello.py
     h.handle(key(Key::Toolbox));
     assert!(h.toolbox_open());
+    h.handle(key(Key::D1)); // Syntax
     golden(&h, "python-toolbox.png");
 }
 

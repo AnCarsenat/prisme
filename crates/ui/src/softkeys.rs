@@ -27,10 +27,22 @@ pub fn draw(fb: &mut Framebuffer, t: &Theme, labels: &[&str; 6], pressed: Option
         if i > 0 {
             let _ = Line::new(Point::new(x, TOP + 3), Point::new(x, TOP + SOFT_H - 4)).into_styled(hair).draw(fb);
         }
+        // A label starting with '>' is a menu button (it opens a menu), as HP OS tells them
+        // apart from command buttons: a small mark in the corner.
+        let (label, menu) = match label.strip_prefix('>') {
+            Some(l) => (l, true),
+            None => (*label, false),
+        };
         if !label.is_empty() {
-            let st = MonoTextStyle::new(LABEL, if on { t.sel_ink } else { t.ink });
+            let ink = if on { t.sel_ink } else { t.ink };
+            let st = MonoTextStyle::new(LABEL, ink);
             let tw = text_width(label, st).min(w - 4);
             text(fb, label, Point::new(x + (w - tw) / 2, TOP + (SOFT_H - LH) / 2 + 1), st);
+            if menu {
+                for k in 0..3 {
+                    fill(fb, Rectangle::new(Point::new(x + w - 8 + k, TOP + 3 + k), Size::new(1, 3 - k as u32)), ink);
+                }
+            }
         }
     }
 }

@@ -96,6 +96,22 @@ pub fn apply(name: &str, x: f64, ctx: &Ctx) -> Result<f64, Error> {
             libm::log10(x)
         }
         "exp" => libm::exp(x),
+        "sinh" => libm::sinh(x),
+        "cosh" => libm::cosh(x),
+        "tanh" => libm::tanh(x),
+        "asinh" => libm::asinh(x),
+        "acosh" => {
+            if x < 1.0 {
+                return Err(Error::Domain);
+            }
+            libm::acosh(x)
+        }
+        "atanh" => {
+            if libm::fabs(x) >= 1.0 {
+                return Err(Error::Domain);
+            }
+            libm::atanh(x)
+        }
         "alog" => libm::pow(10.0, x),
         "abs" => libm::fabs(x),
         "floor" => libm::floor(x),
@@ -115,5 +131,7 @@ pub fn apply(name: &str, x: f64, ctx: &Ctx) -> Result<f64, Error> {
 }
 
 /// Names [`apply`] accepts as functions in expressions.
-pub const FUNCTIONS: [&str; 13] =
-    ["sin", "cos", "tan", "asin", "acos", "atan", "sqrt", "ln", "log", "exp", "abs", "floor", "ceil"];
+pub const FUNCTIONS: [&str; 20] = [
+    "sin", "cos", "tan", "asin", "acos", "atan", "sqrt", "ln", "log", "exp", "abs", "floor", "ceil", "round", "sinh",
+    "cosh", "tanh", "asinh", "acosh", "atanh",
+];

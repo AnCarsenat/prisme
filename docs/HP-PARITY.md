@@ -20,9 +20,9 @@ does not start under Wine 11 (it calls WinRT DNS-SD discovery, which Wine does n
 | 6 | Symbolic view rows: check box, colour, `F1(X)=`, a field; empty slots F1…F9 always listed | variable rows, "new equation" line | done |
 | 7 | Plot view is **full screen**: one **Menu** button opens the soft keys; coordinates at the bottom | six soft keys always shown | done |
 | 8 | **Shift+Symb / Plot / Num** open setup input forms (angle override; X/Y range, ticks; table start/step) | no setup views | done |
-| 9 | Menus pop up with **numbered** items and cascading sub-menus; digits and first letters jump; ↑ at top wraps | flat list | step 3 |
-| 10 | Toolbox tabs (**Math / CAS / App / Catlg**) are soft keys at the bottom | tabs at the top | step 3 |
-| 11 | Soft keys: **menu buttons** (open a menu) look different from **command buttons** | all the same | step 3 |
+| 9 | Menus pop up with **numbered** items and cascading sub-menus; digits and first letters jump; ↑ at top wraps | flat list | done |
+| 10 | Toolbox tabs (**Math / CAS / App / Catlg**) are soft keys at the bottom | tabs at the top | done |
+| 11 | Soft keys: **menu buttons** (open a menu) look different from **command buttons** | all the same | done |
 | 12 | Settings are **input forms** with pages ("Page 1/3"): text fields, choose lists (✓ on the current value), toggles; Enter on a field opens its list | tabs of rows | step 4 |
 | 13 | Tap the right of the title bar: **Quick Settings** (angle, calendar) | taps change angle / CAS directly, panel | step 4 |
 
