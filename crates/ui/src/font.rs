@@ -196,7 +196,8 @@ mod tests {
         for c in "0123456789".chars() {
             assert_eq!(glyph(c).1, 5, "digits share one width: {c}");
         }
-        for c in ('!'..='~').filter(|c| *c != '?').chain("πθ√≤≥≠×÷²°±∞→éèàçù".chars()) {
+        for c in ('!'..='~').filter(|c| *c != '?').chain("πθ√≤≥≠×÷²°±∞→éèàçù αβγδελμσφωΔΣΩ".chars())
+        {
             assert_ne!(glyph(c).2, glyph('?').2, "{c} has its own glyph");
         }
     }
@@ -216,7 +217,7 @@ mod tests {
 
     #[test]
     fn confusables_differ() {
-        for pair in ["0O", "1l", "lI", "I|", "1I", "5S", "2Z", "8B", "x×"] {
+        for pair in ["0O", "1l", "lI", "I|", "1I", "5S", "2Z", "8B", "x×", "wω", "uμ", "vγ", "Bβ", "aα"] {
             let mut cs = pair.chars();
             let (a, b) = (cs.next().unwrap(), cs.next().unwrap());
             assert_ne!(glyph(a), glyph(b), "{pair}");
