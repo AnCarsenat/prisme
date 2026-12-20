@@ -82,3 +82,53 @@ fn history_clear_exit() {
     assert!(sh.lines().is_empty());
     assert_eq!(sh.run("exit", &mut s), AppAction::Exit);
 }
+
+/// Evaluates sums like "1+2" and records what it ran.
+struct Py(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+
+impl prisme_python::Python for Py {
+    fn name(&mut self) -> String {
+        "Python 3.13.0".into()
+    }
+    fn run(&mut self, code: &str) -> prisme_python::Output {
+        self.0.borrow_mut().push(code.into());
+        let text = match code {
+            "1+2" => "3\n".to_string(),
+            c if c.starts_with("for") => "0\n1\n".to_string(),
+            c if c.contains("print('hi')") => "hi\n".to_string(),
+            _ => String::new(),
+        };
+        let error = (code == "1/0").then(|| "ZeroDivisionError: division by zero".to_string());
+        prisme_python::Output { text, error }
+    }
+    fn restart(&mut self) {}
+}
+
+#[test]
+fn python_in_the_shell() {
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut sh = Shell::new().with_python(Box::new(Py(ran.clone())));
+    let mut s = sys();
+    // One line, then a file.
+    assert_eq!(out(&mut sh, &mut s, "python -c 1+2"), (Kind::Output, "3".into()));
+    out(&mut sh, &mut s, "echo \"print('hi')\" > hi.py");
+    assert_eq!(out(&mut sh, &mut s, "python hi.py"), (Kind::Output, "hi".into()));
+    // Interactive: >>> prompt, a block, an error, exit().
+    out(&mut sh, &mut s, "python");
+    assert_eq!(out(&mut sh, &mut s, "1+2"), (Kind::Output, "3".into()));
+    sh.run("for i in range(2):", &mut s);
+    sh.run("    print(i)", &mut s);
+    assert_eq!(out(&mut sh, &mut s, ""), (Kind::Output, "1".into()));
+    assert_eq!(ran.borrow().last().unwrap(), "for i in range(2):\n    print(i)");
+    assert_eq!(out(&mut sh, &mut s, "1/0").0, Kind::Error);
+    sh.run("exit()", &mut s);
+    assert_eq!(out(&mut sh, &mut s, "pwd").1, "/home/user", "back to the shell");
+}
+
+#[test]
+fn python_in_the_shell_follows_exam_mode() {
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut sh = Shell::new().with_python(Box::new(Py(ran)));
+    let mut s = System { exam: true, ..sys() };
+    assert_eq!(out(&mut sh, &mut s, "python -c 1+2"), (Kind::Error, "python: not available in exam mode".into()));
+}

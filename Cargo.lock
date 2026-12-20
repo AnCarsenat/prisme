@@ -1290,6 +1290,7 @@ dependencies = [
  "embedded-graphics",
  "prisme-fs",
  "prisme-hal",
+ "prisme-python",
  "prisme-ui",
 ]
 
