@@ -1253,6 +1253,7 @@ dependencies = [
  "prisme-fs",
  "prisme-graph",
  "prisme-hal",
+ "prisme-math",
  "prisme-python",
  "prisme-python-app",
  "prisme-shell",
@@ -1310,6 +1311,7 @@ dependencies = [
  "embedded-graphics",
  "prisme-fs",
  "prisme-hal",
+ "prisme-math",
  "prisme-ui",
 ]
 

@@ -38,6 +38,33 @@ pub trait Cas {
     /// Name and version, for About and the status line.
     fn name(&self) -> String;
 
+    /// The variables and functions defined so far (`a:=5`, `f(x):=x^2`), as (name, value).
+    fn variables(&mut self) -> Vec<(String, String)> {
+        let Ok(list) = self.eval("VARS(1)", Settings::default()) else { return Vec::new() };
+        let inner = list.trim().trim_start_matches('[').trim_end_matches(']');
+        let mut out = Vec::new();
+        let mut depth = 0i32;
+        let mut start = 0;
+        let bytes: Vec<char> = inner.chars().collect();
+        for (i, c) in bytes.iter().enumerate() {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                ',' if depth == 0 => {
+                    out.push(bytes[start..i].iter().collect::<String>());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        if start < bytes.len() {
+            out.push(bytes[start..].iter().collect::<String>());
+        }
+        out.into_iter()
+            .filter_map(|p| p.split_once('=').map(|(n, v)| (String::from(n.trim()), String::from(v.trim()))))
+            .collect()
+    }
+
     /// Values of `expr` at `n + 1` evenly spaced points of `var` from `a` to `b`, for plots;
     /// `None` where it is undefined. One engine call: Giac's `seq`.
     fn sample(&mut self, expr: &str, var: &str, a: f64, b: f64, n: usize) -> Result<Vec<Option<f64>>, String> {

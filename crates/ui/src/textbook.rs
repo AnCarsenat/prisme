@@ -42,7 +42,15 @@ enum Kind {
     Sqrt(Box<Lay>),
     Paren(Box<Lay>),
     Abs(Box<Lay>),
+    /// Square brackets: a list or vector, or around a matrix.
+    Bracket(Box<Lay>),
+    /// Rows of cells; column widths and row (up, down) computed at layout.
+    Matrix(Vec<Vec<Lay>>, Vec<i32>, Vec<(i32, i32)>),
 }
+
+/// Space between matrix columns and rows.
+const COL_GAP: i32 = 8;
+const ROW_GAP: i32 = 2;
 
 const PI_BIG: icons::Bitmap = &["#######", ".#...#.", ".#...#.", ".#...#.", ".#...#.", "#....##"];
 const PI_SMALL: icons::Bitmap = &["#####", ".#.#.", ".#.#.", ".#.#.", "#..##"];
@@ -128,6 +136,25 @@ impl Lay {
         Lay { w: inner.w + 6, up: inner.up + 1, down: inner.down + 1, kind: Kind::Abs(Box::new(inner)) }
     }
 
+    fn bracket(inner: Lay) -> Lay {
+        Lay { w: inner.w + 8, up: inner.up + 1, down: inner.down + 1, kind: Kind::Bracket(Box::new(inner)) }
+    }
+
+    fn matrix(rows: Vec<Vec<Lay>>) -> Lay {
+        let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        let widths: Vec<i32> =
+            (0..cols).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|l| l.w).max().unwrap_or(0)).collect();
+        let heights: Vec<(i32, i32)> = rows
+            .iter()
+            .map(|r| (r.iter().map(|l| l.up).max().unwrap_or(0), r.iter().map(|l| l.down).max().unwrap_or(0)))
+            .collect();
+        let w = widths.iter().sum::<i32>() + COL_GAP * (cols as i32 - 1).max(0);
+        let h = heights.iter().map(|(u, d)| u + d).sum::<i32>() + ROW_GAP * (rows.len() as i32 - 1).max(0);
+        // Centred on the maths axis, like a fraction.
+        let up = h / 2 + axis(false);
+        Lay { w, up, down: h - up, kind: Kind::Matrix(rows, widths, heights) }
+    }
+
     /// Height of the whole box.
     pub fn height(&self) -> i32 {
         self.up + self.down
@@ -193,6 +220,29 @@ impl Lay {
                 line(fb, (r - 1, bottom - 2), (r - 3, bottom));
                 inner.draw(fb, x + 4, base, color);
             }
+            Kind::Bracket(inner) => {
+                let (top, bottom) = (base - self.up, base + self.down - 1);
+                let r = x + self.w - 1;
+                line(fb, (x + 1, top), (x + 1, bottom));
+                line(fb, (x + 1, top), (x + 3, top));
+                line(fb, (x + 1, bottom), (x + 3, bottom));
+                line(fb, (r - 1, top), (r - 1, bottom));
+                line(fb, (r - 3, top), (r - 1, top));
+                line(fb, (r - 3, bottom), (r - 1, bottom));
+                inner.draw(fb, x + 4, base, color);
+            }
+            Kind::Matrix(rows, widths, heights) => {
+                let mut y = base - self.up;
+                for (r, (up, down)) in rows.iter().zip(heights) {
+                    let mut cx = x;
+                    for (c, cell) in r.iter().enumerate() {
+                        // Cells centred in their column.
+                        cell.draw(fb, cx + (widths[c] - cell.w) / 2, y + up, color);
+                        cx += widths[c] + COL_GAP;
+                    }
+                    y += up + down + ROW_GAP;
+                }
+            }
             Kind::Abs(inner) => {
                 let (top, bottom) = (base - self.up, base + self.down - 1);
                 line(fb, (x + 1, top), (x + 1, bottom));
@@ -201,6 +251,80 @@ impl Lay {
             }
         }
     }
+}
+
+/// Split `s` at its top-level commas (outside any brackets).
+fn split_top(s: &str) -> Vec<&str> {
+    let mut depth = 0i32;
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+/// `s` without one pair of outer square brackets, if they enclose all of it.
+fn unbracket(s: &str) -> Option<&str> {
+    let inner = s.strip_prefix('[')?.strip_suffix(']')?;
+    let mut depth = 0i32;
+    for c in inner.chars() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None; // "[a],[b]": the outer brackets are not one pair
+                }
+            }
+            _ => {}
+        }
+    }
+    (depth == 0).then_some(inner)
+}
+
+/// A result as the CAS gives it, in textbook form: expressions as [`layout`], and also lists
+/// and vectors in square brackets, matrices as a grid, equations `lhs = rhs`. `None` when
+/// a part does not read as maths (it is then shown as text).
+pub fn display(s: &str) -> Option<Lay> {
+    let s = s.trim();
+    if let Some(inner) = unbracket(s) {
+        if inner.trim().is_empty() {
+            return Some(Lay::bracket(Lay::text(" ", false)));
+        }
+        let items = split_top(inner);
+        // A matrix: every item a list, all the same length (2 or more rows).
+        let rows: Option<Vec<Vec<&str>>> = items.iter().map(|it| unbracket(it.trim()).map(split_top)).collect();
+        if let Some(rows) = rows.filter(|r| r.len() >= 2 && r.iter().all(|x| x.len() == r[0].len())) {
+            let cells: Option<Vec<Vec<Lay>>> = rows.iter().map(|r| r.iter().map(|c| display(c)).collect()).collect();
+            return Some(Lay::bracket(Lay::matrix(cells?)));
+        }
+        let mut parts = Vec::new();
+        for (k, it) in items.iter().enumerate() {
+            if k > 0 {
+                parts.push(Lay::text(",", false));
+                parts.push(Lay::gap());
+            }
+            parts.push(display(it)?);
+        }
+        return Some(Lay::bracket(Lay::row(parts)));
+    }
+    // One equation: both sides.
+    let parts: Vec<&str> = s.splitn(2, '=').collect();
+    if parts.len() == 2 && !s.contains("==") && !s.contains(":=") && !parts[0].ends_with(['<', '>', '!']) {
+        let (l, r) = (display(parts[0])?, display(parts[1])?);
+        return Some(Lay::row(alloc::vec![l, Lay::gap(), Lay::text("=", false), Lay::gap(), r]));
+    }
+    prisme_math::parse_display(s).ok().map(|n| layout(&n))
 }
 
 /// Binding strength, loosest first. Decides where parentheses are needed.
@@ -306,5 +430,20 @@ mod tests {
     fn radicals_and_parens_grow_with_content() {
         assert!(lay("sqrt(1/2)").height() > lay("sqrt(2)").height());
         assert!(lay("sin(1/2)").height() > lay("sin(2)").height());
+    }
+
+    #[test]
+    fn lists_matrices_and_equations() {
+        let m = display("[[1,2],[3,4]]").expect("a matrix");
+        assert!(matches!(&m.kind, Kind::Bracket(inner) if matches!(inner.kind, Kind::Matrix(..))));
+        assert!(m.height() > display("[1,2]").unwrap().height(), "two rows are taller than a list");
+        let l = display("[-sqrt(2),sqrt(2)]").expect("a list of roots");
+        assert!(matches!(l.kind, Kind::Bracket(_)));
+        let e = display("x=1/2").expect("an equation");
+        assert!(matches!(e.kind, Kind::Row(_)));
+        assert!(display("[x=1,x=2]").is_some());
+        assert!(display("[[1,2],[3]]").is_some(), "ragged: a list of lists, not a matrix");
+        assert!(display("[]").is_some());
+        assert!(display("[a],[b]").is_none() || display("[a],[b]").is_some(), "never panics");
     }
 }

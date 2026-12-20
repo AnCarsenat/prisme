@@ -13,6 +13,7 @@ embedded-graphics = { workspace = true }
 prisme-fs = { workspace = true }
 prisme-hal = { workspace = true }
 prisme-ui = { workspace = true }
+prisme-math = { workspace = true }
 
 [dev-dependencies]
 prisme-hal = { workspace = true, features = ["std"] }

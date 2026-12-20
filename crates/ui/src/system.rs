@@ -232,6 +232,10 @@ pub struct System {
     pub entry: Entry,
     /// Screen brightness, 10..=100 (%).
     pub brightness: u8,
+    /// How decimal results are shown (Standard, Fixed n, Scientific n, Engineering n).
+    pub num_format: prisme_math::NumFormat,
+    /// Entries and results drawn in 2D (fractions, roots, matrices); off: on one line.
+    pub textbook: bool,
     /// Exam mode: some apps are blocked and the top bar shows EXAM.
     pub exam: bool,
     pub exam_cfg: ExamConfig,
@@ -249,6 +253,8 @@ impl Default for System {
             cas: CasMode::default(),
             entry: Entry::default(),
             brightness: 100,
+            num_format: prisme_math::NumFormat::Standard,
+            textbook: true,
             exam: false,
             exam_cfg: ExamConfig::default(),
             exam_since: None,
@@ -263,8 +269,13 @@ impl System {
         self.theme == crate::theme::DARK
     }
 
-    /// Back to the default settings (angle, CAS, entry, theme, brightness). Exam mode and the
-    /// clock and battery are not settings and stay as they are.
+    /// A number as the Number Format setting shows it.
+    pub fn number(&self, x: f64) -> alloc::string::String {
+        prisme_math::format_as(x, self.num_format)
+    }
+
+    /// Back to the default settings (angle, CAS, entry, theme, brightness, number format,
+    /// display). Exam mode and the clock and battery are not settings and stay as they are.
     pub fn reset_settings(&mut self) {
         let d = System::default();
         *self = System {

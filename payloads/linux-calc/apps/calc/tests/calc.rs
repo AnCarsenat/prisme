@@ -140,3 +140,26 @@ fn rpn_levels_show_expressions_and_brackets_type_normally() {
     assert_eq!(c.stack(), [21.0]);
     assert_eq!(c.exprs(), ["(3+4)*(1+2)"]);
 }
+
+#[test]
+fn home_variables_store_and_use() {
+    let (mut c, mut s) = (Calc::new(), System { entry: Entry::Algebraic, ..System::default() });
+    let cap = |ch: char| [Key::Alpha, Key::for_alpha(ch).unwrap()];
+    // A:=5
+    press(&mut c, &mut s, &cap('a'));
+    c.insert(":=");
+    press(&mut c, &mut s, &[Key::D5, Key::Enter]);
+    assert_eq!(c.var("A"), Some(5.0));
+    // 2A+1
+    press(&mut c, &mut s, &[Key::D2]);
+    press(&mut c, &mut s, &cap('a'));
+    press(&mut c, &mut s, &[Key::Plus, Key::D1, Key::Enter]);
+    assert_eq!(c.last_result(), Some(&Ok("11".into())));
+    // 7 Sto B, with the Sto soft key (=>)
+    press(&mut c, &mut s, &[Key::D7]);
+    c.softkey(2, &mut s);
+    press(&mut c, &mut s, &cap('b'));
+    press(&mut c, &mut s, &[Key::Enter]);
+    assert_eq!(c.var("B"), Some(7.0));
+    assert_eq!(c.vars(), [("A".to_string(), 5.0), ("B".to_string(), 7.0)]);
+}

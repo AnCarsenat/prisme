@@ -60,3 +60,26 @@ fn sampling_for_plots() {
     let ys = g.sample("ln(x)", "x", -2.0, -1.0, 2).unwrap();
     assert!(ys.iter().all(Option::is_none), "{ys:?}");
 }
+
+#[test]
+fn variables_and_functions_persist() {
+    let mut g = Giac::new();
+    let s = Settings::default();
+    g.eval("purge(aa,ff)", s).ok();
+    g.eval("aa:=5", s).unwrap();
+    assert_eq!(g.eval("aa+1", s).unwrap(), "6");
+    g.eval("ff(x):=x^2+aa", s).unwrap();
+    assert_eq!(g.eval("ff(3)", s).unwrap(), "14");
+    g.eval("7=>aa", s).unwrap(); // HP's Sto: value => name
+    assert_eq!(g.eval("aa", s).unwrap(), "7");
+    g.eval("purge(aa)", s).unwrap();
+    assert_eq!(g.eval("aa", s).unwrap(), "aa", "forgotten");
+}
+
+#[test]
+fn variables_are_listed() {
+    let mut g = Giac::new();
+    g.eval("vv1:=3", Settings::default()).unwrap();
+    let vars = g.variables();
+    assert!(vars.iter().any(|(n, v)| n == "vv1" && v == "3"), "{vars:?}");
+}

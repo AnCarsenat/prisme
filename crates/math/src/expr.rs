@@ -24,6 +24,15 @@ pub struct Ctx {
     pub y: Option<f64>,
     /// Value of `t` (parametric curves; the angle θ of polar curves).
     pub t: Option<f64>,
+    /// The Home variables A to Z (as on HP OS), set with `A:=5` or `5=>A`; `None`: not set.
+    /// E, T, X and Y keep their meanings (e, and the graphing variables).
+    pub vars: [Option<f64>; 26],
+}
+
+/// The index of Home variable `name` (A..Z except E, T, X, Y), if it is one.
+pub fn var_index(name: &str) -> Option<usize> {
+    let b = name.as_bytes();
+    (b.len() == 1 && b[0].is_ascii_uppercase() && !b"ETXY".contains(&b[0])).then(|| (b[0] - b'A') as usize)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -226,6 +235,9 @@ impl Parser {
                     self.close()?;
                     return Ok(Node::Call(name, bx(x)));
                 }
+                if var_index(&name).is_some() {
+                    return Ok(Node::Name(name));
+                }
                 match lower.as_str() {
                     "pi" | "e" | "ans" | "x" | "y" | "t" => Ok(Node::Name(lower)),
                     _ if self.display => Ok(Node::Name(name)),
@@ -282,6 +294,9 @@ impl Node {
                 "x" => ctx.x.ok_or_else(|| Error::UnknownName("x".into()))?,
                 "y" => ctx.y.ok_or_else(|| Error::UnknownName("y".into()))?,
                 "t" => ctx.t.ok_or_else(|| Error::UnknownName("t".into()))?,
+                v if var_index(v).is_some() => {
+                    ctx.vars[var_index(v).unwrap_or(0)].ok_or_else(|| Error::UnknownName(v.into()))?
+                }
                 _ => ctx.ans,
             },
             Node::Neg(a) => -a.eval(ctx)?,
@@ -403,5 +418,16 @@ mod tests {
         assert_eq!(rad("sin(1,2)"), Err(Error::Arity("sin".into())));
         assert_eq!(rad("2$3"), Err(Error::Syntax(1)));
         assert_eq!(rad(""), Err(Error::Syntax(0)));
+    }
+
+    #[test]
+    fn home_variables() {
+        let mut ctx = Ctx::default();
+        assert_eq!(eval("A+1", &ctx), Err(Error::UnknownName("A".into())), "not set yet");
+        ctx.vars[0] = Some(5.0);
+        assert_eq!(eval("2A+1", &ctx), Ok(11.0));
+        assert_eq!(var_index("E"), None, "E stays e");
+        assert_eq!(var_index("Z"), Some(25));
+        assert_eq!(var_index("AB"), None);
     }
 }
