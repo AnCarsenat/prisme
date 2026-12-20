@@ -20,12 +20,11 @@ use alloc::vec::Vec;
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use prisme_hal::{Event, Framebuffer, Key};
-use prisme_ui::input::{draw_line, Input, TextInput};
+use prisme_ui::input::{Input, TextInput};
 use prisme_ui::system::weekday;
 use prisme_ui::{text, Angle, App, AppAction, CasMode, Entry, System, CONTENT};
 
 use prisme_fs::{Fs, SharedFs};
-use prisme_ui::font::BODY;
 use prisme_ui::procs::{SharedProcs, LAUNCHER_PID};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +35,7 @@ pub enum Kind {
 }
 
 /// Characters per screen line in the 6×10 font, minus margins.
-const COLS: usize = ((prisme_ui::WIDTH_I - 12) / prisme_ui::font::CW) as usize;
+const COLS: usize = ((prisme_ui::WIDTH_I - 12) / prisme_ui::font::MONO_W) as usize;
 const LINE: i32 = prisme_ui::font::ROW;
 const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - prisme_ui::font::ROW - 2;
 const MAX_LINES: usize = 300;
@@ -561,9 +560,9 @@ impl App for Shell {
                 Kind::Error => t.accent,
             };
             let y = CONTENT.top_left.y + 3 + k as i32 * LINE;
-            text(fb, line, Point::new(6, y), MonoTextStyle::new(BODY, color));
+            text(fb, line, Point::new(6, y), MonoTextStyle::new(prisme_ui::font::CODE, color));
         }
-        draw_line(fb, &self.input, &self.prompt(), INPUT_Y, sys);
+        prisme_ui::input::draw_code_line(fb, &self.input, &self.prompt(), INPUT_Y, sys);
     }
 }
 

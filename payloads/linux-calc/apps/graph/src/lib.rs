@@ -28,7 +28,6 @@ use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Circle, Line, PrimitiveStyle, Rectangle};
-use embedded_graphics::text::{Baseline, Text};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_math::format as fmt_num;
 use prisme_ui::form::{Field, Form, FormAction, Value};
@@ -1178,8 +1177,7 @@ fn draw_equation(fb: &mut Framebuffer, eq: &Equation, x: i32, mid: i32, ink: Rgb
                 cx += l.w + 2;
             }
             Err(s) => {
-                let _ = Text::with_baseline(s, Point::new(cx, base), st, Baseline::Alphabetic).draw(fb);
-                cx += text_width(s, st) + 2;
+                cx = text(fb, s, Point::new(cx, base - prisme_ui::font::BASELINE), st) + 1;
             }
         }
     }
@@ -1269,7 +1267,7 @@ fn menu_tab(fb: &mut Framebuffer, sys: &System) {
 /// Where the Fcn menu is: x, y, width, row height.
 fn menu_geom() -> (i32, i32, i32, i32) {
     let row = prisme_ui::font::ROW + 3;
-    let w = FCN.iter().map(|s| s.len() as i32).max().unwrap_or(10) * prisme_ui::font::CW + 30;
+    let w = FCN.iter().map(|s| prisme_ui::font::width(s)).max().unwrap_or(50) + 30;
     (W - w - 6, TOP + 16, w, row)
 }
 

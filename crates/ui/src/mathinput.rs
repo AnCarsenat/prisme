@@ -24,7 +24,7 @@ use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Baseline, Text};
 use prisme_hal::{Framebuffer, Key};
 
-use crate::font::{BODY, LABEL};
+use crate::font::{BODY, LABEL, SMALL};
 use crate::input::{modifier_key, typed_text, Alpha, Input};
 use crate::{fill, System};
 
@@ -482,26 +482,47 @@ struct Colors {
     caret: Rgb565,
 }
 
+/// The small face (exponents): monospace metrics from the font.
 fn font(small: bool) -> &'static MonoFont<'static> {
+    let _ = BODY;
     if small {
-        LABEL
+        SMALL
     } else {
-        BODY
+        LABEL
+    }
+}
+
+/// (width, up, down) of one character: Prisme Sans for normal text, the small face raised.
+fn glyph_metrics(c: char, small: bool) -> (i32, i32, i32) {
+    if small {
+        let f = SMALL;
+        (f.character_size.width as i32, f.baseline as i32, f.character_size.height as i32 - f.baseline as i32)
+    } else {
+        (crate::font::char_width(c) + 1, crate::font::BASELINE, crate::font::CH - crate::font::BASELINE)
+    }
+}
+
+/// Height of normal or small text.
+fn line_height(small: bool) -> i32 {
+    if small {
+        SMALL.character_size.height as i32
+    } else {
+        crate::font::CH
     }
 }
 
 fn axis(small: bool) -> i32 {
-    font(small).character_size.height as i32 / 3
+    line_height(small) / 3
 }
 
 fn raise(small: bool) -> i32 {
-    (font(small).character_size.height as i32 - 1) / 2
+    (line_height(small) - 1) / 2
 }
 
+/// Metrics of an empty slot's box (an average character).
 fn char_metrics(small: bool) -> (i32, i32, i32) {
-    let f = font(small);
-    let up = f.baseline as i32;
-    (f.character_size.width as i32, up, f.character_size.height as i32 - up)
+    let (_, up, down) = glyph_metrics('n', small);
+    (if small { font(true).character_size.width as i32 } else { 6 }, up, down)
 }
 
 /// An empty slot is shown as a small box, except the whole line when it is empty.
@@ -522,7 +543,7 @@ fn row_metrics(row: &[Item], small: bool, top: bool) -> (i32, i32, i32) {
 
 fn item_metrics(it: &Item, small: bool) -> (i32, i32, i32) {
     match it {
-        Item::Ch(_) => char_metrics(small),
+        Item::Ch(c) => glyph_metrics(*c, small),
         Item::Frac(n, d) => {
             let (nw, nu, nd) = row_metrics(n, small, false);
             let (dw, du, dd) = row_metrics(d, small, false);
@@ -602,14 +623,19 @@ fn draw_item<'a>(
     };
     match it {
         Item::Ch('*') => {
-            let (w, _, _) = char_metrics(small);
+            let (w, _, _) = glyph_metrics('*', small);
             let s = if small { 1 } else { 2 };
             fill(fb, Rectangle::new(Point::new(x + w / 2 - 1, base - axis(small) - 1), Size::new(s, s)), c.ink);
         }
         Item::Ch(ch) => {
             let mut b = [0u8; 4];
-            let st = MonoTextStyle::new(font(small), c.ink);
-            let _ = Text::with_baseline(ch.encode_utf8(&mut b), Point::new(x, base), st, Baseline::Alphabetic).draw(fb);
+            if small {
+                let st = MonoTextStyle::new(font(true), c.ink);
+                let _ =
+                    Text::with_baseline(ch.encode_utf8(&mut b), Point::new(x, base), st, Baseline::Alphabetic).draw(fb);
+            } else {
+                crate::font::draw(fb, ch.encode_utf8(&mut b), x, base - crate::font::BASELINE, c.ink);
+            }
         }
         Item::Frac(n, d) => {
             let (w, _, _) = item_metrics(it, small);

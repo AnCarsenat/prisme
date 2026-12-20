@@ -9,7 +9,7 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase, HEIGHT};
 
-use crate::font::{BODY, CW, LABEL, LROW, ROW};
+use crate::font::{BODY, LABEL, LROW, ROW};
 use crate::{fill, text, System, BAR_H, SOFT_H, WIDTH_I};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,11 +52,10 @@ impl Picker {
     }
 
     fn rect(&self) -> Rectangle {
-        let longest = self.items.iter().map(|(s, _)| s.chars().count()).max().unwrap_or(0) as i32;
-        let lw = crate::font::LW;
-        let w = (longest * CW + 24)
-            .max(self.title.len() as i32 * lw + 12)
-            .max(if self.items.is_empty() { self.empty.len() as i32 * lw + 12 } else { 0 })
+        let longest = self.items.iter().map(|(s, _)| crate::font::width(s)).max().unwrap_or(0);
+        let w = (longest + 24)
+            .max(crate::font::width(&self.title) + 12)
+            .max(if self.items.is_empty() { crate::font::width(&self.empty) + 12 } else { 0 })
             .min(WIDTH_I - 8);
         let rows = self.items.len().clamp(1, SHOWN) as i32;
         let h = LROW + 4 + rows * ROW + 2;
@@ -123,7 +122,7 @@ impl Picker {
                 text(fb, &alloc::format!("{c}"), Point::new(x + 3, y + 2), MonoTextStyle::new(LABEL, ink));
             }
             let st = MonoTextStyle::new(BODY, ink);
-            let max = ((r.size.width as i32 - 16) / CW) as usize;
+            let max = crate::font::fit(label, r.size.width as i32 - 16);
             let shown: String = label.chars().take(max).collect();
             text(fb, &shown, Point::new(x + 12, y + 1), st);
         }

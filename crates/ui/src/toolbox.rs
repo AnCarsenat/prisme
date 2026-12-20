@@ -18,7 +18,7 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase, HEIGHT, WIDTH};
 
-use crate::font::{BODY, CW, LABEL, ROW};
+use crate::font::{BODY, LABEL, ROW};
 use crate::{fill, softkeys, text, System, BAR_H, HELP_H, SOFT_H};
 
 /// A menu line: something to insert, or a sub-menu.
@@ -305,7 +305,7 @@ const SHOWN: usize = ((HEIGHT as i32 - SOFT_H - HELP_H - BAR_H - 6) / ROW) as us
 const MENU_TOP: i32 = BAR_H + 2;
 
 fn width(m: &[Entry]) -> i32 {
-    m.iter().map(|e| e.label().len() as i32).max().unwrap_or(4) * CW + 24
+    m.iter().map(|e| crate::font::width(e.label())).max().unwrap_or(20) + 24
 }
 
 impl Toolbox {
