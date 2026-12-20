@@ -1,0 +1,497 @@
+//! Python: an interactive shell, the HP Prime's Python app on Pr1sme.
+//!
+//! Type a line and Enter: `2**10`, `print("hi")`, `x = 3`. A line ending in `:` opens a block;
+//! the next lines are indented for you and an empty line runs the block. Variables stay until
+//! **reset**. `from math import *` is already done, so `sin(pi/2)` and `sqrt(2)` work.
+//!
+//! Keys type Python: `^` gives `**`, x² gives `**2`, LOG gives `log10()`. The Toolbox has a
+//! **Python** tab for what has no key (`:`, quotes, `def`, `while`, comparisons...).
+//! Soft keys: **run** a `.py` file from `/home/user/programs`, templates for `def`, `for`, `if`
+//! and `print`, and **reset**. ↑↓ recall earlier lines; Esc clears, then leaves.
+//!
+//! A run that takes more than 10 s is stopped, and the session restarts.
+
+#![no_std]
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
+use embedded_graphics::mono_font::MonoTextStyle;
+use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::Rectangle;
+use prisme_fs::SharedFs;
+use prisme_hal::{Event, Framebuffer, Key};
+use prisme_python::Python;
+use prisme_ui::input::{draw_line, Input, TextInput};
+use prisme_ui::{fill_rect, text, App, AppAction, System, CONTENT, WIDTH_I};
+
+const LABELS: [&str; 6] = ["run", "def", "for", "if", "print", "reset"];
+/// Where `run` looks for scripts.
+pub const PROGRAMS: &str = "/home/user/programs";
+
+const LINE: i32 = 13;
+const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - 16;
+/// Characters per console line (6 px font, 6 px margins).
+const COLS: usize = ((WIDTH_I - 12) / 6) as usize;
+const MAX_LINES: usize = 400;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// What was typed (`>>> `, `... `).
+    Code,
+    /// What it printed.
+    Out,
+    /// An error.
+    Err,
+    /// From the app: the interpreter's name, what `run` did.
+    Info,
+}
+
+struct Picker {
+    files: Vec<String>,
+    sel: usize,
+}
+
+pub struct PythonApp {
+    engine: Box<dyn Python>,
+    fs: SharedFs,
+    input: TextInput,
+    /// Lines of the block being typed.
+    block: Vec<String>,
+    console: Vec<(Kind, String)>,
+    history: Vec<String>,
+    recall: Option<usize>,
+    picker: Option<Picker>,
+}
+
+impl PythonApp {
+    pub fn new(mut engine: Box<dyn Python>, fs: SharedFs) -> Self {
+        let name = engine.name();
+        let mut app = Self {
+            engine,
+            fs,
+            input: TextInput::new(),
+            block: Vec::new(),
+            console: Vec::new(),
+            history: Vec::new(),
+            recall: None,
+            picker: None,
+        };
+        app.say(Kind::Info, &name);
+        app
+    }
+
+    /// The console, one entry per screen line, for tests.
+    pub fn console(&self) -> &[(Kind, String)] {
+        &self.console
+    }
+
+    /// The line being typed, for tests.
+    pub fn line(&self) -> &str {
+        self.input.text()
+    }
+
+    fn say(&mut self, kind: Kind, s: &str) {
+        for line in s.split('\n') {
+            let chars: Vec<char> = line.chars().collect();
+            if chars.is_empty() {
+                self.console.push((kind, String::new()));
+            }
+            for part in chars.chunks(COLS) {
+                self.console.push((kind, part.iter().collect()));
+            }
+        }
+        if self.console.len() > MAX_LINES {
+            self.console.drain(..self.console.len() - MAX_LINES);
+        }
+    }
+
+    fn run(&mut self, code: &str) {
+        let out = self.engine.run(code);
+        let text = out.text.strip_suffix('\n').unwrap_or(&out.text);
+        if !out.text.is_empty() {
+            self.say(Kind::Out, text);
+        }
+        if let Some(e) = out.error {
+            self.say(Kind::Err, &e);
+        }
+    }
+
+    fn remember(&mut self, line: &str) {
+        if !line.trim().is_empty() && self.history.last().map(String::as_str) != Some(line) {
+            self.history.push(line.to_string());
+            if self.history.len() > 100 {
+                self.history.remove(0);
+            }
+        }
+    }
+
+    fn submit(&mut self, line: String) {
+        self.recall = None;
+        let opens = line.trim_end().ends_with(':');
+        if self.block.is_empty() && !opens {
+            if line.trim().is_empty() {
+                return;
+            }
+            self.say(Kind::Code, &format!(">>> {line}"));
+            self.remember(&line);
+            self.run(&line);
+            return;
+        }
+        if line.trim().is_empty() {
+            // An empty line ends the block: run it.
+            let code = self.block.join("\n");
+            self.block.clear();
+            self.run(&code);
+            return;
+        }
+        let prompt = if self.block.is_empty() { ">>> " } else { "... " };
+        self.say(Kind::Code, &format!("{prompt}{line}"));
+        self.remember(line.trim_start());
+        let indent = line.len() - line.trim_start().len() + if opens { 4 } else { 0 };
+        self.block.push(line);
+        let pad = " ".repeat(indent);
+        self.input.set(&pad);
+    }
+
+    fn recall(&mut self, key: Key) -> AppAction {
+        if self.history.is_empty() {
+            return AppAction::None;
+        }
+        let last = self.history.len() - 1;
+        let i = match (self.recall, key) {
+            (None, Key::Up) => last,
+            (Some(i), Key::Up) => i.saturating_sub(1),
+            (Some(i), _) if i < last => i + 1,
+            _ => {
+                self.recall = None;
+                self.input.clear();
+                return AppAction::Redraw;
+            }
+        };
+        self.recall = Some(i);
+        let indent: String = self.input.text().chars().take_while(|c| *c == ' ').collect();
+        let s = format!("{indent}{}", self.history[i]);
+        self.input.set(&s);
+        AppAction::Redraw
+    }
+
+    fn open_picker(&mut self) {
+        let files: Vec<String> = match self.fs.borrow().list(PROGRAMS) {
+            Ok(entries) => entries.into_iter().filter(|e| !e.dir && e.name.ends_with(".py")).map(|e| e.name).collect(),
+            Err(_) => Vec::new(),
+        };
+        if files.is_empty() {
+            self.say(Kind::Info, &format!("no .py files in {PROGRAMS}"));
+        } else {
+            self.picker = Some(Picker { files, sel: 0 });
+        }
+    }
+
+    fn run_file(&mut self, name: &str) {
+        let path = format!("{PROGRAMS}/{name}");
+        let src = self.fs.borrow().read(&path);
+        match src {
+            Ok(src) => {
+                self.say(Kind::Info, &format!("run {name}"));
+                self.run(&src);
+            }
+            Err(e) => self.say(Kind::Err, &format!("{path}: {e}")),
+        }
+    }
+
+    fn picker_key(&mut self, key: Key) -> AppAction {
+        let Some(p) = &mut self.picker else { return AppAction::None };
+        let n = p.files.len();
+        match key {
+            Key::Up => p.sel = (p.sel + n - 1) % n,
+            Key::Down => p.sel = (p.sel + 1) % n,
+            Key::Enter => {
+                let name = p.files[p.sel].clone();
+                self.picker = None;
+                self.run_file(&name);
+            }
+            Key::Esc => self.picker = None,
+            _ => return AppAction::None,
+        }
+        AppAction::Redraw
+    }
+
+    /// Keys that type something else in Python than in a maths entry.
+    fn python_key(&mut self, key: Key) -> bool {
+        if !self.input.plain() {
+            return false;
+        }
+        match key {
+            Key::Pow => self.input.type_text("**"),
+            Key::Square => self.input.type_text("**2"),
+            Key::Log => self.input.type_text("log10()"),
+            _ => return false,
+        }
+        true
+    }
+}
+
+impl App for PythonApp {
+    fn name(&self) -> &str {
+        "Python"
+    }
+
+    fn softkeys(&self, _: &System) -> [&str; 6] {
+        LABELS
+    }
+
+    fn handle(&mut self, ev: Event, _: &mut System) -> AppAction {
+        let Event::Key { key, pressed: true } = ev else { return AppAction::None };
+        if self.picker.is_some() {
+            return self.picker_key(key);
+        }
+        match key {
+            Key::Up | Key::Down => return self.recall(key),
+            Key::Esc if self.input.text().trim().is_empty() && self.block.is_empty() => return AppAction::Exit,
+            Key::Esc => {
+                // Clear the line; a second Esc drops an unfinished block.
+                if self.input.text().trim().is_empty() {
+                    self.block.clear();
+                    self.say(Kind::Info, "block cancelled");
+                }
+                self.input.clear();
+                return AppAction::Redraw;
+            }
+            _ => {}
+        }
+        if self.python_key(key) {
+            return AppAction::Redraw;
+        }
+        match self.input.key(key) {
+            Input::Submit(line) => {
+                self.submit(line);
+                AppAction::Redraw
+            }
+            Input::Changed => AppAction::Redraw,
+            Input::Unhandled(_) => AppAction::None,
+        }
+    }
+
+    fn softkey(&mut self, index: usize, _: &mut System) -> AppAction {
+        match index {
+            0 => self.open_picker(),
+            1 => self.input.type_template("def ():", 3),
+            2 => self.input.type_template("for i in range():", 2),
+            3 => self.input.type_template("if :", 1),
+            4 => self.input.type_text("print()"),
+            _ => {
+                self.engine.restart();
+                self.block.clear();
+                self.input.clear();
+                self.console.clear();
+                let name = self.engine.name();
+                self.say(Kind::Info, &format!("{name}, variables reset"));
+            }
+        }
+        AppAction::Redraw
+    }
+
+    fn insert(&mut self, text: &str) -> Option<AppAction> {
+        if self.picker.is_none() {
+            self.input.type_text(text);
+        }
+        Some(AppAction::Redraw)
+    }
+
+    fn draw(&self, fb: &mut Framebuffer, sys: &System) {
+        let t = sys.theme;
+        let _ = fb.clear(t.paper);
+        let top = CONTENT.top_left.y + 2;
+        let rows = ((INPUT_Y - 2 - top) / LINE) as usize;
+        let first = self.console.len().saturating_sub(rows);
+        for (i, (kind, line)) in self.console[first..].iter().enumerate() {
+            let ink = match kind {
+                Kind::Code | Kind::Out => t.ink,
+                Kind::Err => t.accent,
+                Kind::Info => t.muted,
+            };
+            text(fb, line, Point::new(6, top + i as i32 * LINE), MonoTextStyle::new(&FONT_6X13, ink));
+        }
+        let prompt = if self.block.is_empty() { ">>>" } else { "..." };
+        draw_line(fb, &self.input, prompt, INPUT_Y, sys);
+
+        if let Some(p) = &self.picker {
+            // A list over the console, as the Prime's menus.
+            let h = (p.files.len().min(8) as i32) * LINE + 20;
+            let y0 = INPUT_Y - 4 - h;
+            let area = Rectangle::new(Point::new(4, y0), Size::new((WIDTH_I - 8) as u32, h as u32));
+            fill_rect(fb, area, t.hair);
+            fill_rect(fb, Rectangle::new(area.top_left + Point::new(1, 1), area.size - Size::new(2, 2)), t.paper);
+            let st = MonoTextStyle::new(&FONT_6X10, t.muted);
+            text(fb, &format!("run a file from {PROGRAMS}"), Point::new(10, y0 + 4), st);
+            let first = p.sel.saturating_sub(7);
+            for (i, name) in p.files.iter().enumerate().skip(first).take(8) {
+                let y = y0 + 17 + (i - first) as i32 * LINE;
+                let (ink, bg) = if i == p.sel { (t.sel_ink, Some(t.sel)) } else { (t.ink, None) };
+                if let Some(bg) = bg {
+                    fill_rect(
+                        fb,
+                        Rectangle::new(Point::new(6, y - 1), Size::new((WIDTH_I - 12) as u32, LINE as u32)),
+                        bg,
+                    );
+                }
+                text(fb, name, Point::new(10, y), MonoTextStyle::new(&FONT_6X13, ink));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::rc::Rc;
+    use core::cell::RefCell;
+    use prisme_python::Output;
+
+    /// Echoes what it was given; `boom` fails; counts restarts.
+    struct Echo(Rc<RefCell<Vec<String>>>);
+
+    impl Python for Echo {
+        fn name(&mut self) -> String {
+            "Echo 1.0".into()
+        }
+        fn run(&mut self, code: &str) -> Output {
+            self.0.borrow_mut().push(code.into());
+            if code.contains("boom") {
+                Output { text: "partial\n".into(), error: Some("ValueError: boom".into()) }
+            } else {
+                Output { text: format!("ran {}\n", code.lines().count()), error: None }
+            }
+        }
+        fn restart(&mut self) {
+            self.0.borrow_mut().push("<restart>".into());
+        }
+    }
+
+    fn app() -> (PythonApp, Rc<RefCell<Vec<String>>>) {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        (PythonApp::new(Box::new(Echo(log.clone())), prisme_fs::shared()), log)
+    }
+
+    fn key(a: &mut PythonApp, k: Key) -> AppAction {
+        a.handle(Event::Key { key: k, pressed: true }, &mut System::default())
+    }
+
+    fn enter_line(a: &mut PythonApp, s: &str) {
+        a.input.set(s);
+        key(a, Key::Enter);
+    }
+
+    #[test]
+    fn a_line_runs_and_its_output_shows() {
+        let (mut a, log) = app();
+        enter_line(&mut a, "1+1");
+        assert_eq!(log.borrow().as_slice(), ["1+1"]);
+        assert_eq!(&a.console()[1..], [(Kind::Code, ">>> 1+1".into()), (Kind::Out, "ran 1".into())]);
+    }
+
+    #[test]
+    fn a_colon_opens_a_block_indented_and_an_empty_line_runs_it() {
+        let (mut a, log) = app();
+        enter_line(&mut a, "for i in range(3):");
+        assert_eq!(a.line(), "    ");
+        assert!(log.borrow().is_empty());
+        enter_line(&mut a, "    if i:");
+        assert_eq!(a.line(), "        ");
+        enter_line(&mut a, "        print(i)");
+        assert_eq!(a.line(), "        ");
+        enter_line(&mut a, "        "); // whitespace only: run
+        assert_eq!(log.borrow().as_slice(), ["for i in range(3):\n    if i:\n        print(i)"]);
+        assert_eq!(a.console().last().unwrap(), &(Kind::Out, "ran 3".into()));
+    }
+
+    #[test]
+    fn errors_show_after_partial_output() {
+        let (mut a, _) = app();
+        enter_line(&mut a, "boom");
+        let tail = &a.console()[a.console().len() - 2..];
+        assert_eq!(tail, [(Kind::Out, "partial".into()), (Kind::Err, "ValueError: boom".into())]);
+    }
+
+    #[test]
+    fn keys_type_python() {
+        let (mut a, _) = app();
+        key(&mut a, Key::D2);
+        key(&mut a, Key::Pow);
+        key(&mut a, Key::D3);
+        key(&mut a, Key::Plus);
+        key(&mut a, Key::Log);
+        assert_eq!(a.line(), "2**3+log10()");
+        key(&mut a, Key::Shift);
+        key(&mut a, Key::Square); // Shift x²: sqrt
+        assert_eq!(a.line(), "2**3+log10(sqrt())");
+    }
+
+    #[test]
+    fn templates_put_the_cursor_where_you_type_next() {
+        let (mut a, _) = app();
+        a.softkey(2, &mut System::default());
+        a.input.type_text("5");
+        assert_eq!(a.line(), "for i in range(5):");
+        a.input.clear();
+        a.softkey(1, &mut System::default());
+        a.input.type_text("f");
+        assert_eq!(a.line(), "def f():");
+    }
+
+    #[test]
+    fn run_picks_a_file_from_programs() {
+        let (mut a, log) = app();
+        a.fs.borrow_mut().write("/home/user/programs/sq.py", "for i in range(4):\n    print(i*i)\n", false).unwrap();
+        a.softkey(0, &mut System::default());
+        assert!(a.picker.is_some());
+        let n = a.picker.as_ref().unwrap().files.iter().position(|f| f == "sq.py").unwrap();
+        for _ in 0..n {
+            key(&mut a, Key::Down);
+        }
+        key(&mut a, Key::Enter);
+        assert!(a.picker.is_none());
+        assert_eq!(log.borrow().last().unwrap(), "for i in range(4):\n    print(i*i)\n");
+    }
+
+    #[test]
+    fn recall_and_reset() {
+        let (mut a, log) = app();
+        enter_line(&mut a, "x = 1");
+        enter_line(&mut a, "x");
+        key(&mut a, Key::Up);
+        assert_eq!(a.line(), "x");
+        key(&mut a, Key::Up);
+        assert_eq!(a.line(), "x = 1");
+        a.softkey(5, &mut System::default());
+        assert_eq!(log.borrow().last().unwrap(), "<restart>");
+        assert_eq!(a.console(), [(Kind::Info, "Echo 1.0, variables reset".into())]);
+    }
+
+    #[test]
+    fn esc_clears_cancels_block_then_leaves() {
+        let (mut a, _) = app();
+        enter_line(&mut a, "while x:");
+        a.input.type_text("pass");
+        assert_eq!(key(&mut a, Key::Esc), AppAction::Redraw); // clears "    pass"
+        assert_eq!(a.block.len(), 1);
+        assert_eq!(key(&mut a, Key::Esc), AppAction::Redraw); // only indent left: drops the block
+        assert!(a.block.is_empty());
+        assert_eq!(key(&mut a, Key::Esc), AppAction::Exit);
+    }
+
+    #[test]
+    fn long_output_wraps_to_the_screen() {
+        let (mut a, _) = app();
+        a.say(Kind::Out, &"x".repeat(COLS + 5));
+        let n = a.console().len();
+        assert_eq!(a.console()[n - 2].1.len(), COLS);
+        assert_eq!(a.console()[n - 1].1, "xxxxx");
+    }
+}

@@ -520,3 +520,57 @@ fn real_giac_in_the_cas_app() {
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../target/real-cas.png");
     write_png(&fb, &out).unwrap();
 }
+
+// ---- Python (a scripted stand-in: the real interpreter's version would change the images) ----
+
+struct PyLike;
+
+impl prisme_python::Python for PyLike {
+    fn name(&mut self) -> String {
+        "MicroPython 1.24.1".into()
+    }
+    fn run(&mut self, code: &str) -> prisme_python::Output {
+        let (text, error) = match code {
+            "2**100" => ("1267650600228229401496703205376\n", None),
+            "sqrt(2)" => ("1.414213562373095\n", None),
+            "for i in range(4):\n    print(i,i**2)" => ("0 0\n1 1\n2 4\n3 9\n", None),
+            "1/0" => ("", Some("ZeroDivisionError: divide by zero")),
+            c if c.starts_with("# Run me") => ("1 1 1.0\n2 4 1.4142\n3 9 1.7321\n4 16 2.0\n5 25 2.2361\n", None),
+            _ => ("", None),
+        };
+        prisme_python::Output { text: text.into(), error: error.map(String::from) }
+    }
+    fn restart(&mut self) {}
+}
+
+fn python_host() -> Host {
+    let mut h = host(LIGHT);
+    h.open_app(Box::new(prisme_python_app::PythonApp::new(Box::new(PyLike), prisme_fs::shared())));
+    h
+}
+
+#[test]
+fn golden_python_shell() {
+    let mut h = python_host();
+    // ^ types ** in Python
+    press(&mut h, &[Key::D2, Key::Pow, Key::D1, Key::D0, Key::D0, Key::Enter]);
+    press(&mut h, &[Key::Shift, Key::Square, Key::D2, Key::Enter]); // sqrt(2)
+    h.handle(tap(2 * 53 + 10, 230)); // for i in range(|):
+    press(&mut h, &[Key::D4, Key::Enter]);
+    press(&mut h, &keys_for("print(i,i"));
+    press(&mut h, &[Key::Pow, Key::D2, Key::Enter]);
+    h.handle(key(Key::Enter)); // the empty line runs the block
+    press(&mut h, &[Key::D1, Key::Divide, Key::D0, Key::Enter]);
+    golden(&h, "python.png");
+}
+
+#[test]
+fn golden_python_run_and_toolbox() {
+    let mut h = python_host();
+    h.handle(tap(10, 230)); // run
+    golden(&h, "python-run.png");
+    h.handle(key(Key::Enter)); // hello.py
+    h.handle(key(Key::Toolbox));
+    assert!(h.toolbox_open());
+    golden(&h, "python-toolbox.png");
+}

@@ -1,0 +1,15 @@
+[package]
+name = "prisme-python"
+description = "Pr1sme Python engine: a Python interpreter in its own process, behind a small trait"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+default = ["std"]
+# Run a real interpreter (MicroPython on the calculator, python3 on a desktop) as a child process.
+# Without it, the engine reports that Python is unavailable.
+std = []

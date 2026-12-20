@@ -1,0 +1,60 @@
+//! Pr1sme Python engine.
+//!
+//! The Python app talks to a [`Python`]: give it source code, get back what it printed and, if it
+//! failed, the error. With the `std` feature (default) [`engine`] runs a real interpreter in its
+//! own process ([`process::Process`]): MicroPython on the calculator, as on the HP Prime, or
+//! `python3` on a desktop. A crash or an endless loop in a script cannot take the calculator
+//! down with it; the engine stops it and starts a fresh interpreter.
+
+#![cfg_attr(not(feature = "std"), no_std)]
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::string::String;
+
+#[cfg(feature = "std")]
+pub mod process;
+
+/// What one run produced.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Output {
+    /// Everything printed, and the value of a bare expression (`>>> 1+1` prints `2`).
+    pub text: String,
+    /// `NameError: name 'x' is not defined` — the error's type and message, one line.
+    pub error: Option<String>,
+}
+
+pub trait Python {
+    /// "MicroPython 1.24.1", "Python 3.13.1", or why there is none.
+    fn name(&mut self) -> String;
+    /// Run `code` in the session: variables and imports stay for the next run.
+    fn run(&mut self, code: &str) -> Output;
+    /// Forget every variable: a fresh interpreter.
+    fn restart(&mut self);
+}
+
+/// No interpreter on this build.
+pub struct Unavailable;
+
+impl Python for Unavailable {
+    fn name(&mut self) -> String {
+        "no Python on this build".into()
+    }
+    fn run(&mut self, _: &str) -> Output {
+        Output { text: String::new(), error: Some("Python is not available on this build".into()) }
+    }
+    fn restart(&mut self) {}
+}
+
+/// The engine of this build.
+pub fn engine() -> Box<dyn Python> {
+    #[cfg(feature = "std")]
+    {
+        Box::new(process::Process::new())
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        Box::new(Unavailable)
+    }
+}

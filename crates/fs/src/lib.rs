@@ -113,6 +113,11 @@ impl MemFs {
         }
         let _ = fs.write("/etc/hostname", "pr1sme\n", false);
         let _ = fs.write("/etc/os-release", "NAME=Pr1sme\nID=prisme\nVERSION=0.1.0\n", false);
+        let _ = fs.write(
+            "/home/user/programs/hello.py",
+            "# Run me from the Python app: run, then Enter.\nfor n in range(1, 6):\n    print(n, n**2, round(sqrt(n), 4))\n",
+            false,
+        );
         let _ = fs.write("/home/user/notes.txt", "Welcome to Pr1sme.\nThis is your home folder.\n", false);
         fs
     }
