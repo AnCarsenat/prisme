@@ -657,6 +657,12 @@ impl Host {
         match a {
             AppAction::None => HostAction::None,
             AppAction::Redraw => HostAction::Redraw,
+            AppAction::Toolbox => {
+                if let Some(app) = &self.app {
+                    self.toolbox = Some(toolbox_for(app.name()));
+                }
+                HostAction::Redraw
+            }
             AppAction::Exit => {
                 self.leave();
                 HostAction::Redraw
@@ -793,10 +799,7 @@ impl Host {
                 if a == AppAction::None {
                     if let Event::Key { key: Key::Toolbox, pressed: true } = ev {
                         if app.insert("").is_some() {
-                            self.toolbox = Some(match app.name() {
-                                "Python" => Toolbox::python(),
-                                name => Toolbox::new(name == "CAS"),
-                            });
+                            self.toolbox = Some(toolbox_for(app.name()));
                             return HostAction::Redraw;
                         }
                     }
@@ -817,6 +820,15 @@ impl Host {
                 Action::Suspend => HostAction::Suspend,
             },
         }
+    }
+}
+
+/// The Toolbox an app gets: the CAS opens on its commands, Python on Python.
+fn toolbox_for(app: &str) -> Toolbox {
+    match app {
+        "Python" => Toolbox::python(),
+        "CAS" => Toolbox::cas(),
+        _ => Toolbox::new(false),
     }
 }
 

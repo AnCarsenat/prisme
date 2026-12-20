@@ -845,3 +845,19 @@ fn golden_graph_setup_forms() {
     h.handle(key(Key::Symb));
     golden(&h, "graph-symb-help.png");
 }
+
+#[test]
+fn cas_commands_one_tap_away() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::Cas));
+    h.handle(tap(5 * 53 + 10, 232)); // the CAS soft key
+    assert!(h.toolbox_open());
+    h.handle(key(Key::D3)); // Calculus
+    golden(&h, "cas-toolbox.png");
+    h.handle(key(Key::D5)); // taylor()
+    assert!(!h.toolbox_open());
+    // The Toolbox key in the CAS opens on the CAS tab too: 5 Integer > 1 ifactor().
+    h.handle(key(Key::Toolbox));
+    press(&mut h, &[Key::D5, Key::D1]);
+    assert!(!h.toolbox_open());
+}

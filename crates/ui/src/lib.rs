@@ -57,6 +57,8 @@ pub enum AppAction {
     Redraw,
     /// Leave the app, back to the home screen.
     Exit,
+    /// Open the Toolbox over the app (a soft key standing in for the Toolbox key).
+    Toolbox,
 }
 
 /// A full-screen app hosted by the launcher. The host draws the top bar and the soft-key menu and
