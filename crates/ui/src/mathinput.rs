@@ -155,6 +155,26 @@ impl MathInput {
         &self.root
     }
 
+    /// The name being typed just before the cursor (for autocompletion).
+    pub fn word(&self) -> alloc::string::String {
+        let row = self.row();
+        let mut w: alloc::vec::Vec<char> = row[..self.pos]
+            .iter()
+            .rev()
+            .map_while(|it| match it {
+                Item::Ch(c) if c.is_ascii_alphanumeric() || *c == '_' => Some(*c),
+                _ => None,
+            })
+            .collect();
+        w.reverse();
+        let w: alloc::string::String = w.into_iter().collect();
+        if w.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            w
+        } else {
+            alloc::string::String::new()
+        }
+    }
+
     /// Depth of the cursor (0 = top line) and its position, for tests.
     pub fn cursor(&self) -> (usize, usize) {
         (self.path.len(), self.pos)

@@ -139,6 +139,11 @@ impl TextInput {
         self.cursor = start + s.len().saturating_sub(back);
     }
 
+    /// The name being typed just before the cursor (for autocompletion).
+    pub fn word(&self) -> &str {
+        crate::complete::word_before(&self.text, self.cursor)
+    }
+
     /// No Shift and no Alpha pending: a key types its plain meaning.
     pub fn plain(&self) -> bool {
         !self.shift && matches!(self.alpha, Alpha::Off)

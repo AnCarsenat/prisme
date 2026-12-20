@@ -81,17 +81,24 @@ const ALGEBRA: &[Entry] = &[
     Item("subst()", "Substitute"),
     Item("numer()", "Numerator"),
     Item("denom()", "Denominator"),
+    Item("approx()", "Decimal Value"),
+    Item("exact()", "Exact Value"),
+    Item("cfactor()", "Complex Factor"),
+    Item("propfrac()", "Proper Fraction"),
 ];
 const REWRITE: &[Entry] = &[
     Item("texpand()", "Trig Expand"),
     Item("tcollect()", "Trig Collect"),
     Item("tlin()", "Trig Linearize"),
+    Item("tsimplify()", "Trig Simplify"),
     Item("trigsin()", "In Terms of sin"),
     Item("trigcos()", "In Terms of cos"),
+    Item("trigtan()", "In Terms of tan"),
     Item("halftan()", "Half-Angle tan"),
     Item("lncollect()", "Collect ln"),
     Item("lnexpand()", "Expand ln"),
     Item("exp2trig()", "exp to Trig"),
+    Item("trig2exp()", "Trig to exp"),
 ];
 const CALCULUS: &[Entry] = &[
     Item("diff()", "Differentiate"),
@@ -103,6 +110,9 @@ const CALCULUS: &[Entry] = &[
     Item("product()", "Product"),
     Item("laplace()", "Laplace"),
     Item("ilaplace()", "Inverse Laplace"),
+    Item("grad()", "Gradient"),
+    Item("divergence()", "Divergence"),
+    Item("curl()", "Curl"),
 ];
 const SOLVE: &[Entry] = &[
     Item("solve()", "Solve"),
@@ -116,6 +126,7 @@ const INTEGER: &[Entry] = &[
     Item("ifactor()", "Prime Factors"),
     Item("isprime()", "Is Prime?"),
     Item("nextprime()", "Next Prime"),
+    Item("prevprime()", "Previous Prime"),
     Item("gcd()", "GCD"),
     Item("lcm()", "LCM"),
     Item("iquo()", "Quotient"),
@@ -123,6 +134,7 @@ const INTEGER: &[Entry] = &[
     Item("powmod()", "Power Mod"),
     Item("idivis()", "Divisors"),
     Item("euler()", "Euler phi"),
+    Item("iabcuv()", "Bezout a*u+b*v=c"),
 ];
 const POLY: &[Entry] = &[
     Item("degree()", "Degree"),
@@ -131,6 +143,8 @@ const POLY: &[Entry] = &[
     Item("quo()", "Quotient"),
     Item("rem()", "Remainder"),
     Item("proot()", "Numeric Roots"),
+    Item("pcoeff()", "From Roots"),
+    Item("horner()", "Value (Horner)"),
 ];
 const MATRIX: &[Entry] = &[
     Item("det()", "Determinant"),
@@ -141,6 +155,11 @@ const MATRIX: &[Entry] = &[
     Item("trace()", "Trace"),
     Item("eigenvals()", "Eigenvalues"),
     Item("eigenvects()", "Eigenvectors"),
+    Item("ker()", "Kernel"),
+    Item("idn()", "Identity"),
+    Item("dot()", "Dot Product"),
+    Item("cross()", "Cross Product"),
+    Item("norm()", "Length"),
 ];
 const COMPLEX: &[Entry] = &[
     Item("re()", "Real Part"),
@@ -158,6 +177,12 @@ const PROBA: &[Entry] = &[
     Item("mean()", "Mean"),
     Item("median()", "Median"),
     Item("stddev()", "Standard Deviation"),
+    Item("variance()", "Variance"),
+    Item("binomial()", "Binomial P(X=k)"),
+    Item("binomial_cdf()", "Binomial P(X<=k)"),
+    Item("normald()", "Normal Density"),
+    Item("normald_cdf()", "Normal P(X<=x)"),
+    Item("poisson()", "Poisson P(X=k)"),
 ];
 const PLOT: &[Entry] = &[Item("plot()", "Function"), Item("plotfunc()", "Function (plotfunc)")];
 const CAS: &[Entry] = &[
@@ -476,7 +501,12 @@ impl Toolbox {
         let y = HEIGHT as i32 - SOFT_H - HELP_H;
         fill(fb, Rectangle::new(Point::new(0, y), Size::new(WIDTH, HELP_H as u32)), t.paper);
         let hint = match self.current() {
-            Some(Item(code, _)) => alloc::format!("inserts {}", code.trim()),
+            Some(Item(code, _)) => {
+                let name = code.trim().trim_end_matches("()");
+                crate::catalog::lookup(name)
+                    .map(crate::catalog::help_line)
+                    .unwrap_or_else(|| alloc::format!("inserts {}", code.trim()))
+            }
             Some(Sub(..)) => "Enter or > : open".into(),
             None => alloc::string::String::new(),
         };
@@ -566,5 +596,24 @@ mod tests {
         let y = (r.top_left.y + 1 + ROW / 2) as u16;
         assert_eq!(t.handle(tap((r.top_left.x + 20) as u16, y)), ToolboxAction::Insert(":"));
         assert_eq!(t.handle(tap(310, 120)), ToolboxAction::Close, "outside closes");
+    }
+
+    #[test]
+    fn every_essential_cas_function_is_in_the_cas_menus() {
+        let t = Toolbox::cas();
+        let mut all = Vec::new();
+        leaves(&t.tabs[1].1, &mut all);
+        let names: Vec<&str> = all
+            .iter()
+            .filter_map(|e| if let Item(c, _) = e { Some(c.trim().trim_end_matches("()")) } else { None })
+            .collect();
+        for f in crate::catalog::ESSENTIAL_CAS {
+            assert!(names.contains(f), "{f} missing from the CAS Toolbox");
+            assert!(crate::catalog::lookup(f).is_some(), "{f} missing from the catalog");
+        }
+        // And every CAS menu item is documented, so its help line is never bare.
+        for n in names {
+            assert!(crate::catalog::lookup(n).is_some(), "{n} in the menus but not in the catalog");
+        }
     }
 }

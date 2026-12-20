@@ -12,6 +12,8 @@
 extern crate alloc;
 
 pub mod build;
+pub mod catalog;
+pub mod complete;
 pub mod font;
 pub mod form;
 pub mod icons;
