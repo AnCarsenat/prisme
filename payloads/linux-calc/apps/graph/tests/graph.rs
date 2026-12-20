@@ -214,9 +214,10 @@ fn touch_tap_traces_the_curve_drag_pans_pinch_zooms() {
 fn symb_touch_selects_then_edits_and_toggles() {
     let (mut g, mut s) = (Graph::new(), System::default());
     press(&mut g, &mut s, &[Key::Symb]);
-    tap(&mut g, &mut s, 15, 14 + 34 + 17); // the box of F2
+    let f2 = (14 + prisme_graph::SYMB_ROW + prisme_graph::SYMB_ROW / 2) as u16; // the box of F2
+    tap(&mut g, &mut s, 15, f2);
     assert_eq!(g.table(1, &s)[0].1.len(), 1, "F2 hidden: one column left");
-    tap(&mut g, &mut s, 15, 14 + 34 + 17);
+    tap(&mut g, &mut s, 15, f2);
     assert_eq!(g.table(1, &s)[0].1.len(), 2, "shown again");
 }
 

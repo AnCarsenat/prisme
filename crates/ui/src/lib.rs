@@ -35,7 +35,6 @@ use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
-use embedded_graphics::text::{Baseline, Text};
 use prisme_hal::{Event, Framebuffer, HEIGHT, WIDTH};
 
 pub use system::{Angle, CasMode, Entry, System};
@@ -124,7 +123,7 @@ pub fn fill_rect(fb: &mut Framebuffer, r: Rectangle, c: Rgb565) {
 pub fn text(fb: &mut Framebuffer, s: &str, at: Point, st: MonoTextStyle<'_, Rgb565>) -> i32 {
     let color = st.text_color.unwrap_or(Rgb565::BLACK);
     if font::is(st.font, font::SMALL) {
-        return Text::with_baseline(s, at, st, Baseline::Top).draw(fb).map_or(at.x, |p| p.x);
+        return font::draw_small(fb, s, at.x, at.y, color);
     }
     if font::is(st.font, font::CODE) {
         return font::draw_mono(fb, s, at.x, at.y, color);
@@ -135,7 +134,7 @@ pub fn text(fb: &mut Framebuffer, s: &str, at: Point, st: MonoTextStyle<'_, Rgb5
 /// Width in pixels of `s` in a monospace style.
 pub fn text_width(s: &str, st: MonoTextStyle<'_, Rgb565>) -> i32 {
     if font::is(st.font, font::SMALL) {
-        return s.chars().count() as i32 * st.font.character_size.width as i32;
+        return (font::small_advance(s) - 1).max(0);
     }
     if font::is(st.font, font::CODE) {
         return s.chars().count() as i32 * font::MONO_W;
