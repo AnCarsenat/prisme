@@ -861,3 +861,27 @@ fn cas_commands_one_tap_away() {
     press(&mut h, &[Key::D5, Key::D1]);
     assert!(!h.toolbox_open());
 }
+
+// ---- autocompletion ----
+
+#[test]
+fn completion_in_the_cas_and_calc() {
+    let mut h = host(LIGHT);
+    h.open_app(Box::new(prisme_cas_app::CasApp::new(Box::new(GiacLike))));
+    press(&mut h, &keys_for("fa"));
+    golden(&h, "complete-cas.png");
+    press(&mut h, &[Key::Down, Key::Enter]); // factor(|)
+    press(&mut h, &keys_for("x^2-1"));
+    h.handle(key(Key::Enter));
+    golden(&h, "complete-cas-done.png"); // factor(x^2-1) answered: the name was completed
+
+    // Calc offers its own functions only (no CAS commands), in textbook entry too.
+    let mut h = host(LIGHT);
+    h.handle(key(Key::Home));
+    press(&mut h, &keys_for("si"));
+    golden(&h, "complete-calc.png");
+    press(&mut h, &[Key::Down, Key::Down, Key::Enter]); // sinh(|)
+    press(&mut h, &[Key::D0]);
+    h.handle(key(Key::Enter));
+    golden(&h, "complete-calc-done.png");
+}

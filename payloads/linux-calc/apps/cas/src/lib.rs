@@ -28,8 +28,9 @@ use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_cas::{Cas, Settings};
-use prisme_hal::{Event, Framebuffer, Key};
+use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_math::parse_display;
+use prisme_ui::complete::{Completed, Completion};
 use prisme_ui::font::{BODY, LABEL, LH};
 use prisme_ui::input::{draw_line, Input, TextInput};
 use prisme_ui::textbook::{layout, Lay};
@@ -98,11 +99,13 @@ pub struct CasApp {
     input: TextInput,
     history: Vec<Record>,
     recall: Option<usize>,
+    /// Names offered while one is typed.
+    complete: Completion,
 }
 
 impl CasApp {
     pub fn new(engine: Box<dyn Cas>) -> Self {
-        Self { engine, input: TextInput::new(), history: Vec::new(), recall: None }
+        Self { engine, input: TextInput::new(), history: Vec::new(), recall: None, complete: Completion::new() }
     }
 
     /// The last answer (or error).
@@ -252,23 +255,8 @@ fn draw_answer(fb: &mut Framebuffer, s: &str, right: i32, top: i32, ink: Rgb565)
     }
 }
 
-impl App for CasApp {
-    fn name(&self) -> &str {
-        "CAS"
-    }
-
-    fn clear(&mut self, _: &mut System) -> bool {
-        self.history.clear();
-        self.input.clear();
-        self.recall = None;
-        true
-    }
-
-    fn softkeys(&self, _: &System) -> [&str; 6] {
-        LABELS
-    }
-
-    fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
+impl CasApp {
+    fn handle_key(&mut self, ev: Event, sys: &mut System) -> AppAction {
         let Event::Key { key, pressed: true } = ev else { return AppAction::None };
         match key {
             Key::Up | Key::Down => return self.recall(key),
@@ -296,6 +284,43 @@ impl App for CasApp {
             Input::Changed => AppAction::Redraw,
             Input::Unhandled(_) => AppAction::None,
         }
+    }
+}
+
+impl App for CasApp {
+    fn name(&self) -> &str {
+        "CAS"
+    }
+
+    fn clear(&mut self, _: &mut System) -> bool {
+        self.history.clear();
+        self.input.clear();
+        self.recall = None;
+        true
+    }
+
+    fn softkeys(&self, _: &System) -> [&str; 6] {
+        LABELS
+    }
+
+    fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
+        let done = match ev {
+            Event::Key { key, pressed: true } => self.complete.key(key),
+            Event::Touch { x, y, phase: TouchPhase::Up } => self.complete.tap(x as i32, y as i32, INPUT_Y - 2),
+            _ => Completed::NotMine,
+        };
+        match done {
+            Completed::Redraw => return AppAction::Redraw,
+            Completed::Insert(s) => {
+                self.input.type_text(&s);
+                self.complete.update(self.input.word(), true);
+                return AppAction::Redraw;
+            }
+            Completed::NotMine => {}
+        }
+        let a = self.handle_key(ev, sys);
+        self.complete.update(self.input.word(), true);
+        a
     }
 
     fn softkey(&mut self, index: usize, _: &mut System) -> AppAction {
@@ -349,6 +374,7 @@ impl App for CasApp {
             let _ = Line::new(Point::new(6, sep), Point::new(WIDTH_I - 6, sep)).into_styled(hair).draw(fb);
         }
         draw_line(fb, &self.input, "", INPUT_Y, sys);
+        self.complete.draw(fb, INPUT_Y - 2, sys);
     }
 }
 

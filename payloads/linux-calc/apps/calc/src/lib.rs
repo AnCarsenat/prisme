@@ -26,8 +26,9 @@ use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use embedded_graphics::primitives::{Line, PrimitiveStyle};
-use prisme_hal::{Event, Framebuffer, Key};
+use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_math::{eval, format, parse, Ctx, Node, Op, Rpn};
+use prisme_ui::complete::{Completed, Completion};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{draw_line, Alpha, Input, TextInput};
 use prisme_ui::mathinput::MathInput;
@@ -56,6 +57,8 @@ pub struct Calc {
     message: Option<String>,
     /// RPN+ timeline view: the selected step, when open.
     timeline: Option<usize>,
+    /// Function names offered while one is typed (Textbook and Algebraic).
+    complete: Completion,
 }
 
 const LINE: i32 = prisme_ui::font::ROW;
@@ -378,6 +381,38 @@ impl Calc {
     }
 }
 
+impl Calc {
+    fn update_completion(&mut self) {
+        let w = if self.math_active { self.math.word() } else { self.input.word().into() };
+        self.complete.update(&w, false);
+    }
+
+    /// Top of the entry line (the completion list sits just above it).
+    fn entry_top(&self, sys: &System) -> i32 {
+        if sys.entry == Entry::Textbook {
+            let (_, up, down) = self.math.metrics();
+            let ch = prisme_ui::font::CH;
+            (INPUT_Y + ch - 3).min(INPUT_Y + ch - down) - up - 2
+        } else {
+            INPUT_Y - 2
+        }
+    }
+
+    fn handle_entry(&mut self, ev: Event, sys: &mut System) -> AppAction {
+        let Event::Key { key, pressed: true } = ev else { return AppAction::None };
+        self.message = None;
+        self.rpn.zero_fill = sys.entry == Entry::RpnPlus;
+        if !sys.entry.is_rpn() {
+            self.timeline = None;
+        }
+        match sys.entry {
+            Entry::Rpn | Entry::RpnPlus => self.handle_rpn(key, sys),
+            Entry::Textbook => self.handle_algebraic(key, sys, true),
+            Entry::Algebraic => self.handle_algebraic(key, sys, false),
+        }
+    }
+}
+
 impl App for Calc {
     fn name(&self) -> &str {
         "Calc"
@@ -410,17 +445,32 @@ impl App for Calc {
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
         self.math_active = sys.entry == Entry::Textbook;
-        let Event::Key { key, pressed: true } = ev else { return AppAction::None };
-        self.message = None;
-        self.rpn.zero_fill = sys.entry == Entry::RpnPlus;
         if !sys.entry.is_rpn() {
-            self.timeline = None;
+            // Function names offered as they are typed.
+            let done = match ev {
+                Event::Key { key, pressed: true } => self.complete.key(key),
+                Event::Touch { x, y, phase: TouchPhase::Up } => {
+                    self.complete.tap(x as i32, y as i32, self.entry_top(sys))
+                }
+                _ => Completed::NotMine,
+            };
+            match done {
+                Completed::Redraw => return AppAction::Redraw,
+                Completed::Insert(t) => {
+                    if self.math_active {
+                        self.math.type_text(&t);
+                    } else {
+                        self.input.type_text(&t);
+                    }
+                    self.update_completion();
+                    return AppAction::Redraw;
+                }
+                Completed::NotMine => {}
+            }
         }
-        match sys.entry {
-            Entry::Rpn | Entry::RpnPlus => self.handle_rpn(key, sys),
-            Entry::Textbook => self.handle_algebraic(key, sys, true),
-            Entry::Algebraic => self.handle_algebraic(key, sys, false),
-        }
+        let a = self.handle_entry(ev, sys);
+        self.update_completion();
+        a
     }
 
     fn softkey(&mut self, index: usize, sys: &mut System) -> AppAction {
@@ -498,6 +548,7 @@ impl App for Calc {
                     let st = MonoTextStyle::new(LABEL, sys.theme.muted);
                     text(fb, mode, Point::new(WIDTH_I - 6 - text_width(mode, st), INPUT_Y + 1), st);
                 }
+                self.complete.draw(fb, self.entry_top(sys), sys);
                 return;
             }
             Entry::Algebraic => self.draw_algebraic(fb, sys, false, INPUT_Y - 4),
@@ -508,5 +559,8 @@ impl App for Calc {
             _ => "",
         };
         draw_line(fb, &self.input, prefix, INPUT_Y, sys);
+        if sys.entry == Entry::Algebraic {
+            self.complete.draw(fb, self.entry_top(sys), sys);
+        }
     }
 }

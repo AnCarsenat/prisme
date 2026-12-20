@@ -16,3 +16,6 @@ giac = ["dep:cc"]
 
 [build-dependencies]
 cc = { version = "1", optional = true }
+
+[dev-dependencies]
+prisme-ui = { workspace = true }
