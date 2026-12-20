@@ -1,9 +1,9 @@
 //! Autocompletion for function names, from the [`catalog`](crate::catalog).
 //!
 //! As a name is typed (two letters or more), the matching commands pop up above the entry line,
-//! shortest first. **Down** goes into the list, **Up** back out of it, **Enter** (or a tap)
-//! completes the name with its brackets and the cursor inside, **Esc** hides the list until
-//! the name changes. Keys the list does not use go on to the entry as usual. The highlighted
+//! shortest first, the first one highlighted. **Up/Down** choose, **Right** (or a tap) completes
+//! the name with its brackets and the cursor inside, **Esc** hides the list until the name
+//! changes; Enter still evaluates the line. Keys the list does not use go on to the entry as usual. The highlighted
 //! command's help ("factor(expr): factor  e.g. factor(x^2-1)") shows on a line above the list.
 
 use alloc::string::String;
@@ -37,8 +37,8 @@ pub enum Completed {
 pub struct Completion {
     word: String,
     matches: Vec<&'static Doc>,
-    /// Highlighted line, once Down went into the list.
-    sel: Option<usize>,
+    /// Highlighted line.
+    sel: usize,
     /// Esc pressed for this word: stay hidden until it changes.
     dismissed: Option<String>,
 }
@@ -54,7 +54,7 @@ impl Completion {
             return;
         }
         self.word = word.into();
-        self.sel = None;
+        self.sel = 0;
         self.matches = if word.len() >= MIN_PREFIX { complete(word, cas) } else { Vec::new() };
         if self.dismissed.as_deref() != Some(word) {
             self.dismissed = None;
@@ -72,7 +72,7 @@ impl Completion {
 
     /// Help for the highlighted command (or the first one).
     pub fn help(&self) -> Option<String> {
-        self.visible().then(|| help_line(self.matches[self.sel.unwrap_or(0)]))
+        self.visible().then(|| help_line(self.matches[self.sel.min(self.matches.len() - 1)]))
     }
 
     fn accept(&mut self, i: usize) -> Completed {
@@ -82,7 +82,7 @@ impl Completion {
             rest.push_str("()");
         }
         self.matches.clear();
-        self.sel = None;
+        self.sel = 0;
         Completed::Insert(rest)
     }
 
@@ -91,15 +91,13 @@ impl Completion {
             return Completed::NotMine;
         }
         let n = self.matches.len();
-        match (key, self.sel) {
-            (Key::Down, None) => self.sel = Some(0),
-            (Key::Down, Some(i)) => self.sel = Some((i + 1) % n),
-            (Key::Up, Some(0)) => self.sel = None,
-            (Key::Up, Some(i)) => self.sel = Some(i - 1),
-            (Key::Enter, Some(i)) => return self.accept(i),
-            (Key::Esc, _) => {
+        match key {
+            Key::Down => self.sel = (self.sel + 1) % n,
+            Key::Up => self.sel = (self.sel + n - 1) % n,
+            Key::Right => return self.accept(self.sel.min(n - 1)),
+            Key::Esc => {
                 self.dismissed = Some(self.word.clone());
-                self.sel = None;
+                self.sel = 0;
             }
             _ => return Completed::NotMine,
         }
@@ -107,7 +105,7 @@ impl Completion {
     }
 
     fn first(&self) -> usize {
-        self.sel.unwrap_or(0).saturating_sub(SHOWN - 1)
+        self.sel.saturating_sub(SHOWN - 1)
     }
 
     fn rect(&self, bottom: i32) -> Rectangle {
@@ -146,7 +144,7 @@ impl Completion {
         let first = self.first();
         for (k, d) in self.matches.iter().enumerate().skip(first).take(SHOWN) {
             let y = r.top_left.y + 1 + (k - first) as i32 * ROW;
-            let on = self.sel == Some(k);
+            let on = self.sel == k;
             if on {
                 fill(
                     fb,
@@ -163,16 +161,20 @@ impl Completion {
             text(fb, rest, Point::new(x2, y + 1), MonoTextStyle::new(BODY, if on { ink } else { t.muted }));
         }
         // The highlighted command's help, on a line just above the list.
-        if let Some(h) = self.help() {
+        if let Some(mut h) = self.help() {
+            // Without the example if the whole line does not fit.
+            if h.len() as i32 * crate::font::LW > WIDTH_I - 12 {
+                h = crate::catalog::help_short(self.matches[self.sel.min(self.matches.len() - 1)]);
+            }
             let y = r.top_left.y - crate::font::LROW - 1;
-            let w = (h.len() as i32 * crate::font::LW + 6).min(WIDTH_I - 8);
-            fill(fb, Rectangle::new(Point::new(4, y - 1), Size::new(w as u32, crate::font::LROW as u32 + 1)), t.paper);
+            // A full-width band, so nothing of the history shows through around the text.
+            let band = Rectangle::new(Point::new(0, y - 2), Size::new(WIDTH_I as u32, crate::font::LROW as u32 + 2));
+            fill(fb, band, t.paper);
             text(fb, &h, Point::new(6, y), MonoTextStyle::new(LABEL, t.muted));
         }
-        if self.sel.is_none() {
-            // A hint on how to get in.
+        {
             let st = MonoTextStyle::new(LABEL, t.muted);
-            let hint = "Down: choose";
+            let hint = "> : complete";
             let x = r.top_left.x + r.size.width as i32 + 4;
             if x + hint.len() as i32 * crate::font::LW < WIDTH_I {
                 text(fb, hint, Point::new(x, bottom - ROW + 1), st);
@@ -191,9 +193,13 @@ fn label(d: &Doc) -> String {
 }
 
 /// The name being typed: the letters, digits and underscores just before `cursor` in `line`,
-/// if they start with a letter.
+/// if they start with a letter and the cursor is at the end of the name (not inside a word).
 pub fn word_before(line: &str, cursor: usize) -> &str {
-    let head = &line[..cursor.min(line.len())];
+    let cursor = cursor.min(line.len());
+    let (Some(head), Some(tail)) = (line.get(..cursor), line.get(cursor..)) else { return "" };
+    if tail.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+        return "";
+    }
     let start = head.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
     let w = &head[start..];
     if w.starts_with(|c: char| c.is_ascii_alphabetic()) {
@@ -213,6 +219,7 @@ mod tests {
         assert_eq!(word_before("sin(x)+co", 9), "co");
         assert_eq!(word_before("12", 2), "");
         assert_eq!(word_before("normald_c", 9), "normald_c");
+        assert_eq!(word_before("factor", 3), "", "inside a word: nothing to complete");
     }
 
     #[test]
@@ -220,6 +227,9 @@ mod tests {
         let mut c = Completion::new();
         c.update("fa", true);
         assert_eq!(c.names(), ["factor", "factorial"]);
+        c.update("int", true);
+        assert_eq!(c.names(), ["int", "integrate"], "the name as typed first");
+        assert_eq!(c.key(Key::Right), Completed::Insert("()".into()));
         c.update("fa", false);
         assert!(!c.visible() || c.names() == ["factor", "factorial"]);
         let mut home = Completion::new();
@@ -230,14 +240,17 @@ mod tests {
     }
 
     #[test]
-    fn down_enter_completes_with_brackets() {
+    fn right_completes_up_down_choose() {
         let mut c = Completion::new();
         c.update("fa", true);
-        assert_eq!(c.key(Key::Enter), Completed::NotMine, "Enter still evaluates until Down");
-        c.key(Key::Down);
+        assert_eq!(c.key(Key::Enter), Completed::NotMine, "Enter still evaluates");
+        assert!(c.help().unwrap().starts_with("factor(expr)"), "the first match is highlighted");
         c.key(Key::Down);
         assert!(c.help().unwrap().starts_with("factorial(n)"));
-        assert_eq!(c.key(Key::Enter), Completed::Insert("ctorial()".into()));
+        c.key(Key::Down);
+        assert!(c.help().unwrap().starts_with("factor(expr)"), "wraps");
+        c.key(Key::Up);
+        assert_eq!(c.key(Key::Right), Completed::Insert("ctorial()".into()));
         assert!(!c.visible());
     }
 
@@ -257,7 +270,6 @@ mod tests {
     fn constants_complete_without_brackets() {
         let mut c = Completion::new();
         c.update("an", false);
-        c.key(Key::Down);
-        assert_eq!(c.key(Key::Enter), Completed::Insert("s".into()));
+        assert_eq!(c.key(Key::Right), Completed::Insert("s".into()));
     }
 }

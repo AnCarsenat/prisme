@@ -703,7 +703,10 @@ impl Host {
                     }
                     return HostAction::Redraw;
                 }
-                Key::Home | Key::Cas if self.panel.is_none() && self.toolbox.is_none() => {
+                Key::Home | Key::Cas => {
+                    // As on HP OS, these keys close any menu and go.
+                    self.panel = None;
+                    self.toolbox = None;
                     let id = if key == Key::Home { AppId::Calc } else { AppId::Cas };
                     if self.fg.0 != Some(id) {
                         self.open(id);
@@ -711,7 +714,8 @@ impl Host {
                     self.shift = false;
                     return HostAction::Redraw;
                 }
-                Key::Apps if self.panel.is_none() && self.app.is_some() => {
+                Key::Apps if self.app.is_some() || self.panel.is_some() => {
+                    self.panel = None;
                     self.leave();
                     self.shift = false;
                     return HostAction::Redraw;

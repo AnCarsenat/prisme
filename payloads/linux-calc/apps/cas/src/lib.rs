@@ -241,16 +241,47 @@ fn pretty(s: &str) -> Option<Lay> {
 }
 
 /// Draw `s` right-aligned at `right` with its baseline at `base`: textbook if possible.
-fn draw_answer(fb: &mut Framebuffer, s: &str, right: i32, top: i32, ink: Rgb565) -> i32 {
+/// How a history line is shown: in textbook form if it reads as one expression and fits the
+/// width, else as text wrapped onto as many lines as it needs (long answers are never cut off).
+enum Shown {
+    Pretty(Lay),
+    Lines(Vec<String>),
+}
+
+const WIDTH_AVAIL: i32 = WIDTH_I - 12;
+
+fn shown(s: &str, cw: i32) -> Shown {
     match pretty(s) {
-        Some(l) => {
-            l.draw(fb, right - l.w, top + l.up, ink);
-            l.height()
+        Some(l) if l.w <= WIDTH_AVAIL => Shown::Pretty(l),
+        _ => {
+            let cols = (WIDTH_AVAIL / cw).max(1) as usize;
+            let chars: Vec<char> = s.chars().collect();
+            Shown::Lines(chars.chunks(cols).map(|c| c.iter().collect()).collect())
         }
-        None => {
-            let st = MonoTextStyle::new(BODY, ink);
-            text(fb, s, Point::new(right - text_width(s, st), top), st);
-            LINE
+    }
+}
+
+impl Shown {
+    fn height(&self) -> i32 {
+        match self {
+            Shown::Pretty(l) => l.height() + 2,
+            Shown::Lines(v) => v.len().max(1) as i32 * LINE,
+        }
+    }
+
+    /// Draw from `top`: entries on the left, answers on the right (wrapped text from the left).
+    fn draw(&self, fb: &mut Framebuffer, top: i32, right_align: bool, st: MonoTextStyle<'_, Rgb565>, ink: Rgb565) {
+        match self {
+            Shown::Pretty(l) => {
+                let x = if right_align { WIDTH_I - 6 - l.w } else { 6 };
+                l.draw(fb, x, top + l.up, ink);
+            }
+            Shown::Lines(v) => {
+                for (k, line) in v.iter().enumerate() {
+                    let x = if right_align && v.len() == 1 { WIDTH_I - 6 - text_width(line, st) } else { 6 };
+                    text(fb, line, Point::new(x, top + k as i32 * LINE), st);
+                }
+            }
         }
     }
 }
@@ -342,33 +373,29 @@ impl App for CasApp {
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
         let mut y = INPUT_Y - 4;
         for r in self.history.iter().rev() {
-            let entry = pretty(&r.input);
-            let entry_h = entry.as_ref().map_or(LINE, |l| l.height() + 2);
-            let answer_h = match (&r.plot, &r.result) {
-                (Some(_), _) => PLOT_H + 4,
-                (None, Ok(s)) => pretty(s).map_or(LINE, |l| l.height() + 2),
-                (None, Err(_)) => LINE,
+            let body = MonoTextStyle::new(BODY, t.ink);
+            let err = MonoTextStyle::new(LABEL, t.accent);
+            let entry = shown(&r.input, prisme_ui::font::CW);
+            let entry_h = entry.height();
+            let answer = match &r.result {
+                Ok(s) => shown(s, prisme_ui::font::CW),
+                // Errors: plain text in the small font, wrapped.
+                Err(e) => match shown(e, prisme_ui::font::LW) {
+                    Shown::Pretty(_) => Shown::Lines(alloc::vec![e.clone()]),
+                    lines => lines,
+                },
             };
+            let answer_h = if r.plot.is_some() { PLOT_H + 4 } else { answer.height() };
             y -= entry_h + answer_h + 3;
             if y < CONTENT.top_left.y {
                 break;
             }
-            match &entry {
-                Some(l) => l.draw(fb, 6, y + 1 + l.up, t.ink),
-                None => {
-                    text(fb, &r.input, Point::new(6, y + 1), MonoTextStyle::new(BODY, t.ink));
-                }
-            }
+            entry.draw(fb, y + 1, false, body, t.ink);
             let ay = y + entry_h;
             match (&r.plot, &r.result) {
                 (Some(p), _) => draw_plot(fb, p, ay + 2, sys),
-                (None, Ok(s)) => {
-                    draw_answer(fb, s, WIDTH_I - 6, ay + 1, t.ink);
-                }
-                (None, Err(e)) => {
-                    let st = MonoTextStyle::new(LABEL, t.accent);
-                    text(fb, e, Point::new((WIDTH_I - 6 - text_width(e, st)).max(6), ay + 1), st);
-                }
+                (None, Ok(_)) => answer.draw(fb, ay + 1, true, body, t.ink),
+                (None, Err(_)) => answer.draw(fb, ay + 1, true, err, t.accent),
             }
             let sep = ay + answer_h + 1;
             let _ = Line::new(Point::new(6, sep), Point::new(WIDTH_I - 6, sep)).into_styled(hair).draw(fb);

@@ -59,6 +59,8 @@ pub struct Calc {
     timeline: Option<usize>,
     /// Function names offered while one is typed (Textbook and Algebraic).
     complete: Completion,
+    /// The system as of the last event (for Toolbox text, which arrives without it).
+    last_sys: System,
 }
 
 const LINE: i32 = prisme_ui::font::ROW;
@@ -445,6 +447,7 @@ impl App for Calc {
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
         self.math_active = sys.entry == Entry::Textbook;
+        self.last_sys = *sys;
         if !sys.entry.is_rpn() {
             // Function names offered as they are typed.
             let done = match ev {
@@ -518,6 +521,20 @@ impl App for Calc {
     fn insert(&mut self, text: &str) -> Option<AppAction> {
         if self.timeline.is_some() {
             return None;
+        }
+        // RPN: a function from the Toolbox works on level 1 and a constant is pushed, as the
+        // keys do; typing "sin()" on an RPN line would mean nothing.
+        if self.last_sys.entry.is_rpn() {
+            let sys = self.last_sys;
+            if let Some(f) = prisme_math::FUNCTIONS.iter().find(|f| text == alloc::format!("{f}()")) {
+                self.rpn_apply(Op::Func(f), &sys);
+                return Some(AppAction::Redraw);
+            }
+            if !text.ends_with("()") {
+                self.input.type_text(text);
+                self.commit(&sys); // pushes pi, e...
+                return Some(AppAction::Redraw);
+            }
         }
         // Textbook mode types in 2D; the others on one line.
         if self.math_active {

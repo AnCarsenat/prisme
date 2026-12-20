@@ -27,7 +27,8 @@ pub fn for_char(c: char) -> Vec<Key> {
         '*' => one(Key::Multiply),
         '/' => one(Key::Divide),
         '^' => one(Key::Pow),
-        '(' | '[' => one(Key::Paren),
+        '(' => one(Key::Paren),
+        '[' => vec![Key::Shift, Key::Paren],
         // The bracket key types "()": ")" steps over the closing bracket.
         ')' | ']' => one(Key::Right),
         '=' => vec![Key::Shift, Key::Dot],
