@@ -133,7 +133,8 @@ next to HP OS, fully reversible, verified at every step — and what it is waiti
 ## Try it
 
 The home screen, **Calc** (Textbook, Algebraic, RPN or RPN+), **Graph** (functions, polar,
-parametric, implicit, inequalities; Fcn analysis), **CAS** (the real Giac engine, see below) and
+parametric, implicit, inequalities; Fcn analysis), **CAS** (the real Giac engine, see below),
+**Python** (a shell and `.py` scripts, with `micropython` or `python3` from your computer) and
 **Shell** (a Linux-style system shell) run in a desktop simulator —
 no calculator needed:
 

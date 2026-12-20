@@ -131,6 +131,19 @@ impl TextInput {
         }
     }
 
+    /// Type `s`, then put the cursor `back` characters before its end (templates such as
+    /// `for i in range():` with the cursor inside the brackets).
+    pub fn type_template(&mut self, s: &str, back: usize) {
+        let start = self.cursor;
+        self.type_text(s);
+        self.cursor = start + s.len().saturating_sub(back);
+    }
+
+    /// No Shift and no Alpha pending: a key types its plain meaning.
+    pub fn plain(&self) -> bool {
+        !self.shift && matches!(self.alpha, Alpha::Off)
+    }
+
     pub fn clear(&mut self) {
         self.set("");
     }

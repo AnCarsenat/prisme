@@ -307,12 +307,12 @@ pub fn open(id: AppId, fs: &prisme_fs::SharedFs) -> Box<dyn App> {
         AppId::Cas => Box::new(prisme_cas_app::CasApp::new(cas)),
         AppId::Calc => Box::new(prisme_calc::Calc::new()),
         AppId::Graph => Box::new(prisme_graph::Graph::new()),
+        AppId::Python => Box::new(prisme_python_app::PythonApp::new(prisme_python::engine(), fs.clone())),
         AppId::Shell => Box::new(prisme_shell::Shell::with_fs(fs.clone())),
         AppId::Files => Box::new(prisme_sysapps::Files::new(fs.clone())),
         AppId::Editor => Box::new(prisme_sysapps::Editor::new(fs.clone())),
         AppId::Settings => Box::new(prisme_sysapps::Settings::new(&engine, prisme_ui::build::this())),
         AppId::About => Box::new(prisme_sysapps::About::new(&engine)),
-        other => Box::new(Placeholder(info(other), "not built yet")),
     }
 }
 
@@ -509,7 +509,10 @@ impl Host {
                 if a == AppAction::None {
                     if let Event::Key { key: Key::Toolbox, pressed: true } = ev {
                         if app.insert("").is_some() {
-                            self.toolbox = Some(Toolbox::new(app.name() == "CAS"));
+                            self.toolbox = Some(match app.name() {
+                                "Python" => Toolbox::python(),
+                                name => Toolbox::new(name == "CAS"),
+                            });
                             return HostAction::Redraw;
                         }
                     }

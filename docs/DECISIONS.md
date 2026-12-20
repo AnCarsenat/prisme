@@ -366,6 +366,27 @@ risky apps off, and is this firmware the real release or something modified?
 
 ---
 
+## ADR-0015 — Python runs in its own process: MicroPython on the calculator
+
+**Context.** The HP Prime's Python app is MicroPython. Students expect the same language and the
+same speed of start-up, and a script with an endless loop or a crash must not take the calculator
+down with it.
+
+**Decision.**
+- The Python app talks to an engine trait (`prisme-python`), like the CAS. The real engine runs
+  the interpreter as a **child process** and drives it over stdin/stdout with a small driver
+  script: code in, printed output and a one-line error out.
+- On the calculator the interpreter is **MicroPython** (MIT), shipped in the payload's rootfs. On a
+  desktop the simulator uses `micropython` if installed, else `python3`; `PRISME_PYTHON` overrides.
+- A run is stopped after 10 s; the interpreter is killed and a fresh one starts (variables lost,
+  and the console says so).
+- `from math import *` is done for you and `ln` is `log`, as students type on a calculator.
+- `input()` refuses for now instead of hanging; interactive input comes with a proper prompt UI.
+
+**Consequences.** No interpreter is linked into the launcher, so its licence and size stay apart;
+a separate process costs a few MB of RAM, acceptable on 256 MB. Python stays blocked in exam mode
+(ADR-0014). Cross-building MicroPython for the rootfs joins the ARM Giac build in the payload work.
+
 ## Open questions (not yet decided)
 
 - Exact RAM size and NAND OOB layout per G2 revision (affects slot sizing; needs hardware).

@@ -2,7 +2,7 @@
 //! at the cursor of the app's text entry. Functions arrive as `name()` with the cursor inside.
 //!
 //! Tabs: **Math**, **CAS** (only in the CAS app, where the engine understands them) and
-//! **Const**. Keys: ←→ change tab, ↑↓ choose, Enter or a digit 1–9 inserts, Esc or Toolbox
+//! **Const**; in the Python app, **Python** (syntax without a key), **Math** and **Const**. Keys: ←→ change tab, ↑↓ choose, Enter or a digit 1–9 inserts, Esc or Toolbox
 //! closes. Touch: tap a tab, tap an item.
 
 use embedded_graphics::mono_font::ascii::FONT_6X10;
@@ -46,6 +46,58 @@ const CAS: &[Item] = &[
     ("normal()", "normal form"),
 ];
 
+/// Python: what has no key on the keyboard.
+const PYTHON: &[Item] = &[
+    (":", "colon, ends def/for/if"),
+    ("\"\"", "string"),
+    ("def ", "define a function"),
+    ("return ", "return a value"),
+    ("for ", "loop over"),
+    (" in ", "in"),
+    ("range()", "0, 1, ... n-1"),
+    ("while ", "loop while true"),
+    ("if ", "if"),
+    ("elif ", "else if"),
+    ("else:", "otherwise"),
+    ("print()", "print"),
+    ("==", "equal?"),
+    ("!=", "not equal?"),
+    ("<=", "at most"),
+    (">=", "at least"),
+    (" and ", "both"),
+    (" or ", "either"),
+    ("not ", "negation"),
+    ("True", "true"),
+    ("False", "false"),
+    ("[]", "list"),
+    ("len()", "length"),
+    ("import ", "import a module"),
+    ("_", "underscore"),
+    ("#", "comment"),
+];
+
+/// Python's names for the maths (with `from math import *` done).
+const PY_MATH: &[Item] = &[
+    ("sin()", "sine"),
+    ("cos()", "cosine"),
+    ("tan()", "tangent"),
+    ("asin()", "inverse sine"),
+    ("acos()", "inverse cosine"),
+    ("atan()", "inverse tangent"),
+    ("sqrt()", "square root"),
+    ("ln()", "natural logarithm"),
+    ("log10()", "logarithm base 10"),
+    ("exp()", "e to the power"),
+    ("abs()", "absolute value"),
+    ("floor()", "round down"),
+    ("ceil()", "round up"),
+    ("round()", "round to nearest"),
+    ("//", "integer division"),
+    ("%", "remainder"),
+];
+
+const PY_CONST: &[Item] = &[("pi", "3.14159..."), ("e", "2.71828...")];
+
 const CONST: &[Item] = &[("pi", "3.14159..."), ("e", "2.71828..."), ("ans", "last answer")];
 
 const ROW: i32 = 14;
@@ -72,11 +124,17 @@ pub struct Toolbox {
 
 const WITH_CAS: &[(&str, &[Item])] = &[("Math", MATH), ("CAS", CAS), ("Const", CONST)];
 const WITHOUT_CAS: &[(&str, &[Item])] = &[("Math", MATH), ("Const", CONST)];
+const FOR_PYTHON: &[(&str, &[Item])] = &[("Python", PYTHON), ("Math", PY_MATH), ("Const", PY_CONST)];
 
 impl Toolbox {
     /// `cas`: show the CAS commands (only the CAS app can run them).
     pub fn new(cas: bool) -> Self {
         Toolbox { tabs: if cas { WITH_CAS } else { WITHOUT_CAS }, tab: 0, sel: 0, first: 0 }
+    }
+
+    /// For the Python app: Python syntax first, then the maths under Python's names.
+    pub fn python() -> Self {
+        Toolbox { tabs: FOR_PYTHON, tab: 0, sel: 0, first: 0 }
     }
 
     /// Names of the tabs, for tests.
