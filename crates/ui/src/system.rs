@@ -114,6 +114,115 @@ impl Entry {
     }
 }
 
+/// Apps exam mode can block, in launcher order. Settings and About are never blocked:
+/// Settings is the way out of exam mode.
+pub const EXAM_APPS: [&str; 7] = ["CAS", "Calc", "Graph", "Python", "Shell", "Editor", "Files"];
+
+/// What happens to your files (`/home/user`) when exam mode starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExamData {
+    /// They stay; the blocked apps cannot show them.
+    #[default]
+    Keep,
+    /// Set aside for the exam (an empty home folder), back when it ends.
+    Hide,
+    /// Deleted when the exam starts.
+    Erase,
+}
+
+impl ExamData {
+    pub fn toggled(self) -> Self {
+        match self {
+            ExamData::Keep => ExamData::Hide,
+            ExamData::Hide => ExamData::Erase,
+            ExamData::Erase => ExamData::Keep,
+        }
+    }
+
+    pub fn long(self) -> &'static str {
+        match self {
+            ExamData::Keep => "Keep",
+            ExamData::Hide => "Hide until the end",
+            ExamData::Erase => "Erase at start",
+        }
+    }
+}
+
+/// Time limits offered, in minutes (0: none).
+pub const EXAM_LIMITS: [u16; 7] = [0, 30, 60, 90, 120, 180, 240];
+
+/// How exam mode behaves; set before it starts, locked while it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExamConfig {
+    /// Bit `i` set: `EXAM_APPS[i]` is blocked.
+    pub blocked: u8,
+    pub data: ExamData,
+    /// Digits needed to leave early; `pin_len == 0`: no password.
+    pub pin: [u8; 8],
+    pub pin_len: u8,
+    /// Minutes after which exam mode ends by itself (0: when you leave it).
+    pub limit: u16,
+}
+
+impl Default for ExamConfig {
+    fn default() -> Self {
+        // CAS, Python, Shell, Editor, Files.
+        ExamConfig { blocked: 0b111_1001, data: ExamData::Keep, pin: [0; 8], pin_len: 0, limit: 0 }
+    }
+}
+
+impl ExamConfig {
+    pub fn blocks(&self, app: &str) -> bool {
+        EXAM_APPS.iter().position(|a| *a == app).is_some_and(|i| self.blocked & (1 << i) != 0)
+    }
+
+    pub fn toggle(&mut self, i: usize) {
+        self.blocked ^= 1 << i;
+    }
+
+    pub fn has_pin(&self) -> bool {
+        self.pin_len > 0
+    }
+
+    /// Set the password from typed digits (up to 8); empty clears it.
+    pub fn set_pin(&mut self, digits: &str) {
+        self.pin = [0; 8];
+        self.pin_len = 0;
+        for (i, c) in digits.chars().filter(char::is_ascii_digit).take(8).enumerate() {
+            self.pin[i] = c as u8;
+            self.pin_len = i as u8 + 1;
+        }
+    }
+
+    pub fn pin_matches(&self, digits: &str) -> bool {
+        digits.as_bytes() == &self.pin[..self.pin_len as usize]
+    }
+
+    pub fn next_limit(&mut self) {
+        let i = EXAM_LIMITS.iter().position(|l| *l == self.limit).unwrap_or(0);
+        self.limit = EXAM_LIMITS[(i + 1) % EXAM_LIMITS.len()];
+    }
+}
+
+/// "none", "30 min", "1 h 30".
+pub fn duration(min: u16) -> alloc::string::String {
+    match (min / 60, min % 60) {
+        (0, 0) => "none".into(),
+        (0, m) => alloc::format!("{m} min"),
+        (h, 0) => alloc::format!("{h} h"),
+        (h, m) => alloc::format!("{h} h {m:02}"),
+    }
+}
+
+/// Minutes since 2000-01-01 00:00, to measure how long exam mode has run.
+pub fn minutes(c: &Clock) -> u32 {
+    let (y, m) = (c.year as i32, c.month as i32);
+    let (y, m) = if m <= 2 { (y - 1, m + 12) } else { (y, m) };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + c.day as i32;
+    let base = 365 * 1999 + 1999 / 4 - 1999 / 100 + 1999 / 400 + (153 * 10 + 2) / 5 + 1;
+    ((days - base).max(0) as u32) * 1440 + c.hour as u32 * 60 + c.minute as u32
+}
+
 /// Shared state, owned by the launcher and lent to apps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct System {
@@ -125,6 +234,9 @@ pub struct System {
     pub brightness: u8,
     /// Exam mode: some apps are blocked and the top bar shows EXAM.
     pub exam: bool,
+    pub exam_cfg: ExamConfig,
+    /// When exam mode started ([`minutes`]), for the time limit.
+    pub exam_since: Option<u32>,
     pub battery: Option<Battery>,
     pub clock: Option<Clock>,
 }
@@ -138,6 +250,8 @@ impl Default for System {
             entry: Entry::default(),
             brightness: 100,
             exam: false,
+            exam_cfg: ExamConfig::default(),
+            exam_since: None,
             battery: None,
             clock: None,
         }
@@ -153,12 +267,26 @@ impl System {
     /// clock and battery are not settings and stay as they are.
     pub fn reset_settings(&mut self) {
         let d = System::default();
-        *self = System { exam: self.exam, battery: self.battery, clock: self.clock, ..d };
+        *self = System {
+            exam: self.exam,
+            exam_cfg: self.exam_cfg,
+            exam_since: self.exam_since,
+            battery: self.battery,
+            clock: self.clock,
+            ..d
+        };
     }
 
     /// The backlight level for the brightness setting (0..=255).
     pub fn backlight(&self) -> u8 {
         (self.brightness.clamp(10, 100) as u32 * 255 / 100) as u8
+    }
+
+    /// Minutes of exam left, when there is a time limit and a clock.
+    pub fn exam_left(&self) -> Option<u16> {
+        let (since, c) = (self.exam_since?, self.clock?);
+        (self.exam && self.exam_cfg.limit > 0)
+            .then(|| self.exam_cfg.limit.saturating_sub(minutes(&c).saturating_sub(since) as u16))
     }
 
     pub fn toggle_theme(&mut self) {
