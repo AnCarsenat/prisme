@@ -51,12 +51,16 @@ impl Op {
 pub struct State {
     pub label: String,
     pub stack: Vec<f64>,
+    /// What each level is, as an expression (see [`Rpn::exprs`]).
+    pub exprs: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rpn {
     stack: Vec<f64>,
-    undo: Vec<Vec<f64>>,
+    /// The expression behind each level, same length as `stack`: "3+4" for 7 made by 3 4 +.
+    exprs: Vec<String>,
+    undo: Vec<(Vec<f64>, Vec<String>)>,
     timeline: Vec<State>,
     /// Missing levels count as 0 instead of failing.
     pub zero_fill: bool,
@@ -66,8 +70,9 @@ impl Default for Rpn {
     fn default() -> Self {
         Self {
             stack: Vec::new(),
+            exprs: Vec::new(),
             undo: Vec::new(),
-            timeline: alloc::vec![State { label: "start".into(), stack: Vec::new() }],
+            timeline: alloc::vec![State { label: "start".into(), stack: Vec::new(), exprs: Vec::new() }],
             zero_fill: false,
         }
     }
@@ -86,6 +91,11 @@ impl Rpn {
         &self.stack
     }
 
+    /// The expression of each level, bottom to top (same order as [`Self::stack`]).
+    pub fn exprs(&self) -> &[String] {
+        &self.exprs
+    }
+
     /// Level `n` (1 = top).
     pub fn level(&self, n: usize) -> Option<f64> {
         self.stack.len().checked_sub(n).map(|i| self.stack[i])
@@ -95,14 +105,14 @@ impl Rpn {
         if self.undo.len() == UNDO_DEPTH {
             self.undo.remove(0);
         }
-        self.undo.push(self.stack.clone());
+        self.undo.push((self.stack.clone(), self.exprs.clone()));
     }
 
     fn record(&mut self, label: impl Into<String>) {
         if self.timeline.len() == TIMELINE_DEPTH {
             self.timeline.remove(0);
         }
-        self.timeline.push(State { label: label.into(), stack: self.stack.clone() });
+        self.timeline.push(State { label: label.into(), stack: self.stack.clone(), exprs: self.exprs.clone() });
     }
 
     /// Every state so far, oldest first; the last one is the current stack.
@@ -111,16 +121,23 @@ impl Rpn {
     }
 
     pub fn push(&mut self, x: f64) {
+        self.push_expr(x, &format(x));
+    }
+
+    /// Push a value with the expression it came from (what was typed: `2sqrt(3)`).
+    pub fn push_expr(&mut self, x: f64, expr: &str) {
         self.save();
         self.stack.push(x);
-        self.record(format(x));
+        self.exprs.push(expr.into());
+        self.record(expr);
     }
 
     /// Undo the last change. Returns false when there is nothing to undo.
     pub fn undo(&mut self) -> bool {
         match self.undo.pop() {
-            Some(s) => {
+            Some((s, e)) => {
                 self.stack = s;
+                self.exprs = e;
                 self.record("UNDO");
                 true
             }
@@ -132,9 +149,10 @@ impl Rpn {
     /// nothing later is lost.
     pub fn revert(&mut self, i: usize) -> bool {
         let Some(state) = self.timeline.get(i) else { return false };
-        let stack = state.stack.clone();
+        let (stack, exprs) = (state.stack.clone(), state.exprs.clone());
         self.save();
         self.stack = stack;
+        self.exprs = exprs;
         self.record(alloc::format!("back to {}", i + 1));
         true
     }
@@ -149,18 +167,23 @@ impl Rpn {
             Op::Clear => 0,
         };
         let mut next = self.stack.clone();
+        let mut ex = self.exprs.clone();
         if n < need {
             if !self.zero_fill {
                 return Err(Error::TooFewArguments);
             }
             // Missing levels are zeros below the stack.
             next.splice(0..0, core::iter::repeat(0.0).take(need - n));
+            ex.splice(0..0, core::iter::repeat(String::from("0")).take(need - n));
         }
         let n = next.len();
         match op {
             Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Pow => {
                 let x = next.pop().unwrap_or_default();
                 let y = next.pop().unwrap_or_default();
+                let xe = ex.pop().unwrap_or_default();
+                let ye = ex.pop().unwrap_or_default();
+                ex.push(combine(op, &ye, &xe));
                 let r = match op {
                     Op::Add => y + x,
                     Op::Sub => y - x,
@@ -174,22 +197,104 @@ impl Rpn {
             Op::Func(name) => {
                 let x = next.pop().unwrap_or_default();
                 next.push(apply(name, x, ctx)?);
+                let xe = ex.pop().unwrap_or_default();
+                ex.push(func_expr(name, &xe));
             }
-            Op::Swap => next.swap(n - 1, n - 2),
+            Op::Swap => {
+                next.swap(n - 1, n - 2);
+                ex.swap(n - 1, n - 2);
+            }
             Op::Drop => {
                 next.pop();
+                ex.pop();
             }
-            Op::Dup => next.push(next[n - 1]),
+            Op::Dup => {
+                next.push(next[n - 1]);
+                ex.push(ex[n - 1].clone());
+            }
             Op::Rot => {
                 let z = next.remove(n - 3);
                 next.push(z);
+                let ze = ex.remove(n - 3);
+                ex.push(ze);
             }
-            Op::Clear => next.clear(),
+            Op::Clear => {
+                next.clear();
+                ex.clear();
+            }
         }
         self.save();
         self.stack = next;
+        self.exprs = ex;
         self.record(op.label());
         Ok(())
+    }
+}
+
+/// The operators at the top level of `e` (outside brackets); a leading minus counts as '-'.
+fn top_ops(e: &str) -> Vec<char> {
+    let mut depth = 0i32;
+    let mut out = Vec::new();
+    for (i, c) in e.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            '+' | '-' | '*' | '/' | '^' if depth == 0 => {
+                // A minus right after 'E' is part of a number (1E-5).
+                if c == '-'
+                    && i > 0
+                    && e[..i].ends_with(['E', 'e'])
+                    && e[..i - 1].ends_with(|d: char| d.is_ascii_digit())
+                {
+                    continue;
+                }
+                out.push(c);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn wrap(e: &str) -> String {
+    alloc::format!("({e})")
+}
+
+/// The expression for `y op x`, with brackets only where they are needed.
+fn combine(op: Op, y: &str, x: &str) -> String {
+    let has = |e: &str, ops: &[char]| top_ops(e).iter().any(|c| ops.contains(c));
+    let sum = ['+', '-'];
+    match op {
+        Op::Add => alloc::format!("{y}+{}", if x.starts_with('-') { wrap(x) } else { x.into() }),
+        Op::Sub => alloc::format!("{y}-{}", if has(x, &sum) { wrap(x) } else { x.into() }),
+        Op::Mul => {
+            let y = if has(y, &sum) { wrap(y) } else { y.into() };
+            let x = if has(x, &sum) { wrap(x) } else { x.into() };
+            alloc::format!("{y}*{x}")
+        }
+        Op::Div => {
+            // Drawn as a fraction: the brackets only keep the parts together.
+            let y = if has(y, &sum) { wrap(y) } else { y.into() };
+            let x = if has(x, &['+', '-', '*', '/']) { wrap(x) } else { x.into() };
+            alloc::format!("{y}/{x}")
+        }
+        _ => {
+            let y = if !top_ops(y).is_empty() { wrap(y) } else { y.into() };
+            let x = if !top_ops(x).is_empty() { wrap(x) } else { x.into() };
+            alloc::format!("{y}^{x}")
+        }
+    }
+}
+
+/// `name(x)`, written the way it is typed (sq: x^2, alog: 10^x, neg: -x, inv: 1/x).
+fn func_expr(name: &str, x: &str) -> String {
+    let atom = top_ops(x).is_empty();
+    match name {
+        "sq" => alloc::format!("{}^2", if atom { x.into() } else { wrap(x) }),
+        "alog" => alloc::format!("10^{}", if atom { x.into() } else { wrap(x) }),
+        "neg" => alloc::format!("-{}", if atom { x.into() } else { wrap(x) }),
+        "inv" => alloc::format!("1/{}", if atom { x.into() } else { wrap(x) }),
+        _ => alloc::format!("{name}({x})"),
     }
 }
 
@@ -289,5 +394,32 @@ mod tests {
         assert!(r.undo());
         assert!(r.undo());
         assert!(!r.undo(), "nothing left");
+    }
+
+    #[test]
+    fn levels_keep_their_expressions() {
+        let ctx = Ctx::default();
+        let mut r = rpn(&[3.0, 4.0]);
+        r.apply(Op::Add, &ctx).unwrap();
+        assert_eq!(r.exprs(), ["3+4"]);
+        assert_eq!(r.stack(), [7.0]);
+        r.push(2.0);
+        r.apply(Op::Mul, &ctx).unwrap();
+        assert_eq!(r.exprs(), ["(3+4)*2"], "brackets only where needed");
+        r.push(5.0);
+        r.apply(Op::Swap, &ctx).unwrap();
+        r.apply(Op::Div, &ctx).unwrap();
+        assert_eq!(r.exprs(), ["5/((3+4)*2)"]);
+        r.apply(Op::Func("sqrt"), &ctx).unwrap();
+        assert_eq!(r.exprs(), ["sqrt(5/((3+4)*2))"]);
+        r.undo();
+        assert_eq!(r.exprs(), ["5/((3+4)*2)"], "undo brings the expression back");
+        let mut r = rpn(&[2.0]);
+        r.push_expr(1.0, "1-3/2");
+        r.apply(Op::Sub, &ctx).unwrap();
+        assert_eq!(r.exprs(), ["2-(1-3/2)"]);
+        r.apply(Op::Func("sq"), &ctx).unwrap();
+        assert_eq!(r.exprs(), ["(2-(1-3/2))^2"]);
+        assert_eq!(top_ops("1.5E-5"), Vec::<char>::new(), "an exponent's minus is part of the number");
     }
 }

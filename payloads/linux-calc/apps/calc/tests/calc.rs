@@ -123,3 +123,20 @@ fn toolbox_text_goes_into_the_current_input() {
     press(&mut c, &mut s, &[Key::D3, Key::D0, Key::Enter]);
     assert_eq!(c.last_result(), Some(&Ok("0.5".into())));
 }
+
+#[test]
+fn rpn_levels_show_expressions_and_brackets_type_normally() {
+    let (mut c, mut s) = (Calc::new(), System { entry: Entry::Rpn, ..System::default() });
+    let press = |c: &mut Calc, s: &mut System, keys: &[Key]| {
+        for &k in keys {
+            c.handle(Event::Key { key: k, pressed: true }, s);
+        }
+    };
+    press(&mut c, &mut s, &[Key::D3, Key::Enter, Key::D4, Key::Plus]);
+    assert_eq!(c.stack(), [7.0]);
+    assert_eq!(c.exprs(), ["3+4"]);
+    // Inside brackets, + types: (1+2) Enter pushes it as one level, then * combines.
+    press(&mut c, &mut s, &[Key::Paren, Key::D1, Key::Plus, Key::D2, Key::Right, Key::Enter, Key::Multiply]);
+    assert_eq!(c.stack(), [21.0]);
+    assert_eq!(c.exprs(), ["(3+4)*(1+2)"]);
+}

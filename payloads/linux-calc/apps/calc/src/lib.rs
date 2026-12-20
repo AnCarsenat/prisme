@@ -105,6 +105,11 @@ impl Calc {
         self.rpn.stack()
     }
 
+    /// The expression behind each RPN level, bottom to top.
+    pub fn exprs(&self) -> &[String] {
+        self.rpn.exprs()
+    }
+
     /// The last algebraic result, formatted, or the error message.
     pub fn last_result(&self) -> Option<&Result<String, String>> {
         self.history.last().map(|r| &r.result)
@@ -131,7 +136,9 @@ impl Calc {
         }
         match eval(typed, &ctx(sys, self.rpn.level(1).unwrap_or(0.0))) {
             Ok(v) => {
-                self.rpn.push(v);
+                // Keep what was typed: an expression stays visible on its level.
+                let typed = String::from(typed);
+                self.rpn.push_expr(v, &typed);
                 self.input.clear();
                 true
             }
@@ -175,6 +182,17 @@ impl Calc {
             return self.handle_timeline(key, sel);
         }
         let letters = self.input.alpha != Alpha::Off;
+        // Inside brackets the line is typed normally: (3+4)*2 Enter pushes the whole expression.
+        let text = self.input.text();
+        let depth = text[..self.input.cursor().min(text.len())]
+            .chars()
+            .fold(0i32, |d, c| d + (c == '(') as i32 - (c == ')') as i32);
+        if !letters && depth > 0 && key != Key::Enter && key != Key::Esc {
+            return match self.input.key(key) {
+                Input::Changed => AppAction::Redraw,
+                _ => AppAction::None,
+            };
+        }
         if !letters {
             if let Some(op) = rpn_op(key, self.input.shift) {
                 self.input.shift = false;
@@ -366,19 +384,38 @@ impl Calc {
             y -= LINE;
             text(fb, m, Point::new(6, y + 2), MonoTextStyle::new(LABEL, t.accent));
         }
-        // Show the filled levels, at least four (a classic HP stack), as many as fit.
-        let fit = ((y - CONTENT.top_left.y) / (LINE + 2)) as usize;
-        let rows = self.rpn.stack().len().max(4).min(fit);
-        for n in 1..=rows {
-            let row_y = y - n as i32 * (LINE + 2);
-            text(fb, &alloc::format!("{n}:"), Point::new(6, row_y + 1), lvl);
-            if let Some(v) = self.rpn.level(n) {
-                let s = format(v);
-                text(fb, &s, Point::new(WIDTH_I - 6 - text_width(&s, val), row_y + 1), val);
+        // Each level: its expression in textbook form on the left (when it is more than the
+        // number itself), its value on the right. At least four levels, as many as fit.
+        let exprs = self.rpn.exprs();
+        let mut row_bottom = y;
+        let mut n = 1;
+        loop {
+            let v = self.rpn.level(n);
+            if v.is_none() && n > 4 {
+                break;
             }
-            let _ = Line::new(Point::new(6, row_y + LINE + 1), Point::new(WIDTH_I - 6, row_y + LINE + 1))
+            let s = v.map(format);
+            let lay = v.and_then(|_| {
+                let e = &exprs[exprs.len() - n];
+                (Some(e) != s.as_ref()).then(|| parse(e).ok().map(|t| layout(&t))).flatten()
+            });
+            let h = lay.as_ref().map_or(LINE, |l| (l.height() + 2).max(LINE));
+            let row_y = row_bottom - h - 2;
+            if row_y < CONTENT.top_left.y {
+                break;
+            }
+            text(fb, &alloc::format!("{n}:"), Point::new(6, row_y + (h - LINE) / 2 + 1), lvl);
+            if let Some(l) = &lay {
+                l.draw(fb, 22, row_y + 1 + l.up, t.muted);
+            }
+            if let Some(s) = &s {
+                text(fb, s, Point::new(WIDTH_I - 6 - text_width(s, val), row_y + h - LINE + 1), val);
+            }
+            let _ = Line::new(Point::new(6, row_bottom - 1), Point::new(WIDTH_I - 6, row_bottom - 1))
                 .into_styled(hair)
                 .draw(fb);
+            row_bottom = row_y;
+            n += 1;
         }
     }
 }

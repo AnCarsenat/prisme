@@ -921,3 +921,15 @@ fn toolbox_in_rpn_works_on_the_stack() {
     h.handle(key(Key::D1)); // pi pushed
     golden(&h, "rpn-toolbox.png");
 }
+
+#[test]
+fn golden_rpn_expressions() {
+    let mut h = host(LIGHT);
+    h.sys.entry = Entry::Rpn;
+    h.handle(key(Key::Home));
+    press(&mut h, &[Key::D3, Key::Enter, Key::D4, Key::Plus]); // 3+4
+    press(&mut h, &[Key::D1, Key::Enter, Key::D3, Key::Divide, Key::Shift, Key::Square]); // sqrt(1/3)
+    press(&mut h, &[Key::D2, Key::Enter, Key::D1, Key::D0, Key::Pow]); // 2^10
+    press(&mut h, &[Key::Paren, Key::D1, Key::Plus, Key::D2, Key::Right]); // typing (1+2)
+    golden(&h, "rpn-expressions.png");
+}
