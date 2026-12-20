@@ -26,6 +26,7 @@ use prisme_ui::{text, Angle, App, AppAction, CasMode, Entry, System, CONTENT};
 
 use prisme_fs::{Fs, SharedFs};
 use prisme_ui::font::BODY;
+use prisme_ui::procs::{SharedProcs, LAUNCHER_PID};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -48,7 +49,7 @@ const HELP: &[&str] = &[
     "          mv SRC DST      cp SRC DST",
     "          echo TEXT       > FILE  >> FILE  (redirect)",
     "system    date  uname [-a]  uptime  whoami  hostname",
-    "          battery",
+    "          battery  ps  kill PID",
     "settings  settings [angle|cas|entry|theme [VALUE]]",
     "shell     history  clear  help  exit",
 ];
@@ -65,6 +66,8 @@ pub struct Shell {
     cwd: String,
     /// Commands run since the shell started, for `uptime` until the device reports real time.
     ran: usize,
+    /// The running apps, for `ps` and `kill` (from the host).
+    procs: Option<SharedProcs>,
 }
 
 impl Default for Shell {
@@ -114,6 +117,12 @@ impl Shell {
         Self::default()
     }
 
+    /// See and end the running apps with `ps` and `kill`.
+    pub fn with_procs(mut self, procs: SharedProcs) -> Self {
+        self.procs = Some(procs);
+        self
+    }
+
     /// A shell on a given filesystem: the session's shared one (the device passes the real one).
     pub fn with_fs(fs: SharedFs) -> Self {
         let mut s = Self {
@@ -123,6 +132,7 @@ impl Shell {
             recall: None,
             fs,
             cwd: HOME.into(),
+            procs: None,
             ran: 0,
         };
         s.print(Kind::Output, "Pr1sme shell. Type help for the commands.");
@@ -386,6 +396,32 @@ impl Shell {
                 text(format!("Battery 0: {}, {}%", if b.charging { "Charging" } else { "Discharging" }, b.percent))
             }
             "settings" => self.settings(&operands, sys).map(Out::Text),
+            "ps" => {
+                let procs = self.procs.as_ref().ok_or("ps: no process information")?.borrow();
+                let mut out = String::from("  PID STAT CMD");
+                for p in &procs.list {
+                    out.push_str(&format!("\n{:>5} {:<4} {}", p.pid, if p.foreground { "R" } else { "S" }, p.name));
+                }
+                text(out)
+            }
+            "kill" => {
+                let procs = self.procs.as_ref().ok_or("kill: no process information")?;
+                if operands.is_empty() {
+                    return Err("kill: usage: kill PID...".into());
+                }
+                let mut procs = procs.borrow_mut();
+                for op in &operands {
+                    let pid: u32 = op.parse().map_err(|_| format!("kill: {op}: arguments must be process IDs"))?;
+                    if pid == LAUNCHER_PID {
+                        return Err(format!("kill: ({pid}) - Operation not permitted"));
+                    }
+                    if !procs.list.iter().any(|p| p.pid == pid) {
+                        return Err(format!("kill: ({pid}) - No such process"));
+                    }
+                    procs.kill.push(pid);
+                }
+                Ok(Out::None)
+            }
             _ => Err(format!("{cmd}: command not found")),
         }
     }

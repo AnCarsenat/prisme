@@ -18,6 +18,7 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::vec::Vec;
 
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
@@ -26,6 +27,7 @@ use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
 use prisme_hal::{Event, Framebuffer, Key, Platform, TouchPhase, WIDTH};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::panel::{Panel, PanelAction};
+use prisme_ui::procs::{Proc, SharedProcs, LAUNCHER_PID};
 use prisme_ui::toolbox::{Toolbox, ToolboxAction};
 use prisme_ui::topbar::{self, TopBarHit};
 use prisme_ui::{icons, softkeys, App, AppAction, System, BAR_H};
@@ -291,8 +293,8 @@ pub fn exam_blocked(id: AppId) -> bool {
     prisme_sysapps::EXAM_BLOCKED.contains(&info(id).name)
 }
 
-/// Create the app for an id, on the session's filesystem.
-pub fn open(id: AppId, fs: &prisme_fs::SharedFs) -> Box<dyn App> {
+/// Create the app for an id, on the session's filesystem and process list.
+pub fn open(id: AppId, fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> Box<dyn App> {
     let cas = prisme_cas::engine();
     let engine = cas.name();
     match id {
@@ -300,7 +302,7 @@ pub fn open(id: AppId, fs: &prisme_fs::SharedFs) -> Box<dyn App> {
         AppId::Calc => Box::new(prisme_calc::Calc::new()),
         AppId::Graph => Box::new(prisme_graph::Graph::new()),
         AppId::Python => Box::new(prisme_python_app::PythonApp::new(prisme_python::engine(), fs.clone())),
-        AppId::Shell => Box::new(prisme_shell::Shell::with_fs(fs.clone())),
+        AppId::Shell => Box::new(prisme_shell::Shell::with_fs(fs.clone()).with_procs(procs.clone())),
         AppId::Files => Box::new(prisme_sysapps::Files::new(fs.clone())),
         AppId::Editor => Box::new(prisme_sysapps::Editor::new(fs.clone())),
         AppId::Settings => Box::new(prisme_sysapps::Settings::new(&engine, prisme_ui::build::this())),
@@ -321,6 +323,20 @@ pub struct Host {
     fs: prisme_fs::SharedFs,
     /// The Toolbox menu, when open over an app.
     toolbox: Option<Toolbox>,
+    /// Which app is on screen (`None` for test and placeholder apps, which are not kept) and
+    /// its pid.
+    fg: (Option<AppId>, u32),
+    /// Apps left but kept with their data, until killed (`kill` in the Shell).
+    background: Vec<Kept>,
+    next_pid: u32,
+    /// Published for `ps`; `kill` requests come back through it.
+    procs: SharedProcs,
+}
+
+struct Kept {
+    id: AppId,
+    pid: u32,
+    app: Box<dyn App>,
 }
 
 /// What the host wants from the platform after an event.
@@ -333,7 +349,7 @@ pub enum HostAction {
 
 impl Host {
     pub fn new(sys: System) -> Self {
-        Self {
+        let mut h = Self {
             sys,
             home: Launcher::new(),
             app: None,
@@ -342,7 +358,57 @@ impl Host {
             pressed_softkey: None,
             fs: prisme_fs::shared(),
             toolbox: None,
+            fg: (None, 0),
+            background: Vec::new(),
+            next_pid: LAUNCHER_PID + 1,
+            procs: prisme_ui::procs::shared(),
+        };
+        h.sync();
+        h
+    }
+
+    fn pid(&mut self) -> u32 {
+        let p = self.next_pid;
+        self.next_pid += 1;
+        p
+    }
+
+    /// Back to the home screen. A real app stays in the background with its data.
+    fn leave(&mut self) {
+        if let (Some(app), (Some(id), pid)) = (self.app.take(), self.fg) {
+            self.background.push(Kept { id, pid, app });
         }
+        self.fg = (None, 0);
+        self.toolbox = None;
+    }
+
+    /// Carry out `kill` requests, drop what exam mode blocks, publish the process list.
+    fn sync(&mut self) {
+        let kill = core::mem::take(&mut self.procs.borrow_mut().kill);
+        self.background.retain(|k| !kill.contains(&k.pid));
+        if self.app.is_some() && kill.contains(&self.fg.1) {
+            self.app = None;
+            self.fg = (None, 0);
+            self.toolbox = None;
+        }
+        if self.sys.exam {
+            // Blocked apps lose their state: nothing from before the exam stays reachable.
+            self.background.retain(|k| !exam_blocked(k.id));
+        }
+        let mut list = alloc::vec![Proc { pid: LAUNCHER_PID, name: "launcher".into(), foreground: self.app.is_none() }];
+        if let Some(app) = &self.app {
+            list.push(Proc { pid: self.fg.1, name: app.name().to_lowercase(), foreground: true });
+        }
+        for k in &self.background {
+            list.push(Proc { pid: k.pid, name: k.app.name().to_lowercase(), foreground: false });
+        }
+        list.sort_by_key(|p| p.pid);
+        self.procs.borrow_mut().list = list;
+    }
+
+    /// Apps kept in the background, for tests.
+    pub fn kept(&self) -> usize {
+        self.background.len()
     }
 
     /// Name of the open app, `None` on the home screen.
@@ -358,17 +424,32 @@ impl Host {
         self.toolbox.is_some()
     }
 
+    /// Open an app: the kept one if it ran before (with its data), else a new one.
     pub fn open(&mut self, id: AppId) {
-        self.app = Some(if self.sys.exam && exam_blocked(id) {
-            Box::new(Placeholder(info(id), "not available in exam mode"))
+        self.leave();
+        if self.sys.exam && exam_blocked(id) {
+            self.app = Some(Box::new(Placeholder(info(id), "not available in exam mode")));
+            let pid = self.pid();
+            self.fg = (None, pid);
+        } else if let Some(i) = self.background.iter().position(|k| k.id == id) {
+            let k = self.background.remove(i);
+            self.app = Some(k.app);
+            self.fg = (Some(id), k.pid);
         } else {
-            open(id, &self.fs)
-        });
+            self.app = Some(open(id, &self.fs, &self.procs));
+            let pid = self.pid();
+            self.fg = (Some(id), pid);
+        }
+        self.sync();
     }
 
-    /// Open a given app instance (tests, and apps built with other engines).
+    /// Open a given app instance (tests, and apps built with other engines). Not kept on leaving.
     pub fn open_app(&mut self, app: Box<dyn App>) {
+        self.leave();
         self.app = Some(app);
+        let pid = self.pid();
+        self.fg = (None, pid);
+        self.sync();
     }
 
     pub fn draw(&self, fb: &mut Framebuffer) {
@@ -393,13 +474,23 @@ impl Host {
             AppAction::None => HostAction::None,
             AppAction::Redraw => HostAction::Redraw,
             AppAction::Exit => {
-                self.app = None;
+                self.leave();
                 HostAction::Redraw
             }
         }
     }
 
     pub fn handle(&mut self, ev: Event) -> HostAction {
+        let a = self.handle_event(ev);
+        let before = self.app.is_some();
+        self.sync();
+        if before && self.app.is_none() {
+            return HostAction::Redraw; // the app on screen was killed
+        }
+        a
+    }
+
+    fn handle_event(&mut self, ev: Event) -> HostAction {
         // Global keys first.
         if let Event::Key { key, pressed: true } = ev {
             match key {
@@ -414,7 +505,7 @@ impl Host {
                     return HostAction::Redraw;
                 }
                 Key::Apps | Key::Home if self.panel.is_none() && self.app.is_some() => {
-                    self.app = None;
+                    self.leave();
                     self.shift = false;
                     return HostAction::Redraw;
                 }

@@ -17,6 +17,7 @@ pub mod icons;
 pub mod input;
 pub mod mathinput;
 pub mod panel;
+pub mod procs;
 pub mod softkeys;
 pub mod system;
 pub mod textbook;
