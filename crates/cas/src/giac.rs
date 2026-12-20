@@ -37,7 +37,8 @@ impl Cas for Giac {
             if is_error != 0 {
                 Err(out)
             } else {
-                Ok(out)
+                // Giac 2.x prints lists as list[...]: show plain brackets.
+                Ok(out.replace("list[", "["))
             }
         }
     }

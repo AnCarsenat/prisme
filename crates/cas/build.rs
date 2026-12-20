@@ -17,7 +17,8 @@ fn main() {
             .compile("prisme_giac_shim");
         println!("cargo:rustc-link-search=native={dir}/lib");
         println!("cargo:rustc-link-lib=static=giac");
-        for lib in ["mpfr", "gmp"] {
+        // What Giac itself links against (its configure's LIBS).
+        for lib in ["mpfr", "gmp", "usb-1.0", "dl", "rt", "pthread", "m"] {
             println!("cargo:rustc-link-lib={lib}");
         }
         println!("cargo:rustc-link-lib=stdc++");
