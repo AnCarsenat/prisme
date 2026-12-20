@@ -37,6 +37,11 @@ fn keys_for(s: &str) -> Vec<Key> {
             '.' => Key::Dot,
             ' ' => Key::Space,
             '(' => Key::Paren,
+            '[' => {
+                out.push(Key::Shift);
+                Key::Paren
+            }
+            ']' => Key::Right,
             ',' => Key::Comma,
             '=' => {
                 out.push(Key::Shift);
@@ -557,7 +562,7 @@ fn alpha_toolbox_still_types_b_and_no_toolbox_without_a_text_entry() {
 fn real_giac_in_the_cas_app() {
     let mut h = host(LIGHT);
     h.handle(key(Key::D1)); // CAS
-    for line in ["factor(x^4-1)", "diff(x^2*sin(x))", "plot(x^3-3*x,x=-2.5..2.5)", "plot(Gamma(x),x=-4..4)"] {
+    for line in ["factor(x^4-1)", "expand((x+y+1)^5)", "eigenvects([[1,2],[3,4]])", "solve(x^3=1,x)"] {
         type_line(&mut h, line);
     }
     let mut fb = Framebuffer::new();
@@ -870,7 +875,7 @@ fn completion_in_the_cas_and_calc() {
     h.open_app(Box::new(prisme_cas_app::CasApp::new(Box::new(GiacLike))));
     press(&mut h, &keys_for("fa"));
     golden(&h, "complete-cas.png");
-    press(&mut h, &[Key::Down, Key::Enter]); // factor(|)
+    h.handle(key(Key::Right)); // factor(|)
     press(&mut h, &keys_for("x^2-1"));
     h.handle(key(Key::Enter));
     golden(&h, "complete-cas-done.png"); // factor(x^2-1) answered: the name was completed
@@ -880,8 +885,39 @@ fn completion_in_the_cas_and_calc() {
     h.handle(key(Key::Home));
     press(&mut h, &keys_for("si"));
     golden(&h, "complete-calc.png");
-    press(&mut h, &[Key::Down, Key::Down, Key::Enter]); // sinh(|)
+    press(&mut h, &[Key::Down, Key::Right]); // sinh(|)
     press(&mut h, &[Key::D0]);
     h.handle(key(Key::Enter));
     golden(&h, "complete-calc-done.png");
+}
+
+#[test]
+fn app_keys_close_menus_and_go() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::Home));
+    h.handle(key(Key::Toolbox));
+    assert!(h.toolbox_open());
+    h.handle(key(Key::Cas));
+    assert!(!h.toolbox_open());
+    assert_eq!(h.app_name(), Some("CAS"));
+    h.handle(tap(30, 6)); // status panel
+    assert!(h.panel_open());
+    h.handle(key(Key::Apps));
+    assert!(!h.panel_open());
+    assert_eq!(h.app_name(), None);
+}
+
+#[test]
+fn toolbox_in_rpn_works_on_the_stack() {
+    let mut h = host(LIGHT);
+    h.sys.entry = Entry::Rpn;
+    h.handle(key(Key::Home));
+    press(&mut h, &[Key::D0, Key::Enter]);
+    h.handle(key(Key::Toolbox));
+    press(&mut h, &[Key::D2, Key::D2]); // Trigonometry > Cosine: cos(0) = 1 on level 1
+    assert!(!h.toolbox_open());
+    h.handle(key(Key::Toolbox));
+    h.handle(key(Key::Toolbox)); // Const tab
+    h.handle(key(Key::D1)); // pi pushed
+    golden(&h, "rpn-toolbox.png");
 }

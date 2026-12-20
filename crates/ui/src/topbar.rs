@@ -71,14 +71,20 @@ pub fn draw(fb: &mut Framebuffer, sys: &System, title: &str) {
     let muted = MonoTextStyle::new(LABEL, t.muted);
     fill(fb, Rectangle::new(Point::zero(), Size::new(WIDTH, BAR_H as u32)), t.paper);
     icons::draw(fb, icons::LOGO, Point::new(5, 3), t.ink, t.accent);
+    let l = layout(sys);
+    let right = l.exam.unwrap_or(l.angle).top_left.x;
     let mut left = 22;
     if let Some(c) = sys.clock {
         let x = text(fb, &time(&c), Point::new(24, TEXT_Y), ink);
-        left = text(fb, &short_date(&c), Point::new(x + 6, TEXT_Y), muted);
+        left = x;
+        // The date only if the title still fits beside it (the title matters more).
+        let date = short_date(&c);
+        let with_date = x + 6 + text_width(&date, muted);
+        let need = text_width(title, ink) + 12;
+        if right - with_date >= need || title.is_empty() {
+            left = text(fb, &date, Point::new(x + 6, TEXT_Y), muted);
+        }
     }
-
-    let l = layout(sys);
-    let right = l.exam.unwrap_or(l.angle).top_left.x;
     let room = ((right - left - 12) / crate::font::LW).max(0) as usize;
     if room >= 3 && !title.is_empty() {
         let shown: alloc::string::String = if title.chars().count() > room {

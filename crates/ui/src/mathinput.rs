@@ -91,21 +91,37 @@ pub struct MathInput {
     pub shift: bool,
 }
 
+/// A row that reads the same with or without brackets around it: one number (`64`, `2.5`)
+/// or one name (`x`, `pi`). `2x` is not: `1/2x` would mean (1/2)x.
+fn plain(row: &[Item]) -> bool {
+    let chars: Option<Vec<char>> = row.iter().map(|it| if let Item::Ch(c) = it { Some(*c) } else { None }).collect();
+    let Some(cs) = chars.filter(|c| !c.is_empty()) else { return false };
+    cs.iter().all(|c| c.is_ascii_digit() || *c == '.') || cs.iter().all(|c| c.is_ascii_alphabetic())
+}
+
+/// `row` into `out`, bracketed unless it is [`plain`].
+fn operand(row: &[Item], out: &mut String) {
+    if plain(row) {
+        linear(row, out);
+    } else {
+        out.push('(');
+        linear(row, out);
+        out.push(')');
+    }
+}
+
 fn linear(row: &[Item], out: &mut String) {
     for it in row {
         match it {
             Item::Ch(c) => out.push(*c),
             Item::Frac(n, d) => {
-                out.push('(');
-                linear(n, out);
-                out.push_str(")/(");
-                linear(d, out);
-                out.push(')');
+                operand(n, out);
+                out.push('/');
+                operand(d, out);
             }
             Item::Sup(r) => {
-                out.push_str("^(");
-                linear(r, out);
-                out.push(')');
+                out.push('^');
+                operand(r, out);
             }
             Item::Sqrt(r) => {
                 out.push_str("sqrt(");
@@ -158,6 +174,9 @@ impl MathInput {
     /// The name being typed just before the cursor (for autocompletion).
     pub fn word(&self) -> alloc::string::String {
         let row = self.row();
+        if matches!(row.get(self.pos), Some(Item::Ch(c)) if c.is_ascii_alphanumeric() || *c == '_') {
+            return alloc::string::String::new(); // inside a word
+        }
         let mut w: alloc::vec::Vec<char> = row[..self.pos]
             .iter()
             .rev()
@@ -252,6 +271,10 @@ impl MathInput {
                 }
                 if let Some(it) = tail {
                     self.insert_and_enter(it, 0);
+                }
+                // "[]": the cursor goes between the brackets.
+                if t.ends_with("[]") {
+                    self.pos -= 1;
                 }
             }
         }
@@ -601,21 +624,26 @@ mod tests {
     #[test]
     fn slash_takes_the_operand_before_it() {
         let m = typed(&[Key::D1, Key::D2, Key::Divide, Key::D3]);
-        assert_eq!(m.to_linear(), "(12)/(3)");
+        assert_eq!(m.to_linear(), "12/3");
         assert_eq!(m.cursor(), (1, 1), "in the denominator");
         let m = typed(&[Key::D1, Key::Plus, Key::D2, Key::Divide, Key::D3]);
-        assert_eq!(m.to_linear(), "1+(2)/(3)", "only the operand next to the slash");
+        assert_eq!(m.to_linear(), "1+2/3", "only the operand next to the slash");
         let m = typed(&[Key::Divide, Key::D1, Key::Down, Key::D2]);
-        assert_eq!(m.to_linear(), "(1)/(2)", "nothing before: start in the numerator, down to the denominator");
+        assert_eq!(m.to_linear(), "1/2", "nothing before: start in the numerator, down to the denominator");
     }
 
     #[test]
     fn exponents_and_roots() {
         let m = typed(&[Key::D2, Key::Pow, Key::D1, Key::D0, Key::Right, Key::Minus, Key::D1]);
-        assert_eq!(m.to_linear(), "2^(10)-1", "right leaves the exponent");
-        assert_eq!(typed(&[Key::Xttn, Key::Square, Key::Plus, Key::D1]).to_linear(), "x^(2)+1");
+        assert_eq!(m.to_linear(), "2^10-1", "right leaves the exponent");
+        assert_eq!(typed(&[Key::Xttn, Key::Square, Key::Plus, Key::D1]).to_linear(), "x^2+1");
         assert_eq!(typed(&[Key::Shift, Key::Square, Key::D8]).to_linear(), "sqrt(8)");
         assert_eq!(typed(&[Key::Sin, Key::D3, Key::D0]).to_linear(), "sin(30)");
+        // Shift + bracket key: square brackets, cursor inside.
+        assert_eq!(typed(&[Key::Shift, Key::Paren, Key::D1, Key::Comma, Key::D2]).to_linear(), "[1,2]");
+        // Brackets stay where they change the meaning: 1/(2x), 2^(x+1).
+        assert_eq!(typed(&[Key::D1, Key::Divide, Key::D2, Key::Xttn]).to_linear(), "1/(2x)");
+        assert_eq!(typed(&[Key::D2, Key::Pow, Key::Xttn, Key::Plus, Key::D1]).to_linear(), "2^(x+1)");
     }
 
     #[test]

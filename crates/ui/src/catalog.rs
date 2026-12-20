@@ -177,12 +177,22 @@ pub fn lookup(name: &str) -> Option<&'static Doc> {
 
 /// Names starting with `prefix` usable where `cas` says, shortest first then A to Z.
 pub fn complete(prefix: &str, cas: bool) -> alloc::vec::Vec<&'static Doc> {
-    let mut v: alloc::vec::Vec<&'static Doc> = DOCS
-        .iter()
-        .filter(|d| d.name.starts_with(prefix) && d.name != prefix && (cas || d.at == Where::Home))
-        .collect();
-    v.sort_by_key(|d| (d.name.len(), d.name));
+    let mut v: alloc::vec::Vec<&'static Doc> =
+        DOCS.iter().filter(|d| d.name.starts_with(prefix) && (cas || d.at == Where::Home)).collect();
+    // The name as typed first (Right then just adds its brackets), then shortest first.
+    v.sort_by_key(|d| (d.name != prefix, d.name.len(), d.name));
+    // A complete constant needs nothing more: offer only longer names.
+    v.retain(|d| !(d.name == prefix && d.args.is_empty()));
     v
+}
+
+/// "factor(expr): factor" — a help line short enough for anything.
+pub fn help_short(d: &Doc) -> alloc::string::String {
+    if d.args.is_empty() {
+        alloc::format!("{}: {}", d.name, d.about)
+    } else {
+        alloc::format!("{}({}): {}", d.name, d.args, d.about)
+    }
 }
 
 /// "factor(expr): factor   e.g. factor(x^2-1)" — one help line.

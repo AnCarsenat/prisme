@@ -99,6 +99,8 @@ fn shifted(key: Key) -> Option<&'static str> {
         Key::D4 => "<",
         Key::D5 => ">",
         Key::Multiply => "e",
+        // Square brackets, for lists, vectors and matrices.
+        Key::Paren => "[]",
         _ => return None,
     })
 }
@@ -168,7 +170,7 @@ impl TextInput {
     /// Insert `s`; a trailing "()" leaves the cursor between the brackets.
     fn insert(&mut self, s: &str) {
         self.text.insert_str(self.cursor, s);
-        self.cursor += if s.ends_with("()") { s.len() - 1 } else { s.len() };
+        self.cursor += if s.ends_with("()") || s.ends_with("[]") { s.len() - 1 } else { s.len() };
     }
 
     pub fn key(&mut self, key: Key) -> Input {

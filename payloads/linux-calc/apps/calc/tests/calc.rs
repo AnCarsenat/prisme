@@ -69,7 +69,7 @@ fn textbook_and_algebraic_evaluate_and_repeat() {
     press(&mut c, &mut s, &[Key::Sin, Key::D3, Key::D0, Key::Enter]);
     assert_eq!(c.last_result(), Some(&Ok("0.5".into())));
     press(&mut c, &mut s, &[Key::D1, Key::Divide, Key::D0, Key::Enter]);
-    assert_eq!(c.last_result(), Some(&Err("infinite result".into())));
+    assert_eq!(c.last_result(), Some(&Err("Division by 0 or overflow".into())));
     s.entry = Entry::Algebraic;
     press(&mut c, &mut s, &[Key::D2, Key::Multiply, Key::D2, Key::Enter, Key::Enter]);
     assert_eq!(c.last_result(), Some(&Ok("4".into())), "Enter on an empty line repeats the last entry");

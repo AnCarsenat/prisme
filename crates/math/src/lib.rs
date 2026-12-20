@@ -41,12 +41,12 @@ pub enum Error {
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Error::Syntax(at) => write!(f, "syntax error at {}", at + 1),
-            Error::UnknownName(n) => write!(f, "unknown name: {n}"),
-            Error::Arity(n) => write!(f, "wrong number of arguments: {n}"),
-            Error::Domain => f.write_str("undefined result"),
-            Error::Infinite => f.write_str("infinite result"),
-            Error::TooFewArguments => f.write_str("too few arguments"),
+            Error::Syntax(at) => write!(f, "Syntax error (character {})", at + 1),
+            Error::UnknownName(n) => write!(f, "Unknown name: {n}"),
+            Error::Arity(n) => write!(f, "Wrong number of arguments for {n}"),
+            Error::Domain => f.write_str("Undefined result"),
+            Error::Infinite => f.write_str("Division by 0 or overflow"),
+            Error::TooFewArguments => f.write_str("Too few arguments"),
         }
     }
 }

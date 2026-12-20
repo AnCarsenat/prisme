@@ -345,7 +345,8 @@ impl App for Files {
 
         // Path, then the list.
         text(fb, &self.cwd, Point::new(6, TOP + 3), small);
-        let count = format!("{} items", self.entries.len());
+        let n = self.entries.len();
+        let count = format!("{n} item{}", if n == 1 { "" } else { "s" });
         text(fb, &count, Point::new(WIDTH_I - 6 - text_width(&count, small), TOP + 3), small);
         let _ = Line::new(Point::new(0, TOP + HEAD), Point::new(WIDTH_I - 1, TOP + HEAD)).into_styled(hair).draw(fb);
         if self.entries.is_empty() {
