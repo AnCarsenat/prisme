@@ -430,7 +430,8 @@ fn exam_mode_blocks_apps_and_shows_the_badge() {
     h.handle(key(Key::Apps));
     h.handle(key(Key::D2)); // Calc stays allowed
     assert_eq!(h.app_name(), Some("Calc"));
-    assert!(prisme_launcher::exam_blocked(AppId::Shell) && !prisme_launcher::exam_blocked(AppId::Graph));
+    let sys = System::default();
+    assert!(prisme_launcher::exam_blocked(AppId::Shell, &sys) && !prisme_launcher::exam_blocked(AppId::Graph, &sys));
 }
 
 #[test]
@@ -627,4 +628,115 @@ fn exam_mode_drops_kept_apps_it_blocks() {
     h.sys.exam = true;
     h.handle(key(Key::Right));
     assert_eq!(h.kept(), 1, "Shell is blocked in exams: its state is dropped; Calc stays");
+}
+
+// ---- exam settings ----
+
+fn exam_tab(h: &mut Host) {
+    pinned_settings(h);
+    h.handle(key(Key::D4));
+}
+
+/// Move the Exam tab's selection to the row named `label` (rows: Exam mode, Your files,
+/// Password, Time limit, then the apps).
+fn select(h: &mut Host, rows_down: usize) {
+    for _ in 0..rows_down {
+        h.handle(key(Key::Down));
+    }
+}
+
+#[test]
+fn golden_exam_settings_and_password() {
+    let mut h = host(LIGHT);
+    exam_tab(&mut h);
+    select(&mut h, 2); // Password to leave
+    h.handle(key(Key::Enter));
+    press(&mut h, &[Key::D1, Key::D2, Key::D3, Key::D4, Key::Enter]);
+    assert_eq!(h.sys.exam_cfg.pin_len, 4);
+    h.handle(key(Key::Down)); // Time limit: none -> 30 min -> 1 h
+    press(&mut h, &[Key::Enter, Key::Enter]);
+    assert_eq!(h.sys.exam_cfg.limit, 60);
+    h.handle(key(Key::Down)); // CAS: blocked -> allowed
+    h.handle(key(Key::Enter));
+    golden(&h, "settings-exam-config.png");
+    assert!(!h.sys.exam_cfg.blocks("CAS"));
+
+    // Enter exam mode, then try to leave.
+    for _ in 0..4 {
+        h.handle(key(Key::Up));
+    }
+    press(&mut h, &[Key::Enter, Key::Enter]);
+    assert!(h.sys.exam);
+    golden(&h, "settings-exam-on.png");
+    press(&mut h, &[Key::Enter, Key::D9, Key::D9, Key::D9, Key::D9, Key::Enter]);
+    assert!(h.sys.exam, "wrong password: still in exam mode");
+    press(&mut h, &[Key::Enter, Key::D1, Key::D2, Key::D3, Key::D4, Key::Enter]);
+    assert!(!h.sys.exam, "right password: out");
+}
+
+#[test]
+fn exam_settings_are_locked_during_the_exam() {
+    let mut h = host(LIGHT);
+    exam_tab(&mut h);
+    h.sys.exam = true;
+    let cfg = h.sys.exam_cfg;
+    select(&mut h, 3);
+    h.handle(key(Key::Enter));
+    assert_eq!(h.sys.exam_cfg, cfg);
+}
+
+#[test]
+fn hidden_files_come_back_and_exam_work_is_kept_apart() {
+    let mut h = host(LIGHT);
+    h.sys.exam_cfg.data = prisme_ui::system::ExamData::Hide;
+    h.sys.exam = true;
+    h.tick();
+    let fs = h.fs();
+    assert!(!fs.borrow().exists("/home/user/notes.txt"), "hidden during the exam");
+    fs.borrow_mut().write("/home/user/answer.txt", "42", false).unwrap();
+    h.sys.exam = false;
+    h.tick();
+    assert!(fs.borrow().exists("/home/user/notes.txt"), "back after the exam");
+    assert_eq!(fs.borrow().read("/home/user/exam/answer.txt").unwrap(), "42");
+}
+
+#[test]
+fn erase_deletes_files_when_the_exam_starts() {
+    let mut h = host(LIGHT);
+    h.sys.exam_cfg.data = prisme_ui::system::ExamData::Erase;
+    h.sys.exam = true;
+    h.tick();
+    let fs = h.fs();
+    assert!(!fs.borrow().exists("/home/user/notes.txt"));
+    assert!(fs.borrow().is_dir("/home/user/programs"), "an empty home is ready");
+    h.sys.exam = false;
+    h.tick();
+    assert!(!fs.borrow().exists("/home/user/notes.txt"), "erased stays erased");
+}
+
+#[test]
+fn exam_mode_ends_at_its_time_limit() {
+    let mut h = host(LIGHT);
+    h.sys.exam_cfg.limit = 30;
+    h.sys.exam = true;
+    h.tick();
+    assert_eq!(h.sys.exam_left(), Some(30));
+    h.sys.clock = Some(Clock { hour: 15, minute: 1, ..CLOCK });
+    assert!(!h.tick());
+    assert_eq!(h.sys.exam_left(), Some(1));
+    h.sys.clock = Some(Clock { hour: 15, minute: 2, ..CLOCK });
+    assert!(h.tick(), "time is up: redraw");
+    assert!(!h.sys.exam);
+}
+
+#[test]
+fn blocked_apps_follow_the_settings() {
+    let mut h = host(LIGHT);
+    h.sys.exam_cfg.toggle(1); // Calc
+    h.sys.exam = true;
+    h.handle(key(Key::D2)); // Calc
+    let mut fb = Framebuffer::new();
+    h.draw(&mut fb);
+    assert!(prisme_launcher::exam_blocked(AppId::Calc, &h.sys));
+    assert!(!prisme_launcher::exam_blocked(AppId::Graph, &h.sys));
 }

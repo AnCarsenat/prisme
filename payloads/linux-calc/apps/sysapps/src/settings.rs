@@ -1,6 +1,8 @@
 //! Settings, in four tabs: **Calc** (angle, CAS results, entry), **Display** (theme,
 //! brightness), **System** (date, time, battery, engine, build; reset settings) and **Exam**
-//! (exam mode and whether this build is an official release).
+//! (exam mode: which apps it blocks, what happens to your files, a password to leave early, a
+//! time limit; and whether this build is an official release). The exam settings are locked
+//! while exam mode runs.
 //!
 //! Keys: ←→ or 1–4 change tab, ↑↓ choose a setting, Enter changes it, + and − set brightness,
 //! Esc leaves. Touch: tap a tab, tap a setting (brightness: left half darker, right half
@@ -16,7 +18,7 @@ use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_ui::build::Build;
 use prisme_ui::font::LABEL;
-use prisme_ui::system::{long_date, time};
+use prisme_ui::system::{duration, long_date, time, ExamData, EXAM_APPS};
 use prisme_ui::{fill_rect, text, text_width, App, AppAction, System, CONTENT, WIDTH_I};
 
 const TOP: i32 = CONTENT.top_left.y;
@@ -24,9 +26,6 @@ const TAB_H: i32 = prisme_ui::font::LROW + 6;
 const ROW_H: i32 = prisme_ui::font::ROW + 3;
 const ROWS_TOP: i32 = TOP + TAB_H + 4;
 const TABS: [&str; 4] = ["Calc", "Display", "System", "Exam"];
-
-/// Apps blocked in exam mode, by name (the launcher enforces it).
-pub const EXAM_BLOCKED: [&str; 5] = ["CAS", "Python", "Shell", "Editor", "Files"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -37,6 +36,11 @@ enum Action {
     Brightness,
     Reset,
     Exam,
+    ExamData,
+    ExamPin,
+    ExamLimit,
+    /// Block or allow `EXAM_APPS[i]`.
+    ExamApp(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +48,10 @@ enum Ask {
     Reset,
     EnterExam,
     LeaveExam,
+    /// Typing a new password (digits).
+    SetPin,
+    /// Typing the password to leave exam mode early.
+    LeavePin,
 }
 
 pub struct Settings {
@@ -52,6 +60,10 @@ pub struct Settings {
     ask: Option<Ask>,
     cas_engine: String,
     build: Build,
+    /// Digits typed for a password question.
+    pin: String,
+    /// One line under the rows: "Wrong password", ...
+    message: Option<&'static str>,
 }
 
 /// One line of a tab: a setting you can change, or information.
@@ -66,7 +78,7 @@ enum Row {
 impl Settings {
     /// `build`: what this firmware is (pass `prisme_ui::build::this()`).
     pub fn new(cas_engine: &str, build: Build) -> Self {
-        Self { tab: 0, sel: 0, ask: None, cas_engine: cas_engine.into(), build }
+        Self { tab: 0, sel: 0, ask: None, cas_engine: cas_engine.into(), build, pin: String::new(), message: None }
     }
 
     fn rows(&self, sys: &System) -> Vec<Row> {
@@ -105,13 +117,31 @@ impl Settings {
                 } else {
                     Row::Warn("Not the latest official release: not valid for exams.".into())
                 };
-                alloc::vec![
-                    Row::Act(Action::Exam, "Exam mode", on_off(sys.exam)),
-                    Row::Info("Build", self.build.describe()),
-                    verdict,
-                    Row::Note(format!("Blocked in exam mode: {}.", EXAM_BLOCKED.join(", "))),
-                    Row::Note("Check your exam's rules before using custom firmware.".into()),
-                ]
+                let cfg = sys.exam_cfg;
+                let pin = if cfg.has_pin() { format!("{} digits", cfg.pin_len) } else { "none".into() };
+                let mut rows = alloc::vec![Row::Act(Action::Exam, "Exam mode", on_off(sys.exam))];
+                if sys.exam {
+                    // Locked while it runs: shown, not changeable.
+                    if let Some(left) = sys.exam_left() {
+                        rows.push(Row::Info("Time left", duration(left)));
+                    }
+                    rows.push(Row::Info("Your files", cfg.data.long().into()));
+                    rows.push(Row::Info("Password to leave", pin));
+                    let blocked: Vec<&str> = EXAM_APPS.iter().copied().filter(|a| cfg.blocks(a)).collect();
+                    let list = if blocked.is_empty() { "none".into() } else { blocked.join(", ") };
+                    rows.push(Row::Note(format!("Blocked: {list}.")));
+                } else {
+                    rows.push(Row::Act(Action::ExamData, "Your files", cfg.data.long().into()));
+                    rows.push(Row::Act(Action::ExamPin, "Password to leave", pin));
+                    rows.push(Row::Act(Action::ExamLimit, "Time limit", duration(cfg.limit)));
+                    for (i, app) in EXAM_APPS.iter().enumerate() {
+                        let v = if cfg.blocks(app) { "blocked" } else { "allowed" };
+                        rows.push(Row::Act(Action::ExamApp(i), app, v.into()));
+                    }
+                }
+                rows.push(Row::Info("Build", self.build.describe()));
+                rows.push(verdict);
+                rows
             }
         }
     }
@@ -160,7 +190,23 @@ impl Settings {
                     if up { (sys.brightness + 10).min(100) } else { sys.brightness.saturating_sub(10).max(10) };
             }
             Action::Reset => self.ask = Some(Ask::Reset),
-            Action::Exam => self.ask = Some(if sys.exam { Ask::LeaveExam } else { Ask::EnterExam }),
+            Action::Exam => {
+                self.pin.clear();
+                self.ask = Some(match (sys.exam, sys.exam_cfg.has_pin()) {
+                    (false, _) => Ask::EnterExam,
+                    (true, true) => Ask::LeavePin,
+                    (true, false) => Ask::LeaveExam,
+                });
+            }
+            // Exam settings change only outside exam mode.
+            _ if sys.exam => {}
+            Action::ExamData => sys.exam_cfg.data = sys.exam_cfg.data.toggled(),
+            Action::ExamPin => {
+                self.pin.clear();
+                self.ask = Some(Ask::SetPin);
+            }
+            Action::ExamLimit => sys.exam_cfg.next_limit(),
+            Action::ExamApp(i) => sys.exam_cfg.toggle(i),
         }
     }
 
@@ -169,6 +215,17 @@ impl Settings {
             Some(Ask::Reset) => sys.reset_settings(),
             Some(Ask::EnterExam) => sys.exam = true,
             Some(Ask::LeaveExam) => sys.exam = false,
+            Some(Ask::SetPin) => {
+                sys.exam_cfg.set_pin(&self.pin);
+                self.message = Some(if sys.exam_cfg.has_pin() { "Password set." } else { "No password." });
+            }
+            Some(Ask::LeavePin) => {
+                if sys.exam_cfg.pin_matches(&self.pin) {
+                    sys.exam = false;
+                } else {
+                    self.message = Some("Wrong password: still in exam mode.");
+                }
+            }
             None => {}
         }
     }
@@ -177,6 +234,7 @@ impl Settings {
         self.tab = t % TABS.len();
         self.sel = 0;
         self.ask = None;
+        self.message = None;
     }
 }
 
@@ -194,14 +252,23 @@ impl App for Settings {
     }
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
-        if self.ask.is_some() {
+        if let Some(ask) = self.ask {
+            let typing = matches!(ask, Ask::SetPin | Ask::LeavePin);
             match ev {
                 Event::Key { key: Key::Enter, pressed: true } => self.confirm(sys),
                 Event::Key { key: Key::Esc, pressed: true } => self.ask = None,
+                Event::Key { key: Key::Backspace, pressed: true } if typing => {
+                    self.pin.pop();
+                }
+                Event::Key { key, pressed: true } if typing && self.pin.len() < 8 => match key.digit() {
+                    Some(d) => self.pin.push((b'0' + d) as char),
+                    None => return AppAction::None,
+                },
                 _ => return AppAction::None,
             }
             return AppAction::Redraw;
         }
+        self.message = None;
         let actions = self.actions(sys);
         let current = actions.get(self.sel).copied();
         match ev {
@@ -321,16 +388,25 @@ impl App for Settings {
             }
         }
 
-        // A question, at the bottom.
-        if let Some(ask) = self.ask {
-            let q = match ask {
-                Ask::Reset => "Reset all settings to their defaults?",
-                Ask::EnterExam => "Enter exam mode? Some apps will be blocked.",
-                Ask::LeaveExam => "Leave exam mode?",
-            };
-            let y = TOP + CONTENT.size.height as i32 - 16;
-            fill_rect(fb, Rectangle::new(Point::new(0, y - 3), Size::new(WIDTH_I as u32, ROW_H as u32)), t.paper);
-            text(fb, q, Point::new(10, y), MonoTextStyle::new(LABEL, t.accent));
+        // A question or a message, at the bottom.
+        let stars: String = self.pin.chars().map(|_| '*').collect();
+        let line = match self.ask {
+            Some(Ask::Reset) => Some(String::from("Reset all settings to their defaults?")),
+            Some(Ask::EnterExam) => Some(String::from(match sys.exam_cfg.data {
+                ExamData::Erase => "Enter exam mode? Your files will be ERASED.",
+                ExamData::Hide => "Enter exam mode? Your files are hidden until it ends.",
+                ExamData::Keep => "Enter exam mode? Some apps will be blocked.",
+            })),
+            Some(Ask::LeaveExam) => Some("Leave exam mode?".into()),
+            Some(Ask::SetPin) => Some(format!("New password (digits, empty = none): {}", self.pin)),
+            Some(Ask::LeavePin) => Some(format!("Password to leave exam mode: {stars}")),
+            None => self.message.map(String::from),
+        };
+        if let Some(q) = line {
+            let y = TOP + CONTENT.size.height as i32 - ROW_H;
+            fill_rect(fb, Rectangle::new(Point::new(0, y - 3), Size::new(WIDTH_I as u32, ROW_H as u32 + 3)), t.paper);
+            let _ = Line::new(Point::new(0, y - 3), Point::new(WIDTH_I - 1, y - 3)).into_styled(hair).draw(fb);
+            text(fb, &q, Point::new(10, y), MonoTextStyle::new(LABEL, t.accent));
         }
     }
 }

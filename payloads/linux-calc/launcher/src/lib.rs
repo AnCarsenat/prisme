@@ -28,6 +28,11 @@ use prisme_hal::{Event, Framebuffer, Key, Platform, TouchPhase, WIDTH};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::panel::{Panel, PanelAction};
 use prisme_ui::procs::{Proc, SharedProcs, LAUNCHER_PID};
+use prisme_ui::system::ExamData;
+
+const HOME: &str = "/home/user";
+/// Where your files wait while an exam hides them.
+const EXAM_STORE: &str = "/var/exam-hidden";
 use prisme_ui::toolbox::{Toolbox, ToolboxAction};
 use prisme_ui::topbar::{self, TopBarHit};
 use prisme_ui::{icons, softkeys, App, AppAction, System, BAR_H};
@@ -189,7 +194,7 @@ impl Launcher {
         for (i, app) in APPS.iter().enumerate() {
             let at = Self::cell(i);
             let on = i == self.selected;
-            let blocked = sys.exam && exam_blocked(app.id);
+            let blocked = sys.exam && exam_blocked(app.id, sys);
             let (ink, muted) = match (on, blocked) {
                 (true, _) => (t.sel_ink, t.sel_ink),
                 (false, true) => (t.hair, t.hair),
@@ -289,8 +294,8 @@ fn info(id: AppId) -> &'static AppInfo {
 }
 
 /// Blocked while exam mode is on (the list is shown in Settings > Exam).
-pub fn exam_blocked(id: AppId) -> bool {
-    prisme_sysapps::EXAM_BLOCKED.contains(&info(id).name)
+pub fn exam_blocked(id: AppId, sys: &System) -> bool {
+    sys.exam_cfg.blocks(info(id).name)
 }
 
 /// Create the app for an id, on the session's filesystem and process list.
@@ -329,6 +334,8 @@ pub struct Host {
     /// Apps left but kept with their data, until killed (`kill` in the Shell).
     background: Vec<Kept>,
     next_pid: u32,
+    /// Exam mode as of the last event, to notice it starting and ending.
+    was_exam: bool,
     /// Published for `ps`; `kill` requests come back through it.
     procs: SharedProcs,
 }
@@ -361,6 +368,7 @@ impl Host {
             fg: (None, 0),
             background: Vec::new(),
             next_pid: LAUNCHER_PID + 1,
+            was_exam: false,
             procs: prisme_ui::procs::shared(),
         };
         h.sync();
@@ -382,8 +390,61 @@ impl Host {
         self.toolbox = None;
     }
 
+    /// Exam mode starting or ending: the time limit, and what happens to your files.
+    fn exam_transitions(&mut self) {
+        if self.sys.exam && self.sys.exam_left() == Some(0) {
+            self.sys.exam = false; // time is up
+        }
+        if self.sys.exam == self.was_exam {
+            return;
+        }
+        self.was_exam = self.sys.exam;
+        let data = self.sys.exam_cfg.data;
+        let mut fs = self.fs.borrow_mut();
+        let fs: &mut dyn prisme_fs::Fs = &mut *fs;
+        if self.sys.exam {
+            self.sys.exam_since = self.sys.clock.map(|c| prisme_ui::system::minutes(&c));
+            match data {
+                ExamData::Keep => {}
+                ExamData::Hide => {
+                    let _ = fs.mkdir("/var");
+                    let _ = fs.remove(EXAM_STORE, true);
+                    let _ = prisme_fs::move_tree(fs, HOME, EXAM_STORE);
+                }
+                ExamData::Erase => {
+                    let _ = fs.remove(HOME, true);
+                }
+            }
+            if data != ExamData::Keep {
+                let _ = fs.mkdir(HOME);
+                let _ = fs.mkdir(&format!("{HOME}/programs"));
+                // Apps kept from before may hold the old data.
+                self.background.clear();
+            }
+        } else {
+            self.sys.exam_since = None;
+            if data == ExamData::Hide && fs.exists(EXAM_STORE) {
+                // Your files come back; what was made during the exam goes to ~/exam.
+                let _ = fs.remove("/var/exam-work", true);
+                let _ = prisme_fs::move_tree(fs, HOME, "/var/exam-work");
+                let _ = prisme_fs::move_tree(fs, EXAM_STORE, HOME);
+                let _ = fs.remove(&format!("{HOME}/exam"), true);
+                let _ = prisme_fs::move_tree(fs, "/var/exam-work", &format!("{HOME}/exam"));
+            }
+        }
+    }
+
+    /// Called by the run loop as time passes: ends exam mode at its time limit.
+    /// Returns true when the screen must be redrawn.
+    pub fn tick(&mut self) -> bool {
+        let before = self.sys.exam;
+        self.sync();
+        before != self.sys.exam
+    }
+
     /// Carry out `kill` requests, drop what exam mode blocks, publish the process list.
     fn sync(&mut self) {
+        self.exam_transitions();
         let kill = core::mem::take(&mut self.procs.borrow_mut().kill);
         self.background.retain(|k| !kill.contains(&k.pid));
         if self.app.is_some() && kill.contains(&self.fg.1) {
@@ -393,7 +454,8 @@ impl Host {
         }
         if self.sys.exam {
             // Blocked apps lose their state: nothing from before the exam stays reachable.
-            self.background.retain(|k| !exam_blocked(k.id));
+            let sys = self.sys;
+            self.background.retain(|k| !exam_blocked(k.id, &sys));
         }
         let mut list = alloc::vec![Proc { pid: LAUNCHER_PID, name: "launcher".into(), foreground: self.app.is_none() }];
         if let Some(app) = &self.app {
@@ -404,6 +466,11 @@ impl Host {
         }
         list.sort_by_key(|p| p.pid);
         self.procs.borrow_mut().list = list;
+    }
+
+    /// The session's filesystem (tests; the Shell and Files see the same one).
+    pub fn fs(&self) -> prisme_fs::SharedFs {
+        self.fs.clone()
     }
 
     /// Apps kept in the background, for tests.
@@ -427,7 +494,7 @@ impl Host {
     /// Open an app: the kept one if it ran before (with its data), else a new one.
     pub fn open(&mut self, id: AppId) {
         self.leave();
-        if self.sys.exam && exam_blocked(id) {
+        if self.sys.exam && exam_blocked(id, &self.sys) {
             self.app = Some(Box::new(Placeholder(info(id), "not available in exam mode")));
             let pid = self.pid();
             self.fg = (None, pid);
@@ -630,6 +697,9 @@ pub fn run<P: Platform>(p: &mut P, theme: Theme) {
         }
         host.sys.clock = p.clock();
         host.sys.battery = p.battery();
+        if host.tick() {
+            dirty = true;
+        }
         // Redraw when the minute changes so the clock stays right.
         let minute = host.sys.clock.map(|c| (c.hour, c.minute));
         if minute != shown_minute {

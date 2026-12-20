@@ -67,6 +67,25 @@ pub trait Fs {
     fn remove(&mut self, path: &str, recursive: bool) -> Result<(), FsError>;
 }
 
+/// Move a file or a whole tree from `from` to `to` (which must not exist), on any [`Fs`].
+pub fn move_tree(fs: &mut dyn Fs, from: &str, to: &str) -> Result<(), FsError> {
+    copy_tree(fs, from, to)?;
+    fs.remove(from, true)
+}
+
+fn copy_tree(fs: &mut dyn Fs, from: &str, to: &str) -> Result<(), FsError> {
+    if fs.is_dir(from) {
+        fs.mkdir(to)?;
+        for e in fs.list(from)? {
+            copy_tree(fs, &alloc::format!("{from}/{}", e.name), &alloc::format!("{to}/{}", e.name))?;
+        }
+        Ok(())
+    } else {
+        let data = fs.read(from)?;
+        fs.write(to, &data, false)
+    }
+}
+
 /// Parent directory of a normalised absolute path ("/" for top-level entries).
 pub fn parent(path: &str) -> &str {
     match path.rfind('/') {

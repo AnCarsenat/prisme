@@ -387,6 +387,25 @@ down with it.
 a separate process costs a few MB of RAM, acceptable on 256 MB. Python stays blocked in exam mode
 (ADR-0014). Cross-building MicroPython for the rootfs joins the ARM Giac build in the payload work.
 
+## ADR-0016 — Exam settings: blocked apps, files, password, time limit
+
+**Context.** Exams differ: some allow a CAS, some only a scientific calculator; some want the
+memory empty. Teachers asked for control, students for their files back afterwards.
+
+**Decision.** Exam mode is configured in Settings > Exam before it starts and locked while it
+runs (ADR-0014 still applies: the EXAM badge is always shown, nothing is hidden from a proctor).
+- **Blocked apps**: one switch per app (CAS, Calc, Graph, Python, Shell, Editor, Files). Settings
+  and About are never blocked: Settings is the way out. Kept state of blocked apps is dropped.
+- **Your files** (`/home/user`): *Keep*; *Hide* (set aside, an empty home during the exam, back
+  afterwards with the exam's files in `~/exam`); *Erase* (deleted at the start, after a warning).
+- **Password to leave**: optional digits; leaving early needs them.
+- **Time limit**: exam mode ends by itself after 30 min to 4 h, measured on the clock.
+
+**Consequences.** The password and the running exam live in memory: a restart ends exam mode,
+which a proctor sees (no badge). Persisting exam state across a restart comes with the device's
+storage work. The password stops a student leaving by accident or casually, not a determined one
+with a computer; proctors rely on the badge, not on it.
+
 ## Open questions (not yet decided)
 
 - Exact RAM size and NAND OOB layout per G2 revision (affects slot sizing; needs hardware).
