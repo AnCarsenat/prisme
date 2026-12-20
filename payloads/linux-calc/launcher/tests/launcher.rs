@@ -574,3 +574,57 @@ fn golden_python_run_and_toolbox() {
     assert!(h.toolbox_open());
     golden(&h, "python-toolbox.png");
 }
+
+// ---- apps keep their data; ps and kill ----
+
+fn screen(h: &Host) -> Vec<[u8; 3]> {
+    let mut fb = Framebuffer::new();
+    h.draw(&mut fb);
+    fb.to_rgb888()
+}
+
+#[test]
+fn leaving_an_app_keeps_its_data() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D2)); // Calc
+    type_line(&mut h, "6*7");
+    let before = screen(&h);
+    h.handle(key(Key::Apps));
+    assert_eq!(h.app_name(), None);
+    assert_eq!(h.kept(), 1);
+    h.handle(key(Key::D3)); // Graph, then back to Calc
+    h.handle(key(Key::Esc));
+    h.handle(key(Key::Apps));
+    h.handle(key(Key::D2));
+    assert_eq!(screen(&h), before, "Calc came back with its history");
+    assert_eq!(h.kept(), 1, "Graph is kept too, Calc is on screen");
+}
+
+#[test]
+fn ps_lists_apps_and_kill_ends_one() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D2)); // Calc: pid 2
+    type_line(&mut h, "1+1");
+    h.handle(key(Key::Apps));
+    h.handle(key(Key::D5)); // Shell: pid 3
+    type_line(&mut h, "ps");
+    golden(&h, "shell-ps.png");
+    type_line(&mut h, "kill 2");
+    assert_eq!(h.kept(), 0, "Calc's data is gone");
+    type_line(&mut h, "kill 1");
+    type_line(&mut h, "kill 3"); // the shell itself: back home
+    assert_eq!(h.app_name(), None);
+}
+
+#[test]
+fn exam_mode_drops_kept_apps_it_blocks() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D5)); // Shell
+    h.handle(key(Key::Apps));
+    h.handle(key(Key::D2)); // Calc
+    h.handle(key(Key::Apps));
+    assert_eq!(h.kept(), 2);
+    h.sys.exam = true;
+    h.handle(key(Key::Right));
+    assert_eq!(h.kept(), 1, "Shell is blocked in exams: its state is dropped; Calc stays");
+}
