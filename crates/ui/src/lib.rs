@@ -13,6 +13,7 @@ extern crate alloc;
 
 pub mod build;
 pub mod font;
+pub mod form;
 pub mod icons;
 pub mod input;
 pub mod mathinput;
@@ -42,6 +43,9 @@ pub const WIDTH_I: i32 = WIDTH as i32;
 pub const BAR_H: i32 = 14;
 /// Soft-key menu height.
 pub const SOFT_H: i32 = font::LH + 8;
+
+/// Height of the help line drawn above the soft keys (see `App::help`).
+pub const HELP_H: i32 = font::LROW + 2;
 /// The area an app with a soft-key menu draws in.
 pub const CONTENT: Rectangle =
     Rectangle::new(Point::new(0, BAR_H), Size::new(WIDTH, HEIGHT - BAR_H as u32 - SOFT_H as u32));
@@ -76,6 +80,16 @@ pub trait App {
     /// The screen's name in the top bar, as HP OS names its screens ("Graph Symbolic View").
     fn title(&self, _sys: &System) -> alloc::string::String {
         self.name().into()
+    }
+
+    /// The help line above the soft keys, as on HP OS ("Enter function"); drawn by the host.
+    fn help(&self, _sys: &System) -> Option<alloc::string::String> {
+        None
+    }
+
+    /// False to hide the soft keys (a full-screen plot); the app then gets every touch.
+    fn softkeys_shown(&self) -> bool {
+        true
     }
 
     /// Shift+Esc (Clear): wipe the history or the form. Returns false if there is nothing to clear.

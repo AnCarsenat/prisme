@@ -263,17 +263,22 @@ pub fn typed_text(key: Key, alpha: &mut Alpha, shift: &mut bool) -> Option<Strin
 /// Draw `inp` on one line at `y`: `prefix`, the text (scrolled so the cursor stays visible), a
 /// bar cursor, and the letter mode at the right edge.
 pub fn draw_line(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, y: i32, sys: &System) {
+    draw_line_in(fb, inp, prefix, 6, crate::WIDTH_I - 6, y, sys);
+}
+
+/// [`draw_line`] between `left` and `right` (a field of an input form).
+pub fn draw_line_in(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, left: i32, right: i32, y: i32, sys: &System) {
     let t = sys.theme;
     let ink = MonoTextStyle::new(BODY, t.ink);
     let muted = MonoTextStyle::new(BODY, t.muted);
     let cw = BODY.character_size.width as i32;
-    let mut x = 6;
+    let mut x = left;
     if !prefix.is_empty() {
         x = text(fb, prefix, Point::new(x, y), muted) + 4;
     }
     let mode = inp.mode();
     let mode_w = if mode.is_empty() { 0 } else { text_width(mode, MonoTextStyle::new(LABEL, t.ink)) + 10 };
-    let cols = ((crate::WIDTH_I - 6 - mode_w - x) / cw).max(1) as usize;
+    let cols = ((right - mode_w - x) / cw).max(1) as usize;
     let first = inp.cursor.saturating_sub(cols.saturating_sub(1));
     let shown: String = inp.text.chars().skip(first).take(cols).collect();
     text(fb, &shown, Point::new(x, y), ink);
@@ -282,7 +287,7 @@ pub fn draw_line(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, y: i32, sy
     if !mode.is_empty() {
         let st = MonoTextStyle::new(LABEL, t.sel_ink);
         let w = text_width(mode, st) + 6;
-        let bx = crate::WIDTH_I - 4 - w;
+        let bx = right + 2 - w;
         fill(fb, Rectangle::new(Point::new(bx, y - 1), Size::new(w as u32, crate::font::LH as u32 + 2)), t.sel);
         text(fb, mode, Point::new(bx + 3, y), st);
     }

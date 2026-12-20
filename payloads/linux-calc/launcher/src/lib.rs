@@ -24,7 +24,7 @@ use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
-use prisme_hal::{Event, Framebuffer, Key, Platform, TouchPhase, WIDTH};
+use prisme_hal::{Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::panel::{Panel, PanelAction};
 use prisme_ui::procs::{Proc, SharedProcs, LAUNCHER_PID};
@@ -632,7 +632,17 @@ impl Host {
             Some(app) => {
                 app.draw(fb, &self.sys);
                 topbar::draw(fb, &self.sys, &app.title(&self.sys));
-                softkeys::draw(fb, &self.sys.theme, &app.softkeys(&self.sys), self.pressed_softkey);
+                if app.softkeys_shown() {
+                    if let Some(help) = app.help(&self.sys) {
+                        let t = self.sys.theme;
+                        let y = HEIGHT as i32 - prisme_ui::SOFT_H - prisme_ui::HELP_H;
+                        let strip = Rectangle::new(Point::new(0, y), Size::new(WIDTH, prisme_ui::HELP_H as u32));
+                        let _ = strip.into_styled(PrimitiveStyle::with_fill(t.paper)).draw(fb);
+                        let st = MonoTextStyle::new(LABEL, t.muted);
+                        let _ = Text::with_baseline(&help, Point::new(4, y + 1), st, Baseline::Top).draw(fb);
+                    }
+                    softkeys::draw(fb, &self.sys.theme, &app.softkeys(&self.sys), self.pressed_softkey);
+                }
             }
         }
         if let Some(tb) = &self.toolbox {
@@ -749,7 +759,7 @@ impl Host {
             }
             // Soft keys, highlighted while pressed.
             if let Some(app) = &mut self.app {
-                if let Some(i) = softkeys::hit(x, y) {
+                if let Some(i) = softkeys::hit(x, y).filter(|_| app.softkeys_shown()) {
                     return match phase {
                         TouchPhase::Down | TouchPhase::Move => {
                             let was = self.pressed_softkey.replace(i);
