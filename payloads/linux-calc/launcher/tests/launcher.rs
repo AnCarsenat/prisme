@@ -1046,3 +1046,14 @@ fn browsing_the_cas_history() {
     press(&mut h, &[Key::Up, Key::Up]); // the factored answer
     golden(&h, "cas-browse.png");
 }
+
+#[test]
+fn golden_shell_python() {
+    let mut h = host(LIGHT);
+    h.open_app(Box::new(prisme_shell::Shell::new().with_python(Box::new(PyLike))));
+    type_line(&mut h, "python");
+    type_line(&mut h, "2^100");
+    type_line(&mut h, "sqrt(2)");
+    type_line(&mut h, "1/0");
+    golden(&h, "shell-python.png");
+}

@@ -51,6 +51,17 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
 ## Later / optional
 - Bare-metal payload (B) for instant-on. (ADR-0003)
 - Community firmware registry / menu provisioning.
+- **Libraries for Rust and Python** (requested): a `prisme` library so programs reach the
+  calculator's maths (CAS, Home variables, Graph functions), the screen and keys (draw, read keys,
+  menus and input forms like the built-in apps), files, and settings.
+  - Rust: a crate (`prisme-sdk`) on top of `prisme-ui` / `prisme-cas` / `prisme-fs`, with a
+    template to build an app and drop it in the Application Library.
+  - Python: a `prisme` module for MicroPython (and CPython in the simulator): `prisme.cas.eval`,
+    `prisme.draw`, `prisme.keys`, `prisme.vars`, as HP's PPL and KhiCAS give to programs.
+- **Making programs easily** (requested): a Program app (HP's Program Catalog) where a program
+  is written, run, and kept: templates (function, loop, input/output, menu), the Toolbox and
+  completion for every command, a run/stop key, errors that jump to the line, and programs
+  callable from Calc and the CAS by name. Then examples and a short guide.
 
 **Rule:** no phase starts flashing hardware before Phase 4's recovery path is proven. Everything up
 to Phase 3 is emulator-only and safe for autonomous work.

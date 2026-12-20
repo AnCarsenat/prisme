@@ -24,7 +24,9 @@ use prisme_ui::input::{Input, TextInput};
 use prisme_ui::system::weekday;
 use prisme_ui::{text, Angle, App, AppAction, CasMode, Entry, System, CONTENT};
 
+use alloc::boxed::Box;
 use prisme_fs::{Fs, SharedFs};
+use prisme_python::Python;
 use prisme_ui::procs::{SharedProcs, LAUNCHER_PID};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,7 @@ const HELP: &[&str] = &[
     "          echo TEXT       > FILE  >> FILE  (redirect)",
     "system    date  uname [-a]  uptime  whoami  hostname",
     "          battery  ps  kill PID",
+    "python    python  python FILE  python -c CODE",
     "settings  settings [angle|cas|entry|theme [VALUE]]",
     "shell     history  clear  help  exit",
 ];
@@ -67,6 +70,10 @@ pub struct Shell {
     ran: usize,
     /// The running apps, for `ps` and `kill` (from the host).
     procs: Option<SharedProcs>,
+    /// The Python interpreter for `python` (from the host).
+    python: Option<Box<dyn Python>>,
+    /// Inside `python`: the interactive prompt, and the lines of a block being typed.
+    py: Option<Vec<String>>,
 }
 
 impl Default for Shell {
@@ -116,6 +123,12 @@ impl Shell {
         Self::default()
     }
 
+    /// Run Python with `python` (interactive), `python FILE`, `python -c CODE`.
+    pub fn with_python(mut self, python: Box<dyn Python>) -> Self {
+        self.python = Some(python);
+        self
+    }
+
     /// See and end the running apps with `ps` and `kill`.
     pub fn with_procs(mut self, procs: SharedProcs) -> Self {
         self.procs = Some(procs);
@@ -132,6 +145,8 @@ impl Shell {
             fs,
             cwd: HOME.into(),
             procs: None,
+            python: None,
+            py: None,
             ran: 0,
         };
         s.print(Kind::Output, "Pr1sme shell. Type help for the commands.");
@@ -151,8 +166,12 @@ impl Shell {
         self.fs.borrow()
     }
 
-    /// The working directory as the prompt shows it, `~` for the home folder.
+    /// The working directory as the prompt shows it, `~` for the home folder; `>>>` (or `...`
+    /// in a block) inside `python`.
     fn prompt(&self) -> String {
+        if let Some(block) = &self.py {
+            return String::from(if block.is_empty() { ">>>" } else { "..." });
+        }
         match self.cwd.strip_prefix(HOME) {
             Some(rest) => format!("~{rest}$"),
             None => format!("{}$", self.cwd),
@@ -203,7 +222,60 @@ impl Shell {
     }
 
     /// Run one command line, as if typed and submitted.
+    /// Output of a Python run, into the terminal.
+    fn show_python(&mut self, out: prisme_python::Output) {
+        let text = out.text.strip_suffix('\n').unwrap_or(&out.text).to_string();
+        if !out.text.is_empty() {
+            self.print(Kind::Output, &text);
+        }
+        if let Some(e) = out.error {
+            self.print(Kind::Error, &e);
+        }
+    }
+
+    /// A line typed at the `>>>` prompt.
+    fn python_line(&mut self, line: &str) {
+        let prompt = self.prompt();
+        self.print(Kind::Command, &format!("{prompt} {line}"));
+        let trimmed = line.trim();
+        let Some(block) = self.py.as_mut() else { return };
+        if block.is_empty() && matches!(trimmed, "exit()" | "quit()" | "exit" | "quit") {
+            self.py = None;
+            return;
+        }
+        let opens = trimmed.ends_with(':');
+        if block.is_empty() && !opens {
+            if trimmed.is_empty() {
+                return;
+            }
+            let code = String::from(line);
+            if let Some(p) = self.python.as_mut() {
+                let out = p.run(&code);
+                self.show_python(out);
+            }
+            return;
+        }
+        if trimmed.is_empty() {
+            // An empty line ends the block: run it.
+            let code = block.join("\n");
+            block.clear();
+            if let Some(p) = self.python.as_mut() {
+                let out = p.run(&code);
+                self.show_python(out);
+            }
+            return;
+        }
+        block.push(String::from(line));
+        // The next line is indented like this one, one level more after a ':'.
+        let indent = line.len() - line.trim_start().len() + if opens { 4 } else { 0 };
+        self.input.set(&" ".repeat(indent));
+    }
+
     pub fn run(&mut self, line: &str, sys: &mut System) -> AppAction {
+        if self.py.is_some() {
+            self.python_line(line);
+            return AppAction::Redraw;
+        }
         let line = line.trim();
         if line.is_empty() {
             return AppAction::Redraw;
@@ -395,6 +467,11 @@ impl Shell {
                 text(format!("Battery 0: {}, {}%", if b.charging { "Charging" } else { "Discharging" }, b.percent))
             }
             "settings" => self.settings(&operands, sys).map(Out::Text),
+            // Exam mode blocks Python in the Shell too when it blocks the Python app.
+            "python" | "python3" if sys.exam && sys.exam_cfg.blocks("Python") => {
+                Err(format!("{cmd}: not available in exam mode"))
+            }
+            "python" | "python3" => self.python_command(args),
             "ps" => {
                 let procs = self.procs.as_ref().ok_or("ps: no process information")?.borrow();
                 let mut out = String::from("  PID STAT CMD");
@@ -422,6 +499,30 @@ impl Shell {
                 Ok(Out::None)
             }
             _ => Err(format!("{cmd}: command not found")),
+        }
+    }
+
+    /// `python` (interactive), `python FILE`, `python -c CODE`.
+    fn python_command(&mut self, args: &[String]) -> Result<Out, String> {
+        let Some(p) = self.python.as_mut() else { return Err("python: not available here".into()) };
+        match args {
+            [] => {
+                let name = p.name();
+                self.py = Some(Vec::new());
+                Ok(Out::Text(format!("{name}\nType exit() or Esc on an empty line to leave.")))
+            }
+            [flag, code] if flag == "-c" => {
+                let out = p.run(code);
+                self.show_python(out);
+                Ok(Out::None)
+            }
+            [file, ..] => {
+                let path = self.resolve(file);
+                let src = self.fs.borrow().read(&path).map_err(|e| format!("python: {file}: {e}"))?;
+                let out = self.python.as_mut().map(|p| p.run(&src)).unwrap_or_default();
+                self.show_python(out);
+                Ok(Out::None)
+            }
         }
     }
 
@@ -521,7 +622,19 @@ impl App for Shell {
         let Event::Key { key, pressed: true } = ev else { return AppAction::None };
         match key {
             Key::Up | Key::Down => return self.recall(key),
+            // Esc at an empty >>> prompt leaves Python, back to the shell.
+            Key::Esc if self.py.is_some() && self.input.text().trim().is_empty() => {
+                self.py = None;
+                self.input.clear();
+                self.print(Kind::Output, "(left Python)");
+                return AppAction::Redraw;
+            }
             Key::Esc if self.input.text().is_empty() => return AppAction::Exit,
+            // At the >>> prompt the keys type Python: ^ is ** (^ would be xor).
+            Key::Pow if self.py.is_some() && self.input.plain() => {
+                self.input.type_text("**");
+                return AppAction::Redraw;
+            }
             Key::Esc => {
                 self.input.clear();
                 return AppAction::Redraw;
