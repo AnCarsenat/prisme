@@ -254,6 +254,13 @@ impl App for CasApp {
         "CAS"
     }
 
+    fn clear(&mut self, _: &mut System) -> bool {
+        self.history.clear();
+        self.input.clear();
+        self.recall = None;
+        true
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         LABELS
     }

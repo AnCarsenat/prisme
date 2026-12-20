@@ -509,6 +509,11 @@ impl App for Shell {
         "Shell"
     }
 
+    fn clear(&mut self, _: &mut System) -> bool {
+        self.lines.clear();
+        true
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         ["help", "ls", "cd ..", "hist", "clear", "exit"]
     }

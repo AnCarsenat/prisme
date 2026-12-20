@@ -63,19 +63,34 @@ fn percent(b: prisme_hal::Battery) -> alloc::string::String {
     alloc::format!("{}%{}", b.percent, if b.charging { "+" } else { "" })
 }
 
-/// Draw the bar across the top of the screen.
-pub fn draw(fb: &mut Framebuffer, sys: &System) {
+/// Draw the bar across the top of the screen, with the screen's `title` centred between the
+/// clock on the left and the modes on the right (shortened if it does not fit).
+pub fn draw(fb: &mut Framebuffer, sys: &System, title: &str) {
     let t = sys.theme;
     let ink = MonoTextStyle::new(LABEL, t.ink);
     let muted = MonoTextStyle::new(LABEL, t.muted);
     fill(fb, Rectangle::new(Point::zero(), Size::new(WIDTH, BAR_H as u32)), t.paper);
     icons::draw(fb, icons::LOGO, Point::new(5, 3), t.ink, t.accent);
+    let mut left = 22;
     if let Some(c) = sys.clock {
         let x = text(fb, &time(&c), Point::new(24, TEXT_Y), ink);
-        text(fb, &short_date(&c), Point::new(x + 6, TEXT_Y), muted);
+        left = text(fb, &short_date(&c), Point::new(x + 6, TEXT_Y), muted);
     }
 
     let l = layout(sys);
+    let right = l.exam.unwrap_or(l.angle).top_left.x;
+    let room = ((right - left - 12) / crate::font::LW).max(0) as usize;
+    if room >= 3 && !title.is_empty() {
+        let shown: alloc::string::String = if title.chars().count() > room {
+            title.chars().take(room - 1).chain(core::iter::once('.')).collect()
+        } else {
+            title.into()
+        };
+        let w = text_width(&shown, ink);
+        let x = (WIDTH as i32 - w) / 2;
+        let x = x.clamp(left + 6, right - 6 - w);
+        text(fb, &shown, Point::new(x, TEXT_Y), ink);
+    }
     if let (Some(b), Some(body), Some(pct)) = (sys.battery, l.battery, l.pct) {
         // 12×7 outline, a 1 px tip, a fill proportional to charge (red when low).
         let outline = Rectangle::new(body.top_left + Point::new(0, 4), Size::new(12, 7));

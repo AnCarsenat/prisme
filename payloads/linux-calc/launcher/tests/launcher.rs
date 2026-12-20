@@ -143,14 +143,49 @@ fn tap_opens_the_cell_under_the_finger() {
 // ---- global behaviour, like the HP Prime ----
 
 #[test]
-fn shift_home_opens_the_status_panel_and_esc_closes_it() {
+fn keys_work_as_on_hp_os() {
     let mut h = host(LIGHT);
+    h.handle(key(Key::Home));
+    assert_eq!(h.app_name(), Some("Calc"), "Home: the Home view (the calculator)");
+    h.handle(key(Key::Cas));
+    assert_eq!(h.app_name(), Some("CAS"), "CAS: the CAS");
     press(&mut h, &[Key::Shift, Key::Home]);
-    assert!(h.panel_open());
+    assert_eq!(h.app_name(), Some("Settings"), "Shift+Home: settings");
+    h.handle(key(Key::Apps));
+    assert_eq!(h.app_name(), None, "Apps: the Application Library");
+    h.handle(key(Key::Home));
+    golden(&h, "home-view.png");
+}
+
+#[test]
+fn shift_esc_clears_the_history() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::Home));
+    let empty = screen(&h);
+    type_line(&mut h, "1+2");
+    assert_ne!(screen(&h), empty);
+    press(&mut h, &[Key::Shift, Key::Esc]);
+    assert_eq!(screen(&h), empty, "Clear: history gone");
+    assert_eq!(h.app_name(), Some("Calc"), "and still in the app");
+}
+
+#[test]
+fn library_sort_and_reset() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D2)); // Calc
+    type_line(&mut h, "6*7");
+    h.handle(key(Key::Apps));
+    assert_eq!(h.kept(), 1);
+    // Reset (soft key 1), then OK: Calc loses its history.
+    h.handle(tap(10, 230));
+    golden(&h, "library-reset.png");
+    h.handle(key(Key::Enter));
+    assert_eq!(h.kept(), 0);
+    // Sort: fixed -> A to Z: About first.
+    h.handle(tap(53 + 10, 230));
+    assert_eq!(h.home.sort(), prisme_launcher::Sort::Alphabetical);
     h.handle(key(Key::D1));
-    assert_eq!(h.sys.angle, Angle::Deg, "1 toggles the angle measure");
-    h.handle(key(Key::Esc));
-    assert!(!h.panel_open());
+    assert_eq!(h.app_name(), Some("About"));
 }
 
 #[test]
@@ -165,6 +200,8 @@ fn tapping_the_angle_in_the_top_bar_switches_rad_and_deg() {
     assert_eq!(h.sys.angle, Angle::Rad);
     h.handle(tap(30, 6));
     assert!(h.panel_open(), "tapping the time opens the status panel");
+    h.handle(key(Key::Esc));
+    assert!(!h.panel_open());
 }
 
 #[test]

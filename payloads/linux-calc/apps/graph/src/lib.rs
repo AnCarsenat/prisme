@@ -1090,6 +1090,15 @@ impl App for Graph {
         "Graph"
     }
 
+    fn title(&self, _: &System) -> String {
+        match self.view {
+            View::Symb => "Graph Symbolic View",
+            View::Plot => "Graph Plot",
+            View::Num => "Graph Numeric View",
+        }
+        .into()
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         match self.view {
             View::Symb if self.edit.is_some() => ["", "", "", "", "cancel", "ok"],

@@ -73,6 +73,16 @@ pub trait App {
     /// Draw the content area.
     fn draw(&self, fb: &mut Framebuffer, sys: &System);
 
+    /// The screen's name in the top bar, as HP OS names its screens ("Graph Symbolic View").
+    fn title(&self, _sys: &System) -> alloc::string::String {
+        self.name().into()
+    }
+
+    /// Shift+Esc (Clear): wipe the history or the form. Returns false if there is nothing to clear.
+    fn clear(&mut self, _sys: &mut System) -> bool {
+        false
+    }
+
     /// Insert text chosen in the Toolbox (`sin()`, `pi`...) at the cursor, if the app has a text
     /// entry open. Returns `None` when it has nowhere to put it.
     fn insert(&mut self, _text: &str) -> Option<AppAction> {
