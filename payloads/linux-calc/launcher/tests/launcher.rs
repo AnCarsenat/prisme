@@ -504,3 +504,19 @@ fn alpha_toolbox_still_types_b_and_no_toolbox_without_a_text_entry() {
     press(&mut h, &[Key::Symb, Key::Enter, Key::Toolbox]);
     assert!(h.toolbox_open());
 }
+
+/// With the real engine (`--features giac`): the CAS app answers through Giac. The screen is
+/// written to target/real-cas.png (not a golden image: CI builds without Giac).
+#[cfg(feature = "giac")]
+#[test]
+fn real_giac_in_the_cas_app() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D1)); // CAS
+    for line in ["factor(x^4-1)", "diff(x^2*sin(x))", "int(1/(1+x^2))", "solve(x^2-3x+2=0)", "limit(sin(x)/x,x,0)"] {
+        type_line(&mut h, line);
+    }
+    let mut fb = Framebuffer::new();
+    h.draw(&mut fb);
+    let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../target/real-cas.png");
+    write_png(&fb, &out).unwrap();
+}

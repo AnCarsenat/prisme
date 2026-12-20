@@ -133,13 +133,22 @@ next to HP OS, fully reversible, verified at every step — and what it is waiti
 ## Try it
 
 The home screen, **Calc** (Textbook, Algebraic, RPN or RPN+), **Graph** (functions, polar,
-parametric, implicit, inequalities; Fcn analysis), **CAS** (needs Giac, see `crates/cas`) and
+parametric, implicit, inequalities; Fcn analysis), **CAS** (the real Giac engine, see below) and
 **Shell** (a Linux-style system shell) run in a desktop simulator —
 no calculator needed:
 
 ```
 cargo run -p prisme-sim            # light theme
 cargo run -p prisme-sim -- --dark  # dark theme
+```
+
+Without Giac the CAS app says so. To run the real CAS, build Giac 2.1.0 once (checked against a
+pinned SHA-256, about 15 minutes, into `~/.cache/prisme/giac`), then turn the feature on:
+
+```
+tools/giac/build-host.sh
+PRISME_GIAC_DIR=~/.cache/prisme/giac/install cargo run -p prisme-sim --features giac
+PRISME_GIAC_DIR=~/.cache/prisme/giac/install cargo test -p prisme-cas --features giac
 ```
 
 Keys and limits: [`tools/sim/README.md`](tools/sim/README.md). Tests run on your machine and on
