@@ -12,6 +12,7 @@
 extern crate alloc;
 
 pub mod build;
+pub mod font;
 pub mod icons;
 pub mod input;
 pub mod mathinput;
@@ -39,7 +40,7 @@ pub const WIDTH_I: i32 = WIDTH as i32;
 /// Top bar height.
 pub const BAR_H: i32 = 14;
 /// Soft-key menu height.
-pub const SOFT_H: i32 = 20;
+pub const SOFT_H: i32 = font::LH + 8;
 /// The area an app with a soft-key menu draws in.
 pub const CONTENT: Rectangle =
     Rectangle::new(Point::new(0, BAR_H), Size::new(WIDTH, HEIGHT - BAR_H as u32 - SOFT_H as u32));

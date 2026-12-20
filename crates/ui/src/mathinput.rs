@@ -17,7 +17,6 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::{MonoFont, MonoTextStyle};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
@@ -25,6 +24,7 @@ use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Baseline, Text};
 use prisme_hal::{Framebuffer, Key};
 
+use crate::font::{BODY, LABEL};
 use crate::input::{modifier_key, typed_text, Alpha, Input};
 use crate::{fill, System};
 
@@ -403,26 +403,18 @@ struct Colors {
 
 fn font(small: bool) -> &'static MonoFont<'static> {
     if small {
-        &FONT_6X10
+        LABEL
     } else {
-        &FONT_6X13
+        BODY
     }
 }
 
 fn axis(small: bool) -> i32 {
-    if small {
-        3
-    } else {
-        4
-    }
+    font(small).character_size.height as i32 / 3
 }
 
 fn raise(small: bool) -> i32 {
-    if small {
-        4
-    } else {
-        6
-    }
+    (font(small).character_size.height as i32 - 1) / 2
 }
 
 fn char_metrics(small: bool) -> (i32, i32, i32) {

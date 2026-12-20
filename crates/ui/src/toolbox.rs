@@ -5,12 +5,12 @@
 //! **Const**; in the Python app, **Python** (syntax without a key), **Math** and **Const**. Keys: ←→ change tab, ↑↓ choose, Enter or a digit 1–9 inserts, Esc or Toolbox
 //! closes. Touch: tap a tab, tap an item.
 
-use embedded_graphics::mono_font::ascii::FONT_6X10;
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase, WIDTH};
 
+use crate::font::LABEL;
 use crate::{fill, text, text_width, System, BAR_H};
 
 /// (what is typed, what it does)
@@ -100,10 +100,11 @@ const PY_CONST: &[Item] = &[("pi", "3.14159..."), ("e", "2.71828...")];
 
 const CONST: &[Item] = &[("pi", "3.14159..."), ("e", "2.71828..."), ("ans", "last answer")];
 
-const ROW: i32 = 14;
-const TOP: i32 = BAR_H + 4;
-const LIST_TOP: i32 = TOP + 18;
-const SHOWN: usize = 9;
+const ROW: i32 = crate::font::LROW + 2;
+const TOP: i32 = BAR_H + 3;
+const LIST_TOP: i32 = TOP + crate::font::LROW + 6;
+/// Items shown at once: the list ends above the soft keys.
+const SHOWN: usize = ((prisme_hal::HEIGHT as i32 - crate::SOFT_H - 6 - LIST_TOP) / ROW) as usize;
 
 /// What the Toolbox did with an event.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,11 +223,15 @@ impl Toolbox {
         let tw = w / self.tabs.len() as i32;
         for (i, (name, _)) in self.tabs.iter().enumerate() {
             let on = i == self.tab;
-            let st = MonoTextStyle::new(&FONT_6X10, if on { t.ink } else { t.muted });
+            let st = MonoTextStyle::new(LABEL, if on { t.ink } else { t.muted });
             let x = i as i32 * tw;
             text(fb, name, Point::new(x + (tw - text_width(name, st)) / 2, TOP + 2), st);
             if on {
-                fill(fb, Rectangle::new(Point::new(x + 8, TOP + 13), Size::new((tw - 16) as u32, 2)), t.accent);
+                fill(
+                    fb,
+                    Rectangle::new(Point::new(x + 8, TOP + crate::font::LH + 2), Size::new((tw - 16) as u32, 1)),
+                    t.accent,
+                );
             }
         }
         let _ = Line::new(Point::new(0, LIST_TOP - 3), Point::new(w - 1, LIST_TOP - 3)).into_styled(hair).draw(fb);
@@ -237,18 +242,13 @@ impl Toolbox {
                 fill(fb, Rectangle::new(Point::new(0, y - 2), Size::new(w as u32, ROW as u32)), t.sel);
             }
             let (ink, muted) = if on { (t.sel_ink, t.sel_ink) } else { (t.ink, t.muted) };
-            text(
-                fb,
-                &alloc::format!("{}", k - self.first + 1),
-                Point::new(8, y),
-                MonoTextStyle::new(&FONT_6X10, muted),
-            );
-            text(fb, name, Point::new(24, y), MonoTextStyle::new(&FONT_6X10, ink));
+            text(fb, &alloc::format!("{}", k - self.first + 1), Point::new(8, y), MonoTextStyle::new(LABEL, muted));
+            text(fb, name, Point::new(8 + 4 * crate::font::LW, y), MonoTextStyle::new(LABEL, ink));
             text(
                 fb,
                 about,
-                Point::new(w - 8 - text_width(about, MonoTextStyle::new(&FONT_6X10, muted)), y),
-                MonoTextStyle::new(&FONT_6X10, muted),
+                Point::new(w - 8 - text_width(about, MonoTextStyle::new(LABEL, muted)), y),
+                MonoTextStyle::new(LABEL, muted),
             );
         }
         let bottom = TOP - 4 + h + 3;
@@ -286,12 +286,15 @@ mod tests {
 
     #[test]
     fn long_lists_scroll() {
-        let mut t = Toolbox::new(false);
-        for _ in 0..10 {
+        let mut t = Toolbox::python();
+        assert!(PYTHON.len() > SHOWN + 2, "the test needs a list longer than the screen");
+        let down = SHOWN + 1;
+        for _ in 0..down {
             t.handle(key(Key::Down));
         }
-        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert(MATH[10].0));
-        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert(MATH[2].0), "digit 1 is the first one shown");
+        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert(PYTHON[down].0));
+        let first = down + 1 - SHOWN;
+        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert(PYTHON[first].0), "digit 1 is the first one shown");
     }
 
     #[test]

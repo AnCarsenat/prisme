@@ -4,23 +4,23 @@
 //! Keys: 1–4 toggle a setting directly, ↑↓ select, Enter/←→ toggle, Esc closes.
 //! Touch: tap a setting to toggle it, tap outside the panel to close.
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase, WIDTH};
 
+use crate::font::{BODY, LABEL};
 use crate::system::{long_date, time, System};
 use crate::{fill, text, text_width, BAR_H};
 
-const ROW_H: i32 = 18;
+const ROW_H: i32 = crate::font::ROW + 4;
 const SETTINGS: usize = 4;
 const INFO: usize = 3;
 const TOP: i32 = BAR_H;
 const LABEL_X: i32 = 26;
 const VALUE_RIGHT: i32 = WIDTH as i32 - 10;
 /// Panel bottom edge (exclusive).
-pub const BOTTOM: i32 = TOP + 4 + (SETTINGS + INFO) as i32 * ROW_H + 6 + 16;
+pub const BOTTOM: i32 = TOP + 4 + (SETTINGS + INFO) as i32 * ROW_H + 6 + crate::font::LROW + 6;
 
 /// What the panel did with an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,9 +102,9 @@ impl Panel {
         let t = sys.theme;
         fill(fb, Rectangle::new(Point::new(0, TOP), Size::new(WIDTH, (BOTTOM - TOP) as u32)), t.paper);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
-        let ink = MonoTextStyle::new(&FONT_6X13, t.ink);
-        let muted = MonoTextStyle::new(&FONT_6X13, t.muted);
-        let small = MonoTextStyle::new(&FONT_6X10, t.muted);
+        let ink = MonoTextStyle::new(BODY, t.ink);
+        let muted = MonoTextStyle::new(BODY, t.muted);
+        let small = MonoTextStyle::new(LABEL, t.muted);
 
         let settings = [
             ("Angle measure", sys.angle.long()),
@@ -119,13 +119,13 @@ impl Panel {
                 fill(fb, Rectangle::new(Point::new(0, y), Size::new(WIDTH, ROW_H as u32)), t.sel);
             }
             let (ink, muted) = if on {
-                (MonoTextStyle::new(&FONT_6X13, t.sel_ink), MonoTextStyle::new(&FONT_6X13, t.sel_ink))
+                (MonoTextStyle::new(BODY, t.sel_ink), MonoTextStyle::new(BODY, t.sel_ink))
             } else {
                 (ink, muted)
             };
-            text(fb, &alloc::format!("{}", i + 1), Point::new(10, y + 3), muted);
-            text(fb, label, Point::new(LABEL_X, y + 3), ink);
-            text(fb, value, Point::new(VALUE_RIGHT - text_width(value, ink), y + 3), ink);
+            text(fb, &alloc::format!("{}", i + 1), Point::new(10, y + 2), muted);
+            text(fb, label, Point::new(LABEL_X, y + 2), ink);
+            text(fb, value, Point::new(VALUE_RIGHT - text_width(value, ink), y + 2), ink);
         }
 
         let gap = row_top(SETTINGS) - 3;
@@ -140,12 +140,12 @@ impl Panel {
         };
         for (k, (label, value)) in [("Date", date), ("Time", clock), ("Battery", battery)].iter().enumerate() {
             let y = row_top(SETTINGS + k);
-            text(fb, label, Point::new(LABEL_X, y + 3), muted);
-            text(fb, value, Point::new(VALUE_RIGHT - text_width(value, ink), y + 3), ink);
+            text(fb, label, Point::new(LABEL_X, y + 2), muted);
+            text(fb, value, Point::new(VALUE_RIGHT - text_width(value, ink), y + 2), ink);
         }
 
         let hint = "1-4 or tap: change   Esc: close";
-        text(fb, hint, Point::new(LABEL_X, BOTTOM - 14), small);
+        text(fb, hint, Point::new(LABEL_X, BOTTOM - crate::font::LROW - 3), small);
         let _ =
             Line::new(Point::new(0, BOTTOM - 1), Point::new(WIDTH as i32 - 1, BOTTOM - 1)).into_styled(hair).draw(fb);
     }

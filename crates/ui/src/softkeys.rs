@@ -1,11 +1,11 @@
 //! The soft-key menu: six touch buttons along the bottom, as on the HP Prime.
 
-use embedded_graphics::mono_font::ascii::FONT_6X10;
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_hal::{Framebuffer, HEIGHT, WIDTH};
 
+use crate::font::{LABEL, LH};
 use crate::{fill, text, text_width, Theme, SOFT_H};
 
 /// Width of one soft key. 6 × 53 = 318; the last key takes the remaining 2 px.
@@ -25,12 +25,12 @@ pub fn draw(fb: &mut Framebuffer, t: &Theme, labels: &[&str; 6], pressed: Option
             fill(fb, Rectangle::new(Point::new(x, TOP + 1), Size::new(w as u32, SOFT_H as u32 - 1)), t.sel);
         }
         if i > 0 {
-            let _ = Line::new(Point::new(x, TOP + 4), Point::new(x, TOP + SOFT_H - 5)).into_styled(hair).draw(fb);
+            let _ = Line::new(Point::new(x, TOP + 3), Point::new(x, TOP + SOFT_H - 4)).into_styled(hair).draw(fb);
         }
         if !label.is_empty() {
-            let st = MonoTextStyle::new(&FONT_6X10, if on { t.sel_ink } else { t.ink });
+            let st = MonoTextStyle::new(LABEL, if on { t.sel_ink } else { t.ink });
             let tw = text_width(label, st).min(w - 4);
-            text(fb, label, Point::new(x + (w - tw) / 2, TOP + 5), st);
+            text(fb, label, Point::new(x + (w - tw) / 2, TOP + (SOFT_H - LH) / 2 + 1), st);
         }
     }
 }

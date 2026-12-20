@@ -10,18 +10,18 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::FONT_6X10;
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_ui::build::Build;
+use prisme_ui::font::LABEL;
 use prisme_ui::system::{long_date, time};
 use prisme_ui::{fill_rect, text, text_width, App, AppAction, System, CONTENT, WIDTH_I};
 
 const TOP: i32 = CONTENT.top_left.y;
-const TAB_H: i32 = 16;
-const ROW_H: i32 = 16;
+const TAB_H: i32 = prisme_ui::font::LROW + 6;
+const ROW_H: i32 = prisme_ui::font::ROW + 3;
 const ROWS_TOP: i32 = TOP + TAB_H + 4;
 const TABS: [&str; 4] = ["Calc", "Display", "System", "Exam"];
 
@@ -118,8 +118,8 @@ impl Settings {
 
     /// Each row with its top y; notes wrap to the screen width (so they take more than one line).
     fn layout(&self, sys: &System) -> Vec<(i32, Row)> {
-        const NOTE_LINE: i32 = 11;
-        const COLS: usize = ((WIDTH_I - 20) / 6) as usize;
+        const NOTE_LINE: i32 = prisme_ui::font::LROW;
+        const COLS: usize = ((WIDTH_I - 20) / prisme_ui::font::LW) as usize;
         let mut y = ROWS_TOP;
         let mut out = Vec::new();
         for r in self.rows(sys) {
@@ -261,7 +261,7 @@ impl App for Settings {
         for (i, name) in TABS.iter().enumerate() {
             let x = i as i32 * tw;
             let on = i == self.tab;
-            let st = MonoTextStyle::new(&FONT_6X10, if on { t.ink } else { t.muted });
+            let st = MonoTextStyle::new(LABEL, if on { t.ink } else { t.muted });
             text(fb, name, Point::new(x + (tw - text_width(name, st)) / 2, TOP + 3), st);
             if on {
                 fill_rect(
@@ -290,7 +290,7 @@ impl App for Settings {
                             t.sel,
                         );
                     }
-                    let st = MonoTextStyle::new(&FONT_6X10, if on { t.sel_ink } else { t.ink });
+                    let st = MonoTextStyle::new(LABEL, if on { t.sel_ink } else { t.ink });
                     text(fb, label, Point::new(10, y + 1), st);
                     if *a == Action::Brightness {
                         // A small bar, then the value.
@@ -308,15 +308,15 @@ impl App for Settings {
                     text(fb, value, Point::new(WIDTH_I - 10 - text_width(value, st), y + 1), st);
                 }
                 Row::Info(label, value) => {
-                    let st = MonoTextStyle::new(&FONT_6X10, t.ink);
-                    text(fb, label, Point::new(10, y + 1), MonoTextStyle::new(&FONT_6X10, t.muted));
+                    let st = MonoTextStyle::new(LABEL, t.ink);
+                    text(fb, label, Point::new(10, y + 1), MonoTextStyle::new(LABEL, t.muted));
                     text(fb, value, Point::new(WIDTH_I - 10 - text_width(value, st), y + 1), st);
                 }
                 Row::Note(s) => {
-                    text(fb, s, Point::new(10, y + 1), MonoTextStyle::new(&FONT_6X10, t.muted));
+                    text(fb, s, Point::new(10, y + 1), MonoTextStyle::new(LABEL, t.muted));
                 }
                 Row::Warn(s) => {
-                    text(fb, s, Point::new(10, y + 1), MonoTextStyle::new(&FONT_6X10, t.accent));
+                    text(fb, s, Point::new(10, y + 1), MonoTextStyle::new(LABEL, t.accent));
                 }
             }
         }
@@ -329,8 +329,8 @@ impl App for Settings {
                 Ask::LeaveExam => "Leave exam mode?",
             };
             let y = TOP + CONTENT.size.height as i32 - 16;
-            fill_rect(fb, Rectangle::new(Point::new(0, y - 3), Size::new(WIDTH_I as u32, 16)), t.paper);
-            text(fb, q, Point::new(10, y), MonoTextStyle::new(&FONT_6X10, t.accent));
+            fill_rect(fb, Rectangle::new(Point::new(0, y - 3), Size::new(WIDTH_I as u32, ROW_H as u32)), t.paper);
+            text(fb, q, Point::new(10, y), MonoTextStyle::new(LABEL, t.accent));
         }
     }
 }

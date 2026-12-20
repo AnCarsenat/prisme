@@ -5,12 +5,13 @@
 //! source tree, renders a capital E in it, and fails if any is taller than 10 px — or if a font
 //! appears that this table does not know, so a new font can't slip in unmeasured.
 //!
-//! The style is deliberately minimal: two sizes, no bold. 6×13 for content (9 px capitals, like
-//! the Prime's table digits), 6×10 for small labels. A third size or a bold face fails here.
+//! The style is deliberately minimal and dense: two sizes, no bold. 6×9 for content, 5×7 for
+//! labels, both chosen in one place, `crates/ui/src/font.rs`; screens use `font::BODY` and
+//! `font::LABEL`. A font named anywhere else, a third size or a bold face fails here.
 
 use std::path::{Path, PathBuf};
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
+use embedded_graphics::mono_font::ascii::{FONT_5X7, FONT_6X10, FONT_6X9};
 use embedded_graphics::mono_font::{MonoFont, MonoTextStyle};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
@@ -22,8 +23,8 @@ const PRIME_CAP_PX: u32 = 10;
 
 fn known(name: &str) -> Option<&'static MonoFont<'static>> {
     Some(match name {
-        "FONT_6X10" => &FONT_6X10,
-        "FONT_6X13" => &FONT_6X13,
+        "FONT_6X9" => &FONT_6X9,
+        "FONT_5X7" => &FONT_5X7,
         _ => return None,
     })
 }
@@ -61,10 +62,16 @@ fn no_font_is_larger_than_the_prime() {
         for (i, _) in src.match_indices("FONT_") {
             let name: String = src[i..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
             if name.len() > 5 && name[5..].starts_with(|c: char| c.is_ascii_digit()) {
+                assert!(
+                    f.ends_with("crates/ui/src/font.rs"),
+                    "{}: names {name}; use prisme_ui::font::BODY or LABEL instead",
+                    f.display()
+                );
                 used.insert(name);
             }
         }
     }
+    assert_eq!(used.len(), 2, "two text sizes, no more: {used:?}");
     assert!(!used.is_empty(), "found no fonts: is the scan looking in the right place?");
     for name in &used {
         let font = known(name).unwrap_or_else(|| panic!("{name}: unknown font, measure it and add it to this test"));

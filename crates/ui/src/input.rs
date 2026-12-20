@@ -9,12 +9,12 @@
 
 use alloc::string::String;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use prisme_hal::{Framebuffer, Key};
 
+use crate::font::{BODY, LABEL};
 use crate::{fill, text, text_width, System};
 
 /// Letter mode, as shown next to the cursor.
@@ -264,27 +264,27 @@ pub fn typed_text(key: Key, alpha: &mut Alpha, shift: &mut bool) -> Option<Strin
 /// bar cursor, and the letter mode at the right edge.
 pub fn draw_line(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, y: i32, sys: &System) {
     let t = sys.theme;
-    let ink = MonoTextStyle::new(&FONT_6X13, t.ink);
-    let muted = MonoTextStyle::new(&FONT_6X13, t.muted);
-    let cw = FONT_6X13.character_size.width as i32;
+    let ink = MonoTextStyle::new(BODY, t.ink);
+    let muted = MonoTextStyle::new(BODY, t.muted);
+    let cw = BODY.character_size.width as i32;
     let mut x = 6;
     if !prefix.is_empty() {
         x = text(fb, prefix, Point::new(x, y), muted) + 4;
     }
     let mode = inp.mode();
-    let mode_w = if mode.is_empty() { 0 } else { text_width(mode, MonoTextStyle::new(&FONT_6X10, t.ink)) + 10 };
+    let mode_w = if mode.is_empty() { 0 } else { text_width(mode, MonoTextStyle::new(LABEL, t.ink)) + 10 };
     let cols = ((crate::WIDTH_I - 6 - mode_w - x) / cw).max(1) as usize;
     let first = inp.cursor.saturating_sub(cols.saturating_sub(1));
     let shown: String = inp.text.chars().skip(first).take(cols).collect();
     text(fb, &shown, Point::new(x, y), ink);
     let cx = x + (inp.cursor - first) as i32 * cw;
-    fill(fb, Rectangle::new(Point::new(cx, y), Size::new(1, 13)), t.accent);
+    fill(fb, Rectangle::new(Point::new(cx, y - 1), Size::new(1, crate::font::CH as u32 + 1)), t.accent);
     if !mode.is_empty() {
-        let st = MonoTextStyle::new(&FONT_6X10, t.sel_ink);
+        let st = MonoTextStyle::new(LABEL, t.sel_ink);
         let w = text_width(mode, st) + 6;
         let bx = crate::WIDTH_I - 4 - w;
-        fill(fb, Rectangle::new(Point::new(bx, y), Size::new(w as u32, 12)), t.sel);
-        text(fb, mode, Point::new(bx + 3, y + 1), st);
+        fill(fb, Rectangle::new(Point::new(bx, y - 1), Size::new(w as u32, crate::font::LH as u32 + 2)), t.sel);
+        text(fb, mode, Point::new(bx + 3, y), st);
     }
 }
 

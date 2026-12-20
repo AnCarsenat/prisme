@@ -19,12 +19,12 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::format;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
 use prisme_hal::{Event, Framebuffer, Key, Platform, TouchPhase, WIDTH};
+use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::panel::{Panel, PanelAction};
 use prisme_ui::toolbox::{Toolbox, ToolboxAction};
 use prisme_ui::topbar::{self, TopBarHit};
@@ -201,18 +201,14 @@ impl Launcher {
             let _ = Text::with_baseline(
                 &format!("{}", i + 1),
                 at + Point::new(5, 4),
-                MonoTextStyle::new(&FONT_6X10, muted),
+                MonoTextStyle::new(LABEL, muted),
                 Baseline::Top,
             )
             .draw(fb);
             icons::draw(fb, app.icon, at + Point::new((CELL - 12) / 2, 19), ink, t.accent);
-            let _ = Text::with_text_style(
-                app.name,
-                at + Point::new(CELL / 2, 40),
-                MonoTextStyle::new(&FONT_6X13, ink),
-                center,
-            )
-            .draw(fb);
+            let _ =
+                Text::with_text_style(app.name, at + Point::new(CELL / 2, 40), MonoTextStyle::new(BODY, ink), center)
+                    .draw(fb);
         }
 
         // Hairline grid.
@@ -230,21 +226,17 @@ impl Launcher {
         // Bottom line: what the selection is, and how to open things.
         let app = &APPS[self.selected];
         let y = GRID_BOTTOM + 10;
-        let x = Text::with_baseline(app.name, Point::new(6, y), MonoTextStyle::new(&FONT_6X13, t.ink), Baseline::Top)
+        let x = Text::with_baseline(app.name, Point::new(6, y), MonoTextStyle::new(BODY, t.ink), Baseline::Top)
             .draw(fb)
             .map_or(6, |p| p.x);
-        let _ = Text::with_baseline(
-            app.about,
-            Point::new(x + 8, y + 2),
-            MonoTextStyle::new(&FONT_6X10, t.muted),
-            Baseline::Top,
-        )
-        .draw(fb);
+        let _ =
+            Text::with_baseline(app.about, Point::new(x + 8, y + 2), MonoTextStyle::new(LABEL, t.muted), Baseline::Top)
+                .draw(fb);
         let right = TextStyleBuilder::new().alignment(Alignment::Right).baseline(Baseline::Top).build();
         let _ = Text::with_text_style(
             "1-9 open",
             Point::new(WIDTH as i32 - 6, y + 2),
-            MonoTextStyle::new(&FONT_6X10, t.muted),
+            MonoTextStyle::new(LABEL, t.muted),
             right,
         )
         .draw(fb);
@@ -283,10 +275,10 @@ impl App for Placeholder {
         let _ = fb.clear(t.paper);
         let center = TextStyleBuilder::new().alignment(Alignment::Center).baseline(Baseline::Top).build();
         icons::draw(fb, self.0.icon, Point::new(154, 92), t.ink, t.accent);
-        let _ = Text::with_text_style(self.0.name, Point::new(160, 112), MonoTextStyle::new(&FONT_6X13, t.ink), center)
-            .draw(fb);
-        let _ = Text::with_text_style(self.1, Point::new(160, 132), MonoTextStyle::new(&FONT_6X10, t.muted), center)
-            .draw(fb);
+        let _ =
+            Text::with_text_style(self.0.name, Point::new(160, 112), MonoTextStyle::new(BODY, t.ink), center).draw(fb);
+        let _ =
+            Text::with_text_style(self.1, Point::new(160, 132), MonoTextStyle::new(LABEL, t.muted), center).draw(fb);
     }
 }
 

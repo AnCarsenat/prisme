@@ -24,7 +24,6 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
@@ -37,9 +36,11 @@ use prisme_ui::textbook::{layout, Lay};
 use prisme_ui::{text, text_width, Angle, App, AppAction, System, CONTENT, WIDTH_I};
 
 use crate::equation::{difference, full_turn, radians, Equation};
+use prisme_ui::font::{BODY, LABEL};
 
 /// Height of one Symb line; the list scrolls past what fits.
-const SYMB_ROW: i32 = 34;
+/// Tall enough for a fraction in an equation.
+const SYMB_ROW: i32 = 2 * prisme_ui::font::ROW + 6;
 const SYMB_ROWS: usize = (H / SYMB_ROW) as usize;
 /// Function columns shown at once in Num; ←→ scroll the rest.
 const NUM_COLS: usize = 4;
@@ -661,8 +662,10 @@ impl Graph {
 
     // ---- Num ----
 
-    const TABLE_ROW: i32 = 14;
-    const TABLE_ROWS: usize = ((H - 18) / Self::TABLE_ROW) as usize;
+    const TABLE_ROW: i32 = prisme_ui::font::ROW + 3;
+    /// Below the column titles.
+    const TABLE_TOP: i32 = prisme_ui::font::LROW + 6;
+    const TABLE_ROWS: usize = ((H - Self::TABLE_TOP) / Self::TABLE_ROW) as usize;
 
     fn scroll_table(&mut self, rows: i32) {
         for _ in 0..rows.abs() {
@@ -716,7 +719,7 @@ impl Graph {
             }
             TouchPhase::Up => {
                 if !matches!(self.touch.take(), Some((_, _, true))) {
-                    let row = (y as i32 - TOP - 18) / Self::TABLE_ROW;
+                    let row = (y as i32 - TOP - Self::TABLE_TOP) / Self::TABLE_ROW;
                     if (0..Self::TABLE_ROWS as i32).contains(&row) {
                         self.table_row = row as usize;
                     }
@@ -731,7 +734,7 @@ impl Graph {
     fn draw_symb(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let row_h = SYMB_ROW;
-        let muted = MonoTextStyle::new(&FONT_6X13, t.muted);
+        let muted = MonoTextStyle::new(BODY, t.muted);
         for (i, f) in self.funcs.iter().enumerate().skip(self.symb_first).take(SYMB_ROWS) {
             let y = TOP + (i - self.symb_first) as i32 * row_h;
             let mid = y + row_h / 2;
@@ -740,28 +743,42 @@ impl Graph {
                     .into_styled(PrimitiveStyle::with_fill(color(i, sys)))
                     .draw(fb);
             }
-            let boxr = Rectangle::new(Point::new(10, mid - 5), Size::new(10, 10));
+            let boxr = Rectangle::new(Point::new(10, mid - 4), Size::new(8, 8));
             let style =
                 if f.on { PrimitiveStyle::with_fill(color(i, sys)) } else { PrimitiveStyle::with_stroke(t.muted, 1) };
             let _ = boxr.into_styled(style).draw(fb);
-            let lx = text(fb, &format!("F{}:", i + 1), Point::new(28, mid - 6), muted) + 6;
-            match (&self.edit, &f.eq, &f.error) {
-                (Some(inp), _, _) if i == self.sel => draw_line(fb, inp, "", mid - 6, sys),
+            // Label, equation and kind share one baseline: the equation's.
+            let name = format!("F{}:", i + 1);
+            let lx = 26 + text_width(&name, muted) + 4;
+            let body_up = BODY.baseline as i32;
+            let label_up = LABEL.baseline as i32;
+            let text_base = mid - prisme_ui::font::CH / 2 + body_up;
+            let base = match (&self.edit, &f.eq, &f.error) {
+                (Some(inp), _, _) if i == self.sel => {
+                    draw_line(fb, inp, "", text_base - body_up, sys);
+                    text_base
+                }
                 (_, Some(eq), _) => {
-                    draw_equation(fb, eq, lx, mid, t.ink);
-                    let kind = MonoTextStyle::new(&FONT_6X10, t.muted);
+                    let base = draw_equation(fb, eq, lx, mid, t.ink);
+                    let kind = MonoTextStyle::new(LABEL, t.muted);
                     let k = eq.kind();
-                    text(fb, k, Point::new(W - 6 - text_width(k, kind), y + 3), kind);
+                    text(fb, k, Point::new(W - 6 - text_width(k, kind), base - label_up), kind);
+                    base
                 }
                 (_, None, Some(e)) => {
-                    text(fb, &f.src, Point::new(lx, mid - 12), MonoTextStyle::new(&FONT_6X13, t.ink));
-                    text(fb, e, Point::new(lx, mid + 3), MonoTextStyle::new(&FONT_6X10, t.accent));
+                    let base = mid - 1;
+                    text(fb, &f.src, Point::new(lx, base - body_up), MonoTextStyle::new(BODY, t.ink));
+                    text(fb, e, Point::new(lx, base + 3), MonoTextStyle::new(LABEL, t.accent));
+                    base
                 }
                 _ if f.src.is_empty() => {
-                    text(fb, "new equation: Enter", Point::new(lx, mid - 5), MonoTextStyle::new(&FONT_6X10, t.muted));
+                    let hint = MonoTextStyle::new(LABEL, t.muted);
+                    text(fb, "new equation: Enter", Point::new(lx, text_base - label_up), hint);
+                    text_base
                 }
-                _ => {}
-            }
+                _ => text_base,
+            };
+            text(fb, &name, Point::new(26, base - body_up), muted);
             let _ = Line::new(Point::new(0, y + row_h - 1), Point::new(W - 1, y + row_h - 1))
                 .into_styled(PrimitiveStyle::with_stroke(t.hair, 1))
                 .draw(fb);
@@ -794,7 +811,7 @@ impl Graph {
             line(fb, (0.0, oy), ((W - 1) as f64, oy), axis);
         }
         let label = format!("grid {}", fmt_num(step));
-        let st = MonoTextStyle::new(&FONT_6X10, t.muted);
+        let st = MonoTextStyle::new(LABEL, t.muted);
         text(fb, &label, Point::new(W - 4 - text_width(&label, st), TOP + 3), st);
     }
 
@@ -912,25 +929,27 @@ impl Graph {
         let on: Vec<usize> = all.iter().copied().skip(first).take(NUM_COLS).collect();
         let cols = 1 + on.len();
         let cw = W / cols as i32;
-        let head = MonoTextStyle::new(&FONT_6X10, t.muted);
+        let head = MonoTextStyle::new(LABEL, t.muted);
         let y0 = TOP + 3;
         text(fb, "x", Point::new(cw - 6 - text_width("x", head), y0), head);
         for (c, &i) in on.iter().enumerate() {
             let h = format!("F{}", i + 1);
-            let st = MonoTextStyle::new(&FONT_6X10, color(i, sys));
+            let st = MonoTextStyle::new(LABEL, color(i, sys));
             text(fb, &h, Point::new((c as i32 + 2) * cw - 6 - text_width(&h, st), y0), st);
         }
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
-        let _ = Line::new(Point::new(0, TOP + 15), Point::new(W - 1, TOP + 15)).into_styled(hair).draw(fb);
+        let _ = Line::new(Point::new(0, TOP + Self::TABLE_TOP - 3), Point::new(W - 1, TOP + Self::TABLE_TOP - 3))
+            .into_styled(hair)
+            .draw(fb);
         for (r, (x, ys)) in self.table(Self::TABLE_ROWS, sys).iter().enumerate() {
-            let y = TOP + 18 + r as i32 * Self::TABLE_ROW;
+            let y = TOP + Self::TABLE_TOP + r as i32 * Self::TABLE_ROW;
             let on_row = r == self.table_row;
             if on_row {
                 let _ = Rectangle::new(Point::new(0, y - 1), Size::new(W as u32, Self::TABLE_ROW as u32))
                     .into_styled(PrimitiveStyle::with_fill(t.sel))
                     .draw(fb);
             }
-            let ink = MonoTextStyle::new(&FONT_6X13, if on_row { t.sel_ink } else { t.ink });
+            let ink = MonoTextStyle::new(BODY, if on_row { t.sel_ink } else { t.ink });
             let xs = short(*x);
             text(fb, &xs, Point::new(cw - 6 - text_width(&xs, ink), y), ink);
             for (c, v) in ys.iter().skip(first).take(NUM_COLS).enumerate() {
@@ -949,15 +968,15 @@ impl Graph {
                 if hidden.0 > 0 { "< " } else { "" },
                 if hidden.1 > 0 { format!("{} more >", hidden.1) } else { String::new() }
             );
-            let st = MonoTextStyle::new(&FONT_6X10, t.accent);
-            text(fb, &note, Point::new(W - 4 - text_width(&note, st), TOP + H - 12), st);
+            let st = MonoTextStyle::new(LABEL, t.accent);
+            text(fb, &note, Point::new(W - 4 - text_width(&note, st), TOP + H - prisme_ui::font::LROW - 2), st);
         }
     }
 }
 
-/// Draw an equation in textbook notation, vertically centred on `mid`.
-fn draw_equation(fb: &mut Framebuffer, eq: &Equation, x: i32, mid: i32, ink: Rgb565) {
-    let st = MonoTextStyle::new(&FONT_6X13, ink);
+/// Draw an equation in textbook notation, vertically centred on `mid`. Returns its baseline.
+fn draw_equation(fb: &mut Framebuffer, eq: &Equation, x: i32, mid: i32, ink: Rgb565) -> i32 {
+    let st = MonoTextStyle::new(BODY, ink);
     let parts: Vec<Result<Lay, &str>> = match eq {
         Equation::Function(f) => alloc::vec![Ok(layout(f))],
         Equation::Polar(r) => alloc::vec![Err("r="), Ok(layout(r))],
@@ -981,6 +1000,7 @@ fn draw_equation(fb: &mut Framebuffer, eq: &Equation, x: i32, mid: i32, ink: Rgb
             }
         }
     }
+    base
 }
 
 /// Marching squares on a 3-pixel grid: draws where `g` changes sign. Sign changes across a pole
@@ -1031,34 +1051,37 @@ fn contour(fb: &mut Framebuffer, w: &Window, style: PrimitiveStyle<Rgb565>, g: i
 /// The result / trace line at the bottom of the plot.
 fn readout(fb: &mut Framebuffer, s: &str, sys: &System) {
     let t = sys.theme;
-    let st = MonoTextStyle::new(&FONT_6X13, t.ink);
+    let st = MonoTextStyle::new(BODY, t.ink);
     let bw = (text_width(s, st) + 8).min(W - 4);
-    let _ = Rectangle::new(Point::new(2, TOP + H - 19), Size::new(bw as u32, 17))
+    let h = prisme_ui::font::ROW + 4;
+    let _ = Rectangle::new(Point::new(2, TOP + H - h - 2), Size::new(bw as u32, h as u32))
         .into_styled(PrimitiveStyle::with_fill(t.paper))
         .draw(fb);
-    text(fb, s, Point::new(6, TOP + H - 17), st);
+    text(fb, s, Point::new(6, TOP + H - h + 1), st);
 }
 
 /// The Fcn menu box.
 fn draw_menu(fb: &mut Framebuffer, sel: usize, sys: &System) {
     let t = sys.theme;
-    let (x, y, w) = (W - 170, TOP + 20, 164);
-    let h = FCN.len() as i32 * 15 + 6;
+    let row = prisme_ui::font::ROW + 3;
+    let w = FCN.iter().map(|s| s.len() as i32).max().unwrap_or(10) * prisme_ui::font::CW + 30;
+    let (x, y) = (W - w - 6, TOP + 16);
+    let h = FCN.len() as i32 * row + 6;
     let r = Rectangle::new(Point::new(x, y), Size::new(w as u32, h as u32));
     let _ = r.into_styled(PrimitiveStyle::with_fill(t.paper)).draw(fb);
     let _ = r.into_styled(PrimitiveStyle::with_stroke(t.hair, 1)).draw(fb);
     for (i, item) in FCN.iter().enumerate() {
-        let ry = y + 3 + i as i32 * 15;
+        let ry = y + 3 + i as i32 * row;
         let on = i == sel;
         if on {
-            let _ = Rectangle::new(Point::new(x + 1, ry - 1), Size::new(w as u32 - 2, 15))
+            let _ = Rectangle::new(Point::new(x + 1, ry - 1), Size::new(w as u32 - 2, row as u32))
                 .into_styled(PrimitiveStyle::with_fill(t.sel))
                 .draw(fb);
         }
         let ink = if on { t.sel_ink } else { t.ink };
-        let digit = MonoTextStyle::new(&FONT_6X10, if on { ink } else { t.muted });
+        let digit = MonoTextStyle::new(LABEL, if on { ink } else { t.muted });
         text(fb, &format!("{}", i + 1), Point::new(x + 6, ry + 1), digit);
-        text(fb, item, Point::new(x + 20, ry), MonoTextStyle::new(&FONT_6X13, ink));
+        text(fb, item, Point::new(x + 20, ry + 1), MonoTextStyle::new(BODY, ink));
     }
 }
 
