@@ -11,21 +11,21 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_fs::{Fs, SharedFs};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
+use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{draw_line, modifier_key, typed_text, Alpha, Input, TextInput};
 use prisme_ui::{fill_rect, text, text_width, App, AppAction, System, CONTENT, WIDTH_I};
 
 const HOME: &str = "/home/user";
 const TOP: i32 = CONTENT.top_left.y;
-const LINE_H: i32 = 11;
-const TEXT_TOP: i32 = TOP + 15;
-const ROWS: usize = ((CONTENT.size.height as i32 - 16) / LINE_H) as usize;
-const CHAR_W: i32 = 6;
+const LINE_H: i32 = prisme_ui::font::ROW;
+const TEXT_TOP: i32 = TOP + prisme_ui::font::LROW + 5;
+const ROWS: usize = ((CONTENT.size.height as i32 - prisme_ui::font::LROW - 6) / LINE_H) as usize;
+const CHAR_W: i32 = prisme_ui::font::CW;
 
 /// What to do once unsaved changes are dealt with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -474,7 +474,7 @@ impl App for Editor {
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let _ = fb.clear(t.paper);
-        let small = MonoTextStyle::new(&FONT_6X10, t.muted);
+        let small = MonoTextStyle::new(LABEL, t.muted);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
 
         // Header: file name (* when changed), line:column.
@@ -483,10 +483,11 @@ impl App for Editor {
             None => "untitled".into(),
         };
         let head = format!("{name}{}", if self.dirty { " *" } else { "" });
-        text(fb, &head, Point::new(6, TOP + 3), MonoTextStyle::new(&FONT_6X10, t.ink));
+        text(fb, &head, Point::new(6, TOP + 3), MonoTextStyle::new(LABEL, t.ink));
         let pos = format!("{}:{}  {}", self.row + 1, self.col + 1, mode_label(self.alpha, self.shift));
         text(fb, pos.trim_end(), Point::new(WIDTH_I - 6 - text_width(pos.trim_end(), small), TOP + 3), small);
-        let _ = Line::new(Point::new(0, TOP + 13), Point::new(WIDTH_I - 1, TOP + 13)).into_styled(hair).draw(fb);
+        let _ =
+            Line::new(Point::new(0, TEXT_TOP - 2), Point::new(WIDTH_I - 1, TEXT_TOP - 2)).into_styled(hair).draw(fb);
 
         if let Mode::Open { files, sel } = &self.mode {
             text(fb, "Open a file from your home folder:", Point::new(6, TEXT_TOP + 1), small);
@@ -497,9 +498,16 @@ impl App for Editor {
                 let y = TEXT_TOP + 14 + k as i32 * 14;
                 let on = k == *sel;
                 if on {
-                    fill_rect(fb, Rectangle::new(Point::new(0, y - 1), Size::new(WIDTH_I as u32, 14)), t.sel);
+                    fill_rect(
+                        fb,
+                        Rectangle::new(
+                            Point::new(0, y - 1),
+                            Size::new(WIDTH_I as u32, prisme_ui::font::ROW as u32 + 1),
+                        ),
+                        t.sel,
+                    );
                 }
-                text(fb, f, Point::new(10, y), MonoTextStyle::new(&FONT_6X13, if on { t.sel_ink } else { t.ink }));
+                text(fb, f, Point::new(10, y), MonoTextStyle::new(BODY, if on { t.sel_ink } else { t.ink }));
             }
             return;
         }
@@ -509,7 +517,7 @@ impl App for Editor {
             Line::new(Point::new(gutter - 3, TEXT_TOP - 2), Point::new(gutter - 3, TOP + CONTENT.size.height as i32))
                 .into_styled(hair)
                 .draw(fb);
-        let ink = MonoTextStyle::new(&FONT_6X10, t.ink);
+        let ink = MonoTextStyle::new(BODY, t.ink);
         let cols = ((WIDTH_I - gutter - 4) / CHAR_W) as usize;
         for (k, l) in self.lines.iter().enumerate().skip(self.top).take(ROWS) {
             let y = TEXT_TOP + (k - self.top) as i32 * LINE_H;
@@ -519,30 +527,49 @@ impl App for Editor {
             text(fb, &shown, Point::new(gutter + 2, y), ink);
             if k == self.row && matches!(self.mode, Mode::Edit | Mode::Discard(_)) {
                 let cx = gutter + 2 + (self.col.saturating_sub(self.left)) as i32 * CHAR_W;
-                fill_rect(fb, Rectangle::new(Point::new(cx, y - 1), Size::new(1, 11)), t.accent);
+                fill_rect(
+                    fb,
+                    Rectangle::new(Point::new(cx, y - 1), Size::new(1, prisme_ui::font::CH as u32 + 1)),
+                    t.accent,
+                );
             }
         }
 
         // Bottom: a prompt, a question or a message.
-        let y = TOP + CONTENT.size.height as i32 - 15;
+        let y = TOP + CONTENT.size.height as i32 - prisme_ui::font::ROW - 4;
         match &self.mode {
             Mode::SaveAs(inp) => {
-                fill_rect(fb, Rectangle::new(Point::new(0, y - 2), Size::new(WIDTH_I as u32, 17)), t.paper);
+                fill_rect(
+                    fb,
+                    Rectangle::new(Point::new(0, y - 2), Size::new(WIDTH_I as u32, prisme_ui::font::ROW as u32 + 4)),
+                    t.paper,
+                );
                 draw_line(fb, inp, "save as ~/", y, sys);
             }
             Mode::Discard(_) => {
-                fill_rect(fb, Rectangle::new(Point::new(0, y - 2), Size::new(WIDTH_I as u32, 17)), t.paper);
+                fill_rect(
+                    fb,
+                    Rectangle::new(Point::new(0, y - 2), Size::new(WIDTH_I as u32, prisme_ui::font::ROW as u32 + 4)),
+                    t.paper,
+                );
                 text(
                     fb,
                     "Unsaved changes. Save, keep editing, or discard?",
                     Point::new(6, y + 2),
-                    MonoTextStyle::new(&FONT_6X10, t.accent),
+                    MonoTextStyle::new(LABEL, t.accent),
                 );
             }
             _ => {
                 if let Some(m) = &self.message {
-                    fill_rect(fb, Rectangle::new(Point::new(0, y - 2), Size::new(WIDTH_I as u32, 17)), t.paper);
-                    text(fb, m, Point::new(6, y + 2), MonoTextStyle::new(&FONT_6X10, t.accent));
+                    fill_rect(
+                        fb,
+                        Rectangle::new(
+                            Point::new(0, y - 2),
+                            Size::new(WIDTH_I as u32, prisme_ui::font::ROW as u32 + 4),
+                        ),
+                        t.paper,
+                    );
+                    text(fb, m, Point::new(6, y + 2), MonoTextStyle::new(LABEL, t.accent));
                 }
             }
         }

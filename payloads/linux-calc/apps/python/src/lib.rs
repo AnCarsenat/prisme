@@ -20,13 +20,13 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use prisme_fs::SharedFs;
 use prisme_hal::{Event, Framebuffer, Key};
 use prisme_python::Python;
+use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{draw_line, Input, TextInput};
 use prisme_ui::{fill_rect, text, App, AppAction, System, CONTENT, WIDTH_I};
 
@@ -34,10 +34,10 @@ const LABELS: [&str; 6] = ["run", "def", "for", "if", "print", "reset"];
 /// Where `run` looks for scripts.
 pub const PROGRAMS: &str = "/home/user/programs";
 
-const LINE: i32 = 13;
-const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - 16;
-/// Characters per console line (6 px font, 6 px margins).
-const COLS: usize = ((WIDTH_I - 12) / 6) as usize;
+const LINE: i32 = prisme_ui::font::ROW;
+const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - prisme_ui::font::ROW - 2;
+/// Characters per console line (6 px margins).
+const COLS: usize = ((WIDTH_I - 12) / prisme_ui::font::CW) as usize;
 const MAX_LINES: usize = 400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -316,23 +316,23 @@ impl App for PythonApp {
                 Kind::Err => t.accent,
                 Kind::Info => t.muted,
             };
-            text(fb, line, Point::new(6, top + i as i32 * LINE), MonoTextStyle::new(&FONT_6X13, ink));
+            text(fb, line, Point::new(6, top + i as i32 * LINE), MonoTextStyle::new(BODY, ink));
         }
         let prompt = if self.block.is_empty() { ">>>" } else { "..." };
         draw_line(fb, &self.input, prompt, INPUT_Y, sys);
 
         if let Some(p) = &self.picker {
             // A list over the console, as the Prime's menus.
-            let h = (p.files.len().min(8) as i32) * LINE + 20;
+            let h = (p.files.len().min(8) as i32) * LINE + prisme_ui::font::LROW + 8;
             let y0 = INPUT_Y - 4 - h;
             let area = Rectangle::new(Point::new(4, y0), Size::new((WIDTH_I - 8) as u32, h as u32));
             fill_rect(fb, area, t.hair);
             fill_rect(fb, Rectangle::new(area.top_left + Point::new(1, 1), area.size - Size::new(2, 2)), t.paper);
-            let st = MonoTextStyle::new(&FONT_6X10, t.muted);
+            let st = MonoTextStyle::new(LABEL, t.muted);
             text(fb, &format!("run a file from {PROGRAMS}"), Point::new(10, y0 + 4), st);
             let first = p.sel.saturating_sub(7);
             for (i, name) in p.files.iter().enumerate().skip(first).take(8) {
-                let y = y0 + 17 + (i - first) as i32 * LINE;
+                let y = y0 + prisme_ui::font::LROW + 6 + (i - first) as i32 * LINE;
                 let (ink, bg) = if i == p.sel { (t.sel_ink, Some(t.sel)) } else { (t.ink, None) };
                 if let Some(bg) = bg {
                     fill_rect(
@@ -341,7 +341,7 @@ impl App for PythonApp {
                         bg,
                     );
                 }
-                text(fb, name, Point::new(10, y), MonoTextStyle::new(&FONT_6X13, ink));
+                text(fb, name, Point::new(10, y), MonoTextStyle::new(BODY, ink));
             }
         }
     }

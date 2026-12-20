@@ -22,13 +22,13 @@ extern crate alloc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use embedded_graphics::primitives::{Line, PrimitiveStyle};
 use prisme_hal::{Event, Framebuffer, Key};
 use prisme_math::{eval, format, parse, Ctx, Node, Op, Rpn};
+use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{draw_line, Alpha, Input, TextInput};
 use prisme_ui::mathinput::MathInput;
 use prisme_ui::textbook::layout;
@@ -58,8 +58,8 @@ pub struct Calc {
     timeline: Option<usize>,
 }
 
-const LINE: i32 = 14;
-const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - 17;
+const LINE: i32 = prisme_ui::font::ROW;
+const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - prisme_ui::font::ROW - 2;
 
 fn ctx(sys: &System, ans: f64) -> Ctx {
     Ctx { degrees: sys.angle == prisme_ui::Angle::Deg, ans, ..Ctx::default() }
@@ -289,9 +289,9 @@ impl Calc {
 
     fn draw_algebraic(&self, fb: &mut Framebuffer, sys: &System, textbook: bool, bottom: i32) {
         let t = sys.theme;
-        let expr_st = MonoTextStyle::new(&FONT_6X13, t.ink);
-        let res_st = MonoTextStyle::new(&FONT_6X13, t.ink);
-        let err_st = MonoTextStyle::new(&FONT_6X10, t.accent);
+        let expr_st = MonoTextStyle::new(BODY, t.ink);
+        let res_st = MonoTextStyle::new(BODY, t.ink);
+        let err_st = MonoTextStyle::new(LABEL, t.accent);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
         // Newest entry just above the input, older ones upwards.
         let mut y = bottom;
@@ -315,7 +315,7 @@ impl Calc {
                     text(fb, v, Point::new(WIDTH_I - 6 - text_width(v, res_st), ry + 1), res_st);
                 }
                 Err(e) => {
-                    text(fb, e, Point::new(WIDTH_I - 6 - text_width(e, err_st), ry + 3), err_st);
+                    text(fb, e, Point::new(WIDTH_I - 6 - text_width(e, err_st), ry + 1), err_st);
                 }
             }
             let sep = ry + LINE + 2;
@@ -341,25 +341,25 @@ impl Calc {
                     .into_styled(PrimitiveStyle::with_fill(t.sel))
                     .draw(fb);
             }
-            text(fb, &alloc::format!("{}", k + 1), Point::new(6, y + 1), MonoTextStyle::new(&FONT_6X10, muted));
-            text(fb, &st.label, Point::new(34, y), MonoTextStyle::new(&FONT_6X13, ink));
+            text(fb, &alloc::format!("{}", k + 1), Point::new(6, y + 1), MonoTextStyle::new(LABEL, muted));
+            text(fb, &st.label, Point::new(34, y), MonoTextStyle::new(BODY, ink));
             // The top of the stack after this step, level 1 rightmost.
             let tail: Vec<String> = st.stack.iter().rev().take(3).rev().map(|v| format(*v)).collect();
             let summary = if st.stack.is_empty() { "empty".into() } else { tail.join("  ") };
-            let st_style = MonoTextStyle::new(&FONT_6X13, ink);
+            let st_style = MonoTextStyle::new(BODY, ink);
             text(fb, &summary, Point::new(WIDTH_I - 6 - text_width(&summary, st_style), y), st_style);
         }
     }
 
     fn draw_rpn(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
-        let val = MonoTextStyle::new(&FONT_6X13, t.ink);
-        let lvl = MonoTextStyle::new(&FONT_6X13, t.muted);
+        let val = MonoTextStyle::new(BODY, t.ink);
+        let lvl = MonoTextStyle::new(BODY, t.muted);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
         let mut y = INPUT_Y - 4;
         if let Some(m) = &self.message {
             y -= LINE;
-            text(fb, m, Point::new(6, y + 2), MonoTextStyle::new(&FONT_6X10, t.accent));
+            text(fb, m, Point::new(6, y + 2), MonoTextStyle::new(LABEL, t.accent));
         }
         // Show the filled levels, at least four (a classic HP stack), as many as fit.
         let fit = ((y - CONTENT.top_left.y) / (LINE + 2)) as usize;
@@ -473,13 +473,14 @@ impl App for Calc {
             Entry::Textbook => {
                 // The 2D line sits on the bottom edge and grows upwards; history goes above it.
                 let (_, up, down) = self.math.metrics();
-                let base = (INPUT_Y + 10).min(INPUT_Y + 13 - down);
+                let ch = prisme_ui::font::CH;
+                let base = (INPUT_Y + ch - 3).min(INPUT_Y + ch - down);
                 self.draw_algebraic(fb, sys, true, base - up - 6);
                 self.math.draw(fb, 6, base, sys);
                 let mode = self.math.mode();
                 if !mode.is_empty() {
-                    let st = MonoTextStyle::new(&FONT_6X10, sys.theme.muted);
-                    text(fb, mode, Point::new(WIDTH_I - 6 - text_width(mode, st), INPUT_Y + 2), st);
+                    let st = MonoTextStyle::new(LABEL, sys.theme.muted);
+                    text(fb, mode, Point::new(WIDTH_I - 6 - text_width(mode, st), INPUT_Y + 1), st);
                 }
                 return;
             }

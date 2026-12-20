@@ -4,13 +4,13 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
+use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::{icons, text, App, AppAction, System, CONTENT};
 
-const LINE: i32 = 12;
+const LINE: i32 = prisme_ui::font::LROW + 1;
 
 pub struct About {
     lines: Vec<String>,
@@ -110,9 +110,9 @@ impl App for About {
         let _ = fb.clear(t.paper);
         let top = CONTENT.top_left.y + 6;
         icons::draw(fb, icons::LOGO, Point::new(10, top + 3), t.ink, t.accent);
-        text(fb, "Pr1sme", Point::new(28, top), MonoTextStyle::new(&FONT_6X13, t.ink));
+        text(fb, "Pr1sme", Point::new(28, top), MonoTextStyle::new(BODY, t.ink));
         for (k, l) in self.lines.iter().skip(self.scroll).take(Self::rows()).enumerate() {
-            let st = MonoTextStyle::new(&FONT_6X10, if l.starts_with(' ') { t.muted } else { t.ink });
+            let st = MonoTextStyle::new(LABEL, if l.starts_with(' ') { t.muted } else { t.ink });
             text(fb, l, Point::new(10, top + 22 + k as i32 * LINE), st);
         }
     }

@@ -10,7 +10,6 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::{MonoFont, MonoTextStyle};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
@@ -19,6 +18,7 @@ use embedded_graphics::text::{Baseline, Text};
 use prisme_hal::Framebuffer;
 use prisme_math::Node;
 
+use crate::font::{BODY, LABEL};
 use crate::{fill, icons};
 
 /// A laid-out box. `up` and `down` are pixels above and below the baseline.
@@ -49,19 +49,15 @@ const PI_SMALL: icons::Bitmap = &["#####", ".#.#.", ".#.#.", ".#.#.", "#..##"];
 
 fn font(small: bool) -> &'static MonoFont<'static> {
     if small {
-        &FONT_6X10
+        LABEL
     } else {
-        &FONT_6X13
+        BODY
     }
 }
 
 /// Height of the fraction bar and multiplication dot above the baseline (the maths axis).
 fn axis(small: bool) -> i32 {
-    if small {
-        3
-    } else {
-        4
-    }
+    font(small).character_size.height as i32 / 3
 }
 
 impl Lay {

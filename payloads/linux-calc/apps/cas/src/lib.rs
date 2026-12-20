@@ -16,7 +16,6 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
@@ -24,6 +23,7 @@ use embedded_graphics::primitives::{Line, PrimitiveStyle};
 use prisme_cas::{Cas, Settings};
 use prisme_hal::{Event, Framebuffer, Key};
 use prisme_math::parse_display;
+use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{draw_line, Input, TextInput};
 use prisme_ui::textbook::{layout, Lay};
 use prisme_ui::{text, text_width, Angle, App, AppAction, CasMode, System, CONTENT, WIDTH_I};
@@ -32,8 +32,8 @@ use prisme_ui::{text, text_width, Angle, App, AppAction, CasMode, System, CONTEN
 const COMMANDS: [&str; 6] = ["simplify", "factor", "expand", "solve", "diff", "int"];
 const LABELS: [&str; 6] = ["simpl", "factor", "expand", "solve", "diff", "int"];
 
-const LINE: i32 = 14;
-const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - 17;
+const LINE: i32 = prisme_ui::font::ROW;
+const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - prisme_ui::font::ROW - 2;
 
 struct Record {
     input: String,
@@ -101,7 +101,7 @@ fn draw_answer(fb: &mut Framebuffer, s: &str, right: i32, top: i32, ink: Rgb565)
             l.height()
         }
         None => {
-            let st = MonoTextStyle::new(&FONT_6X13, ink);
+            let st = MonoTextStyle::new(BODY, ink);
             text(fb, s, Point::new(right - text_width(s, st), top), st);
             LINE
         }
@@ -176,7 +176,7 @@ impl App for CasApp {
             match &entry {
                 Some(l) => l.draw(fb, 6, y + 1 + l.up, t.ink),
                 None => {
-                    text(fb, &r.input, Point::new(6, y + 1), MonoTextStyle::new(&FONT_6X13, t.ink));
+                    text(fb, &r.input, Point::new(6, y + 1), MonoTextStyle::new(BODY, t.ink));
                 }
             }
             let ay = y + entry_h;
@@ -185,8 +185,8 @@ impl App for CasApp {
                     draw_answer(fb, s, WIDTH_I - 6, ay + 1, t.ink);
                 }
                 Err(e) => {
-                    let st = MonoTextStyle::new(&FONT_6X10, t.accent);
-                    text(fb, e, Point::new((WIDTH_I - 6 - text_width(e, st)).max(6), ay + 3), st);
+                    let st = MonoTextStyle::new(LABEL, t.accent);
+                    text(fb, e, Point::new((WIDTH_I - 6 - text_width(e, st)).max(6), ay + 1), st);
                 }
             }
             let sep = ay + answer_h + 1;

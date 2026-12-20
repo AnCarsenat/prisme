@@ -8,19 +8,21 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use embedded_graphics::mono_font::ascii::{FONT_6X10, FONT_6X13};
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_fs::{name, parent, DirEntry, SharedFs};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
+use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{draw_line, Input, TextInput};
 use prisme_ui::{icons, text, text_width, App, AppAction, System, CONTENT, WIDTH_I};
 
 const TOP: i32 = CONTENT.top_left.y;
-const ROW: i32 = 16;
-const LIST_TOP: i32 = TOP + 16;
-const ROWS: usize = ((CONTENT.size.height as i32 - 16 - 20) / ROW) as usize;
+const ROW: i32 = prisme_ui::font::ROW + 3;
+/// Below the path line.
+const HEAD: i32 = prisme_ui::font::LROW + 4;
+const LIST_TOP: i32 = TOP + HEAD + 2;
+const ROWS: usize = ((CONTENT.size.height as i32 - HEAD - 4) / ROW) as usize;
 
 enum Mode {
     Browse,
@@ -324,18 +326,19 @@ impl App for Files {
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let _ = fb.clear(t.paper);
-        let small = MonoTextStyle::new(&FONT_6X10, t.muted);
+        let small = MonoTextStyle::new(LABEL, t.muted);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
 
         if let Mode::View { path, lines, scroll } = &self.mode {
             text(fb, path, Point::new(6, TOP + 3), small);
-            let _ = Line::new(Point::new(0, TOP + 14), Point::new(WIDTH_I - 1, TOP + 14)).into_styled(hair).draw(fb);
+            let _ =
+                Line::new(Point::new(0, TOP + HEAD), Point::new(WIDTH_I - 1, TOP + HEAD)).into_styled(hair).draw(fb);
             if lines.is_empty() {
-                text(fb, "(empty file)", Point::new(6, TOP + 20), small);
+                text(fb, "(empty file)", Point::new(6, TOP + HEAD + 4), small);
             }
-            let st = MonoTextStyle::new(&FONT_6X10, t.ink);
+            let st = MonoTextStyle::new(LABEL, t.ink);
             for (k, l) in lines.iter().skip(*scroll).take(ROWS + 2).enumerate() {
-                text(fb, l, Point::new(6, TOP + 18 + k as i32 * 12), st);
+                text(fb, l, Point::new(6, TOP + HEAD + 3 + k as i32 * prisme_ui::font::ROW), st);
             }
             return;
         }
@@ -344,7 +347,7 @@ impl App for Files {
         text(fb, &self.cwd, Point::new(6, TOP + 3), small);
         let count = format!("{} items", self.entries.len());
         text(fb, &count, Point::new(WIDTH_I - 6 - text_width(&count, small), TOP + 3), small);
-        let _ = Line::new(Point::new(0, TOP + 14), Point::new(WIDTH_I - 1, TOP + 14)).into_styled(hair).draw(fb);
+        let _ = Line::new(Point::new(0, TOP + HEAD), Point::new(WIDTH_I - 1, TOP + HEAD)).into_styled(hair).draw(fb);
         if self.entries.is_empty() {
             text(fb, "(empty folder)", Point::new(26, LIST_TOP + 3), small);
         }
@@ -360,10 +363,10 @@ impl App for Files {
             let icon = if e.dir { icons::FILES } else { icons::EDITOR };
             icons::draw(fb, icon, Point::new(8, y + 2), ink, t.accent);
             let label = if e.dir { format!("{}/", e.name) } else { e.name.clone() };
-            text(fb, &label, Point::new(26, y + 2), MonoTextStyle::new(&FONT_6X13, ink));
+            text(fb, &label, Point::new(26, y + 2), MonoTextStyle::new(BODY, ink));
             if !e.dir {
                 let size = format!("{} B", e.size);
-                let st = MonoTextStyle::new(&FONT_6X10, muted);
+                let st = MonoTextStyle::new(LABEL, muted);
                 text(fb, &size, Point::new(WIDTH_I - 6 - text_width(&size, st), y + 4), st);
             }
         }
@@ -381,11 +384,11 @@ impl App for Files {
                         format!("Delete {}?", e.name)
                     }
                 });
-                text(fb, &what, Point::new(6, y + 2), MonoTextStyle::new(&FONT_6X13, t.accent));
+                text(fb, &what, Point::new(6, y + 2), MonoTextStyle::new(BODY, t.accent));
             }
             _ => {
                 if let Some(m) = &self.message {
-                    text(fb, m, Point::new(6, y + 3), MonoTextStyle::new(&FONT_6X10, t.accent));
+                    text(fb, m, Point::new(6, y + 3), MonoTextStyle::new(LABEL, t.accent));
                 }
             }
         }

@@ -1,12 +1,12 @@
 //! The top bar, like the HP Prime's title bar: tap the angle mode to switch RAD/DEG, the CAS mode
 //! to switch EXACT/APPROX, and the time, date or battery to open the status panel.
 
-use embedded_graphics::mono_font::ascii::FONT_6X10;
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_hal::{Framebuffer, WIDTH};
 
+use crate::font::LABEL;
 use crate::system::{short_date, time, System};
 use crate::{fill, icons, text, text_width, BAR_H};
 
@@ -32,10 +32,10 @@ struct Layout {
 }
 
 const PAD: i32 = 4;
-const TEXT_Y: i32 = 2;
+const TEXT_Y: i32 = (BAR_H - crate::font::LH) / 2;
 
 fn layout(sys: &System) -> Layout {
-    let st = MonoTextStyle::new(&FONT_6X10, sys.theme.ink);
+    let st = MonoTextStyle::new(LABEL, sys.theme.ink);
     let mut x = WIDTH as i32 - 5;
     let mut battery = None;
     let mut pct = None;
@@ -66,8 +66,8 @@ fn percent(b: prisme_hal::Battery) -> alloc::string::String {
 /// Draw the bar across the top of the screen.
 pub fn draw(fb: &mut Framebuffer, sys: &System) {
     let t = sys.theme;
-    let ink = MonoTextStyle::new(&FONT_6X10, t.ink);
-    let muted = MonoTextStyle::new(&FONT_6X10, t.muted);
+    let ink = MonoTextStyle::new(LABEL, t.ink);
+    let muted = MonoTextStyle::new(LABEL, t.muted);
     fill(fb, Rectangle::new(Point::zero(), Size::new(WIDTH, BAR_H as u32)), t.paper);
     icons::draw(fb, icons::LOGO, Point::new(5, 3), t.ink, t.accent);
     if let Some(c) = sys.clock {
@@ -90,7 +90,7 @@ pub fn draw(fb: &mut Framebuffer, sys: &System) {
     text(fb, sys.angle.short(), l.angle.top_left + Point::new(0, TEXT_Y), muted);
     if let Some(r) = l.exam {
         fill(fb, r, t.accent);
-        text(fb, "EXAM", r.top_left + Point::new(3, TEXT_Y - 1), MonoTextStyle::new(&FONT_6X10, t.paper));
+        text(fb, "EXAM", r.top_left + Point::new(3, TEXT_Y - 1), MonoTextStyle::new(LABEL, t.paper));
     }
 
     let _ = Line::new(Point::new(0, BAR_H - 1), Point::new(WIDTH as i32 - 1, BAR_H - 1))
