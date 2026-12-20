@@ -171,6 +171,44 @@ impl MathInput {
         &self.root
     }
 
+    /// The function whose bracket the cursor is in, and the argument (commas before the cursor
+    /// in that bracket), for the argument hint: `limit(` then typing gives ("limit", 0).
+    pub fn call_context(&self) -> Option<(alloc::string::String, usize)> {
+        // The nearest enclosing bracket, from the cursor outwards.
+        for level in (0..self.path.len()).rev() {
+            let (idx, _) = self.path[level];
+            let parent = self.row_at(level);
+            if !matches!(parent[idx], Item::Paren(_)) {
+                continue;
+            }
+            // Commas before the cursor inside that bracket's own row.
+            let inner = parent[idx].slot(0);
+            let upto = if level + 1 < self.path.len() { self.path[level + 1].0 } else { self.pos };
+            let commas = inner[..upto.min(inner.len())].iter().filter(|it| matches!(it, Item::Ch(','))).count();
+            let mut name: alloc::vec::Vec<char> = parent[..idx]
+                .iter()
+                .rev()
+                .map_while(|it| match it {
+                    Item::Ch(c) if c.is_ascii_alphanumeric() || *c == '_' => Some(*c),
+                    _ => None,
+                })
+                .collect();
+            name.reverse();
+            let name: alloc::string::String = name.into_iter().collect();
+            return name.starts_with(|c: char| c.is_ascii_alphabetic()).then_some((name, commas));
+        }
+        None
+    }
+
+    /// The row holding path level `level` (0: the top row).
+    fn row_at(&self, level: usize) -> &Row {
+        let mut r = &self.root;
+        for &(i, s) in &self.path[..level] {
+            r = r[i].slot(s);
+        }
+        r
+    }
+
     /// The name being typed just before the cursor (for autocompletion).
     pub fn word(&self) -> alloc::string::String {
         let row = self.row();

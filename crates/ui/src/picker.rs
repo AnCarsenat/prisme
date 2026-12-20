@@ -29,13 +29,14 @@ pub struct Picker {
     /// Shown when there is nothing to pick.
     empty: String,
     sel: usize,
+    keys: crate::menu::MenuKeys,
 }
 
 const SHOWN: usize = ((HEIGHT as i32 - SOFT_H - BAR_H - 30) / ROW) as usize;
 
 impl Picker {
     pub fn new(title: &str, items: Vec<(String, String)>, empty: &str) -> Self {
-        Picker { title: title.into(), items, empty: empty.into(), sel: 0 }
+        Picker { title: title.into(), items, empty: empty.into(), sel: 0, keys: Default::default() }
     }
 
     pub fn len(&self) -> usize {
@@ -76,8 +77,8 @@ impl Picker {
                     Picked::Redraw
                 }
                 Key::Enter if n > 0 => Picked::Insert(self.items[self.sel].1.clone()),
-                k => match k.digit() {
-                    Some(d @ 1..=9) if (d as usize) <= n => Picked::Insert(self.items[d as usize - 1].1.clone()),
+                k => match self.keys.key(k) {
+                    crate::menu::MenuKey::Pick(i) if i < n => Picked::Insert(self.items[i].1.clone()),
                     _ => Picked::None,
                 },
             },
@@ -118,8 +119,8 @@ impl Picker {
                 fill(fb, Rectangle::new(Point::new(x + 1, y), Size::new(r.size.width - 2, ROW as u32)), t.sel);
             }
             let ink = if on { t.sel_ink } else { t.ink };
-            if k < 9 {
-                text(fb, &alloc::format!("{}", k + 1), Point::new(x + 3, y + 2), MonoTextStyle::new(LABEL, ink));
+            if let Some(c) = crate::menu::label(k) {
+                text(fb, &alloc::format!("{c}"), Point::new(x + 3, y + 2), MonoTextStyle::new(LABEL, ink));
             }
             let st = MonoTextStyle::new(BODY, ink);
             let max = ((r.size.width as i32 - 16) / CW) as usize;

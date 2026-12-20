@@ -1004,3 +1004,15 @@ fn golden_home_variables() {
     h.handle(key(Key::Vars));
     golden(&h, "home-vars.png");
 }
+
+#[test]
+fn argument_hint_inside_a_call() {
+    let mut h = host(LIGHT);
+    h.open_app(Box::new(prisme_cas_app::CasApp::new(Box::new(GiacLike))));
+    press(&mut h, &keys_for("lim"));
+    h.handle(key(Key::Right)); // limit(|)
+    press(&mut h, &keys_for("sin"));
+    h.handle(key(Key::Right)); // sin(|) inside limit: sin's hint
+    press(&mut h, &[Key::Xttn, Key::Right, Key::Divide, Key::Xttn, Key::Right, Key::Comma]); // ... sin(x)/x,
+    golden(&h, "cas-arg-hint.png"); // limit(expr, [x], a): the second argument
+}
