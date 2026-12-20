@@ -41,7 +41,7 @@ use prisme_ui::font::{BODY, LABEL};
 /// Height of one Symb line; the list scrolls past what fits.
 /// Tall enough for a fraction in an equation.
 /// One line per equation: shown as typed (linear), as HP OS lists them.
-const SYMB_ROW: i32 = prisme_ui::font::ROW + 8;
+pub const SYMB_ROW: i32 = prisme_ui::font::ROW + 8;
 const SYMB_ROWS: usize = ((H - prisme_ui::HELP_H) / SYMB_ROW) as usize;
 /// Function columns shown at once in Num; ←→ scroll the rest.
 const NUM_COLS: usize = 4;
