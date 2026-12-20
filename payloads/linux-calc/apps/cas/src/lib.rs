@@ -1,8 +1,10 @@
 //! CAS: symbolic algebra, the HP Prime's CAS view on Pr1sme.
 //!
 //! Type a command and Enter: `factor(x^2-1)`, `expand((x+1)^3)`, `solve(x^2=2)`,
-//! `diff(sin(x)^2)`, `int(1/x)`, `simplify(...)`. The soft keys type those commands with the
-//! cursor inside the brackets. Entries and answers are drawn in textbook notation when they can
+//! `diff(sin(x)^2)`, `int(1/x)`, `simplify(...)`. The soft keys type the five commonest with the
+//! cursor inside the brackets; the **CAS** soft key (or the Toolbox key) opens every command, by
+//! topic: Algebra, Rewrite, Calculus, Solve, Integer, Polynomial, Matrix, Complex, Probability,
+//! Plot. Entries and answers are drawn in textbook notation when they can
 //! be, as text otherwise (lists, several arguments). Enter on an empty line repeats the last
 //! entry; ↑↓ recall; Esc clears, then leaves.
 //!
@@ -34,8 +36,9 @@ use prisme_ui::textbook::{layout, Lay};
 use prisme_ui::{text, text_width, Angle, App, AppAction, CasMode, System, CONTENT, WIDTH_I};
 
 /// The commands on the soft keys, typed as `name()`, and their labels (fit a 53 px key).
-const COMMANDS: [&str; 6] = ["simplify", "factor", "expand", "solve", "diff", "int"];
-const LABELS: [&str; 6] = ["simpl", "factor", "expand", "solve", "diff", "int"];
+const COMMANDS: [&str; 5] = ["simplify", "factor", "solve", "diff", "int"];
+/// The five commonest commands, then every CAS command in the Toolbox's menus.
+const LABELS: [&str; 6] = ["simpl", "factor", "solve", "diff", "int", ">CAS"];
 
 const LINE: i32 = prisme_ui::font::ROW;
 const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - prisme_ui::font::ROW - 2;
@@ -296,7 +299,10 @@ impl App for CasApp {
     }
 
     fn softkey(&mut self, index: usize, _: &mut System) -> AppAction {
-        self.input.type_text(&alloc::format!("{}()", COMMANDS[index.min(5)]));
+        if index >= COMMANDS.len() {
+            return AppAction::Toolbox;
+        }
+        self.input.type_text(&alloc::format!("{}()", COMMANDS[index]));
         AppAction::Redraw
     }
 

@@ -77,25 +77,99 @@ const ALGEBRA: &[Entry] = &[
     Item("expand()", "Expand"),
     Item("partfrac()", "Partial Fraction"),
     Item("normal()", "Normal Form"),
+    Item("collect()", "Collect"),
     Item("subst()", "Substitute"),
+    Item("numer()", "Numerator"),
+    Item("denom()", "Denominator"),
+];
+const REWRITE: &[Entry] = &[
+    Item("texpand()", "Trig Expand"),
+    Item("tcollect()", "Trig Collect"),
+    Item("tlin()", "Trig Linearize"),
+    Item("trigsin()", "In Terms of sin"),
+    Item("trigcos()", "In Terms of cos"),
+    Item("halftan()", "Half-Angle tan"),
+    Item("lncollect()", "Collect ln"),
+    Item("lnexpand()", "Expand ln"),
+    Item("exp2trig()", "exp to Trig"),
 ];
 const CALCULUS: &[Entry] = &[
     Item("diff()", "Differentiate"),
     Item("int()", "Integrate"),
     Item("limit()", "Limit"),
-    Item("sum()", "Sum"),
     Item("series()", "Series"),
+    Item("taylor()", "Taylor"),
+    Item("sum()", "Sum"),
+    Item("product()", "Product"),
+    Item("laplace()", "Laplace"),
+    Item("ilaplace()", "Inverse Laplace"),
 ];
-const SOLVE: &[Entry] =
-    &[Item("solve()", "Solve"), Item("fsolve()", "Numerical Solve"), Item("desolve()", "Differential Eq.")];
-const POLY: &[Entry] =
-    &[Item("gcd()", "GCD"), Item("lcm()", "LCM"), Item("degree()", "Degree"), Item("roots()", "Roots")];
+const SOLVE: &[Entry] = &[
+    Item("solve()", "Solve"),
+    Item("csolve()", "Complex Solve"),
+    Item("fsolve()", "Numerical Solve"),
+    Item("linsolve()", "Linear System"),
+    Item("desolve()", "Differential Eq."),
+    Item("rsolve()", "Recurrence"),
+];
+const INTEGER: &[Entry] = &[
+    Item("ifactor()", "Prime Factors"),
+    Item("isprime()", "Is Prime?"),
+    Item("nextprime()", "Next Prime"),
+    Item("gcd()", "GCD"),
+    Item("lcm()", "LCM"),
+    Item("iquo()", "Quotient"),
+    Item("irem()", "Remainder"),
+    Item("powmod()", "Power Mod"),
+    Item("idivis()", "Divisors"),
+    Item("euler()", "Euler phi"),
+];
+const POLY: &[Entry] = &[
+    Item("degree()", "Degree"),
+    Item("coeff()", "Coefficient"),
+    Item("lcoeff()", "Leading Coefficient"),
+    Item("quo()", "Quotient"),
+    Item("rem()", "Remainder"),
+    Item("proot()", "Numeric Roots"),
+];
+const MATRIX: &[Entry] = &[
+    Item("det()", "Determinant"),
+    Item("inv()", "Inverse"),
+    Item("transpose()", "Transpose"),
+    Item("rref()", "Reduced Row Echelon"),
+    Item("rank()", "Rank"),
+    Item("trace()", "Trace"),
+    Item("eigenvals()", "Eigenvalues"),
+    Item("eigenvects()", "Eigenvectors"),
+];
+const COMPLEX: &[Entry] = &[
+    Item("re()", "Real Part"),
+    Item("im()", "Imaginary Part"),
+    Item("abs()", "Modulus"),
+    Item("arg()", "Argument"),
+    Item("conj()", "Conjugate"),
+    Item("i", "i"),
+];
+const PROBA: &[Entry] = &[
+    Item("comb()", "Combinations"),
+    Item("perm()", "Permutations"),
+    Item("factorial()", "Factorial"),
+    Item("rand()", "Random"),
+    Item("mean()", "Mean"),
+    Item("median()", "Median"),
+    Item("stddev()", "Standard Deviation"),
+];
 const PLOT: &[Entry] = &[Item("plot()", "Function"), Item("plotfunc()", "Function (plotfunc)")];
 const CAS: &[Entry] = &[
     Sub("Algebra", ALGEBRA),
+    Sub("Rewrite", REWRITE),
     Sub("Calculus", CALCULUS),
     Sub("Solve", SOLVE),
+    Sub("Integer", INTEGER),
     Sub("Polynomial", POLY),
+    Sub("Matrix", MATRIX),
+    Sub("Complex", COMPLEX),
+    Sub("Probability", PROBA),
     Sub("Plot", PLOT),
 ];
 
@@ -219,6 +293,13 @@ impl Toolbox {
         let cat = catalog(&tabs);
         tabs.push(("Catlg", cat));
         Toolbox { tabs, tab: 0, path: alloc::vec![0] }
+    }
+
+    /// For the CAS app: opens on the CAS tab, the commands first (Math, Const, Catlg one tap away).
+    pub fn cas() -> Self {
+        let mut t = Self::new(true);
+        t.tab = 1;
+        t
     }
 
     /// For the Python app: Python syntax first, then the maths under Python's names.
@@ -451,7 +532,7 @@ mod tests {
     fn tabs_are_soft_keys_and_the_toolbox_key_cycles() {
         let mut t = Toolbox::new(true);
         assert_eq!(t.handle(tap(53 + 10, 232)), ToolboxAction::Redraw, "CAS tab");
-        t.handle(key(Key::D2)); // Calculus
+        t.handle(key(Key::D3)); // Calculus
         assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert("diff()"));
         t.handle(key(Key::Toolbox)); // Const
         assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert("pi"));
