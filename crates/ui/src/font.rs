@@ -23,6 +23,13 @@ pub const MONO_W: i32 = 6;
 /// Exponents and other raised text in textbook maths.
 pub const SMALL: &MonoFont<'static> = &ascii::FONT_5X7;
 
+/// Whether `f` is the face `which` stands for. By size, not by address: a `const` reference
+/// may be copied, so two uses of [`CODE`] need not point to the same place (they did not on
+/// one ARM build).
+pub fn is(f: &MonoFont<'_>, which: &MonoFont<'_>) -> bool {
+    f.character_size == which.character_size
+}
+
 /// Height of a line of text (ascent 8, descent 2), and where the baseline sits from its top.
 pub const CH: i32 = 10;
 pub const BASELINE: i32 = 8;
