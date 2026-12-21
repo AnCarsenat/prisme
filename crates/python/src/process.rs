@@ -6,12 +6,17 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{Output, Python};
+use crate::{Host, Output, Python};
 
 const DRIVER: &str = include_str!("driver.py");
 const MARK: &str = "\u{0}\u{1}prisme\u{1}\u{0}";
+/// A script asking for something from the `prisme` module.
+const CALL: &str = "\u{0}\u{1}prisme?\u{1}\u{0}";
 /// A run longer than this is stopped (an endless loop, most of the time).
 pub const TIME_LIMIT: Duration = Duration::from_secs(10);
+/// Time spent answering `prisme` calls (a slow CAS command) does not count, up to this many
+/// times the limit in all, so a script looping on them still ends.
+const CALLS_LIMIT: u32 = 6;
 /// Output kept from one run.
 const MAX_OUTPUT: usize = 64 * 1024;
 
@@ -103,7 +108,7 @@ impl Process {
             if let Some(mut r) = spawn(&p) {
                 // A program that is not a working Python fails the handshake.
                 if writeln!(r.stdin, "N").and_then(|_| r.stdin.flush()).is_ok()
-                    && matches!(wait_reply(&r, Duration::from_secs(5)), Ok((_, s)) if !s.is_empty())
+                    && matches!(wait_reply(&mut r, Duration::from_secs(5), &mut NoCalls), Ok((_, s)) if !s.is_empty())
                 {
                     self.program = Some(p);
                     self.running = Some(r);
@@ -115,7 +120,7 @@ impl Process {
     }
 
     /// Send a request, wait for its reply: (output, status line).
-    fn request(&mut self, lines: &[String]) -> Result<(String, String), Fail> {
+    fn request(&mut self, lines: &[String], host: &mut dyn Host) -> Result<(String, String), Fail> {
         let r = self.running.as_mut().ok_or(Fail::Died)?;
         let mut msg = String::new();
         for l in lines {
@@ -126,7 +131,7 @@ impl Process {
             self.running = None;
             return Err(Fail::Died);
         }
-        let reply = wait_reply(r, self.limit);
+        let reply = wait_reply(r, self.limit, host);
         if reply.is_err() {
             self.running = None; // kills it
         }
@@ -134,32 +139,54 @@ impl Process {
     }
 }
 
-fn wait_reply(r: &Running, limit: Duration) -> Result<(String, String), Fail> {
-    let end = Instant::now() + limit;
+/// For requests that run no program.
+struct NoCalls;
+
+impl Host for NoCalls {
+    fn call(&mut self, _: &str, _: &str) -> Result<String, String> {
+        Err("not available".into())
+    }
+}
+
+/// The next line from the interpreter, before `end`.
+fn next_line(r: &Running, end: Instant) -> Result<String, Fail> {
+    r.lines.recv_timeout(end.saturating_duration_since(Instant::now())).map_err(|e| match e {
+        RecvTimeoutError::Timeout => Fail::Timeout,
+        RecvTimeoutError::Disconnected => Fail::Died,
+    })
+}
+
+fn wait_reply(r: &mut Running, limit: Duration, host: &mut dyn Host) -> Result<(String, String), Fail> {
+    let mut end = Instant::now() + limit;
+    let last_end = Instant::now() + limit * CALLS_LIMIT;
     let mut out = String::new();
-    let mut marked = false;
     loop {
-        let left = end.saturating_duration_since(Instant::now());
-        let line = match r.lines.recv_timeout(left) {
-            Ok(l) => l,
-            Err(RecvTimeoutError::Timeout) => return Err(Fail::Timeout),
-            Err(RecvTimeoutError::Disconnected) => return Err(Fail::Died),
-        };
-        if marked {
-            return Ok((out, line));
-        }
-        // The mark follows the program's output, possibly on its last, unfinished line.
-        let (text, is_mark) = match line.find(MARK) {
-            Some(i) => (&line[..i], true),
-            None => (line.as_str(), false),
-        };
+        let line = next_line(r, end)?;
+        // A mark follows the program's output, possibly on its last, unfinished line.
+        let (done, call) = (line.find(MARK), line.find(CALL));
+        let mark = done.or(call);
         if out.len() < MAX_OUTPUT {
-            out.push_str(text);
-            if !is_mark {
+            out.push_str(&line[..mark.unwrap_or(line.len())]);
+            if mark.is_none() {
                 out.push('\n');
             }
         }
-        marked = is_mark;
+        if done.is_some() {
+            return Ok((out, next_line(r, end)?));
+        }
+        if call.is_some() {
+            let (verb, arg) = (next_line(r, end)?, next_line(r, end)?);
+            let asked = Instant::now();
+            let answer = match host.call(&verb, &arg) {
+                Ok(s) => format!("ok {s}"),
+                Err(e) => format!("error {e}"),
+            };
+            end = (end + asked.elapsed()).min(last_end);
+            let answer = answer.replace(['\n', '\r'], " ");
+            if writeln!(r.stdin, "{answer}").and_then(|_| r.stdin.flush()).is_err() {
+                return Err(Fail::Died);
+            }
+        }
     }
 }
 
@@ -168,13 +195,13 @@ impl Python for Process {
         if !self.start() {
             return "no Python interpreter found".into();
         }
-        match self.request(&["N".into()]) {
+        match self.request(&["N".into()], &mut NoCalls) {
             Ok((_, name)) => name,
             Err(_) => "Python".into(),
         }
     }
 
-    fn run(&mut self, code: &str) -> Output {
+    fn run(&mut self, code: &str, host: &mut dyn Host) -> Output {
         if !self.start() {
             return Output {
                 text: String::new(),
@@ -183,7 +210,7 @@ impl Python for Process {
         }
         let mut lines: Vec<String> = code.lines().map(|l| format!("L{l}")).collect();
         lines.push("E".into());
-        match self.request(&lines) {
+        match self.request(&lines, host) {
             Ok((text, status)) => {
                 let error = status.strip_prefix("error ").map(String::from);
                 Output { text, error }

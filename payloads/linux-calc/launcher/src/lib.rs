@@ -402,9 +402,11 @@ pub fn open(id: AppId, fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> Box<dyn
         AppId::Cas => Box::new(prisme_cas_app::CasApp::new(cas)),
         AppId::Calc => Box::new(prisme_calc::Calc::new()),
         AppId::Graph => Box::new(prisme_graph::Graph::new()),
-        AppId::Python => Box::new(prisme_python_app::PythonApp::new(prisme_python::engine(), fs.clone())),
+        AppId::Python => Box::new(prisme_python_app::PythonApp::new(prisme_python::engine(), fs.clone()).with_cas(cas)),
         AppId::Shell => Box::new(
-            prisme_shell::Shell::with_fs(fs.clone()).with_procs(procs.clone()).with_python(prisme_python::engine()),
+            prisme_shell::Shell::with_fs(fs.clone())
+                .with_procs(procs.clone())
+                .with_python(prisme_python::engine(), cas),
         ),
         AppId::Files => Box::new(prisme_sysapps::Files::new(fs.clone())),
         AppId::Editor => Box::new(prisme_sysapps::Editor::new(fs.clone())),
@@ -434,6 +436,8 @@ pub struct Host {
     next_pid: u32,
     /// Exam mode as of the last event, to notice it starting and ending.
     was_exam: bool,
+    /// The Home variables from before an exam that hides them.
+    hidden_vars: Option<[Option<f64>; 26]>,
     /// Published for `ps`; `kill` requests come back through it.
     procs: SharedProcs,
 }
@@ -467,6 +471,7 @@ impl Host {
             background: Vec::new(),
             next_pid: LAUNCHER_PID + 1,
             was_exam: false,
+            hidden_vars: None,
             procs: prisme_ui::procs::shared(),
         };
         h.sync();
@@ -502,6 +507,11 @@ impl Host {
         let fs: &mut dyn prisme_fs::Fs = &mut *fs;
         if self.sys.exam {
             self.sys.exam_since = self.sys.clock.map(|c| prisme_ui::system::minutes(&c));
+            // The Home variables are data too: they go with the files, and with Calc if blocked.
+            if data != ExamData::Keep || exam_blocked(AppId::Calc, &self.sys) {
+                let vars = core::mem::take(&mut self.sys.vars);
+                self.hidden_vars = (data != ExamData::Erase).then_some(vars);
+            }
             match data {
                 ExamData::Keep => {}
                 ExamData::Hide => {
@@ -521,6 +531,9 @@ impl Host {
             }
         } else {
             self.sys.exam_since = None;
+            if let Some(vars) = self.hidden_vars.take() {
+                self.sys.vars = vars;
+            }
             if data == ExamData::Hide && fs.exists(EXAM_STORE) {
                 // Your files come back; what was made during the exam goes to ~/exam.
                 let _ = fs.remove("/var/exam-work", true);

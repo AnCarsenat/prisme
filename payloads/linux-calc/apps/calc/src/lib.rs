@@ -64,8 +64,6 @@ pub struct Calc {
     complete: Completion,
     /// The system as of the last event (for Toolbox text, which arrives without it).
     last_sys: System,
-    /// Home variables A..Z (`A:=5`, `5=>A`), as on HP OS.
-    vars: [Option<f64>; 26],
     /// The Vars key's menu, when open.
     vars_menu: Option<Picker>,
     /// Browsing the history: (entry, on its result rather than its input).
@@ -124,17 +122,7 @@ impl Calc {
         self.history.last().map(|r| &r.result)
     }
 
-    /// The value of variable `name` (A..Z), for tests and the Vars menu.
-    pub fn var(&self, name: &str) -> Option<f64> {
-        prisme_math::var_index(name).and_then(|i| self.vars[i])
-    }
-
-    /// The variables that are set, as ("A", value).
-    pub fn vars(&self) -> Vec<(String, f64)> {
-        (0..26).filter_map(|i| self.vars[i].map(|v| (String::from((b'A' + i as u8) as char), v))).collect()
-    }
-
-    fn evaluate(&mut self, expr: String, sys: &System) {
+    fn evaluate(&mut self, expr: String, sys: &mut System) {
         // Assignments, as on HP OS: A:=expr, or expr=>A (the Sto key).
         let (name, rhs) = match (expr.split_once(":="), expr.rsplit_once("=>")) {
             (Some((name, rhs)), _) => (Some(name.trim()), rhs),
@@ -149,9 +137,9 @@ impl Calc {
             return;
         }
         if let Some((i, rhs)) = target {
-            let r = parse(&rhs).and_then(|t| t.eval(&Ctx { vars: self.vars, ..ctx(sys, self.ans) }));
+            let r = parse(&rhs).and_then(|t| t.eval(&Ctx { vars: sys.vars, ..ctx(sys, self.ans) }));
             if let Ok(v) = r {
-                self.vars[i] = Some(v);
+                sys.vars[i] = Some(v);
                 self.ans = v;
             }
             let value = r.as_ref().ok().copied();
@@ -160,11 +148,11 @@ impl Calc {
             return;
         }
         let parsed = parse(&expr);
-        let value = parsed.as_ref().ok().and_then(|t| t.eval(&Ctx { vars: self.vars, ..ctx(sys, self.ans) }).ok());
+        let value = parsed.as_ref().ok().and_then(|t| t.eval(&Ctx { vars: sys.vars, ..ctx(sys, self.ans) }).ok());
         let result = parsed
             .as_ref()
             .map_err(Clone::clone)
-            .and_then(|t| t.eval(&Ctx { vars: self.vars, ..ctx(sys, self.ans) }))
+            .and_then(|t| t.eval(&Ctx { vars: sys.vars, ..ctx(sys, self.ans) }))
             .map(|v| {
                 self.ans = v;
                 sys.number(v)
@@ -182,7 +170,7 @@ impl Calc {
         if typed.is_empty() {
             return true;
         }
-        match eval(typed, &Ctx { vars: self.vars, ..ctx(sys, self.rpn.level(1).unwrap_or(0.0)) }) {
+        match eval(typed, &Ctx { vars: sys.vars, ..ctx(sys, self.rpn.level(1).unwrap_or(0.0)) }) {
             Ok(v) => {
                 // Keep what was typed: an expression stays visible on its level.
                 let typed = String::from(typed);
@@ -302,7 +290,7 @@ impl Calc {
         }
     }
 
-    fn handle_algebraic(&mut self, key: Key, sys: &System, textbook: bool) -> AppAction {
+    fn handle_algebraic(&mut self, key: Key, sys: &mut System, textbook: bool) -> AppAction {
         // In textbook mode ↑↓ first move between numerator and denominator; only when the
         // editor does not use them do they browse the history.
         if textbook && matches!(key, Key::Up | Key::Down) {
@@ -604,7 +592,8 @@ impl App for Calc {
         let plain =
             if self.math_active { self.math.alpha == Alpha::Off && !self.math.shift } else { self.input.plain() };
         if matches!(ev, Event::Key { key: Key::Vars, pressed: true }) && plain && self.timeline.is_none() {
-            let items = self.vars().into_iter().map(|(n, v)| (alloc::format!("{n} = {}", sys.number(v)), n)).collect();
+            let items =
+                sys.vars_set().into_iter().map(|(n, v)| (alloc::format!("{n} = {}", sys.number(v)), n)).collect();
             self.vars_menu = Some(Picker::new("Home variables", items, "None yet: A:=5, or 5 Sto> A"));
             return AppAction::Redraw;
         }

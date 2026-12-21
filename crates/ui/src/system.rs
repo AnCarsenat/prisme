@@ -224,7 +224,7 @@ pub fn minutes(c: &Clock) -> u32 {
 }
 
 /// Shared state, owned by the launcher and lent to apps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct System {
     pub theme: Theme,
     pub angle: Angle,
@@ -243,6 +243,8 @@ pub struct System {
     pub exam_since: Option<u32>,
     pub battery: Option<Battery>,
     pub clock: Option<Clock>,
+    /// The Home variables A..Z (`A:=5`), shared by Calc and Python; see [`System::var`].
+    pub vars: [Option<f64>; 26],
 }
 
 impl Default for System {
@@ -260,6 +262,7 @@ impl Default for System {
             exam_since: None,
             battery: None,
             clock: None,
+            vars: [None; 26],
         }
     }
 }
@@ -275,7 +278,7 @@ impl System {
     }
 
     /// Back to the default settings (angle, CAS, entry, theme, brightness, number format,
-    /// display). Exam mode and the clock and battery are not settings and stay as they are.
+    /// display). Exam mode, the clock, the battery and the Home variables are not settings and stay.
     pub fn reset_settings(&mut self) {
         let d = System::default();
         *self = System {
@@ -284,8 +287,19 @@ impl System {
             exam_since: self.exam_since,
             battery: self.battery,
             clock: self.clock,
+            vars: self.vars,
             ..d
         };
+    }
+
+    /// The value of Home variable `name` (A..Z except E, T, X, Y), if it is set.
+    pub fn var(&self, name: &str) -> Option<f64> {
+        prisme_math::var_index(name).and_then(|i| self.vars[i])
+    }
+
+    /// The Home variables that are set, as ("A", value).
+    pub fn vars_set(&self) -> alloc::vec::Vec<(alloc::string::String, f64)> {
+        (0..26).filter_map(|i| self.vars[i].map(|v| (((b'A' + i as u8) as char).into(), v))).collect()
     }
 
     /// The backlight level for the brightness setting (0..=255).

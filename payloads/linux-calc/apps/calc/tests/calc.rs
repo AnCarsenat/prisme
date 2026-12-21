@@ -149,7 +149,7 @@ fn home_variables_store_and_use() {
     press(&mut c, &mut s, &cap('a'));
     c.insert(":=");
     press(&mut c, &mut s, &[Key::D5, Key::Enter]);
-    assert_eq!(c.var("A"), Some(5.0));
+    assert_eq!(s.var("A"), Some(5.0));
     // 2A+1
     press(&mut c, &mut s, &[Key::D2]);
     press(&mut c, &mut s, &cap('a'));
@@ -160,8 +160,8 @@ fn home_variables_store_and_use() {
     c.softkey(2, &mut s);
     press(&mut c, &mut s, &cap('b'));
     press(&mut c, &mut s, &[Key::Enter]);
-    assert_eq!(c.var("B"), Some(7.0));
-    assert_eq!(c.vars(), [("A".to_string(), 5.0), ("B".to_string(), 7.0)]);
+    assert_eq!(s.var("B"), Some(7.0));
+    assert_eq!(s.vars_set(), [("A".to_string(), 5.0), ("B".to_string(), 7.0)]);
     // a lowercase name is not a Home variable: a clear error, nothing stored.
     press(&mut c, &mut s, &[Key::Shift, Key::Alpha, Key::for_alpha('q').unwrap()]);
     c.insert(":=");

@@ -25,8 +25,9 @@ use prisme_ui::system::weekday;
 use prisme_ui::{text, Angle, App, AppAction, CasMode, Entry, System, CONTENT};
 
 use alloc::boxed::Box;
+use prisme_cas::Cas;
 use prisme_fs::{Fs, SharedFs};
-use prisme_python::Python;
+use prisme_python::{Python, Services};
 use prisme_ui::procs::{SharedProcs, LAUNCHER_PID};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +73,8 @@ pub struct Shell {
     procs: Option<SharedProcs>,
     /// The Python interpreter for `python` (from the host).
     python: Option<Box<dyn Python>>,
+    /// For `prisme.cas` in scripts.
+    cas: Box<dyn Cas>,
     /// Inside `python`: the interactive prompt, and the lines of a block being typed.
     py: Option<Vec<String>>,
 }
@@ -115,6 +118,8 @@ fn words(line: &str) -> Vec<String> {
 enum Out {
     None,
     Text(String),
+    /// Output, then the error that ended it (a Python script).
+    Failed(String, String),
     Exit,
 }
 
@@ -123,9 +128,10 @@ impl Shell {
         Self::default()
     }
 
-    /// Run Python with `python` (interactive), `python FILE`, `python -c CODE`.
-    pub fn with_python(mut self, python: Box<dyn Python>) -> Self {
+    /// Run Python with `python` (interactive), `python FILE`, `python -c CODE`; scripts use `cas`.
+    pub fn with_python(mut self, python: Box<dyn Python>, cas: Box<dyn Cas>) -> Self {
         self.python = Some(python);
+        self.cas = cas;
         self
     }
 
@@ -146,6 +152,7 @@ impl Shell {
             cwd: HOME.into(),
             procs: None,
             python: None,
+            cas: Box::new(prisme_cas::Unavailable),
             py: None,
             ran: 0,
         };
@@ -221,20 +228,26 @@ impl Shell {
         }
     }
 
-    /// Run one command line, as if typed and submitted.
-    /// Output of a Python run, into the terminal.
-    fn show_python(&mut self, out: prisme_python::Output) {
-        let text = out.text.strip_suffix('\n').unwrap_or(&out.text).to_string();
-        if !out.text.is_empty() {
-            self.print(Kind::Output, &text);
+    /// Run code; its output, and its error if it failed.
+    fn run_python(&mut self, code: &str, sys: &mut System) -> (String, Option<String>) {
+        let Some(p) = self.python.as_mut() else { return Default::default() };
+        let out = p.run(code, &mut Services { cas: &mut *self.cas, sys });
+        (out.text, out.error)
+    }
+
+    /// Run code typed at the `>>>` prompt and print what it gives.
+    fn show_python(&mut self, code: &str, sys: &mut System) {
+        let (text, error) = self.run_python(code, sys);
+        if !text.is_empty() {
+            self.print(Kind::Output, text.strip_suffix('\n').unwrap_or(&text));
         }
-        if let Some(e) = out.error {
+        if let Some(e) = error {
             self.print(Kind::Error, &e);
         }
     }
 
     /// A line typed at the `>>>` prompt.
-    fn python_line(&mut self, line: &str) {
+    fn python_line(&mut self, line: &str, sys: &mut System) {
         let prompt = self.prompt();
         self.print(Kind::Command, &format!("{prompt} {line}"));
         let trimmed = line.trim();
@@ -248,21 +261,14 @@ impl Shell {
             if trimmed.is_empty() {
                 return;
             }
-            let code = String::from(line);
-            if let Some(p) = self.python.as_mut() {
-                let out = p.run(&code);
-                self.show_python(out);
-            }
+            self.show_python(line, sys);
             return;
         }
         if trimmed.is_empty() {
             // An empty line ends the block: run it.
             let code = block.join("\n");
             block.clear();
-            if let Some(p) = self.python.as_mut() {
-                let out = p.run(&code);
-                self.show_python(out);
-            }
+            self.show_python(&code, sys);
             return;
         }
         block.push(String::from(line));
@@ -271,9 +277,24 @@ impl Shell {
         self.input.set(&" ".repeat(indent));
     }
 
+    /// Exam mode blocks Python in the Shell too when it blocks the Python app.
+    fn python_blocked(sys: &System) -> bool {
+        sys.exam && sys.exam_cfg.blocks("Python")
+    }
+
+    /// Run one command line, as if typed and submitted.
     pub fn run(&mut self, line: &str, sys: &mut System) -> AppAction {
+        if self.py.is_some() && Self::python_blocked(sys) {
+            // The exam started with the >>> prompt open: Python ends, its variables with it.
+            self.py = None;
+            if let Some(p) = self.python.as_mut() {
+                p.restart();
+            }
+            self.print(Kind::Error, "python: not available in exam mode");
+            return AppAction::Redraw;
+        }
         if self.py.is_some() {
-            self.python_line(line);
+            self.python_line(line, sys);
             return AppAction::Redraw;
         }
         let line = line.trim();
@@ -302,18 +323,26 @@ impl Shell {
             return AppAction::Redraw;
         }
         let cmd = argv.remove(0);
-        match (self.command(&cmd, &argv, sys), redirect) {
-            (Err(e), _) => self.print(Kind::Error, &e),
-            (Ok(Out::Exit), _) => return AppAction::Exit,
-            (Ok(Out::Text(t)), Some((file, append))) => {
+        let (output, error) = match self.command(&cmd, &argv, sys) {
+            Err(e) => (None, Some(e)),
+            Ok(Out::Exit) => return AppAction::Exit,
+            Ok(Out::None) => (None, None),
+            Ok(Out::Text(t)) => (Some(t), None),
+            Ok(Out::Failed(t, e)) => (Some(t), Some(e)),
+        };
+        match (output, redirect) {
+            (Some(t), Some((file, append))) => {
                 let data = if t.is_empty() { t } else { format!("{t}\n") };
                 let written = self.fs.borrow_mut().write(&file, &data, append);
                 if let Err(e) = written {
                     self.print(Kind::Error, &format!("{file}: {e}"));
                 }
             }
-            (Ok(Out::Text(t)), None) if !t.is_empty() => self.print(Kind::Output, &t),
-            (Ok(_), _) => {}
+            (Some(t), None) if !t.is_empty() => self.print(Kind::Output, &t),
+            _ => {}
+        }
+        if let Some(e) = error {
+            self.print(Kind::Error, &e);
         }
         AppAction::Redraw
     }
@@ -467,11 +496,8 @@ impl Shell {
                 text(format!("Battery 0: {}, {}%", if b.charging { "Charging" } else { "Discharging" }, b.percent))
             }
             "settings" => self.settings(&operands, sys).map(Out::Text),
-            // Exam mode blocks Python in the Shell too when it blocks the Python app.
-            "python" | "python3" if sys.exam && sys.exam_cfg.blocks("Python") => {
-                Err(format!("{cmd}: not available in exam mode"))
-            }
-            "python" | "python3" => self.python_command(args),
+            "python" | "python3" if Self::python_blocked(sys) => Err(format!("{cmd}: not available in exam mode")),
+            "python" | "python3" => self.python_command(args, sys),
             "ps" => {
                 let procs = self.procs.as_ref().ok_or("ps: no process information")?.borrow();
                 let mut out = String::from("  PID STAT CMD");
@@ -503,7 +529,7 @@ impl Shell {
     }
 
     /// `python` (interactive), `python FILE`, `python -c CODE`.
-    fn python_command(&mut self, args: &[String]) -> Result<Out, String> {
+    fn python_command(&mut self, args: &[String], sys: &mut System) -> Result<Out, String> {
         let Some(p) = self.python.as_mut() else { return Err("python: not available here".into()) };
         match args {
             [] => {
@@ -511,18 +537,22 @@ impl Shell {
                 self.py = Some(Vec::new());
                 Ok(Out::Text(format!("{name}\nType exit() or Esc on an empty line to leave.")))
             }
-            [flag, code] if flag == "-c" => {
-                let out = p.run(code);
-                self.show_python(out);
-                Ok(Out::None)
-            }
+            [flag, code] if flag == "-c" => Ok(self.python_output(code, sys)),
             [file, ..] => {
                 let path = self.resolve(file);
                 let src = self.fs.borrow().read(&path).map_err(|e| format!("python: {file}: {e}"))?;
-                let out = self.python.as_mut().map(|p| p.run(&src)).unwrap_or_default();
-                self.show_python(out);
-                Ok(Out::None)
+                Ok(self.python_output(&src, sys))
             }
+        }
+    }
+
+    /// Run a script for its output, which `>` can send to a file; an error goes to the terminal.
+    fn python_output(&mut self, code: &str, sys: &mut System) -> Out {
+        let (text, error) = self.run_python(code, sys);
+        let text = String::from(text.strip_suffix('\n').unwrap_or(&text));
+        match error {
+            None => Out::Text(text),
+            Some(e) => Out::Failed(text, e),
         }
     }
 
