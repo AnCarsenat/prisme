@@ -5,6 +5,9 @@
 //! own process ([`process::Process`]): MicroPython on the calculator, as on the HP Prime, or
 //! `python3` on a desktop. A crash or an endless loop in a script cannot take the calculator
 //! down with it; the engine stops it and starts a fresh interpreter.
+//!
+//! Scripts reach the calculator with `import prisme` (docs/PYTHON.md): while a script runs it can
+//! call back into Pr1sme, which answers through a [`Host`].
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -13,8 +16,11 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::string::String;
 
+mod host;
 #[cfg(feature = "std")]
 pub mod process;
+
+pub use host::Services;
 
 /// What one run produced.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -25,11 +31,19 @@ pub struct Output {
     pub error: Option<String>,
 }
 
+/// What answers a script's calls to the `prisme` module while it runs.
+pub trait Host {
+    /// `verb` is the service (`cas`, `calc`, `get`...), `arg` its argument. The answer is one
+    /// line of text; an error is raised in the script.
+    fn call(&mut self, verb: &str, arg: &str) -> Result<String, String>;
+}
+
 pub trait Python {
     /// "MicroPython 1.24.1", "Python 3.13.1", or why there is none.
     fn name(&mut self) -> String;
     /// Run `code` in the session: variables and imports stay for the next run.
-    fn run(&mut self, code: &str) -> Output;
+    /// Its `prisme` calls go to `host`.
+    fn run(&mut self, code: &str, host: &mut dyn Host) -> Output;
     /// Forget every variable: a fresh interpreter.
     fn restart(&mut self);
 }
@@ -41,7 +55,7 @@ impl Python for Unavailable {
     fn name(&mut self) -> String {
         "no Python on this build".into()
     }
-    fn run(&mut self, _: &str) -> Output {
+    fn run(&mut self, _: &str, _: &mut dyn Host) -> Output {
         Output { text: String::new(), error: Some("Python is not available on this build".into()) }
     }
     fn restart(&mut self) {}

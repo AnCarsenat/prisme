@@ -90,7 +90,7 @@ impl prisme_python::Python for Py {
     fn name(&mut self) -> String {
         "Python 3.13.0".into()
     }
-    fn run(&mut self, code: &str) -> prisme_python::Output {
+    fn run(&mut self, code: &str, _: &mut dyn prisme_python::Host) -> prisme_python::Output {
         self.0.borrow_mut().push(code.into());
         let text = match code {
             "1+2" => "3\n".to_string(),
@@ -107,7 +107,7 @@ impl prisme_python::Python for Py {
 #[test]
 fn python_in_the_shell() {
     let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let mut sh = Shell::new().with_python(Box::new(Py(ran.clone())));
+    let mut sh = Shell::new().with_python(Box::new(Py(ran.clone())), Box::new(prisme_cas::Unavailable));
     let mut s = sys();
     // One line, then a file.
     assert_eq!(out(&mut sh, &mut s, "python -c 1+2"), (Kind::Output, "3".into()));
@@ -128,7 +128,29 @@ fn python_in_the_shell() {
 #[test]
 fn python_in_the_shell_follows_exam_mode() {
     let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let mut sh = Shell::new().with_python(Box::new(Py(ran)));
+    let mut sh = Shell::new().with_python(Box::new(Py(ran)), Box::new(prisme_cas::Unavailable));
     let mut s = System { exam: true, ..sys() };
     assert_eq!(out(&mut sh, &mut s, "python -c 1+2"), (Kind::Error, "python: not available in exam mode".into()));
+}
+
+#[test]
+fn an_exam_ends_python_already_open_in_the_shell() {
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut sh = Shell::new().with_python(Box::new(Py(ran.clone())), Box::new(prisme_cas::Unavailable));
+    let mut s = sys();
+    out(&mut sh, &mut s, "python");
+    s.exam = true;
+    assert_eq!(out(&mut sh, &mut s, "1+2"), (Kind::Error, "python: not available in exam mode".into()));
+    assert!(ran.borrow().is_empty());
+    assert_eq!(out(&mut sh, &mut s, "pwd").1, "/home/user", "back to the shell");
+}
+
+#[test]
+fn python_output_goes_to_a_file() {
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut sh = Shell::new().with_python(Box::new(Py(ran)), Box::new(prisme_cas::Unavailable));
+    let mut s = sys();
+    sh.run("python -c 1+2 > r.txt", &mut s);
+    assert_eq!(out(&mut sh, &mut s, "cat r.txt"), (Kind::Output, "3".into()));
+    assert_eq!(out(&mut sh, &mut s, "python -c 1/0 > r.txt").0, Kind::Error);
 }

@@ -8,6 +8,11 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[dependencies]
+prisme-cas = { workspace = true }
+prisme-math = { workspace = true }
+prisme-ui = { workspace = true }
+
 [features]
 default = ["std"]
 # Run a real interpreter (MicroPython on the calculator, python3 on a desktop) as a child process.

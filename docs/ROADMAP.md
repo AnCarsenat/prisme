@@ -56,8 +56,9 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
   menus and input forms like the built-in apps), files, and settings.
   - Rust: a crate (`prisme-sdk`) on top of `prisme-ui` / `prisme-cas` / `prisme-fs`, with a
     template to build an app and drop it in the Application Library.
-  - Python: a `prisme` module for MicroPython (and CPython in the simulator): `prisme.cas.eval`,
-    `prisme.draw`, `prisme.keys`, `prisme.vars`, as HP's PPL and KhiCAS give to programs.
+  - Python: a `prisme` module. Done: the CAS, the calculator's own maths and the Home variables
+    ([PYTHON.md](PYTHON.md)). Next: drawing, reading keys, menus and input forms, which need
+    scripts to run while the screen stays live; and a check on MicroPython itself.
 - **Making programs easily** (requested): a Program app (HP's Program Catalog) where a program
   is written, run, and kept: templates (function, loop, input/output, menu), the Toolbox and
   completion for every command, a run/stop key, errors that jump to the line, and programs

@@ -1271,12 +1271,18 @@ dependencies = [
 [[package]]
 name = "prisme-python"
 version = "0.1.0"
+dependencies = [
+ "prisme-cas",
+ "prisme-math",
+ "prisme-ui",
+]
 
 [[package]]
 name = "prisme-python-app"
 version = "0.1.0"
 dependencies = [
  "embedded-graphics",
+ "prisme-cas",
  "prisme-fs",
  "prisme-hal",
  "prisme-python",
@@ -1288,6 +1294,7 @@ name = "prisme-shell"
 version = "0.1.0"
 dependencies = [
  "embedded-graphics",
+ "prisme-cas",
  "prisme-fs",
  "prisme-hal",
  "prisme-python",

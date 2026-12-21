@@ -9,6 +9,8 @@
 //! Soft keys: **run** a `.py` file from `/home/user/programs`, templates for `def`, `for`, `if`
 //! and `print`, and **reset**. ↑↓ recall earlier lines; Esc clears, then leaves.
 //!
+//! Scripts reach the CAS and the Home variables with `import prisme` (docs/PYTHON.md).
+//!
 //! A run that takes more than 10 s is stopped, and the session restarts.
 
 #![no_std]
@@ -23,9 +25,10 @@ use alloc::vec::Vec;
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
+use prisme_cas::Cas;
 use prisme_fs::SharedFs;
 use prisme_hal::{Event, Framebuffer, Key};
-use prisme_python::Python;
+use prisme_python::{Python, Services};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{Input, TextInput};
 use prisme_ui::{fill_rect, text, App, AppAction, System, CONTENT, WIDTH_I};
@@ -59,6 +62,8 @@ struct Picker {
 
 pub struct PythonApp {
     engine: Box<dyn Python>,
+    /// For `prisme.cas`.
+    cas: Box<dyn Cas>,
     fs: SharedFs,
     input: TextInput,
     /// Lines of the block being typed.
@@ -74,6 +79,7 @@ impl PythonApp {
         let name = engine.name();
         let mut app = Self {
             engine,
+            cas: Box::new(prisme_cas::Unavailable),
             fs,
             input: TextInput::new(),
             block: Vec::new(),
@@ -84,6 +90,12 @@ impl PythonApp {
         };
         app.say(Kind::Info, &name);
         app
+    }
+
+    /// Let scripts use this CAS (`prisme.cas`).
+    pub fn with_cas(mut self, cas: Box<dyn Cas>) -> Self {
+        self.cas = cas;
+        self
     }
 
     /// The console, one entry per screen line, for tests.
@@ -111,8 +123,8 @@ impl PythonApp {
         }
     }
 
-    fn run(&mut self, code: &str) {
-        let out = self.engine.run(code);
+    fn run(&mut self, code: &str, sys: &mut System) {
+        let out = self.engine.run(code, &mut Services { cas: &mut *self.cas, sys });
         let text = out.text.strip_suffix('\n').unwrap_or(&out.text);
         if !out.text.is_empty() {
             self.say(Kind::Out, text);
@@ -131,7 +143,7 @@ impl PythonApp {
         }
     }
 
-    fn submit(&mut self, line: String) {
+    fn submit(&mut self, line: String, sys: &mut System) {
         self.recall = None;
         let opens = line.trim_end().ends_with(':');
         if self.block.is_empty() && !opens {
@@ -140,14 +152,14 @@ impl PythonApp {
             }
             self.say(Kind::Code, &format!(">>> {line}"));
             self.remember(&line);
-            self.run(&line);
+            self.run(&line, sys);
             return;
         }
         if line.trim().is_empty() {
             // An empty line ends the block: run it.
             let code = self.block.join("\n");
             self.block.clear();
-            self.run(&code);
+            self.run(&code, sys);
             return;
         }
         let prompt = if self.block.is_empty() { ">>> " } else { "... " };
@@ -193,19 +205,19 @@ impl PythonApp {
         }
     }
 
-    fn run_file(&mut self, name: &str) {
+    fn run_file(&mut self, name: &str, sys: &mut System) {
         let path = format!("{PROGRAMS}/{name}");
         let src = self.fs.borrow().read(&path);
         match src {
             Ok(src) => {
                 self.say(Kind::Info, &format!("run {name}"));
-                self.run(&src);
+                self.run(&src, sys);
             }
             Err(e) => self.say(Kind::Err, &format!("{path}: {e}")),
         }
     }
 
-    fn picker_key(&mut self, key: Key) -> AppAction {
+    fn picker_key(&mut self, key: Key, sys: &mut System) -> AppAction {
         let Some(p) = &mut self.picker else { return AppAction::None };
         let n = p.files.len();
         match key {
@@ -214,7 +226,7 @@ impl PythonApp {
             Key::Enter => {
                 let name = p.files[p.sel].clone();
                 self.picker = None;
-                self.run_file(&name);
+                self.run_file(&name, sys);
             }
             Key::Esc => self.picker = None,
             _ => return AppAction::None,
@@ -251,10 +263,10 @@ impl App for PythonApp {
         LABELS
     }
 
-    fn handle(&mut self, ev: Event, _: &mut System) -> AppAction {
+    fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
         let Event::Key { key, pressed: true } = ev else { return AppAction::None };
         if self.picker.is_some() {
-            return self.picker_key(key);
+            return self.picker_key(key, sys);
         }
         match key {
             Key::Up | Key::Down => return self.recall(key),
@@ -275,7 +287,7 @@ impl App for PythonApp {
         }
         match self.input.key(key) {
             Input::Submit(line) => {
-                self.submit(line);
+                self.submit(line, sys);
                 AppAction::Redraw
             }
             Input::Changed => AppAction::Redraw,
@@ -366,7 +378,7 @@ mod tests {
         fn name(&mut self) -> String {
             "Echo 1.0".into()
         }
-        fn run(&mut self, code: &str) -> Output {
+        fn run(&mut self, code: &str, _: &mut dyn prisme_python::Host) -> Output {
             self.0.borrow_mut().push(code.into());
             if code.contains("boom") {
                 Output { text: "partial\n".into(), error: Some("ValueError: boom".into()) }

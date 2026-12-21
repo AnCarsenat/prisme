@@ -582,6 +582,25 @@ fn real_giac_in_the_cas_app() {
     write_png(&fb, &out.with_file_name("real-cas-vars.png")).unwrap();
 }
 
+/// A script, the CAS app's engine and the Home variables together.
+#[cfg(feature = "giac")]
+#[test]
+fn real_giac_from_a_python_script() {
+    use prisme_python::{Python, Services};
+    let mut sys = System::default();
+    let mut cas = prisme_cas::engine();
+    let code = "from prisme import *\nprint(cas('factor(x^2-1)'))\nvars['A'] = float(cas('int(x,x,0,3)', approx=True))";
+    let out = prisme_python::engine().run(code, &mut Services { cas: &mut *cas, sys: &mut sys });
+    assert_eq!((out.text.as_str(), out.error), ("(x-1)*(x+1)\n", None));
+    assert_eq!(sys.var("A"), Some(4.5));
+    // The example in docs/PYTHON.md.
+    let doc = include_str!("../../../../docs/PYTHON.md");
+    let example = doc.split("```python\n").nth(1).unwrap().split("```").next().unwrap();
+    let out = prisme_python::engine().run(example, &mut Services { cas: &mut *cas, sys: &mut sys });
+    assert_eq!(out.error, None);
+    assert!((sys.var("R").unwrap() - 1.324717957).abs() < 1e-8, "{}", out.text);
+}
+
 // ---- Python (a scripted stand-in: the real interpreter's version would change the images) ----
 
 struct PyLike;
@@ -590,7 +609,7 @@ impl prisme_python::Python for PyLike {
     fn name(&mut self) -> String {
         "MicroPython 1.24.1".into()
     }
-    fn run(&mut self, code: &str) -> prisme_python::Output {
+    fn run(&mut self, code: &str, _: &mut dyn prisme_python::Host) -> prisme_python::Output {
         let (text, error) = match code {
             "2**100" => ("1267650600228229401496703205376\n", None),
             "sqrt(2)" => ("1.414213562373095\n", None),
@@ -1050,10 +1069,28 @@ fn browsing_the_cas_history() {
 #[test]
 fn golden_shell_python() {
     let mut h = host(LIGHT);
-    h.open_app(Box::new(prisme_shell::Shell::new().with_python(Box::new(PyLike))));
+    h.open_app(Box::new(prisme_shell::Shell::new().with_python(Box::new(PyLike), Box::new(prisme_cas::Unavailable))));
     type_line(&mut h, "python");
     type_line(&mut h, "2^100");
     type_line(&mut h, "sqrt(2)");
     type_line(&mut h, "1/0");
     golden(&h, "shell-python.png");
+}
+
+#[test]
+fn an_exam_that_hides_files_hides_the_home_variables() {
+    use prisme_ui::system::ExamData;
+    for (data, during, after) in
+        [(ExamData::Keep, Some(5.0), Some(5.0)), (ExamData::Hide, None, Some(5.0)), (ExamData::Erase, None, None)]
+    {
+        let mut h = host(LIGHT);
+        h.sys.exam_cfg.data = data;
+        h.sys.vars[0] = Some(5.0);
+        h.sys.exam = true;
+        h.handle(key(Key::Down));
+        assert_eq!(h.sys.var("A"), during, "{data:?}");
+        h.sys.exam = false;
+        h.handle(key(Key::Down));
+        assert_eq!(h.sys.var("A"), after, "{data:?}");
+    }
 }
