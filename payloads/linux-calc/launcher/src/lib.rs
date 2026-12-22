@@ -9,7 +9,7 @@
 //! **On** suspends, **Apps** or **Home** go back to the home screen, **Shift+Home** opens the
 //! status panel (date, time, battery; angle, CAS mode, entry, theme).
 //!
-//! Keyboard-first: arrows move, **digits 1–9 open an app**, Enter opens the selected one,
+//! Keyboard-first: arrows move, **digits 1–9 then 0 open an app** (as menus number them), Enter opens the selected one,
 //! Alpha + letter jumps to the app starting with that letter.
 
 #![no_std]
@@ -46,6 +46,7 @@ pub enum AppId {
     Calc,
     Graph,
     Python,
+    Program,
     Shell,
     Editor,
     Files,
@@ -60,7 +61,7 @@ struct AppInfo {
     icon: icons::Bitmap,
 }
 
-const APPS: [AppInfo; 9] = [
+const APPS: [AppInfo; 10] = [
     AppInfo { id: AppId::Cas, name: "CAS", about: "symbolic algebra", icon: icons::CAS },
     AppInfo { id: AppId::Calc, name: "Calc", about: "textbook, algebraic or RPN", icon: icons::CALC },
     AppInfo { id: AppId::Graph, name: "Graph", about: "functions and plots", icon: icons::GRAPH },
@@ -70,6 +71,7 @@ const APPS: [AppInfo; 9] = [
     AppInfo { id: AppId::Files, name: "Files", about: "programs and data", icon: icons::FILES },
     AppInfo { id: AppId::Settings, name: "Settings", about: "modes, theme, power", icon: icons::SETTINGS },
     AppInfo { id: AppId::About, name: "About", about: "Pr1sme, versions", icon: icons::ABOUT },
+    AppInfo { id: AppId::Program, name: "Program", about: "write and run programs", icon: icons::PROGRAM },
 ];
 
 // Layout. The grid fills the width exactly: 5 × 64 = 320.
@@ -93,7 +95,7 @@ pub enum Action {
 /// Order of the Application Library (HP OS: Sort).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Sort {
-    /// The built-in order; digits 1-9 always open the same app.
+    /// The built-in order; digits 1-9 and 0 always open the same app.
     #[default]
     Fixed,
     Alphabetical,
@@ -273,9 +275,11 @@ impl Launcher {
             Key::On => return Action::Suspend,
             k => {
                 return match k.digit() {
+                    // 1-9, then 0 for the tenth, as menus number their lines.
+                    Some(0) if n >= 10 => self.launch(9),
                     Some(d) if (1..=n as u8).contains(&d) => self.launch(d as usize - 1),
                     _ => Action::None,
-                }
+                };
             }
         };
         if target == i {
@@ -307,7 +311,7 @@ impl Launcher {
                     .into_styled(PrimitiveStyle::with_fill(t.sel))
                     .draw(fb);
             }
-            prisme_ui::text(fb, &format!("{}", i + 1), at + Point::new(5, 3), MonoTextStyle::new(LABEL, muted));
+            prisme_ui::text(fb, &format!("{}", (i + 1) % 10), at + Point::new(5, 3), MonoTextStyle::new(LABEL, muted));
             icons::draw(fb, app.icon, at + Point::new((CELL - 12) / 2, 19), ink, t.accent);
             let name = MonoTextStyle::new(BODY, ink);
             let nx = CELL / 2 - prisme_ui::text_width(app.name, name) / 2;
@@ -337,7 +341,7 @@ impl Launcher {
         let hint = if self.asking_reset {
             format!("Reset {}? Its data is lost.", app.name)
         } else {
-            format!("{}, 1-9 open", self.sort.name())
+            format!("{}, 1-9 0 open", self.sort.name())
         };
         let ink = if self.asking_reset { t.accent } else { t.muted };
         let st = MonoTextStyle::new(LABEL, ink);
@@ -391,7 +395,8 @@ fn info(id: AppId) -> &'static AppInfo {
 
 /// Blocked while exam mode is on (the list is shown in Settings > Exam).
 pub fn exam_blocked(id: AppId, sys: &System) -> bool {
-    sys.exam_cfg.blocks(info(id).name)
+    // Programs are Python: they are blocked with it.
+    sys.exam_cfg.blocks(if id == AppId::Program { "Python" } else { info(id).name })
 }
 
 /// Create the app for an id, on the session's filesystem and process list.
@@ -403,6 +408,10 @@ pub fn open(id: AppId, fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> Box<dyn
         AppId::Calc => Box::new(prisme_calc::Calc::new()),
         AppId::Graph => Box::new(prisme_graph::Graph::new()),
         AppId::Python => Box::new(prisme_python_app::PythonApp::new(prisme_python::engine(), fs.clone()).with_cas(cas)),
+        AppId::Program => {
+            let runner = prisme_python_app::PythonApp::new(prisme_python::engine(), fs.clone()).with_cas(cas);
+            Box::new(prisme_program::Program::new(fs.clone(), runner))
+        }
         AppId::Shell => Box::new(
             prisme_shell::Shell::with_fs(fs.clone())
                 .with_procs(procs.clone())

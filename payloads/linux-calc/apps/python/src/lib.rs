@@ -97,6 +97,8 @@ pub struct PythonApp {
     holding: bool,
     /// Printed text not yet ended by a newline.
     partial: String,
+    /// The error that ended the last run, if it failed.
+    last_error: Option<String>,
 }
 
 impl PythonApp {
@@ -117,6 +119,7 @@ impl PythonApp {
             screen: Screen::new(),
             holding: false,
             partial: String::new(),
+            last_error: None,
         };
         app.say(Kind::Info, &name);
         app
@@ -172,9 +175,10 @@ impl PythonApp {
     /// The script ended.
     fn ended(&mut self, error: Option<String>) {
         self.flush();
-        if let Some(e) = error {
-            self.say(Kind::Err, &e);
+        if let Some(e) = &error {
+            self.say(Kind::Err, e);
         }
+        self.last_error = error;
         self.running = false;
         self.wait = None;
         self.holding = self.screen.drawn();
@@ -268,8 +272,32 @@ impl PythonApp {
         self.holding || (self.running && self.screen.drawn() && self.wait != Some(Wait::Line))
     }
 
+    /// Run a program in a fresh session (the Program app): `name` is shown, then what it prints.
+    /// Its variables stay for the >>> prompt until the next run.
+    pub fn run_program(&mut self, name: &str, code: &str, sys: &mut System) {
+        if self.running {
+            self.stop();
+        }
+        self.engine.restart();
+        self.block.clear();
+        self.input.clear();
+        self.say(Kind::Info, &format!("run {name}"));
+        self.run(code, sys);
+    }
+
+    /// Why the last run failed: "NameError: name 'x' is not defined (line 3)".
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// Showing a script's picture (the Program app then hides its own soft keys too).
+    pub fn showing_drawing(&self) -> bool {
+        self.drawing()
+    }
+
     fn run(&mut self, code: &str, sys: &mut System) {
         self.holding = false;
+        self.last_error = None;
         if self.engine.start(code) {
             self.screen = Screen::new();
             self.running = true;
@@ -277,6 +305,7 @@ impl PythonApp {
             return;
         }
         let out = self.engine.run(code, &mut Services { cas: &mut *self.cas, sys });
+        self.last_error = out.error.clone();
         let text = out.text.strip_suffix('\n').unwrap_or(&out.text);
         if !out.text.is_empty() {
             self.say(Kind::Out, text);

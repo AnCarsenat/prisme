@@ -60,10 +60,9 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
     ([PYTHON.md](PYTHON.md)); the screen, keys, touch, `input()` and the clock, with scripts
     running in the background (On stops them). Next: menus and input forms, and a check on
     MicroPython itself.
-- **Making programs easily** (requested): a Program app (HP's Program Catalog) where a program
-  is written, run, and kept: templates (function, loop, input/output, menu), the Toolbox and
-  completion for every command, a run/stop key, errors that jump to the line, and programs
-  callable from Calc and the CAS by name. Then examples and a short guide.
+- **Making programs easily** (requested): the Program app, done ([PYTHON.md](PYTHON.md)):
+  a catalog, templates, snippets, the Toolbox, run/stop, errors that open the editor on their line.
+  Next: programs callable from Calc and the CAS by name, then more examples and a short guide.
 
 **Rule:** no phase starts flashing hardware before Phase 4's recovery path is proven. Everything up
 to Phase 3 is emulator-only and safe for autonomous work.

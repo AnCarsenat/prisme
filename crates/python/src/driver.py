@@ -275,6 +275,28 @@ def _names():
     _holds(_g.get, [n for n in _g if n not in _preset])
 
 
+def _line(e):
+    # Where in the code the error is, if it is in the code that was run.
+    n = None
+    tb = getattr(e, "__traceback__", None)
+    while tb is not None:
+        if tb.tb_frame.f_code.co_filename == "<shell>":
+            n = tb.tb_lineno
+        tb = tb.tb_next
+    if n is None and isinstance(e, SyntaxError) and getattr(e, "filename", None) == "<shell>":
+        n = e.lineno
+    if n is None and hasattr(sys, "print_exception"):
+        # MicroPython: the line is in the printed traceback.
+        import io
+
+        buf = io.StringIO()
+        sys.print_exception(e, buf)
+        for l in buf.getvalue().split("\n"):
+            if '"<shell>", line ' in l:
+                n = int(l.split("line ")[1].split(",")[0])
+    return n
+
+
 _src = []
 while True:
     line = sys.stdin.readline()
@@ -291,6 +313,7 @@ while True:
         _names()
         _reply("ok")
         continue
+    lines = len(_src)
     src = "\n".join(_src) + "\n"
     _src = []
     status = "ok"
@@ -305,8 +328,13 @@ while True:
     except BaseException as e:
         del _ops[:]
         msg = type(e).__name__
-        if str(e):
-            msg += ": " + str(e)
+        text = e.msg if isinstance(e, SyntaxError) and getattr(e, "msg", None) else str(e)
+        if text:
+            msg += ": " + text
+        n = _line(e) if lines > 1 else None
+        if n:
+            # For the Program app to go to the line. One-line entries need no line number.
+            msg += " (line %d)" % n
         status = "error " + msg.replace("\n", " ")
     if status == "ok":
         # What was drawn and not shown yet appears when the script ends.

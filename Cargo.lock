@@ -1254,6 +1254,7 @@ dependencies = [
  "prisme-graph",
  "prisme-hal",
  "prisme-math",
+ "prisme-program",
  "prisme-python",
  "prisme-python-app",
  "prisme-shell",
@@ -1266,6 +1267,19 @@ name = "prisme-math"
 version = "0.1.0"
 dependencies = [
  "libm",
+]
+
+[[package]]
+name = "prisme-program"
+version = "0.1.0"
+dependencies = [
+ "embedded-graphics",
+ "prisme-fs",
+ "prisme-hal",
+ "prisme-python",
+ "prisme-python-app",
+ "prisme-sysapps",
+ "prisme-ui",
 ]
 
 [[package]]

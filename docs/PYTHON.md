@@ -3,6 +3,22 @@
 Python runs in the Python app, or in the Shell with `python`, `python FILE` and `python -c CODE`.
 Scripts live in `/home/user/programs`. `from math import *` is already done.
 
+## The Program app
+
+The easy way to write programs, as HP OS's Program Catalog:
+
+1. **new**, type a name (letters are on, as for any name), Enter, then pick what to start from:
+   Empty, Function, Ask and answer, Table of values, CAS, Drawing, Game (keys).
+2. Write it. Enter keeps the indentation, one level more after a `:`. **snip** inserts `if/else`,
+   loops, `def`, `try`, `input`...; the Toolbox has the language, the maths and the modules.
+3. **run** saves and runs it in a fresh session, with the screen, the keys and `input()`. On
+   stops it.
+4. If it fails, **fix** opens the editor on the line of the error, marked. After a run, the
+   `>>>` prompt below its output sees its variables.
+
+Esc or **close** saves and goes back to the catalog, which also lists programs made in the Shell
+or the Editor. Programs are blocked in exam mode whenever Python is.
+
 ## The `prisme` module
 
 `import prisme` (or `from prisme import *`) gives a script the rest of the calculator.

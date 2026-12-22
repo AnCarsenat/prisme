@@ -105,7 +105,7 @@ fn left_right_step_through_all_apps_and_wrap() {
     assert_eq!(l.selected(), AppId::Calc);
     l.handle(key(Key::Left));
     l.handle(key(Key::Left));
-    assert_eq!(l.selected(), AppId::About, "left from the first app wraps to the last");
+    assert_eq!(l.selected(), AppId::Program, "left from the first app wraps to the last");
 }
 
 #[test]
@@ -122,7 +122,10 @@ fn up_down_stay_in_the_column_and_skip_empty_cells() {
         l.handle(key(Key::Right));
     }
     assert_eq!(l.selected(), AppId::Shell);
-    assert_eq!(l.handle(key(Key::Down)), Action::None, "nothing below Shell");
+    l.handle(key(Key::Down));
+    assert_eq!(l.selected(), AppId::Program);
+    l.handle(key(Key::Down));
+    assert_eq!(l.selected(), AppId::Shell, "the empty third row is skipped");
 }
 
 #[test]
@@ -130,7 +133,7 @@ fn digits_open_directly_and_alpha_jumps_by_letter() {
     let mut l = Launcher::new();
     assert_eq!(l.handle(key(Key::D5)), Action::Launch(AppId::Shell));
     assert_eq!(l.handle(key(Key::D9)), Action::Launch(AppId::About));
-    assert_eq!(l.handle(key(Key::D0)), Action::None);
+    assert_eq!(l.handle(key(Key::D0)), Action::Launch(AppId::Program), "0: the tenth");
     // Alpha + E: the first app starting with E.
     l.handle(key(Key::Alpha));
     assert_eq!(l.handle(key(Key::for_alpha('e').unwrap())), Action::Redraw);
@@ -146,7 +149,8 @@ fn tap_opens_the_cell_under_the_finger() {
     let mut l = Launcher::new();
     assert_eq!(l.handle(tap(10, 90)), Action::Launch(AppId::Editor));
     assert_eq!(Launcher::hit(10, 5), None, "top bar");
-    assert_eq!(Launcher::hit(300, 90), None, "empty cell");
+    assert_eq!(Launcher::hit(300, 90), Some(9), "Program");
+    assert_eq!(Launcher::hit(10, 150), None, "empty cell");
     assert_eq!(Launcher::hit(10, 220), None, "bottom line");
 }
 
@@ -616,6 +620,7 @@ impl prisme_python::Python for PyLike {
             "sqrt(2)" => ("1.414213562373095\n", None),
             "for i in range(4):\n    print(i,i**2)" => ("0 0\n1 1\n2 4\n3 9\n", None),
             "1/0" => ("", Some("ZeroDivisionError: divide by zero")),
+            c if c.contains("boom") => ("x = 1\n", Some("NameError: name 'boom' is not defined (line 3)")),
             c if c.starts_with("# Run me") => ("1 1 1.0\n2 4 1.4142\n3 9 1.7321\n4 16 2.0\n5 25 2.2361\n", None),
             _ => ("", None),
         };
@@ -1247,4 +1252,29 @@ fn on_stops_a_script_and_input_asks_on_the_entry_line() {
     tick_until(&mut h, |h| h.busy());
     h.sys.exam = true;
     tick_until(&mut h, |h| !h.busy());
+}
+
+#[test]
+fn golden_program_write_run_fix() {
+    let mut h = host(LIGHT);
+    let fs = h.fs();
+    let runner = prisme_python_app::PythonApp::new(Box::new(PyLike), fs.clone());
+    h.open_app(Box::new(prisme_program::Program::new(fs.clone(), runner)));
+    golden(&h, "program-catalog.png");
+    h.handle(tap(53 + 10, 230)); // new
+    let name: Vec<Key> = "area".chars().map(|c| Key::for_alpha(c).unwrap()).collect();
+    press(&mut h, &name);
+    golden(&h, "program-name.png");
+    h.handle(key(Key::Enter));
+    golden(&h, "program-template.png");
+    h.handle(key(Key::D2)); // Function
+    golden(&h, "program-edit.png");
+    // A mistake on line 3, run, fix.
+    fs.borrow_mut().write("/home/user/programs/area.py", "def f(x):\n    return x**2\nboom(f(2))\n", false).unwrap();
+    h.handle(key(Key::Esc));
+    h.handle(key(Key::Enter)); // area.py is selected: edit it
+    h.handle(tap(10, 230)); // run
+    golden(&h, "program-error.png");
+    h.handle(tap(10, 230)); // fix
+    golden(&h, "program-fix.png");
 }
