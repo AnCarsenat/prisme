@@ -15,10 +15,12 @@ Scripts live in `/home/user/programs`. `from math import *` is already done.
 | `vars["A"]` | The Home variables, shared with Calc: read, set (`vars["A"] = 5`), delete, `"A" in vars`, loop over the names |
 | `angle()` | `"deg"` or `"rad"`: the setting `cas` and `calc` follow |
 
+
 - What the calculator refuses (a syntax error, a division by zero) raises `ValueError`; a Home
   variable that is not set raises `KeyError`. Home variables are A to Z except E, T, X and Y.
 - CAS variables are shared with the CAS app: after `cas("f(x):=x^2")`, `f(3)` works there.
-- A run is stopped after 10 s. Time spent in `cas` and `calc` does not count, up to a minute in all.
+- In the Shell a run is stopped after 10 s. Time spent in `cas` and `calc` does not count, up to a
+  minute in all. In the Python app there is no limit: On stops a script.
 - In exam mode, `cas` is refused whenever the CAS app is blocked.
 
 ```python
@@ -28,6 +30,54 @@ from prisme import *
 r = float(cas("fsolve(x^3-x-1,x,1)", approx=True))
 vars["R"] = r
 print("root", r)
+```
+
+## The screen, the keys, the clock (Python app)
+
+A script runs in the background: what it prints shows as it prints, and **On** (or the **stop**
+soft key) stops it, with no time limit. Its variables go with it when it is stopped.
+
+| | |
+|---|---|
+| `clear(color="white")` | Starts a new picture, all one colour |
+| `pixel(x, y, color)`, `line(x0, y0, x1, y1, color)` | |
+| `rect(x, y, w, h, color, fill=False)`, `circle(x, y, r, color, fill=False)` | |
+| `text(s, x, y, color)` | In Prisme Sans; `(x, y)` is the top left of the text |
+| `show()` | Puts what was drawn on the screen, all at once |
+| `WIDTH`, `HEIGHT` | 320 × 226: the screen under the top bar, `(0, 0)` at the top left |
+| `key()` | The next key pressed, or `None`: `"up"`, `"enter"`, `"esc"`, `"7"`, `"plus"`... |
+| `wait_key()` | Waits for a key and returns it |
+| `is_down(name)` | The key is held down now (for games) |
+| `touch()` | `(x, y)` where the screen is touched, or `None` |
+| `monotonic()`, `sleep(seconds)` | Seconds that only go forward (for timing), and a pause |
+| `input(prompt)` | Asks on the entry line, as in any Python |
+
+- Colours are names (`"black"`, `"white"`, `"red"`, `"green"`, `"blue"`, `"yellow"`, `"orange"`,
+  `"cyan"`, `"magenta"`, `"gray"`), `(r, g, b)` tuples, or `0xRRGGBB`.
+- Drawing goes on the screen at `show()`, and also by itself at `key()`, `wait_key()`, `sleep()`,
+  `input()` and when the script ends; so a frame appears whole, without flicker.
+- Once a script has drawn, its picture replaces the console; when it ends the picture stays
+  until a key.
+- The top bar stays on screen, the exam badge with it. Exam mode that blocks Python stops a
+  running script.
+- In the Shell, `python` runs scripts to the end (10 s at most) and prints their output; the screen,
+  the keys and `input()` need the Python app.
+
+```python
+from prisme import *
+
+x = 160
+while True:
+    clear()
+    circle(x, 113, 12, "red", fill=True)
+    text("arrows move, Enter ends", 8, 8)
+    k = wait_key()
+    if k == "enter":
+        break
+    if k == "left":
+        x -= 10
+    if k == "right":
+        x += 10
 ```
 
 ## In the Toolbox
@@ -43,5 +93,5 @@ Both are read from the running session, so they show what the interpreter really
 
 ## Not there yet
 
-Drawing, reading keys, `input()` and menus. The module is tested with CPython; it is written to
+Menus and input forms like the built-in apps'. The module is tested with CPython; it is written to
 run on MicroPython too, but has not been tried on it yet.

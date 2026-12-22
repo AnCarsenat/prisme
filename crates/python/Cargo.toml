@@ -9,7 +9,9 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+embedded-graphics = { workspace = true }
 prisme-cas = { workspace = true }
+prisme-hal = { workspace = true }
 prisme-math = { workspace = true }
 prisme-ui = { workspace = true }
 

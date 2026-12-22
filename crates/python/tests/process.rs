@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use prisme_cas::{Cas, Settings};
 use prisme_python::process::Process;
-use prisme_python::{Host, Python, Services};
+use prisme_python::{Host, Live, Python, Services};
 use prisme_ui::{Angle, System};
 
 /// For scripts that do not use `prisme`.
@@ -85,9 +85,16 @@ fn unfinished_last_line_is_kept() {
 }
 
 #[test]
-fn input_is_refused_not_hanging() {
+fn input_outside_the_python_app_is_refused_not_hanging() {
     let mut p = Process::with_limit(Duration::from_secs(5));
-    assert_eq!(p.run("input()", &mut Nothing).error.as_deref(), Some("OSError: input() is not supported yet"));
+    let mut s = System::default();
+    let out = with(&mut p, &mut s, "input('x? ')");
+    assert_eq!(out.error.as_deref(), Some("ValueError: the screen, the keys and input() work in the Python app"));
+    assert_eq!(with(&mut p, &mut s, "import prisme\nprisme.circle(1, 2, 3)").error, None, "drawing waits for show");
+    assert!(with(&mut p, &mut s, "prisme.pixel(0, 0)\nprisme.show()")
+        .error
+        .unwrap()
+        .contains("work in the Python app"));
 }
 
 #[test]
@@ -179,7 +186,9 @@ fn names_follow_the_session() {
     let n = p.names();
     let names: Vec<&str> = n.imported.iter().map(|m| m.0.as_str()).collect();
     assert_eq!(names, ["prisme", "r"], "under the name the session uses");
-    assert_eq!(n.imported[0].1, ["angle()", "calc()", "cas()", "vars"]);
+    for name in ["cas()", "calc()", "circle()", "wait_key()", "monotonic()", "WIDTH", "vars"] {
+        assert!(n.imported[0].1.iter().any(|x| x == name), "{name}");
+    }
     assert!(n.imported[1].1.iter().any(|f| f == "randint()"));
     assert_eq!(n.defined, ["area()", "dumps()", "x"]);
     // Asking changes nothing in the session.
@@ -202,4 +211,103 @@ fn every_offered_module_imports() {
             ok(&mut p, &format!("_ = {m}.{}", item.trim_end_matches("()")));
         }
     }
+}
+
+/// Follow a background run to its end, answering requests with `answer`.
+fn follow(p: &mut Process, mut answer: impl FnMut(&str, &str) -> Result<String, String>) -> (String, Option<String>) {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    let mut out = String::new();
+    loop {
+        assert!(std::time::Instant::now() < end, "still running; printed {out:?}");
+        match p.next() {
+            None => std::thread::sleep(Duration::from_millis(2)),
+            Some(Live::Print(t)) => out.push_str(&t),
+            Some(Live::Call(v, a)) => {
+                let r = answer(&v, &a);
+                p.answer(r);
+            }
+            Some(Live::Done(e)) => return (out, e),
+        }
+    }
+}
+
+#[test]
+fn a_background_run_prints_asks_and_ends() {
+    let mut p = Process::new();
+    assert!(p.start("print('a', end='')\nname = input('who? ')\nprint(name.upper())\n1/0"));
+    assert!(!p.start("1"), "one run at a time");
+    let mut asked = Vec::new();
+    let (out, err) = follow(&mut p, |v, a| {
+        asked.push(format!("{v}:{a}"));
+        Ok("ada".into())
+    });
+    assert_eq!(out, "awho? ADA\n", "printed text arrives as it is printed, prompt included");
+    assert_eq!(asked, ["input:who? "]);
+    assert_eq!(err.as_deref(), Some("ZeroDivisionError: division by zero"));
+    assert_eq!(ok(&mut p, "name"), "'ada'\n", "the session goes on");
+}
+
+#[test]
+fn drawing_goes_a_frame_at_a_time() {
+    let mut p = Process::new();
+    let code = "from prisme import *\nclear()\nrect(1, 2, 30, 40, (255, 0, 0), fill=True)\ntext('a;b%', 5, 6, 'blue')\nk = wait_key()\npixel(0, 0)\nprint(k, WIDTH, HEIGHT)";
+    assert!(p.start(code));
+    let mut calls = Vec::new();
+    let (out, err) = follow(&mut p, |v, a| {
+        calls.push(format!("{v}|{a}"));
+        Ok(if v == "wait_key" { "enter".into() } else { String::new() })
+    });
+    assert_eq!(err, None);
+    assert_eq!(out, format!("enter {} {}\n", prisme_python::screen::W, prisme_python::screen::H));
+    assert_eq!(
+        calls,
+        ["show|C 16777215;R 1 2 30 40 16711680 1;T 5 6 2117856 a%3Bb%25", "wait_key|", "show|P 0 0 0"],
+        "one request per frame; what is left shows when the script ends"
+    );
+    assert!(with(&mut p, &mut System::default(), "import prisme\nprisme.rect(0,0,1,1,'mauve')")
+        .error
+        .unwrap()
+        .contains("unknown colour"));
+}
+
+#[test]
+fn stopping_a_run_that_never_ends() {
+    let mut p = Process::new();
+    ok(&mut p, "x = 1");
+    assert!(p.start("while True:\n    pass"));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(p.next(), None);
+    p.stop();
+    assert_eq!(p.next(), None);
+    assert!(p.run("x", &mut Nothing).error.unwrap().starts_with("NameError"), "a fresh session");
+}
+
+#[test]
+fn monotonic_and_sleep() {
+    let mut p = Process::new();
+    let out = ok(
+        &mut p,
+        "from prisme import monotonic, sleep\nt = monotonic()\nsleep(0.05)\nprint(0.04 < monotonic() - t < 1)",
+    );
+    assert_eq!(out, "True\n");
+}
+
+#[test]
+fn the_drawing_example_in_the_guide_runs() {
+    let doc = include_str!("../../../docs/PYTHON.md");
+    let example = doc
+        .split("```python\n")
+        .skip(1)
+        .map(|b| b.split("```").next().unwrap())
+        .find(|b| b.contains("wait_key"))
+        .unwrap();
+    let mut p = Process::new();
+    assert!(p.start(example));
+    let mut keys = ["right", "left", "enter"].into_iter();
+    let mut frames = 0;
+    let (_, err) = follow(&mut p, |verb, _| {
+        frames += (verb == "show") as usize;
+        Ok(if verb == "wait_key" { keys.next().unwrap().into() } else { String::new() })
+    });
+    assert_eq!((err, frames), (None, 3));
 }

@@ -550,7 +550,17 @@ impl Host {
     pub fn tick(&mut self) -> bool {
         let before = self.sys.exam;
         self.sync();
-        before != self.sys.exam
+        let app = match &mut self.app {
+            Some(app) => app.tick(&mut self.sys),
+            None => AppAction::None,
+        };
+        let redraw = self.app_action(app) != HostAction::None;
+        redraw || before != self.sys.exam
+    }
+
+    /// The app on screen is running something (a script): tick it often.
+    pub fn busy(&self) -> bool {
+        self.app.as_ref().is_some_and(|a| a.busy())
     }
 
     /// Carry out `kill` requests, drop what exam mode blocks, publish the process list.
@@ -689,7 +699,14 @@ impl Host {
         // Global keys first.
         if let Event::Key { key, pressed: true } = ev {
             match key {
-                Key::On => return HostAction::Suspend,
+                // On stops a running script, as on HP's Python; otherwise it turns the calculator off.
+                Key::On => {
+                    let stopped = match &mut self.app {
+                        Some(app) if app.busy() => app.interrupt(&mut self.sys),
+                        _ => false,
+                    };
+                    return if stopped { HostAction::Redraw } else { HostAction::Suspend };
+                }
                 // As on HP OS: Shift+Home = settings, Home = the Home view (the calculator),
                 // CAS = the CAS, Apps = the Application Library, Shift+Esc = Clear.
                 Key::Home | Key::Cas | Key::Esc if self.shift && self.panel.is_none() => {
@@ -866,8 +883,8 @@ pub fn run<P: Platform>(p: &mut P, theme: Theme) {
             shown_minute = minute;
             dirty = false;
         }
-        // Wake up at least every second to keep the clock current.
-        let Some(ev) = p.next_event(Some(1000)) else { continue };
+        // Wake up at least every second to keep the clock current; often while a script runs.
+        let Some(ev) = p.next_event(Some(if host.busy() { 15 } else { 1000 })) else { continue };
         match host.handle(ev) {
             HostAction::None => {}
             HostAction::Redraw => dirty = true,

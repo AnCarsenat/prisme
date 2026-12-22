@@ -109,6 +109,21 @@ pub trait App {
         None
     }
 
+    /// Called often while [`App::busy`] (a script running), and about once a second otherwise.
+    fn tick(&mut self, _sys: &mut System) -> AppAction {
+        AppAction::None
+    }
+
+    /// Something is running that needs ticks soon (and the On key stops it).
+    fn busy(&self) -> bool {
+        false
+    }
+
+    /// The On key while busy: stop what runs. False: it was not stopped, On suspends as usual.
+    fn interrupt(&mut self, _sys: &mut System) -> bool {
+        false
+    }
+
     /// The app's own Toolbox, when it depends on what the app is doing (Python: the modules
     /// imported). `None`: the usual one.
     fn toolbox(&mut self, _sys: &System) -> Option<toolbox::Toolbox> {

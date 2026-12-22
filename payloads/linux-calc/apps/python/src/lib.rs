@@ -12,7 +12,9 @@
 //!
 //! Scripts reach the CAS and the Home variables with `import prisme` (docs/PYTHON.md).
 //!
-//! A run that takes more than 10 s is stopped, and the session restarts.
+//! Code runs in the background, so the screen stays live: what it prints appears as it prints,
+//! `input()` asks on the entry line, and with `prisme` it can draw, read keys and the touch
+//! screen. **On** (or the **stop** soft key) stops it; its variables go with it.
 
 #![no_std]
 
@@ -29,7 +31,8 @@ use embedded_graphics::primitives::Rectangle;
 use prisme_cas::Cas;
 use prisme_fs::SharedFs;
 use prisme_hal::{Event, Framebuffer, Key};
-use prisme_python::{Python, Services};
+use prisme_python::screen::{Answer, Screen};
+use prisme_python::{Host, Live, Python, Services};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{Input, TextInput};
 use prisme_ui::toolbox::Toolbox;
@@ -57,6 +60,17 @@ pub enum Kind {
     Info,
 }
 
+/// What a running script waits for from the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wait {
+    Key,
+    /// A line for `input()`.
+    Line,
+}
+
+/// Requests followed in one tick, so the screen and the keys keep up with a busy script.
+const PER_TICK: usize = 400;
+
 struct Picker {
     files: Vec<String>,
     sel: usize,
@@ -74,6 +88,15 @@ pub struct PythonApp {
     history: Vec<String>,
     recall: Option<usize>,
     picker: Option<Picker>,
+    /// A script runs in the background.
+    running: bool,
+    wait: Option<Wait>,
+    /// What scripts draw.
+    screen: Screen,
+    /// The script ended with a drawing on screen: it stays until a key.
+    holding: bool,
+    /// Printed text not yet ended by a newline.
+    partial: String,
 }
 
 impl PythonApp {
@@ -89,6 +112,11 @@ impl PythonApp {
             history: Vec::new(),
             recall: None,
             picker: None,
+            running: false,
+            wait: None,
+            screen: Screen::new(),
+            holding: false,
+            partial: String::new(),
         };
         app.say(Kind::Info, &name);
         app
@@ -125,7 +153,129 @@ impl PythonApp {
         }
     }
 
+    /// Printed text: whole lines to the console, the rest kept for the next print.
+    fn print(&mut self, s: &str) {
+        self.partial.push_str(s);
+        while let Some(i) = self.partial.find('\n') {
+            let line: String = self.partial.drain(..=i).collect();
+            self.say(Kind::Out, &line[..line.len() - 1]);
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.partial.is_empty() {
+            let line = core::mem::take(&mut self.partial);
+            self.say(Kind::Out, &line);
+        }
+    }
+
+    /// The script ended.
+    fn ended(&mut self, error: Option<String>) {
+        self.flush();
+        if let Some(e) = error {
+            self.say(Kind::Err, &e);
+        }
+        self.running = false;
+        self.wait = None;
+        self.holding = self.screen.drawn();
+    }
+
+    /// Stop the running script (On, the stop soft key).
+    pub fn stop(&mut self) {
+        if self.running {
+            self.engine.stop();
+            self.ended(None);
+            self.holding = false;
+            self.say(Kind::Info, "stopped; variables were reset");
+        }
+    }
+
+    /// The script is running, for tests.
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// Follow the running script: its output, its requests.
+    fn follow(&mut self, sys: &mut System) -> bool {
+        if !self.running || self.wait.is_some() {
+            return false;
+        }
+        if sys.exam && sys.exam_cfg.blocks("Python") {
+            self.stop();
+            return true;
+        }
+        let mut changed = false;
+        for _ in 0..PER_TICK {
+            let Some(step) = self.engine.next() else { break };
+            changed = true;
+            match step {
+                Live::Print(t) => self.print(&t),
+                Live::Done(e) => {
+                    self.ended(e);
+                    break;
+                }
+                Live::Call(verb, arg) => match self.screen.call(&verb, &arg) {
+                    Answer::Now(a) => self.engine.answer(a),
+                    Answer::WaitKey => {
+                        self.wait = Some(Wait::Key);
+                        break;
+                    }
+                    Answer::Input(_) => {
+                        self.wait = Some(Wait::Line);
+                        self.input.clear();
+                        break;
+                    }
+                    Answer::NotMine => {
+                        let a = Services { cas: &mut *self.cas, sys }.call(&verb, &arg);
+                        self.engine.answer(a);
+                    }
+                },
+            }
+        }
+        changed
+    }
+
+    /// A key or touch while the script runs: for the script, or the line `input()` asks for.
+    fn running_event(&mut self, ev: Event) -> AppAction {
+        if self.wait == Some(Wait::Line) {
+            let Event::Key { key, pressed: true } = ev else { return AppAction::None };
+            if self.python_key(key) {
+                return AppAction::Redraw;
+            }
+            return match self.input.key(key) {
+                Input::Submit(line) => {
+                    self.print(&format!("{line}\n"));
+                    self.wait = None;
+                    self.engine.answer(Ok(line));
+                    AppAction::Redraw
+                }
+                Input::Changed => AppAction::Redraw,
+                Input::Unhandled(_) => AppAction::None,
+            };
+        }
+        self.screen.event(&ev);
+        if self.wait == Some(Wait::Key) {
+            if let Some(k) = self.screen.key_for_waiting() {
+                self.wait = None;
+                self.engine.answer(k);
+            }
+        }
+        AppAction::None
+    }
+
+    /// The drawing covers the console: while the script draws, and after until a key.
+    fn drawing(&self) -> bool {
+        self.holding || (self.running && self.screen.drawn() && self.wait != Some(Wait::Line))
+    }
+
     fn run(&mut self, code: &str, sys: &mut System) {
+        self.holding = false;
+        if self.engine.start(code) {
+            self.screen = Screen::new();
+            self.running = true;
+            self.follow(sys);
+            return;
+        }
         let out = self.engine.run(code, &mut Services { cas: &mut *self.cas, sys });
         let text = out.text.strip_suffix('\n').unwrap_or(&out.text);
         if !out.text.is_empty() {
@@ -262,10 +412,45 @@ impl App for PythonApp {
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {
-        LABELS
+        if self.running {
+            ["", "", "", "", "", "stop"]
+        } else {
+            LABELS
+        }
+    }
+
+    fn softkeys_shown(&self) -> bool {
+        !self.drawing()
+    }
+
+    fn tick(&mut self, sys: &mut System) -> AppAction {
+        if self.follow(sys) {
+            AppAction::Redraw
+        } else {
+            AppAction::None
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.running
+    }
+
+    fn interrupt(&mut self, _: &mut System) -> bool {
+        self.stop();
+        true
     }
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
+        if self.running {
+            return self.running_event(ev);
+        }
+        if self.holding {
+            if matches!(ev, Event::Key { pressed: true, .. } | Event::Touch { phase: prisme_hal::TouchPhase::Up, .. }) {
+                self.holding = false;
+                return AppAction::Redraw;
+            }
+            return AppAction::None;
+        }
         let Event::Key { key, pressed: true } = ev else { return AppAction::None };
         if self.picker.is_some() {
             return self.picker_key(key, sys);
@@ -298,6 +483,12 @@ impl App for PythonApp {
     }
 
     fn softkey(&mut self, index: usize, _: &mut System) -> AppAction {
+        if self.running {
+            if index == 5 {
+                self.stop();
+            }
+            return AppAction::Redraw;
+        }
         match index {
             0 => self.open_picker(),
             1 => self.input.type_template("def ():", 3),
@@ -328,12 +519,20 @@ impl App for PythonApp {
     }
 
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
+        if self.drawing() {
+            self.screen.draw(fb);
+            return;
+        }
         let t = sys.theme;
         let _ = fb.clear(t.paper);
         let top = CONTENT.top_left.y + 2;
         let rows = ((INPUT_Y - 2 - top) / LINE) as usize;
-        let first = self.console.len().saturating_sub(rows);
-        for (i, (kind, line)) in self.console[first..].iter().enumerate() {
+        // input()'s prompt goes on the entry line, as on HP OS; other unfinished lines show here.
+        let asking = self.running && self.wait == Some(Wait::Line);
+        let partial = (!self.partial.is_empty() && !asking).then(|| (Kind::Out, self.partial.clone()));
+        let lines: Vec<&(Kind, String)> = self.console.iter().chain(partial.as_ref()).collect();
+        let first = lines.len().saturating_sub(rows);
+        for (i, (kind, line)) in lines[first..].iter().enumerate() {
             let ink = match kind {
                 Kind::Code | Kind::Out => t.ink,
                 Kind::Err => t.accent,
@@ -341,7 +540,18 @@ impl App for PythonApp {
             };
             text(fb, line, Point::new(6, top + i as i32 * LINE), MonoTextStyle::new(prisme_ui::font::CODE, ink));
         }
-        let prompt = if self.block.is_empty() { ">>>" } else { "..." };
+        let prompt = match (self.running, self.wait) {
+            (true, Some(Wait::Line)) if !self.partial.trim().is_empty() => self.partial.trim_end(),
+            (true, Some(Wait::Line)) => "?",
+            (true, _) => "",
+            _ if self.block.is_empty() => ">>>",
+            _ => "...",
+        };
+        if self.running && self.wait != Some(Wait::Line) {
+            let st = MonoTextStyle::new(LABEL, t.muted);
+            text(fb, "running: On or stop to stop it", Point::new(6, INPUT_Y), st);
+            return;
+        }
         prisme_ui::input::draw_code_line(fb, &self.input, prompt, INPUT_Y, sys);
 
         if let Some(p) = &self.picker {

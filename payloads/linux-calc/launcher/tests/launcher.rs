@@ -595,7 +595,8 @@ fn real_giac_from_a_python_script() {
     assert_eq!(sys.var("A"), Some(4.5));
     // The example in docs/PYTHON.md.
     let doc = include_str!("../../../../docs/PYTHON.md");
-    let example = doc.split("```python\n").nth(1).unwrap().split("```").next().unwrap();
+    let example =
+        doc.split("```python\n").skip(1).map(|b| b.split("```").next().unwrap()).find(|b| b.contains("cas(")).unwrap();
     let out = prisme_python::engine().run(example, &mut Services { cas: &mut *cas, sys: &mut sys });
     assert_eq!(out.error, None);
     assert!((sys.var("R").unwrap() - 1.324717957).abs() < 1e-8, "{}", out.text);
@@ -1132,4 +1133,118 @@ fn golden_python_modules_in_the_toolbox() {
         press(&mut h, &[Key::D1]); // inside the brackets
         golden(&h, &format!("{name}-module-inserted.png"));
     }
+}
+
+// ---- Python scripts in the background: real interpreter (none under qemu-arm) ----
+
+/// The Python app with the real interpreter, and `files` in its programs folder.
+#[cfg(not(target_arch = "arm"))]
+fn live_python(files: &[(&str, &str)]) -> Host {
+    let mut h = host(LIGHT);
+    let fs = prisme_fs::shared();
+    for (name, code) in files {
+        fs.borrow_mut().write(&format!("/home/user/programs/{name}"), code, false).unwrap();
+    }
+    h.open_app(Box::new(prisme_python_app::PythonApp::new(prisme_python::engine(), fs)));
+    // Clear the console: its first line names the host's Python, which differs between machines.
+    press(&mut h, &[Key::Shift, Key::Esc]);
+    h
+}
+
+/// Tick for a while, as the run loop does, until `done`.
+#[cfg(not(target_arch = "arm"))]
+fn tick_until(h: &mut Host, done: impl Fn(&Host) -> bool) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done(h) {
+        assert!(std::time::Instant::now() < end, "timed out");
+        h.tick();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    h.tick();
+}
+
+/// Let the script work until it has been quiet for a moment (nothing to redraw).
+#[cfg(not(target_arch = "arm"))]
+fn settle(h: &mut Host) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut quiet = 0;
+    while quiet < 40 && std::time::Instant::now() < end {
+        quiet = if h.tick() { 0 } else { quiet + 1 };
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+}
+
+/// The run soft key, then the `n`th file (alphabetical; hello.py is there from the start).
+#[cfg(not(target_arch = "arm"))]
+fn run_file(h: &mut Host, n: usize) {
+    h.handle(tap(10, 230));
+    for _ in 0..n {
+        h.handle(key(Key::Down));
+    }
+    h.handle(key(Key::Enter));
+}
+
+const DRAW: &str = "from prisme import *
+
+def frame(x):
+    clear((250, 248, 240))
+    rect(10, 10, 300, 200, 'black')
+    line(10, 110, 310, 110, 'gray')
+    circle(x, 60, 20, 'red', fill=True)
+    circle(x, 60, 20, 'black')
+    text('x = %d  (arrows; Enter ends)' % x, 16, 180, 'blue')
+
+x = 100
+while True:
+    frame(x)
+    k = wait_key()
+    if k == 'enter':
+        break
+    x += 20 if k == 'right' else -20
+";
+
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn golden_a_script_draws_and_reads_keys() {
+    let mut h = live_python(&[("draw.py", DRAW)]);
+    run_file(&mut h, 0);
+    tick_until(&mut h, |h| h.busy());
+    h.handle(key(Key::Right));
+    h.handle(key(Key::Right));
+    settle(&mut h);
+    golden(&h, "python-draw.png");
+    h.handle(key(Key::Enter));
+    tick_until(&mut h, |h| !h.busy());
+    golden(&h, "python-draw.png"); // the drawing stays until a key
+    h.handle(key(Key::Esc));
+    assert_eq!(h.app_name(), Some("Python"), "that key only went back to the console");
+}
+
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn on_stops_a_script_and_input_asks_on_the_entry_line() {
+    let mut h = live_python(&[
+        ("ask.py", "n = int(input('n? '))\nprint('twice', n * 2)\n"),
+        ("loop.py", "while True:\n    pass\n"),
+    ]);
+    run_file(&mut h, 2); // loop.py
+    tick_until(&mut h, |h| h.busy());
+    settle(&mut h);
+    assert!(h.busy());
+    golden(&h, "python-running.png");
+    h.handle(key(Key::On));
+    assert!(!h.busy(), "On stopped it rather than turning the calculator off");
+    run_file(&mut h, 0); // ask.py
+    settle(&mut h);
+    assert!(h.busy(), "waits for the line");
+    press(&mut h, &[Key::D2, Key::D1]);
+    golden(&h, "python-input.png");
+    h.handle(key(Key::Enter));
+    tick_until(&mut h, |h| !h.busy());
+    golden(&h, "python-input-done.png");
+    // Exam mode ends a script running when it starts.
+    run_file(&mut h, 2);
+    tick_until(&mut h, |h| h.busy());
+    h.sys.exam = true;
+    tick_until(&mut h, |h| !h.busy());
 }
