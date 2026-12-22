@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{Host, Names, Output, Python};
+use crate::{Host, Live, Names, Output, Python};
 
 const DRIVER: &str = include_str!("driver.py");
 const MARK: &str = "\u{0}\u{1}prisme\u{1}\u{0}";
@@ -73,8 +73,19 @@ enum Fail {
     Died,
 }
 
+/// Where a background run is in the interpreter's output.
+#[derive(Default)]
+struct Follow {
+    /// The verb of a request whose argument line is still to come; or waiting for the verb.
+    call: Option<Option<String>>,
+    /// The end mark came: the status line is next.
+    ending: bool,
+}
+
 pub struct Process {
     running: Option<Running>,
+    /// A run started with `start`, being followed.
+    live: Option<Follow>,
     program: Option<String>,
     limit: Duration,
 }
@@ -88,7 +99,7 @@ impl Default for Process {
 impl Process {
     /// Nothing starts until the first run.
     pub fn new() -> Self {
-        Self { running: None, program: None, limit: TIME_LIMIT }
+        Self { running: None, live: None, program: None, limit: TIME_LIMIT }
     }
 
     /// Stop runs after `limit` instead of [`TIME_LIMIT`].
@@ -202,6 +213,9 @@ impl Python for Process {
     }
 
     fn run(&mut self, code: &str, host: &mut dyn Host) -> Output {
+        if self.live.is_some() {
+            return Output { text: String::new(), error: Some("a script is already running".into()) };
+        }
         if !self.start() {
             return Output {
                 text: String::new(),
@@ -227,7 +241,7 @@ impl Python for Process {
 
     fn names(&mut self) -> Names {
         let mut names = Names::default();
-        if !self.start() {
+        if self.live.is_some() || !self.start() {
             return names;
         }
         let Ok((text, _)) = self.request(&["M".into()], &mut NoCalls) else { return names };
@@ -262,5 +276,78 @@ impl Python for Process {
 
     fn restart(&mut self) {
         self.running = None;
+        self.live = None;
+    }
+
+    fn start(&mut self, code: &str) -> bool {
+        if self.live.is_some() || !self.start() {
+            return false;
+        }
+        let Some(r) = self.running.as_mut() else { return false };
+        let mut msg: String = code.lines().map(|l| format!("L{l}\n")).collect();
+        msg.push_str("E\n");
+        if r.stdin.write_all(msg.as_bytes()).and_then(|_| r.stdin.flush()).is_err() {
+            self.running = None;
+            return false;
+        }
+        self.live = Some(Follow::default());
+        true
+    }
+
+    fn next(&mut self) -> Option<Live> {
+        let f = self.live.as_mut()?;
+        let Some(r) = self.running.as_mut() else {
+            self.live = None;
+            return Some(Live::Done(Some("the interpreter stopped; variables were reset".into())));
+        };
+        loop {
+            let line = match r.lines.try_recv() {
+                Ok(l) => l,
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.running = None;
+                    self.live = None;
+                    return Some(Live::Done(Some("the interpreter stopped; variables were reset".into())));
+                }
+            };
+            if f.ending {
+                self.live = None;
+                return Some(Live::Done(line.strip_prefix("error ").map(String::from)));
+            }
+            match f.call.take() {
+                Some(None) => {
+                    f.call = Some(Some(line));
+                    continue;
+                }
+                Some(Some(verb)) => return Some(Live::Call(verb, line)),
+                None => {}
+            }
+            let (done, call) = (line.find(MARK), line.find(CALL));
+            let Some(mark) = done.or(call) else { return Some(Live::Print(line + "\n")) };
+            f.ending = done.is_some();
+            if call.is_some() {
+                f.call = Some(None);
+            }
+            if mark > 0 {
+                return Some(Live::Print(line[..mark].into()));
+            }
+        }
+    }
+
+    fn answer(&mut self, answer: Result<String, String>) {
+        let line = match answer {
+            Ok(s) => format!("ok {s}"),
+            Err(e) => format!("error {e}"),
+        };
+        let line = line.replace(['\n', '\r'], " ");
+        if let Some(r) = self.running.as_mut() {
+            if writeln!(r.stdin, "{line}").and_then(|_| r.stdin.flush()).is_err() {
+                self.running = None;
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        self.restart();
     }
 }

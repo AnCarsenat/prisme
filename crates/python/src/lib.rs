@@ -21,6 +21,7 @@ mod host;
 mod menus;
 #[cfg(feature = "std")]
 pub mod process;
+pub mod screen;
 
 pub use host::Services;
 pub use menus::toolbox;
@@ -32,6 +33,17 @@ pub struct Output {
     pub text: String,
     /// `NameError: name 'x' is not defined` — the error's type and message, one line.
     pub error: Option<String>,
+}
+
+/// What a script running in the background ([`Python::start`]) did next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Live {
+    /// Text it printed.
+    Print(String),
+    /// A request from the `prisme` module (verb, argument), waiting for [`Python::answer`].
+    Call(String, String),
+    /// It ended; with the error that ended it.
+    Done(Option<String>),
 }
 
 /// What a session can use, for the Toolbox. Functions are written `name()`, the rest `name`.
@@ -58,6 +70,21 @@ pub trait Python {
     /// Run `code` in the session: variables and imports stay for the next run.
     /// Its `prisme` calls go to `host`.
     fn run(&mut self, code: &str, host: &mut dyn Host) -> Output;
+    /// Start `code` in the background, for the app to follow with [`Python::next`] while the
+    /// screen stays live: no time limit, the app stops it. False: this engine cannot, use `run`.
+    fn start(&mut self, _code: &str) -> bool {
+        false
+    }
+    /// What the running script did since the last call; `None`: nothing yet.
+    fn next(&mut self) -> Option<Live> {
+        None
+    }
+    /// The answer to the [`Live::Call`] just returned; an error is raised in the script.
+    fn answer(&mut self, _answer: Result<String, String>) {}
+    /// Stop the running script. Its variables go with it.
+    fn stop(&mut self) {
+        self.restart();
+    }
     /// What can be imported, what is, and what the session defined.
     fn names(&mut self) -> Names {
         Names::default()

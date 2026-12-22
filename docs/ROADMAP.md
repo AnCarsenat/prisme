@@ -57,8 +57,9 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
   - Rust: a crate (`prisme-sdk`) on top of `prisme-ui` / `prisme-cas` / `prisme-fs`, with a
     template to build an app and drop it in the Application Library.
   - Python: a `prisme` module. Done: the CAS, the calculator's own maths and the Home variables
-    ([PYTHON.md](PYTHON.md)). Next: drawing, reading keys, menus and input forms, which need
-    scripts to run while the screen stays live; and a check on MicroPython itself.
+    ([PYTHON.md](PYTHON.md)); the screen, keys, touch, `input()` and the clock, with scripts
+    running in the background (On stops them). Next: menus and input forms, and a check on
+    MicroPython itself.
 - **Making programs easily** (requested): a Program app (HP's Program Catalog) where a program
   is written, run, and kept: templates (function, loop, input/output, menu), the Toolbox and
   completion for every command, a run/stop key, errors that jump to the line, and programs

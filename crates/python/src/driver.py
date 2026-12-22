@@ -11,11 +11,6 @@ MARK = "\x00\x01prisme\x01\x00"
 CALL = "\x00\x01prisme?\x01\x00"
 
 
-def _no_input(prompt=""):
-    raise OSError("input() is not supported yet")
-
-
-builtins.input = _no_input
 
 
 def _ask(verb, arg=""):
@@ -58,11 +53,133 @@ class _Vars:
         return list(_ask("names"))
 
 
+# Drawing is kept here and sent a frame at a time (show), so a frame costs one request.
+_ops = []
+_COLORS = {
+    "black": 0x000000, "white": 0xFFFFFF, "red": 0xE02020, "green": 0x20A040, "blue": 0x2050E0,
+    "yellow": 0xF0D000, "orange": 0xF08000, "cyan": 0x00C0D0, "magenta": 0xD020C0, "gray": 0x808080,
+}
+
+
+def _col(c):
+    if isinstance(c, str):
+        if c not in _COLORS:
+            raise ValueError("unknown colour %r (try one of %s)" % (c, ", ".join(sorted(_COLORS))))
+        return _COLORS[c]
+    if isinstance(c, int):
+        return c & 0xFFFFFF
+    r, g, b = c
+    return (int(r) & 255) << 16 | (int(g) & 255) << 8 | int(b) & 255
+
+
+def _op(*fields):
+    _ops.append(" ".join(fields))
+    if len(_ops) >= 2000:
+        _show()
+
+
+def _show():
+    if _ops:
+        frame = ";".join(_ops)
+        del _ops[:]
+        _ask("show", frame)
+
+
+def _input(prompt=""):
+    _show()
+    sys.stdout.write(str(prompt))
+    return _ask("input", prompt)
+
+
+builtins.input = _input
+
+try:
+    from time import monotonic as _monotonic
+except ImportError:
+    # MicroPython: milliseconds since start.
+    from time import ticks_ms as _ticks, ticks_diff as _diff
+
+    _t0 = _ticks()
+
+    def _monotonic():
+        return _diff(_ticks(), _t0) / 1000
+
+
 class _Prisme:
     # The prisme module. An instance, since MicroPython cannot create module objects.
     __name__ = "prisme"
-    __all__ = ["cas", "calc", "vars", "angle"]
+    __all__ = [
+        "cas", "calc", "vars", "angle", "WIDTH", "HEIGHT", "clear", "pixel", "line", "rect",
+        "circle", "text", "show", "key", "wait_key", "is_down", "touch", "monotonic", "sleep",
+    ]
     vars = _Vars()
+    # The drawing area, in pixels: the screen below the top bar.
+    WIDTH = 320
+    HEIGHT = 226
+
+    @staticmethod
+    def clear(color="white"):
+        del _ops[:]
+        _op("C", str(_col(color)))
+
+    @staticmethod
+    def pixel(x, y, color="black"):
+        _op("P", str(int(x)), str(int(y)), str(_col(color)))
+
+    @staticmethod
+    def line(x0, y0, x1, y1, color="black"):
+        _op("L", str(int(x0)), str(int(y0)), str(int(x1)), str(int(y1)), str(_col(color)))
+
+    @staticmethod
+    def rect(x, y, w, h, color="black", fill=False):
+        _op("R", str(int(x)), str(int(y)), str(int(w)), str(int(h)), str(_col(color)), "1" if fill else "0")
+
+    @staticmethod
+    def circle(x, y, r, color="black", fill=False):
+        _op("O", str(int(x)), str(int(y)), str(int(r)), str(_col(color)), "1" if fill else "0")
+
+    @staticmethod
+    def text(s, x, y, color="black"):
+        s = str(s).replace("%", "%25").replace(";", "%3B").replace("\n", "%0A")
+        _op("T", str(int(x)), str(int(y)), str(_col(color)), s)
+
+    @staticmethod
+    def show():
+        _show()
+
+    @staticmethod
+    def key():
+        # The next key pressed, or None. What was drawn shows first.
+        _show()
+        return _ask("key") or None
+
+    @staticmethod
+    def wait_key():
+        _show()
+        return _ask("wait_key")
+
+    @staticmethod
+    def is_down(name):
+        return _ask("is_down", name) == "1"
+
+    @staticmethod
+    def touch():
+        t = _ask("touch")
+        if not t:
+            return None
+        x, y = t.split()
+        return int(x), int(y)
+
+    @staticmethod
+    def monotonic():
+        return _monotonic()
+
+    @staticmethod
+    def sleep(seconds):
+        _show()
+        import time
+
+        time.sleep(seconds)
 
     @staticmethod
     def cas(expr, approx=False):
@@ -186,9 +303,16 @@ while True:
     except SystemExit:
         pass
     except BaseException as e:
+        del _ops[:]
         msg = type(e).__name__
         if str(e):
             msg += ": " + str(e)
         status = "error " + msg.replace("\n", " ")
+    if status == "ok":
+        # What was drawn and not shown yet appears when the script ends.
+        try:
+            _show()
+        except BaseException:
+            del _ops[:]
     sys.stdout.flush()
     _reply(status)
