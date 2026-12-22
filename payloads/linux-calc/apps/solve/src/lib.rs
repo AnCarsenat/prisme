@@ -322,10 +322,10 @@ impl Solve {
     pub fn linear_solution(&self, sys: &System) -> Result<Solution, String> {
         let n = self.n;
         let mut rows = Vec::new();
-        for r in 0..n {
+        for (r, cells) in self.cells.iter().take(n).enumerate() {
             let mut row = Vec::new();
-            for c in 0..=n {
-                let s = self.cells[r][c].trim();
+            for (c, s) in cells.iter().take(n + 1).enumerate() {
+                let s = s.trim();
                 let v = if s.is_empty() {
                     0.0
                 } else {
