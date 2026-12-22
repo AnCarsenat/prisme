@@ -55,7 +55,7 @@ struct Setup {
 
 fn setup() -> Setup {
     let fs = prisme_fs::shared();
-    let src = "def vol(r, h):\n    return r*h\n\ndef area(r):\n    return r\n\ndef factor(x):\n    return x\n";
+    let src = "@export\ndef vol(r, h):\n    return r*h\n\n@export\ndef area(r):\n    return r\n\n@export\ndef factor(x):\n    return x\n";
     fs.borrow_mut().write("/home/user/programs/geo.py", src, false).unwrap();
     let (seen, calls) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
     let programs = Programs::new(Box::new(Mock(calls.clone())), fs);

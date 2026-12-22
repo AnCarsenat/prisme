@@ -676,7 +676,7 @@ fn golden_python_run_and_toolbox() {
 // ---- programs called from Calc and the CAS ----
 
 const GEO: &str =
-    "from math import pi\n\ndef area(r):\n    return pi*r**2\n\ndef hyp(a, b):\n    return (a*a + b*b) ** 0.5\n";
+    "from math import pi\n\n@export\ndef area(r):\n    return pi*r**2\n\n@export\ndef hyp(a, b):\n    return (a*a + b*b) ** 0.5\n";
 
 fn with_geo() -> Host {
     let h = host(LIGHT);
@@ -1391,7 +1391,7 @@ fn real_giac_calls_a_program_function() {
     fs.borrow_mut()
         .write(
             "/home/user/programs/geo.py",
-            "def area(r):\n    return 3*r**2\n\ndef tri_n(n):\n    return n*(n+1)//2\n",
+            "@export\ndef area(r):\n    return 3*r**2\n\n@export\ndef tri_n(n):\n    return n*(n+1)//2\n",
             false,
         )
         .unwrap();

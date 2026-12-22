@@ -21,16 +21,21 @@ or the Editor. Programs are blocked in exam mode whenever Python is.
 
 ### Calling a program from Calc and the CAS
 
-As on HP OS, a program's functions work in Home and the CAS by name. Every `def` at the top level
-of a program in `/home/user/programs` is one (names starting with `_` stay private):
+As on HP OS, a program's exported functions work in Home and the CAS by name. Export one by
+writing `@export` just above its `def` (HP's `EXPORT`); the others stay private to the program.
+`export` needs no import (`@prisme.export` works too):
 
 ```python
 # geo.py
+@export
 def area(r):
     return pi*r**2
+
+def helper(x):      # private: only geo.py uses it
+    return x + 1
 ```
 
-then `area(2)` in Calc gives `12.5663706144`, and so do `2area(A+1)`, `area(2)=>B`, `area(1)`
+Only top-level functions can be exported, and not names starting with `_`. Then `area(2)` in Calc gives `12.5663706144`, and so do `2area(A+1)`, `area(2)=>B`, `area(1)`
 Enter in RPN, or `area(area(1))`. The Toolbox lists them under **Program**.
 
 - Calc evaluates the arguments to numbers, then Python runs the program in a fresh session (its
