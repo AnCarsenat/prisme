@@ -105,7 +105,7 @@ fn left_right_step_through_all_apps_and_wrap() {
     assert_eq!(l.selected(), AppId::Calc);
     l.handle(key(Key::Left));
     l.handle(key(Key::Left));
-    assert_eq!(l.selected(), AppId::Program, "left from the first app wraps to the last");
+    assert_eq!(l.selected(), AppId::Stats, "left from the first app wraps to the last");
 }
 
 #[test]
@@ -114,9 +114,11 @@ fn up_down_stay_in_the_column_and_skip_empty_cells() {
     l.handle(key(Key::Down));
     assert_eq!(l.selected(), AppId::Editor);
     l.handle(key(Key::Down));
+    assert_eq!(l.selected(), AppId::Stats);
+    l.handle(key(Key::Down));
     assert_eq!(l.selected(), AppId::Cas, "down past the last row wraps to the top");
     l.handle(key(Key::Up));
-    assert_eq!(l.selected(), AppId::Editor, "up from the top wraps to the lowest app in the column");
+    assert_eq!(l.selected(), AppId::Stats, "up from the top wraps to the lowest app in the column");
     let mut l = Launcher::new();
     for _ in 0..4 {
         l.handle(key(Key::Right));
@@ -150,7 +152,8 @@ fn tap_opens_the_cell_under_the_finger() {
     assert_eq!(l.handle(tap(10, 90)), Action::Launch(AppId::Editor));
     assert_eq!(Launcher::hit(10, 5), None, "top bar");
     assert_eq!(Launcher::hit(300, 90), Some(9), "Program");
-    assert_eq!(Launcher::hit(10, 150), None, "empty cell");
+    assert_eq!(Launcher::hit(10, 150), Some(10), "Stats");
+    assert_eq!(Launcher::hit(100, 150), None, "empty cell");
     assert_eq!(Launcher::hit(10, 220), None, "bottom line");
 }
 
@@ -1411,4 +1414,81 @@ fn real_giac_calls_a_program_function() {
     assert!(run(&mut cas, "tri_n(r):=r+1").is_ok());
     assert_eq!(run(&mut cas, "tri_n(5)"), Ok("6".into()), "the CAS function (the program gives 15)");
     assert_eq!(run(&mut cas, "tri_n(x)"), Ok("x+1".into()), "the CAS function, symbolic");
+}
+
+// ---- Stats ----
+
+/// Tap soft key `i` (0..6).
+fn softkey(h: &mut Host, i: u16) {
+    h.handle(tap(i * 53 + 26, 232));
+}
+
+fn stats_host(theme: Theme) -> Host {
+    let mut h = host(theme);
+    h.open(AppId::Stats);
+    assert_eq!(h.app_name(), Some("Stats"));
+    h
+}
+
+#[test]
+fn golden_stats_one_var() {
+    let mut h = stats_host(LIGHT);
+    for v in ["2", "4", "4", "4", "5", "5", "7", "9", "3*2"] {
+        type_line(&mut h, v);
+    }
+    press(&mut h, &[Key::Up, Key::Up]);
+    golden(&h, "stats-num.png");
+    press(&mut h, &keys_for("2+1/4"));
+    golden(&h, "stats-entry.png");
+    h.handle(key(Key::Esc));
+    softkey(&mut h, 3); // stats
+    golden(&h, "stats-results.png");
+    h.handle(key(Key::Enter));
+    // H2: the same column (D1) as a box plot, on.
+    h.handle(key(Key::Symb));
+    press(&mut h, &[Key::Down, Key::Enter, Key::Enter, Key::Up, Key::Enter]);
+    press(&mut h, &[Key::Down, Key::Down, Key::Enter, Key::Down, Key::Enter, Key::Esc]);
+    softkey(&mut h, 1); // on/off
+    golden(&h, "stats-symb.png");
+    h.handle(key(Key::Plot));
+    press(&mut h, &[Key::Enter, Key::Right, Key::Right]);
+    golden(&h, "stats-plot.png");
+    press(&mut h, &[Key::Shift, Key::Plot]);
+    golden(&h, "stats-plot-setup.png");
+}
+
+#[test]
+fn golden_stats_two_var() {
+    let mut h = stats_host(DARK);
+    softkey(&mut h, 5); // 2Var
+    for v in ["1", "2", "3", "4", "5", "6"] {
+        type_line(&mut h, v);
+    }
+    h.handle(key(Key::Right));
+    for v in ["1.2", "3.9", "9.1", "15.8", "26", "35.5"] {
+        type_line(&mut h, v);
+    }
+    golden(&h, "stats-2var-num.png");
+    // S1: quadratic fit.
+    h.handle(key(Key::Symb));
+    press(&mut h, &[Key::Enter, Key::Down, Key::Down, Key::Enter]);
+    press(&mut h, &[Key::Down; 6]);
+    golden(&h, "stats-2var-fits.png");
+    press(&mut h, &[Key::Enter, Key::Esc]);
+    golden(&h, "stats-2var-symb.png");
+    h.handle(key(Key::Plot));
+    press(&mut h, &[Key::Enter, Key::Right, Key::Right, Key::Right]);
+    golden(&h, "stats-2var-plot.png");
+    h.handle(key(Key::Num));
+    softkey(&mut h, 3);
+    golden(&h, "stats-2var-results.png");
+}
+
+#[test]
+fn stats_keeps_its_data_in_the_background() {
+    let mut h = stats_host(LIGHT);
+    type_line(&mut h, "42");
+    h.handle(key(Key::Apps));
+    h.open(AppId::Stats);
+    golden(&h, "stats-kept.png");
 }
