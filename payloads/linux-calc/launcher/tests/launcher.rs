@@ -105,7 +105,7 @@ fn left_right_step_through_all_apps_and_wrap() {
     assert_eq!(l.selected(), AppId::Calc);
     l.handle(key(Key::Left));
     l.handle(key(Key::Left));
-    assert_eq!(l.selected(), AppId::Program, "left from the first app wraps to the last");
+    assert_eq!(l.selected(), AppId::Matrix, "left from the first app wraps to the last");
 }
 
 #[test]
@@ -114,9 +114,11 @@ fn up_down_stay_in_the_column_and_skip_empty_cells() {
     l.handle(key(Key::Down));
     assert_eq!(l.selected(), AppId::Editor);
     l.handle(key(Key::Down));
+    assert_eq!(l.selected(), AppId::Matrix);
+    l.handle(key(Key::Down));
     assert_eq!(l.selected(), AppId::Cas, "down past the last row wraps to the top");
     l.handle(key(Key::Up));
-    assert_eq!(l.selected(), AppId::Editor, "up from the top wraps to the lowest app in the column");
+    assert_eq!(l.selected(), AppId::Matrix, "up from the top wraps to the lowest app in the column");
     let mut l = Launcher::new();
     for _ in 0..4 {
         l.handle(key(Key::Right));
@@ -150,7 +152,8 @@ fn tap_opens_the_cell_under_the_finger() {
     assert_eq!(l.handle(tap(10, 90)), Action::Launch(AppId::Editor));
     assert_eq!(Launcher::hit(10, 5), None, "top bar");
     assert_eq!(Launcher::hit(300, 90), Some(9), "Program");
-    assert_eq!(Launcher::hit(10, 150), None, "empty cell");
+    assert_eq!(Launcher::hit(10, 150), Some(10), "Matrices");
+    assert_eq!(Launcher::hit(100, 150), None, "empty cell");
     assert_eq!(Launcher::hit(10, 220), None, "bottom line");
 }
 
@@ -1411,4 +1414,114 @@ fn real_giac_calls_a_program_function() {
     assert!(run(&mut cas, "tri_n(r):=r+1").is_ok());
     assert_eq!(run(&mut cas, "tri_n(5)"), Ok("6".into()), "the CAS function (the program gives 15)");
     assert_eq!(run(&mut cas, "tri_n(x)"), Ok("x+1".into()), "the CAS function, symbolic");
+}
+
+// ---- Matrices and lists ----
+
+fn with_data(h: &mut Host) {
+    h.sys.matrices[1] = prisme_ui::data::Matrix::from_rows(&[&[1.0, 2.0], &[3.0, 4.0]]);
+    h.sys.lists[2] = vec![1.0, 2.5, -3.0];
+}
+
+#[test]
+fn an_exam_that_hides_files_hides_the_matrices_and_lists() {
+    use prisme_ui::system::ExamData;
+    // (what happens to the files, Calc blocked, M1 there during the exam, after it)
+    for (data, calc_blocked, during, after) in [
+        (ExamData::Keep, false, true, true),
+        (ExamData::Keep, true, false, true),
+        (ExamData::Hide, false, false, true),
+        (ExamData::Erase, false, false, false),
+    ] {
+        let mut h = host(LIGHT);
+        with_data(&mut h);
+        h.sys.exam_cfg.data = data;
+        if calc_blocked {
+            h.sys.exam_cfg.blocked |= 1 << 1; // Calc
+        }
+        h.sys.exam = true;
+        h.handle(key(Key::Down));
+        assert_eq!(!h.sys.matrices[1].is_empty(), during, "{data:?} {calc_blocked}");
+        assert_eq!(!h.sys.lists[2].is_empty(), during, "{data:?} {calc_blocked}");
+        // The Matrices app and the Vars menus see nothing hidden.
+        if !during {
+            assert!(h.sys.data_set().is_empty());
+            assert_eq!(prisme_ui::data::cas_text("M1+L2", &h.sys), "M1+L2");
+        }
+        h.sys.exam = false;
+        h.handle(key(Key::Down));
+        assert_eq!(!h.sys.matrices[1].is_empty(), after, "{data:?} {calc_blocked}");
+        assert_eq!(h.sys.lists[2].len() == 3, after, "{data:?} {calc_blocked}");
+    }
+}
+
+#[test]
+fn golden_matrices_app() {
+    let mut h = host(LIGHT);
+    with_data(&mut h);
+    h.open(AppId::Matrix);
+    assert_eq!(h.app_name(), Some("Matrices"));
+    press(&mut h, &[Key::Down]);
+    golden(&h, "matrices-catalog.png");
+    h.handle(key(Key::Enter));
+    press(&mut h, &keys_for("5"));
+    golden(&h, "matrices-typing.png");
+    h.handle(key(Key::Enter));
+    assert_eq!(h.sys.matrices[1].get(0, 0), Some(5.0));
+    // The values are shared: leaving and coming back keeps them, and Calc reads them.
+    h.handle(key(Key::Apps));
+    h.handle(key(Key::Home));
+    h.sys.entry = Entry::Algebraic;
+    h.handle(key(Key::Vars));
+    golden(&h, "matrices-calc-vars.png");
+}
+
+/// A CAS that answers with what it was given, to see what reaches Giac.
+struct Echo;
+
+impl prisme_cas::Cas for Echo {
+    fn eval(&mut self, input: &str, _: prisme_cas::Settings) -> Result<String, String> {
+        Ok(input.into())
+    }
+    fn name(&self) -> String {
+        "echo".into()
+    }
+}
+
+#[test]
+fn the_cas_reads_matrices_and_lists_by_name() {
+    let mut h = host(LIGHT);
+    with_data(&mut h);
+    h.sys.entry = Entry::Algebraic;
+    let cas = prisme_cas_app::CasApp::new(Box::new(Echo));
+    h.open_app(Box::new(cas));
+    type_line(&mut h, "M1*L2+m1");
+    h.handle(key(Key::Vars));
+    golden(&h, "matrices-cas.png");
+}
+
+#[test]
+fn calc_works_out_numbers_from_matrices_and_lists() {
+    let mut h = host(LIGHT);
+    with_data(&mut h);
+    let mut calc = prisme_calc::Calc::new();
+    h.sys.entry = Entry::Algebraic;
+    for (line, want) in [
+        ("det(M1)", Ok("-2".to_string())),
+        ("L2(2)*2+size(L2)", Ok("8".to_string())),
+        ("M1(2,1)+A", Err("Unknown name: A".to_string())),
+    ] {
+        use prisme_ui::App;
+        for k in keys_for(line) {
+            calc.handle(key(k), &mut h.sys);
+        }
+        calc.handle(key(Key::Enter), &mut h.sys);
+        assert_eq!(calc.last_result().cloned(), Some(want), "{line}");
+    }
+    use prisme_ui::App;
+    for k in keys_for("M1+1") {
+        calc.handle(key(k), &mut h.sys);
+    }
+    calc.handle(key(Key::Enter), &mut h.sys);
+    assert!(calc.last_result().unwrap().as_ref().unwrap_err().contains("is a matrix"));
 }

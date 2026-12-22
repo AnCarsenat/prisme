@@ -85,6 +85,14 @@ fn ctx(sys: &System, ans: f64) -> Ctx {
     Ctx { degrees: sys.angle == prisme_ui::Angle::Deg, ans, ..Ctx::default() }
 }
 
+/// `src` with the uses of matrices and lists (`sum(L1)`, `det(M1)`, `L1(2)`) replaced by the
+/// numbers they give; `None`: it names none. See [`prisme_ui::data::numeric_text`].
+fn data_text(src: &str, sys: &System, ans: f64) -> Result<Option<String>, String> {
+    let c = Ctx { vars: sys.vars, ..ctx(sys, ans) };
+    let out = prisme_ui::data::numeric_text(src, sys, &|a| eval(a, &c).map_err(|e| e.to_string()))?;
+    Ok((out != src).then_some(out))
+}
+
 /// The RPN operation for a key, with Shift giving the second function, as printed on the G2.
 fn rpn_op(key: Key, shift: bool) -> Option<Op> {
     Some(match (key, shift) {
@@ -163,8 +171,18 @@ impl Calc {
     }
 
     fn evaluate(&mut self, expr: String, sys: &mut System) {
-        // Calls to program functions first: they become numbers.
-        let ran = match self.run_programs(&expr, sys, self.ans) {
+        // Matrices and lists first (`det(M1)`, `L2(3)`): they become numbers, and never reach
+        // the program lookup.
+        let data = match data_text(&expr, sys, self.ans) {
+            Ok(d) => d,
+            Err(e) => {
+                let tree = parse_display(&expr).ok();
+                self.history.push(Record { expr, tree, result: Err(e), value: None });
+                return;
+            }
+        };
+        // Calls to program functions next: they become numbers.
+        let ran = match self.run_programs(data.as_deref().unwrap_or(&expr), sys, self.ans) {
             Ok(r) => r,
             Err(e) => {
                 let tree = parse_display(&expr).ok();
@@ -172,6 +190,7 @@ impl Calc {
                 return;
             }
         };
+        let ran = ran.or(data);
         let src = ran.clone().unwrap_or_else(|| expr.clone());
         // Assignments, as on HP OS: A:=expr, or expr=>A (the Sto key).
         let (name, rhs) = match (src.split_once(":="), src.rsplit_once("=>")) {
@@ -221,8 +240,15 @@ impl Calc {
             return true;
         }
         let level1 = self.rpn.level(1).unwrap_or(0.0);
-        let src = match self.run_programs(&typed, sys, level1) {
-            Ok(r) => r.unwrap_or_else(|| typed.clone()),
+        let data = match data_text(&typed, sys, level1) {
+            Ok(d) => d.unwrap_or_else(|| typed.clone()),
+            Err(e) => {
+                self.message = Some(e);
+                return false;
+            }
+        };
+        let src = match self.run_programs(&data, sys, level1) {
+            Ok(r) => r.unwrap_or(data),
             Err(e) => {
                 self.message = Some(e);
                 return false;
@@ -629,7 +655,7 @@ impl App for Calc {
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
         self.math_active = sys.entry == Entry::Textbook;
-        self.last_sys = *sys;
+        self.last_sys = sys.clone();
         if let Some(m) = &mut self.vars_menu {
             return match m.handle(ev) {
                 Picked::None => AppAction::None,
@@ -649,8 +675,9 @@ impl App for Calc {
         let plain =
             if self.math_active { self.math.alpha == Alpha::Off && !self.math.shift } else { self.input.plain() };
         if matches!(ev, Event::Key { key: Key::Vars, pressed: true }) && plain && self.timeline.is_none() {
-            let items =
+            let mut items: Vec<(String, String)> =
                 sys.vars_set().into_iter().map(|(n, v)| (alloc::format!("{n} = {}", sys.number(v)), n)).collect();
+            items.extend(sys.data_set()); // the matrices and lists that hold something
             self.vars_menu = Some(Picker::new("Home variables", items, "None yet: A:=5, or 5 Sto> A"));
             return AppAction::Redraw;
         }
@@ -734,7 +761,7 @@ impl App for Calc {
         // RPN: a function from the Toolbox works on level 1 and a constant is pushed, as the
         // keys do; typing "sin()" on an RPN line would mean nothing.
         if self.last_sys.entry.is_rpn() {
-            let mut sys = self.last_sys;
+            let mut sys = self.last_sys.clone();
             if let Some(f) = prisme_math::FUNCTIONS.iter().find(|f| text == alloc::format!("{f}()")) {
                 self.rpn_apply(Op::Func(f), &mut sys);
                 return Some(AppAction::Redraw);

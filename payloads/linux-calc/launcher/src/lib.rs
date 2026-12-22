@@ -52,6 +52,7 @@ pub enum AppId {
     Files,
     Settings,
     About,
+    Matrix,
 }
 
 struct AppInfo {
@@ -61,7 +62,7 @@ struct AppInfo {
     icon: icons::Bitmap,
 }
 
-const APPS: [AppInfo; 10] = [
+const APPS: [AppInfo; 11] = [
     AppInfo { id: AppId::Cas, name: "CAS", about: "symbolic algebra", icon: icons::CAS },
     AppInfo { id: AppId::Calc, name: "Calc", about: "textbook, algebraic or RPN", icon: icons::CALC },
     AppInfo { id: AppId::Graph, name: "Graph", about: "functions and plots", icon: icons::GRAPH },
@@ -72,6 +73,7 @@ const APPS: [AppInfo; 10] = [
     AppInfo { id: AppId::Settings, name: "Settings", about: "modes, theme, power", icon: icons::SETTINGS },
     AppInfo { id: AppId::About, name: "About", about: "Pr1sme, versions", icon: icons::ABOUT },
     AppInfo { id: AppId::Program, name: "Program", about: "write and run programs", icon: icons::PROGRAM },
+    AppInfo { id: AppId::Matrix, name: "Matrices", about: "matrices M0-M9, lists L0-L9", icon: icons::MATRIX },
 ];
 
 // Layout. The grid fills the width exactly: 5 × 64 = 320.
@@ -311,7 +313,15 @@ impl Launcher {
                     .into_styled(PrimitiveStyle::with_fill(t.sel))
                     .draw(fb);
             }
-            prisme_ui::text(fb, &format!("{}", (i + 1) % 10), at + Point::new(5, 3), MonoTextStyle::new(LABEL, muted));
+            // Digits 1-9 then 0 open the first ten; the others have no digit.
+            if i < 10 {
+                prisme_ui::text(
+                    fb,
+                    &format!("{}", (i + 1) % 10),
+                    at + Point::new(5, 3),
+                    MonoTextStyle::new(LABEL, muted),
+                );
+            }
             icons::draw(fb, app.icon, at + Point::new((CELL - 12) / 2, 19), ink, t.accent);
             let name = MonoTextStyle::new(BODY, ink);
             let nx = CELL / 2 - prisme_ui::text_width(app.name, name) / 2;
@@ -432,6 +442,7 @@ pub fn open(id: AppId, fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> Box<dyn
         AppId::Editor => Box::new(prisme_sysapps::Editor::new(fs.clone())),
         AppId::Settings => Box::new(prisme_sysapps::Settings::new(&engine, prisme_ui::build::this())),
         AppId::About => Box::new(prisme_sysapps::About::new(&engine)),
+        AppId::Matrix => Box::new(prisme_matrix::Matrices::new()),
     }
 }
 
@@ -458,9 +469,14 @@ pub struct Host {
     was_exam: bool,
     /// The Home variables from before an exam that hides them.
     hidden_vars: Option<[Option<f64>; 26]>,
+    /// The matrices and lists from before an exam that hides them (with the Home variables).
+    hidden_data: Option<HiddenData>,
     /// Published for `ps`; `kill` requests come back through it.
     procs: SharedProcs,
 }
+
+/// The matrices M0..M9 and lists L0..L9 set aside by an exam.
+type HiddenData = ([prisme_ui::data::Matrix; prisme_ui::data::COUNT], [Vec<f64>; prisme_ui::data::COUNT]);
 
 struct Kept {
     id: AppId,
@@ -492,6 +508,7 @@ impl Host {
             next_pid: LAUNCHER_PID + 1,
             was_exam: false,
             hidden_vars: None,
+            hidden_data: None,
             procs: prisme_ui::procs::shared(),
         };
         h.sync();
@@ -531,6 +548,9 @@ impl Host {
             if data != ExamData::Keep || exam_blocked(AppId::Calc, &self.sys) {
                 let vars = core::mem::take(&mut self.sys.vars);
                 self.hidden_vars = (data != ExamData::Erase).then_some(vars);
+                // The matrices and lists likewise.
+                let kept = (core::mem::take(&mut self.sys.matrices), core::mem::take(&mut self.sys.lists));
+                self.hidden_data = (data != ExamData::Erase).then_some(kept);
             }
             match data {
                 ExamData::Keep => {}
@@ -553,6 +573,9 @@ impl Host {
             self.sys.exam_since = None;
             if let Some(vars) = self.hidden_vars.take() {
                 self.sys.vars = vars;
+            }
+            if let Some((matrices, lists)) = self.hidden_data.take() {
+                (self.sys.matrices, self.sys.lists) = (matrices, lists);
             }
             if data == ExamData::Hide && fs.exists(EXAM_STORE) {
                 // Your files come back; what was made during the exam goes to ~/exam.
@@ -595,8 +618,8 @@ impl Host {
         }
         if self.sys.exam {
             // Blocked apps lose their state: nothing from before the exam stays reachable.
-            let sys = self.sys;
-            self.background.retain(|k| !exam_blocked(k.id, &sys));
+            let sys = &self.sys;
+            self.background.retain(|k| !exam_blocked(k.id, sys));
         }
         let mut list = alloc::vec![Proc { pid: LAUNCHER_PID, name: "launcher".into(), foreground: self.app.is_none() }];
         if let Some(app) = &self.app {

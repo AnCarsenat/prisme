@@ -1,0 +1,17 @@
+[package]
+name = "prisme-matrix"
+description = "Pr1sme Matrices app: the matrix and list catalogs and editors (M0..M9, L0..L9), as on HP OS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# Not on crates.io yet; lets workspace path dependencies pass the wildcard check.
+publish = false
+
+[dependencies]
+prisme-sdk = { workspace = true }
+
+[dev-dependencies]
+# The test harness.
+prisme-sdk = { workspace = true, features = ["std"] }
