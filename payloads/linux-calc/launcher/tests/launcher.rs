@@ -1290,6 +1290,73 @@ fn on_stops_a_script_and_input_asks_on_the_entry_line() {
     tick_until(&mut h, |h| !h.busy());
 }
 
+const ASK_OVER_DRAWING: &str = "from prisme import *
+clear((250, 248, 240))
+rect(10, 10, 300, 200, 'black')
+circle(220, 110, 50, 'blue', fill=True)
+text('a drawing under the menu', 16, 190, 'gray')
+i = menu('Shape', ['circle', 'square', 'triangle'])
+r = form('Shape setup', [('Size', 40), ('Scale', 1.5), ('Filled', True), ('Colour', ['red', 'green', 'blue']), ('Name', 'disc')])
+vars['A'] = i
+vars['B'] = r['Size']
+vars['C'] = r['Scale']
+vars['D'] = 1 if r['Filled'] else 0
+clear()
+text('%s %s %s' % (r['Colour'], r['Name'], type(r['Size']).__name__), 10, 10)
+message('Saved.\\nAny key goes on.')
+";
+
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn a_script_asks_with_a_menu_a_form_and_a_message_over_its_drawing() {
+    let mut h = live_python(&[("a.py", ASK_OVER_DRAWING)]);
+    run_file(&mut h, 0);
+    tick_until(&mut h, |h| h.busy());
+    settle(&mut h);
+    assert!(h.busy(), "waits for the menu");
+    golden(&h, "python-menu-drawing.png");
+    h.handle(key(Key::Down));
+    h.handle(key(Key::Enter)); // square
+    settle(&mut h);
+    // Size: typed; Scale stays; Filled: toggled; Colour: green; Name: edited in letters.
+    press(&mut h, &[Key::D6, Key::D4, Key::Enter, Key::Down, Key::Down, Key::Enter, Key::Down, Key::Enter, Key::Down]);
+    press(&mut h, &[Key::Enter, Key::Down]);
+    h.handle(key(Key::Enter));
+    press(&mut h, &[Key::Backspace, Key::Backspace, Key::Backspace, Key::Backspace, Key::Pow, Key::Tan, Key::Sin]);
+    golden(&h, "python-form-drawing.png");
+    h.handle(key(Key::Enter));
+    h.handle(tap(300, 230)); // OK
+    settle(&mut h);
+    golden(&h, "python-message.png");
+    h.handle(key(Key::D1));
+    tick_until(&mut h, |h| !h.busy());
+    let v: Vec<(String, f64)> = h.sys.vars_set().into_iter().filter(|(n, _)| "ABCD".contains(n.as_str())).collect();
+    assert_eq!(v, [("A".into(), 1.0), ("B".into(), 64.0), ("C".into(), 1.5), ("D".into(), 0.0)]);
+}
+
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn a_script_asks_over_the_console_and_esc_answers_none() {
+    let code = "from prisme import *\nprint('pick a mode')\nm = menu('Mode', ['deg', 'rad', 'grad'])\nprint('mode', m)\nprint(form('Ask', [('Name', 'ada'), ('Age', 30), ('Exact', False)]))\nprint(form('Again', [('N', 1)]))\n";
+    let mut h = live_python(&[("a.py", code)]);
+    run_file(&mut h, 0);
+    tick_until(&mut h, |h| h.busy());
+    settle(&mut h);
+    assert!(h.busy(), "waits for the menu");
+    golden(&h, "python-menu-console.png");
+    h.handle(key(Key::D3)); // grad
+    settle(&mut h);
+    h.handle(key(Key::Down));
+    golden(&h, "python-form-console.png");
+    // Shift+Esc puts the defaults back (Age 9, then 30 again); Esc answers None.
+    press(&mut h, &[Key::D9, Key::Enter, Key::Shift, Key::Esc]);
+    h.handle(tap(300, 230)); // OK
+    settle(&mut h);
+    h.handle(key(Key::Esc));
+    tick_until(&mut h, |h| !h.busy());
+    golden(&h, "python-asked-console.png");
+}
+
 #[test]
 fn golden_program_write_run_fix() {
     let mut h = host(LIGHT);

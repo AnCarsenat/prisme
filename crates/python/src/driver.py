@@ -105,12 +105,54 @@ except ImportError:
         return _diff(_ticks(), _t0) / 1000
 
 
+# Menus, forms and messages (dialog.rs): the parts of a request split by _SEP, a form field's
+# label and default by _SUB.
+_SEP = "\x1f"
+_SUB = "\x1e"
+
+
+def _part(s):
+    s = str(s)
+    for c in "\x1d\x1e\x1f":
+        s = s.replace(c, " ")
+    return s
+
+
+def _field(f):
+    # (kind letter, parts) for a (label, default) pair. bool is checked before int: it is one.
+    label, d = f
+    if isinstance(d, bool):
+        return "b", [label, "1" if d else "0"], d
+    if isinstance(d, int):
+        return "i", [label, str(d)], d
+    if isinstance(d, float):
+        return "f", [label, repr(d)], d
+    if isinstance(d, str):
+        return "s", [label, d], d
+    if isinstance(d, (list, tuple)) and d and all(isinstance(o, str) for o in d):
+        return "c", [label] + list(d), d
+    raise TypeError("form: %r: the default must be a number, a bool, a str or a list of str" % (label,))
+
+
+def _value(kind, d, v):
+    if kind == "b":
+        return v == "1"
+    if kind == "i":
+        return int(v)
+    if kind == "f":
+        return float(v)
+    if kind == "c":
+        return d[int(v)]
+    return v
+
+
 class _Prisme:
     # The prisme module. An instance, since MicroPython cannot create module objects.
     __name__ = "prisme"
     __all__ = [
         "cas", "calc", "vars", "angle", "WIDTH", "HEIGHT", "clear", "pixel", "line", "rect",
         "circle", "text", "show", "key", "wait_key", "is_down", "touch", "monotonic", "sleep",
+        "menu", "form", "message",
     ]
     vars = _Vars()
     # The drawing area, in pixels: the screen below the top bar.
@@ -180,6 +222,42 @@ class _Prisme:
         import time
 
         time.sleep(seconds)
+
+    @staticmethod
+    def menu(title, items):
+        # The index picked (from 0), or None for Esc.
+        items = [_part(i) for i in items]
+        if not items:
+            raise ValueError("menu: no items")
+        _show()
+        r = _ask("menu", _SEP.join([_part(title)] + items))
+        return int(r) if r else None
+
+    @staticmethod
+    def form(title, fields):
+        # {label: value}, the values of the defaults' types, or None for Esc.
+        fields = [_field(f) for f in fields]
+        if not fields:
+            raise ValueError("form: no fields")
+        parts = [_part(title)]
+        for kind, p, d in fields:
+            parts.append(kind + _SUB.join([_part(x) for x in p]))
+        _show()
+        r = _ask("form", _SEP.join(parts))
+        if not r.startswith("="):
+            return None
+        values = r[1:].split(_SEP)
+        out = {}
+        for i in range(len(fields)):
+            kind, p, d = fields[i]
+            out[p[0]] = _value(kind, d, values[i])
+        return out
+
+    @staticmethod
+    def message(text):
+        # Shows text in a box until a key.
+        _show()
+        _ask("message", _part(text).replace("\n", "\x1d"))
 
     @staticmethod
     def cas(expr, approx=False):
