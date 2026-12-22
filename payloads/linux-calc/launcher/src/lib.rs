@@ -663,8 +663,8 @@ impl Host {
             AppAction::None => HostAction::None,
             AppAction::Redraw => HostAction::Redraw,
             AppAction::Toolbox => {
-                if let Some(app) = &self.app {
-                    self.toolbox = Some(toolbox_for(app.name()));
+                if let Some(app) = &mut self.app {
+                    self.toolbox = Some(toolbox_for(&mut **app, &self.sys));
                 }
                 HostAction::Redraw
             }
@@ -741,7 +741,7 @@ impl Host {
                 ToolboxAction::Insert(text) => {
                     self.toolbox = None;
                     if let Some(app) = &mut self.app {
-                        app.insert(text);
+                        app.insert(&text);
                     }
                     HostAction::Redraw
                 }
@@ -808,7 +808,7 @@ impl Host {
                 if a == AppAction::None {
                     if let Event::Key { key: Key::Toolbox, pressed: true } = ev {
                         if app.insert("").is_some() {
-                            self.toolbox = Some(toolbox_for(app.name()));
+                            self.toolbox = Some(toolbox_for(&mut **app, &self.sys));
                             return HostAction::Redraw;
                         }
                     }
@@ -832,13 +832,9 @@ impl Host {
     }
 }
 
-/// The Toolbox an app gets: the CAS opens on its commands, Python on Python.
-fn toolbox_for(app: &str) -> Toolbox {
-    match app {
-        "Python" => Toolbox::python(),
-        "CAS" => Toolbox::cas(),
-        _ => Toolbox::new(false),
-    }
+/// The Toolbox an app gets: its own if it makes one (Python); the CAS opens on its commands.
+fn toolbox_for(app: &mut dyn App, sys: &System) -> Toolbox {
+    app.toolbox(sys).unwrap_or_else(|| if app.name() == "CAS" { Toolbox::cas() } else { Toolbox::new(false) })
 }
 
 /// The main loop. Returns when the platform closes.

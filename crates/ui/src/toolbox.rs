@@ -4,13 +4,15 @@
 //!
 //! Tabs are soft keys along the bottom, as on the Prime: **Math**, **CAS** (only in the CAS app,
 //! where the engine understands them), **Const** and **Catlg** (everything, A to Z); in the
-//! Python app **Python**, **Math**, **Const**.
+//! Python app **Python**, **Math**, **Const**, then what the app adds ([`Toolbox::with_tab`]:
+//! the modules to import, and what the imported ones hold).
 //!
 //! Keys: ↑↓ choose (wrapping), → or Enter opens a sub-menu, ← or Esc closes one, Enter inserts,
 //! a digit 1–9 picks that item, Toolbox goes to the next tab, Esc on the first menu closes the
 //! Toolbox. Touch: tap an item, tap a tab, tap outside to close. The line above the soft keys
 //! shows what the highlighted item inserts.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use embedded_graphics::mono_font::MonoTextStyle;
@@ -31,12 +33,44 @@ pub enum Entry {
 
 use Entry::{Item, Sub};
 
-impl Entry {
-    fn label(&self) -> &'static str {
-        match self {
-            Item(_, l) | Sub(l, _) => l,
-        }
+/// A menu line as the Toolbox shows it: from the tables here, or made by an app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    label: String,
+    what: What,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum What {
+    /// Text to insert; its help line, if the catalog has none for it.
+    Insert(String, Option<String>),
+    Open(Vec<Line>),
+}
+
+impl Line {
+    /// Inserts `code`; `help` shows above the soft keys while the line is highlighted.
+    pub fn item(label: &str, code: &str, help: String) -> Self {
+        Line { label: label.into(), what: What::Insert(code.into(), Some(help)) }
     }
+
+    /// Opens a sub-menu.
+    pub fn menu(label: &str, lines: Vec<Line>) -> Self {
+        Line { label: label.into(), what: What::Open(lines) }
+    }
+
+    fn opens(&self) -> bool {
+        matches!(self.what, What::Open(_))
+    }
+}
+
+fn lines(entries: &[Entry]) -> Vec<Line> {
+    entries
+        .iter()
+        .map(|e| match *e {
+            Item(code, label) => Line { label: label.into(), what: What::Insert(code.into(), None) },
+            Sub(label, sub) => Line::menu(label, lines(sub)),
+        })
+        .collect()
 }
 
 const NUMBERS: &[Entry] = &[
@@ -260,12 +294,12 @@ pub enum ToolboxAction {
     None,
     Redraw,
     Close,
-    Insert(&'static str),
+    Insert(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toolbox {
-    tabs: Vec<(&'static str, Vec<Entry>)>,
+    tabs: Vec<(&'static str, Vec<Line>)>,
     tab: usize,
     /// The selected line of each open menu, outermost first.
     path: Vec<usize>,
@@ -282,7 +316,7 @@ fn leaves(entries: &[Entry], out: &mut Vec<Entry>) {
     }
 }
 
-fn code_key(e: &Entry) -> alloc::string::String {
+fn code_key(e: &Entry) -> String {
     match e {
         Item(code, _) => code.trim().to_ascii_lowercase(),
         Sub(l, _) => (*l).into(),
@@ -290,7 +324,7 @@ fn code_key(e: &Entry) -> alloc::string::String {
 }
 
 /// Catlg: every item of the other tabs, A to Z, once.
-fn catalog(tabs: &[(&'static str, Vec<Entry>)]) -> Vec<Entry> {
+fn catalog(tabs: &[(&'static str, &[Entry])]) -> Vec<Entry> {
     let mut all = Vec::new();
     for (_, t) in tabs {
         leaves(t, &mut all);
@@ -304,20 +338,25 @@ fn catalog(tabs: &[(&'static str, Vec<Entry>)]) -> Vec<Entry> {
 const SHOWN: usize = ((HEIGHT as i32 - SOFT_H - HELP_H - BAR_H - 6) / ROW) as usize;
 const MENU_TOP: i32 = BAR_H + 2;
 
-fn width(m: &[Entry]) -> i32 {
-    m.iter().map(|e| crate::font::width(e.label())).max().unwrap_or(20) + 24
+fn width(m: &[Line]) -> i32 {
+    m.iter().map(|e| crate::font::width(&e.label)).max().unwrap_or(20) + 24
 }
 
 impl Toolbox {
     /// `cas`: show the CAS commands (only the CAS app can run them).
     pub fn new(cas: bool) -> Self {
-        let mut tabs: Vec<(&'static str, Vec<Entry>)> = alloc::vec![("Math", MATH.to_vec())];
+        let mut tabs: Vec<(&'static str, &[Entry])> = alloc::vec![("Math", MATH)];
         if cas {
-            tabs.push(("CAS", CAS.to_vec()));
+            tabs.push(("CAS", CAS));
         }
-        tabs.push(("Const", CONST.to_vec()));
+        tabs.push(("Const", CONST));
         let cat = catalog(&tabs);
-        tabs.push(("Catlg", cat));
+        tabs.push(("Catlg", &cat));
+        Self::from_tables(&tabs)
+    }
+
+    fn from_tables(tabs: &[(&'static str, &[Entry])]) -> Self {
+        let tabs = tabs.iter().map(|(name, t)| (*name, lines(t))).collect();
         Toolbox { tabs, tab: 0, path: alloc::vec![0], keys: Default::default() }
     }
 
@@ -330,8 +369,15 @@ impl Toolbox {
 
     /// For the Python app: Python syntax first, then the maths under Python's names.
     pub fn python() -> Self {
-        let tabs = alloc::vec![("Python", PYTHON.to_vec()), ("Math", PY_MATH.to_vec()), ("Const", PY_CONST.to_vec())];
-        Toolbox { tabs, tab: 0, path: alloc::vec![0], keys: Default::default() }
+        Self::from_tables(&[("Python", PYTHON), ("Math", PY_MATH), ("Const", PY_CONST)])
+    }
+
+    /// Add a tab (five at most fit the soft keys), unless it would be empty.
+    pub fn with_tab(mut self, name: &'static str, lines: Vec<Line>) -> Self {
+        if !lines.is_empty() {
+            self.tabs.push((name, lines));
+        }
+        self
     }
 
     /// Names of the tabs, for tests.
@@ -340,11 +386,11 @@ impl Toolbox {
     }
 
     /// The entries of the menu at `level` (0: the tab's own).
-    fn menu(&self, level: usize) -> &[Entry] {
-        let mut m: &[Entry] = &self.tabs[self.tab].1;
+    fn menu(&self, level: usize) -> &[Line] {
+        let mut m: &[Line] = &self.tabs[self.tab].1;
         for &i in &self.path[..level] {
             match m.get(i) {
-                Some(Sub(_, s)) => m = s,
+                Some(Line { what: What::Open(s), .. }) => m = s,
                 _ => return &[],
             }
         }
@@ -355,8 +401,8 @@ impl Toolbox {
         self.path.len() - 1
     }
 
-    fn current(&self) -> Option<Entry> {
-        self.menu(self.depth()).get(*self.path.last()?).copied()
+    fn current(&self) -> Option<&Line> {
+        self.menu(self.depth()).get(*self.path.last()?)
     }
 
     fn set_tab(&mut self, t: usize) {
@@ -366,9 +412,9 @@ impl Toolbox {
 
     /// Enter on the highlighted line: open its sub-menu or insert it.
     fn activate(&mut self) -> ToolboxAction {
-        match self.current() {
-            Some(Item(code, _)) => ToolboxAction::Insert(code),
-            Some(Sub(..)) => {
+        match self.current().map(|l| &l.what) {
+            Some(What::Insert(code, _)) => ToolboxAction::Insert(code.clone()),
+            Some(What::Open(_)) => {
                 self.path.push(0);
                 ToolboxAction::Redraw
             }
@@ -394,7 +440,7 @@ impl Toolbox {
                     self.path[depth] = (self.path[depth] + 1) % n;
                     ToolboxAction::Redraw
                 }
-                Key::Right if matches!(self.current(), Some(Sub(..))) => self.activate(),
+                Key::Right if self.current().is_some_and(Line::opens) => self.activate(),
                 Key::Enter => self.activate(),
                 Key::Left | Key::Esc if depth > 0 => {
                     self.path.pop();
@@ -492,8 +538,8 @@ impl Toolbox {
                     text(fb, &n, Point::new(r.top_left.x + 3, y + 2), MonoTextStyle::new(LABEL, ink));
                 }
                 let st = MonoTextStyle::new(BODY, ink);
-                text(fb, e.label(), Point::new(r.top_left.x + 12, y + 1), st);
-                if let Sub(..) = e {
+                text(fb, &e.label, Point::new(r.top_left.x + 12, y + 1), st);
+                if e.opens() {
                     text(fb, ">", Point::new(r.top_left.x + r.size.width as i32 - 9, y + 1), st);
                 }
             }
@@ -501,15 +547,16 @@ impl Toolbox {
         // What the highlighted item inserts, then the tabs as soft keys.
         let y = HEIGHT as i32 - SOFT_H - HELP_H;
         fill(fb, Rectangle::new(Point::new(0, y), Size::new(WIDTH, HELP_H as u32)), t.paper);
-        let hint = match self.current() {
-            Some(Item(code, _)) => {
+        let hint = match self.current().map(|l| &l.what) {
+            Some(What::Insert(_, Some(help))) => help.clone(),
+            Some(What::Insert(code, None)) => {
                 let name = code.trim().trim_end_matches("()");
                 crate::catalog::lookup(name)
                     .map(crate::catalog::help_line)
                     .unwrap_or_else(|| alloc::format!("inserts {}", code.trim()))
             }
-            Some(Sub(..)) => "Enter or > : open".into(),
-            None => alloc::string::String::new(),
+            Some(What::Open(_)) => "Enter or > : open".into(),
+            None => String::new(),
         };
         text(fb, &hint, Point::new(4, y + 1), MonoTextStyle::new(LABEL, t.muted));
         softkeys::draw(fb, &t, &self.softkeys(), Some(self.tab));
@@ -539,7 +586,7 @@ mod tests {
         let mut t = Toolbox::new(true);
         // Math > 2 Trigonometry > 1 Sine.
         assert_eq!(t.handle(key(Key::D2)), ToolboxAction::Redraw, "opens the sub-menu");
-        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert("sin()"));
+        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert("sin()".into()));
         // Back out with Esc, then Numbers > Square Root with the arrows.
         t.handle(key(Key::Esc));
         t.handle(key(Key::Up));
@@ -547,13 +594,13 @@ mod tests {
         for _ in 0..4 {
             t.handle(key(Key::Down));
         }
-        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert("sqrt()"));
+        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert("sqrt()".into()));
         // Up at the top wraps to the bottom.
         t.handle(key(Key::Left));
         t.handle(key(Key::Down)); // Trigonometry
         t.handle(key(Key::Enter));
         t.handle(key(Key::Up));
-        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert("atan()"));
+        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert("atan()".into()));
         // Esc closes one level, then the Toolbox.
         assert_eq!(t.handle(key(Key::Esc)), ToolboxAction::Redraw);
         assert_eq!(t.handle(key(Key::Esc)), ToolboxAction::Close);
@@ -564,16 +611,17 @@ mod tests {
         let mut t = Toolbox::new(true);
         assert_eq!(t.handle(tap(53 + 10, 232)), ToolboxAction::Redraw, "CAS tab");
         t.handle(key(Key::D3)); // Calculus
-        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert("diff()"));
+        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert("diff()".into()));
         t.handle(key(Key::Toolbox)); // Const
-        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert("pi"));
+        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert("pi".into()));
         assert_eq!(t.handle(key(Key::D9)), ToolboxAction::None, "only three constants");
     }
 
     #[test]
     fn catalog_lists_everything_once_a_to_z() {
         let t = Toolbox::new(true);
-        let codes: Vec<&str> = t.tabs[3].1.iter().map(|e| if let Item(c, _) = e { *c } else { "" }).collect();
+        let codes: Vec<&str> =
+            t.tabs[3].1.iter().map(|l| if let What::Insert(c, _) = &l.what { c.as_str() } else { "" }).collect();
         assert!(codes.contains(&"diff()") && codes.contains(&"sin()") && codes.contains(&"pi"));
         let mut sorted = codes.clone();
         sorted.sort_by_key(|c| c.trim().to_ascii_lowercase());
@@ -590,20 +638,20 @@ mod tests {
         for _ in 0..11 {
             t.handle(key(Key::Down));
         }
-        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert("len()"));
+        assert_eq!(t.handle(key(Key::Enter)), ToolboxAction::Insert("len()".into()));
         let mut t = Toolbox::python();
         t.handle(key(Key::D1)); // Syntax
         let r = t.rect(1);
         let y = (r.top_left.y + 1 + ROW / 2) as u16;
-        assert_eq!(t.handle(tap((r.top_left.x + 20) as u16, y)), ToolboxAction::Insert(":"));
+        assert_eq!(t.handle(tap((r.top_left.x + 20) as u16, y)), ToolboxAction::Insert(":".into()));
         assert_eq!(t.handle(tap(310, 120)), ToolboxAction::Close, "outside closes");
     }
 
     #[test]
     fn every_essential_cas_function_is_in_the_cas_menus() {
-        let t = Toolbox::cas();
+        assert_eq!(Toolbox::cas().tabs[1].0, "CAS");
         let mut all = Vec::new();
-        leaves(&t.tabs[1].1, &mut all);
+        leaves(CAS, &mut all);
         let names: Vec<&str> = all
             .iter()
             .filter_map(|e| if let Item(c, _) = e { Some(c.trim().trim_end_matches("()")) } else { None })
@@ -616,5 +664,15 @@ mod tests {
         for n in names {
             assert!(crate::catalog::lookup(n).is_some(), "{n} in the menus but not in the catalog");
         }
+    }
+
+    #[test]
+    fn apps_add_tabs_but_not_empty_ones() {
+        let random = Line::menu("random", alloc::vec![Line::item("randint()", "random.randint()", "help".into())]);
+        let mut t = Toolbox::python().with_tab("Import", Vec::new()).with_tab("Module", alloc::vec![random]);
+        assert_eq!(t.tab_names().collect::<Vec<_>>(), ["Python", "Math", "Const", "Module"]);
+        t.set_tab(3);
+        t.handle(key(Key::D1));
+        assert_eq!(t.handle(key(Key::D1)), ToolboxAction::Insert("random.randint()".into()));
     }
 }

@@ -108,6 +108,12 @@ pub trait App {
     fn insert(&mut self, _text: &str) -> Option<AppAction> {
         None
     }
+
+    /// The app's own Toolbox, when it depends on what the app is doing (Python: the modules
+    /// imported). `None`: the usual one.
+    fn toolbox(&mut self, _sys: &System) -> Option<toolbox::Toolbox> {
+        None
+    }
 }
 
 pub(crate) fn fill(fb: &mut Framebuffer, r: Rectangle, c: Rgb565) {
