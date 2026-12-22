@@ -52,7 +52,7 @@ impl Host for Services<'_> {
             }
             "names" => Ok(self.sys.vars_set().into_iter().map(|(n, _)| n).collect()),
             "angle" => Ok(if self.sys.angle == Angle::Deg { "deg" } else { "rad" }.into()),
-            "show" | "key" | "wait_key" | "is_down" | "touch" | "input" => {
+            "show" | "key" | "wait_key" | "is_down" | "touch" | "input" | "menu" | "form" | "message" => {
                 Err("the screen, the keys and input() work in the Python app".into())
             }
             _ => Err(format!("{verb}: unknown request")),

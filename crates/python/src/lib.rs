@@ -17,6 +17,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+pub mod dialog;
 mod host;
 mod menus;
 #[cfg(feature = "std")]

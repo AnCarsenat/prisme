@@ -77,7 +77,7 @@ soft key) stops it, with no time limit. Its variables go with it when it is stop
 - The top bar stays on screen, the exam badge with it. Exam mode that blocks Python stops a
   running script.
 - In the Shell, `python` runs scripts to the end (10 s at most) and prints their output; the screen,
-  the keys and `input()` need the Python app.
+  the keys, `input()`, menus and forms need the Python app.
 
 ```python
 from prisme import *
@@ -96,6 +96,41 @@ while True:
         x += 10
 ```
 
+## Menus, forms and messages (Python app)
+
+A script asks the user as the built-in apps do. The script waits until the user answers.
+
+| | |
+|---|---|
+| `menu(title, items)` | A numbered pop-up list over the screen: ↑↓ and Enter, a tap, or the number (1-9, 0, then letters) picks. Returns the index picked (from 0), or `None` for Esc |
+| `form(title, fields)` | An input form, as HP's `INPUT`: the title in the top bar, a field per `(label, default)` pair. Returns `{label: value}`, or `None` for Esc or **cancel** |
+| `message(text)` | A message box; any key closes it. `\n` starts a new line |
+
+- The default decides the field, and the value comes back of the same type: a number (`int`:
+  whole numbers only, or `float`) is typed, and `pi/4` or `2*3` are worked out; a `bool` is a
+  check box; a `str` is typed with letters on; a list of `str` is a choice (the first is chosen),
+  and the value is the chosen `str`.
+- In a form, ↑↓ choose a field, Enter (or **Edit**, **Choose**, a tap) changes it, typing a number
+  starts on a number field, Shift+Esc puts every field back to its default, **OK** answers.
+- The drawing shows first, so a menu or a message pops up over it; a form fills the screen.
+
+```python
+from prisme import *
+
+shapes = ["circle", "square"]
+i = menu("Draw", shapes)
+if i is not None:
+    r = form("Setup", [("Size", 40), ("Filled", True), ("Colour", ["red", "blue"])])
+    if r:
+        s = r["Size"]
+        clear()
+        if shapes[i] == "circle":
+            circle(160, 113, s, r["Colour"], fill=r["Filled"])
+        else:
+            rect(160 - s, 113 - s, 2 * s, 2 * s, r["Colour"], fill=r["Filled"])
+        message("%s, size %d" % (shapes[i], s))
+```
+
 ## In the Toolbox
 
 In the Python app, and in the Shell at the `>>>` prompt, the Toolbox key shows two more tabs:
@@ -109,5 +144,5 @@ Both are read from the running session, so they show what the interpreter really
 
 ## Not there yet
 
-Menus and input forms like the built-in apps'. The module is tested with CPython; it is written to
-run on MicroPython too, but has not been tried on it yet.
+The module is tested with CPython; it is written to run on MicroPython too, but has not been tried
+on it yet.

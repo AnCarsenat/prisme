@@ -14,7 +14,8 @@
 //!
 //! Code runs in the background, so the screen stays live: what it prints appears as it prints,
 //! `input()` asks on the entry line, and with `prisme` it can draw, read keys and the touch
-//! screen. **On** (or the **stop** soft key) stops it; its variables go with it.
+//! screen, and ask with menus, input forms and messages as the built-in apps do. **On** (or the
+//! **stop** soft key) stops it; its variables go with it.
 
 #![no_std]
 
@@ -31,6 +32,7 @@ use embedded_graphics::primitives::Rectangle;
 use prisme_cas::Cas;
 use prisme_fs::SharedFs;
 use prisme_hal::{Event, Framebuffer, Key};
+use prisme_python::dialog::{Dialog, Step};
 use prisme_python::screen::{Answer, Screen};
 use prisme_python::{Host, Live, Python, Services};
 use prisme_ui::font::{BODY, LABEL};
@@ -66,6 +68,8 @@ enum Wait {
     Key,
     /// A line for `input()`.
     Line,
+    /// The answer to a menu, a form or a message ([`PythonApp::dialog`]).
+    Dialog,
 }
 
 /// Requests followed in one tick, so the screen and the keys keep up with a busy script.
@@ -93,6 +97,8 @@ pub struct PythonApp {
     wait: Option<Wait>,
     /// What scripts draw.
     screen: Screen,
+    /// The menu, form or message a script waits on.
+    dialog: Option<Box<Dialog>>,
     /// The script ended with a drawing on screen: it stays until a key.
     holding: bool,
     /// Printed text not yet ended by a newline.
@@ -117,6 +123,7 @@ impl PythonApp {
             running: false,
             wait: None,
             screen: Screen::new(),
+            dialog: None,
             holding: false,
             partial: String::new(),
             last_error: None,
@@ -181,6 +188,7 @@ impl PythonApp {
         self.last_error = error;
         self.running = false;
         self.wait = None;
+        self.dialog = None;
         self.holding = self.screen.drawn();
     }
 
@@ -197,6 +205,30 @@ impl PythonApp {
     /// The script is running, for tests.
     pub fn is_running(&self) -> bool {
         self.running
+    }
+
+    /// A menu, form or message waits for the user.
+    pub fn asking(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    /// The title of the form a script shows, for the top bar.
+    pub fn form_title(&self) -> Option<&str> {
+        self.dialog.as_ref().and_then(|d| d.title())
+    }
+
+    /// The user answered the dialog, or not yet.
+    fn dialog_step(&mut self, step: Step) -> AppAction {
+        match step {
+            Step::Done(a) => {
+                self.dialog = None;
+                self.wait = None;
+                self.engine.answer(Ok(a));
+                AppAction::Redraw
+            }
+            Step::Redraw => AppAction::Redraw,
+            Step::None => AppAction::None,
+        }
     }
 
     /// Follow the running script: its output, its requests.
@@ -229,6 +261,11 @@ impl PythonApp {
                         self.input.clear();
                         break;
                     }
+                    Answer::Dialog(d) => {
+                        self.dialog = Some(d);
+                        self.wait = Some(Wait::Dialog);
+                        break;
+                    }
                     Answer::NotMine => {
                         let a = Services { cas: &mut *self.cas, sys }.call(&verb, &arg);
                         self.engine.answer(a);
@@ -240,7 +277,15 @@ impl PythonApp {
     }
 
     /// A key or touch while the script runs: for the script, or the line `input()` asks for.
-    fn running_event(&mut self, ev: Event) -> AppAction {
+    fn running_event(&mut self, ev: Event, sys: &System) -> AppAction {
+        if let Some(d) = &mut self.dialog {
+            if let Event::Key { pressed: false, .. } = ev {
+                // Keys let go of while it is open are not held down any more.
+                self.screen.event(&ev);
+            }
+            let step = d.handle(&ev, sys);
+            return self.dialog_step(step);
+        }
         if self.wait == Some(Wait::Line) {
             let Event::Key { key, pressed: true } = ev else { return AppAction::None };
             if self.python_key(key) {
@@ -436,11 +481,25 @@ impl App for PythonApp {
     }
 
     fn clear(&mut self, _: &mut System) -> bool {
+        if let Some(d) = &mut self.dialog {
+            return d.reset();
+        }
         self.console.clear();
         true
     }
 
+    fn title(&self, _: &System) -> String {
+        self.form_title().unwrap_or("Python").into()
+    }
+
+    fn help(&self, _: &System) -> Option<String> {
+        self.dialog.as_ref().and_then(|d| d.help()).map(String::from)
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
+        if let Some(k) = self.dialog.as_ref().and_then(|d| d.softkeys()) {
+            return k;
+        }
         if self.running {
             ["", "", "", "", "", "stop"]
         } else {
@@ -449,7 +508,7 @@ impl App for PythonApp {
     }
 
     fn softkeys_shown(&self) -> bool {
-        !self.drawing()
+        !self.drawing() || self.dialog.as_ref().is_some_and(|d| d.is_form())
     }
 
     fn tick(&mut self, sys: &mut System) -> AppAction {
@@ -471,7 +530,7 @@ impl App for PythonApp {
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
         if self.running {
-            return self.running_event(ev);
+            return self.running_event(ev, sys);
         }
         if self.holding {
             if matches!(ev, Event::Key { pressed: true, .. } | Event::Touch { phase: prisme_hal::TouchPhase::Up, .. }) {
@@ -512,6 +571,10 @@ impl App for PythonApp {
     }
 
     fn softkey(&mut self, index: usize, _: &mut System) -> AppAction {
+        if let Some(d) = self.dialog.as_mut().filter(|d| d.is_form()) {
+            let step = d.softkey(index);
+            return self.dialog_step(step);
+        }
         if self.running {
             if index == 5 {
                 self.stop();
@@ -537,6 +600,9 @@ impl App for PythonApp {
     }
 
     fn insert(&mut self, text: &str) -> Option<AppAction> {
+        if self.dialog.is_some() {
+            return None;
+        }
         if self.picker.is_none() {
             self.input.type_text(text);
         }
@@ -550,8 +616,17 @@ impl App for PythonApp {
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         if self.drawing() {
             self.screen.draw(fb);
-            return;
+        } else {
+            self.draw_console(fb, sys);
         }
+        if let Some(d) = &self.dialog {
+            d.draw(fb, sys);
+        }
+    }
+}
+
+impl PythonApp {
+    fn draw_console(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let _ = fb.clear(t.paper);
         let top = CONTENT.top_left.y + 2;

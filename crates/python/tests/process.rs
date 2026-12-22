@@ -323,3 +323,89 @@ fn errors_in_programs_name_their_line() {
     assert!(syntax.starts_with("SyntaxError: ") && syntax.ends_with("(line 2)"), "{syntax}");
     assert_eq!(err(&mut p, "1/0"), "ZeroDivisionError: division by zero", "one line: no line number");
 }
+
+#[test]
+fn menus_forms_and_messages_ask_and_answer() {
+    let mut p = Process::new();
+    let code = "from prisme import *
+print(menu('Go', ['a', 'b\\x1fc', 3]))
+print(menu('Go', ['x']))
+r = form('Setup', [('N', 3), ('Step', 0.5), ('Grid', True), ('Colour', ['red', 'green']), ('Name', 'ada')])
+print(sorted(r.items()))
+print(form('T', [('N', 1)]))
+message('done\\nbye')";
+    assert!(p.start(code));
+    let mut answers = ["1", "", "=7\x1f2.5\x1f0\x1f1\x1fbob", "", ""].into_iter();
+    let mut calls = Vec::new();
+    let (out, err) = follow(&mut p, |v, a| {
+        calls.push(format!("{v}|{a}"));
+        Ok(answers.next().unwrap().into())
+    });
+    assert_eq!(err, None);
+    assert_eq!(
+        out, "1\nNone\n[('Colour', 'green'), ('Grid', False), ('N', 7), ('Name', 'bob'), ('Step', 2.5)]\nNone\n",
+        "the values come back as the defaults' types"
+    );
+    assert_eq!(
+        calls,
+        [
+            "menu|Go\x1fa\x1fb c\x1f3",
+            "menu|Go\x1fx",
+            "form|Setup\x1fiN\x1e3\x1ffStep\x1e0.5\x1fbGrid\x1e1\x1fcColour\x1ered\x1egreen\x1fsName\x1eada",
+            "form|T\x1fiN\x1e1",
+            "message|done\x1dbye",
+        ],
+        "one request each; separators in the text are spaces"
+    );
+}
+
+#[test]
+fn bad_menus_and_forms_raise() {
+    let mut p = Process::new();
+    let err =
+        |p: &mut Process, code: &str| p.run(&format!("from prisme import *\n{code}"), &mut Nothing).error.unwrap();
+    assert_eq!(err(&mut p, "menu('M', [])"), "ValueError: menu: no items (line 2)");
+    assert_eq!(err(&mut p, "form('F', [])"), "ValueError: form: no fields (line 2)");
+    assert_eq!(
+        err(&mut p, "form('F', [('N', None)])"),
+        "TypeError: form: 'N': the default must be a number, a bool, a str or a list of str (line 2)"
+    );
+    assert!(err(&mut p, "form('F', [('C', [])])").starts_with("TypeError"));
+    // Outside the Python app (the Shell), as for the screen and the keys.
+    let mut s = System::default();
+    for code in ["menu('M', ['a'])", "form('F', [('N', 1)])", "message('hi')"] {
+        let out = with(&mut p, &mut s, &format!("import prisme\nprisme.{code}"));
+        assert_eq!(
+            out.error.as_deref(),
+            Some("ValueError: the screen, the keys and input() work in the Python app (line 2)"),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn the_menu_example_in_the_guide_runs() {
+    let doc = include_str!("../../../docs/PYTHON.md");
+    let example =
+        doc.split("```python\n").skip(1).map(|b| b.split("```").next().unwrap()).find(|b| b.contains("form(")).unwrap();
+    for (picked, shape) in [("0", "O 160 113 50 2117856 1"), ("1", "R 110 63 100 100 2117856 1")] {
+        let mut p = Process::new();
+        assert!(p.start(example));
+        let mut calls = Vec::new();
+        let (_, err) = follow(&mut p, |verb, arg| {
+            calls.push(format!("{verb}|{arg}"));
+            Ok(match verb {
+                "menu" => picked.into(),
+                "form" => "=50\x1f1\x1f1".into(),
+                _ => String::new(),
+            })
+        });
+        assert_eq!(err, None);
+        let shapes = ["circle", "square"][picked.parse::<usize>().unwrap()];
+        assert_eq!(
+            calls[2..],
+            [format!("show|C 16777215;{shape}"), format!("message|{shapes}, size 50")],
+            "Esc would have answered None"
+        );
+    }
+}
