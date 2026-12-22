@@ -168,6 +168,22 @@ pub const ABOUT: Bitmap = &[
     "............",
 ];
 
+/// Matrices and lists: a 3×3 matrix in square brackets.
+pub const MATRIX: Bitmap = &[
+    "............",
+    "##........##",
+    "#..........#",
+    "#.#..#..*..#",
+    "#..........#",
+    "#..........#",
+    "#.#..*..#..#",
+    "#..........#",
+    "#..........#",
+    "#.*..#..#..#",
+    "#..........#",
+    "##........##",
+];
+
 /// Draw `bm` with its top-left corner at `at`.
 pub fn draw<D: DrawTarget<Color = Rgb565>>(target: &mut D, bm: Bitmap, at: Point, ink: Rgb565, accent: Rgb565) {
     let pixels = bm.iter().enumerate().flat_map(|(y, row)| {
