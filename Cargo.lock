@@ -1201,8 +1201,10 @@ name = "prisme-calc"
 version = "0.1.0"
 dependencies = [
  "embedded-graphics",
+ "prisme-fs",
  "prisme-hal",
  "prisme-math",
+ "prisme-python",
  "prisme-ui",
 ]
 
@@ -1221,8 +1223,10 @@ dependencies = [
  "embedded-graphics",
  "libm",
  "prisme-cas",
+ "prisme-fs",
  "prisme-hal",
  "prisme-math",
+ "prisme-python",
  "prisme-ui",
 ]
 
@@ -1295,6 +1299,7 @@ version = "0.1.0"
 dependencies = [
  "embedded-graphics",
  "prisme-cas",
+ "prisme-fs",
  "prisme-hal",
  "prisme-math",
  "prisme-ui",

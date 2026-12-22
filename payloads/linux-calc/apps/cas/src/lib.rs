@@ -14,6 +14,13 @@
 //! **Drawing**: `plot(f)` or `plot(f, x=a..b)` (also `plotfunc`) draws the curve in the history,
 //! from the engine's own values of `f`, so anything it can evaluate can be drawn
 //! (`plot(diff(x^3-3x))`, `plot(Gamma(x), x=-4..4)`). Default range: −10..10.
+//!
+//! **Programs**: a function a program defines (`def area(r): ...` in the Program app) can be
+//! called with numbers, `area(2)` or `area(a+1)` once `a` has a value ([`CasApp::with_programs`]).
+//! Giac evaluates the arguments to numbers, Python runs the function, its value goes into the
+//! command in its place: so `area(x)` (symbolic) is an error. Giac commands, documented Home
+//! functions and functions defined in the CAS keep their names. The Toolbox lists the programs'
+//! functions under **Program**; exam mode refuses them when it blocks Python.
 
 #![no_std]
 
@@ -30,6 +37,7 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_cas::{Cas, Settings};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
+use prisme_python::programs::{cas_number, expand, Programs};
 use prisme_ui::complete::{Completed, Completion};
 use prisme_ui::font::{BODY, LABEL, LH};
 use prisme_ui::input::Alpha;
@@ -111,6 +119,8 @@ pub struct CasApp {
     vars_menu: Option<Picker>,
     /// Browsing the history: (entry, on its result rather than its input).
     browse: Option<(usize, bool)>,
+    /// Runs the functions programs define, when given.
+    programs: Option<Programs>,
 }
 
 impl CasApp {
@@ -124,7 +134,40 @@ impl CasApp {
             two_d: false,
             vars_menu: None,
             browse: None,
+            programs: None,
         }
+    }
+
+    /// Let commands call the functions of the programs in the Program app, with numbers.
+    pub fn with_programs(mut self, programs: Programs) -> Self {
+        self.programs = Some(programs);
+        self
+    }
+
+    /// `input` with each call to a program function replaced by its value; `None`: no such call.
+    fn run_programs(&mut self, input: &str, sys: &mut System) -> Result<Option<String>, String> {
+        let Some(p) = &mut self.programs else { return Ok(None) };
+        // Being defined here (`f(x):=...`) or documented: the CAS's own.
+        let defining = input.split_once(":=").map(|(l, _)| l.split('(').next().unwrap_or("").trim());
+        let documented = |n: &str| prisme_ui::catalog::lookup(n).is_some() || defining == Some(n);
+        let mut used = p.used(input, &documented);
+        if used.is_empty() {
+            return Ok(None);
+        }
+        let cas_vars = self.engine.variables();
+        used.retain(|f| !cas_vars.iter().any(|(n, _)| *n == f.name));
+        let engine = &mut self.engine;
+        let approx = Settings { degrees: sys.angle == Angle::Deg, approx: true };
+        expand(input, &|n| used.iter().any(|f| f.name == n), &mut |name, args| {
+            let f = used.iter().find(|f| f.name == name).ok_or("no such function")?;
+            let mut values = Vec::new();
+            for a in args {
+                let v = engine.eval(a, approx)?;
+                let v = v.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+                values.push(v.ok_or_else(|| format!("{name}: arguments must be numbers ({a} is not)"))?);
+            }
+            p.call(f, &values, sys, Some(&mut **engine)).map(cas_number)
+        })
     }
 
     // ---- the entry line: one line, or 2D in Textbook entry ----
@@ -205,14 +248,21 @@ impl CasApp {
         self.history.last().map(|r| &r.result)
     }
 
-    fn evaluate(&mut self, input: String, sys: &System) {
+    fn evaluate(&mut self, input: String, sys: &mut System) {
         let settings = Settings { degrees: sys.angle == Angle::Deg, approx: sys.cas == CasMode::Approx };
-        let (result, plot) = match plot_command(&input) {
-            Some(cmd) => match self.plot(&cmd) {
-                Ok(p) => (Ok(String::new()), Some(p)),
-                Err(e) => (Err(e), None),
-            },
-            None => (self.engine.eval(&input, settings), None),
+        // Calls to program functions first: they become numbers.
+        let (result, plot) = match self.run_programs(&input, sys) {
+            Err(e) => (Err(e), None),
+            Ok(ran) => {
+                let command = ran.as_deref().unwrap_or(&input);
+                match plot_command(command) {
+                    Some(cmd) => match self.plot(&cmd) {
+                        Ok(p) => (Ok(String::new()), Some(p)),
+                        Err(e) => (Err(e), None),
+                    },
+                    None => (self.engine.eval(command, settings), None),
+                }
+            }
         };
         self.history.push(Record { input, result, plot });
         if self.history.len() > 100 {
@@ -512,6 +562,11 @@ impl App for CasApp {
 
     fn softkeys(&self, _: &System) -> [&str; 6] {
         LABELS
+    }
+
+    fn toolbox(&mut self, sys: &System) -> Option<prisme_ui::toolbox::Toolbox> {
+        let lines = self.programs.as_ref()?.toolbox(sys);
+        Some(prisme_ui::toolbox::Toolbox::cas().with_tab("Program", lines))
     }
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {

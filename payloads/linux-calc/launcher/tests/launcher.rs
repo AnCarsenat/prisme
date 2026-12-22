@@ -673,6 +673,42 @@ fn golden_python_run_and_toolbox() {
     golden(&h, "python-toolbox.png");
 }
 
+// ---- programs called from Calc and the CAS ----
+
+const GEO: &str =
+    "from math import pi\n\ndef area(r):\n    return pi*r**2\n\ndef hyp(a, b):\n    return (a*a + b*b) ** 0.5\n";
+
+fn with_geo() -> Host {
+    let h = host(LIGHT);
+    h.fs().borrow_mut().write("/home/user/programs/geo.py", GEO, false).unwrap();
+    h
+}
+
+/// The real interpreter runs the program (host only: no ARM Python under qemu-arm). Only the
+/// numbers show, so the image does not depend on which Python it is.
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn golden_calc_calls_a_program() {
+    let mut h = with_geo();
+    h.handle(key(Key::D2)); // Calc, textbook
+    type_line(&mut h, "area(2)");
+    type_line(&mut h, "hyp(3,4)+1");
+    press(&mut h, &keys_for("2area(1"));
+    golden(&h, "calc-program.png");
+}
+
+#[test]
+fn the_toolbox_lists_program_functions_in_calc() {
+    let mut h = with_geo();
+    h.handle(key(Key::D2)); // Calc
+                            // Math, Const, Catlg, then Program.
+    press(&mut h, &[Key::Toolbox, Key::Toolbox, Key::Toolbox, Key::Toolbox]);
+    assert!(h.toolbox_open());
+    golden(&h, "calc-program-toolbox.png");
+    h.handle(key(Key::Enter)); // area()
+    assert!(!h.toolbox_open());
+}
+
 // ---- apps keep their data; ps and kill ----
 
 fn screen(h: &Host) -> Vec<[u8; 3]> {
@@ -1344,4 +1380,35 @@ fn golden_program_write_run_fix() {
     golden(&h, "program-error.png");
     h.handle(tap(10, 230)); // fix
     golden(&h, "program-fix.png");
+}
+
+/// A program's function in the CAS, with the real Giac and the real interpreter.
+#[cfg(all(feature = "giac", not(target_arch = "arm")))]
+#[test]
+fn real_giac_calls_a_program_function() {
+    use prisme_ui::App;
+    let fs = prisme_fs::shared();
+    fs.borrow_mut()
+        .write(
+            "/home/user/programs/geo.py",
+            "def area(r):\n    return 3*r**2\n\ndef tri_n(n):\n    return n*(n+1)//2\n",
+            false,
+        )
+        .unwrap();
+    let programs = prisme_python::Programs::new(prisme_python::engine(), fs.clone());
+    let mut cas = prisme_cas_app::CasApp::new(prisme_cas::engine()).with_programs(programs);
+    let mut sys = System::default();
+    let mut run = |cas: &mut prisme_cas_app::CasApp, line: &str| {
+        cas.insert(line);
+        cas.handle(key(Key::Enter), &mut sys);
+        cas.last().cloned().unwrap()
+    };
+    assert_eq!(run(&mut cas, "area(2)+x"), Ok("12+x".into()), "exact: 12, not 12.0");
+    assert_eq!(run(&mut cas, "factor(x^2-1)"), Ok("(x-1)*(x+1)".into()), "Giac's own commands untouched");
+    assert_eq!(run(&mut cas, "tri_n(4)"), Ok("10".into()));
+    // A function defined in the CAS keeps its CAS meaning, even with a program's name.
+    // (Not with `area` or `tri`: Giac has commands by those names and does not let them be redefined.)
+    assert!(run(&mut cas, "tri_n(r):=r+1").is_ok());
+    assert_eq!(run(&mut cas, "tri_n(5)"), Ok("6".into()), "the CAS function (the program gives 15)");
+    assert_eq!(run(&mut cas, "tri_n(x)"), Ok("x+1".into()), "the CAS function, symbolic");
 }

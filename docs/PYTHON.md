@@ -19,6 +19,35 @@ The easy way to write programs, as HP OS's Program Catalog:
 Esc or **close** saves and goes back to the catalog, which also lists programs made in the Shell
 or the Editor. Programs are blocked in exam mode whenever Python is.
 
+### Calling a program from Calc and the CAS
+
+As on HP OS, a program's functions work in Home and the CAS by name. Every `def` at the top level
+of a program in `/home/user/programs` is one (names starting with `_` stay private):
+
+```python
+# geo.py
+def area(r):
+    return pi*r**2
+```
+
+then `area(2)` in Calc gives `12.5663706144`, and so do `2area(A+1)`, `area(2)=>B`, `area(1)`
+Enter in RPN, or `area(area(1))`. The Toolbox lists them under **Program**.
+
+- Calc evaluates the arguments to numbers, then Python runs the program in a fresh session (its
+  top-level code too, except under `if __name__ == "__main__":`) and calls the function. Whole
+  numbers go as `int`, so `range(n)` works. The answer must be a number (`int`, `float`, `bool`);
+  anything else is an error: `name returned str, not a number`. The 10 s limit applies.
+- In the CAS the arguments are evaluated by the CAS, approximately, and must come out as numbers
+  (`area(a+1)` once `a:=2`); `area(x)` is an error, the CAS cannot pass Python a symbol. The
+  number then goes into the command in place of the call: `factor(x^2-area(1))`.
+- Built-in names win: a program's `sin` does not replace Calc's, nor a CAS command (any in the
+  catalog) or a function defined in the CAS (`f(x):=...`) the CAS's.
+- Each call reads the program again, so an edit in the Program app counts at once. A function
+  defined in two programs is taken from the first file, A to Z. The screen, keys and `input()` are
+  for the Python app; `prisme.cas`, `prisme.calc` and the Home variables work.
+- Exam mode: when it blocks Python, calls are refused (`programs are not available in exam
+  mode`) and the Program tab is hidden.
+
 ## The `prisme` module
 
 `import prisme` (or `from prisme import *`) gives a script the rest of the calculator.

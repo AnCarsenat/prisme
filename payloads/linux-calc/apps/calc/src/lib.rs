@@ -15,6 +15,11 @@
 //! **RPN+** — the same, except empty levels count as 0 (`55 −` gives −55) and **HIST** opens the
 //! timeline: every step with the stack after it. ↑↓ choose, Enter goes back to that state (the
 //! jump is a new step, so nothing is lost), Esc closes.
+//!
+//! **Programs**: a function a program defines (`def area(r): ...` in the Program app) is called
+//! by name like a built-in one, `area(2)`, in every entry mode ([`Calc::with_programs`]). Its
+//! arguments are evaluated here, Python runs it, the answer must be a number. The Toolbox lists
+//! them under **Program**. Exam mode refuses them when it blocks Python.
 
 #![no_std]
 
@@ -28,7 +33,8 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use embedded_graphics::primitives::{Line, PrimitiveStyle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
-use prisme_math::{eval, parse, Ctx, Node, Op, Rpn};
+use prisme_math::{eval, parse, parse_display, Ctx, Node, Op, Rpn};
+use prisme_python::programs::{calc_number, expand, Programs};
 use prisme_ui::complete::{Completed, Completion};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{draw_line, Alpha, Input, TextInput};
@@ -68,6 +74,8 @@ pub struct Calc {
     vars_menu: Option<Picker>,
     /// Browsing the history: (entry, on its result rather than its input).
     browse: Option<(usize, bool)>,
+    /// Runs the functions programs define, when given.
+    programs: Option<Programs>,
 }
 
 const LINE: i32 = prisme_ui::font::ROW;
@@ -102,9 +110,41 @@ fn rpn_op(key: Key, shift: bool) -> Option<Op> {
     })
 }
 
+/// A name Calc knows itself, which no program can take over: functions, constants, variables.
+fn builtin(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    prisme_math::FUNCTIONS.contains(&lower.as_str())
+        || matches!(lower.as_str(), "round" | "pi" | "e" | "ans" | "x" | "y" | "t")
+        || prisme_math::var_index(name).is_some()
+}
+
 impl Calc {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Let expressions call the functions of the programs in the Program app.
+    pub fn with_programs(mut self, programs: Programs) -> Self {
+        self.programs = Some(programs);
+        self
+    }
+
+    /// `src` with each call to a program function replaced by its value; `None`: no such call.
+    fn run_programs(&mut self, src: &str, sys: &mut System, ans: f64) -> Result<Option<String>, String> {
+        let Some(p) = &mut self.programs else { return Ok(None) };
+        let used = p.used(src, &builtin);
+        if used.is_empty() {
+            return Ok(None);
+        }
+        expand(src, &|n| used.iter().any(|f| f.name == n), &mut |name, args| {
+            let f = used.iter().find(|f| f.name == name).ok_or("no such function")?;
+            let ctx = Ctx { vars: sys.vars, ..ctx(sys, ans) };
+            let args = args
+                .iter()
+                .map(|a| eval(a, &ctx).map_err(|e| alloc::format!("{name}: {e}")))
+                .collect::<Result<Vec<f64>, String>>()?;
+            p.call(f, &args, sys, None).map(calc_number)
+        })
     }
 
     /// Values on the RPN stack, bottom to top (level 1 last).
@@ -123,8 +163,18 @@ impl Calc {
     }
 
     fn evaluate(&mut self, expr: String, sys: &mut System) {
+        // Calls to program functions first: they become numbers.
+        let ran = match self.run_programs(&expr, sys, self.ans) {
+            Ok(r) => r,
+            Err(e) => {
+                let tree = parse_display(&expr).ok();
+                self.history.push(Record { expr, tree, result: Err(e), value: None });
+                return;
+            }
+        };
+        let src = ran.clone().unwrap_or_else(|| expr.clone());
         // Assignments, as on HP OS: A:=expr, or expr=>A (the Sto key).
-        let (name, rhs) = match (expr.split_once(":="), expr.rsplit_once("=>")) {
+        let (name, rhs) = match (src.split_once(":="), src.rsplit_once("=>")) {
             (Some((name, rhs)), _) => (Some(name.trim()), rhs),
             (None, Some((lhs, name))) => (Some(name.trim()), lhs),
             _ => (None, ""),
@@ -147,17 +197,17 @@ impl Calc {
             self.history.push(Record { expr, tree: None, result, value });
             return;
         }
-        let parsed = parse(&expr);
-        let value = parsed.as_ref().ok().and_then(|t| t.eval(&Ctx { vars: sys.vars, ..ctx(sys, self.ans) }).ok());
-        let result = parsed
-            .as_ref()
-            .map_err(Clone::clone)
-            .and_then(|t| t.eval(&Ctx { vars: sys.vars, ..ctx(sys, self.ans) }))
-            .map(|v| {
-                self.ans = v;
-                sys.number(v)
-            });
-        self.history.push(Record { expr, tree: parsed.ok(), result: result.map_err(|e| e.to_string()), value });
+        let parsed = parse(&src);
+        let r =
+            parsed.as_ref().map_err(Clone::clone).and_then(|t| t.eval(&Ctx { vars: sys.vars, ..ctx(sys, self.ans) }));
+        let value = r.as_ref().ok().copied();
+        if let Some(v) = value {
+            self.ans = v;
+        }
+        let result = r.map(|v| sys.number(v)).map_err(|e| e.to_string());
+        // Shown as typed: with the program calls, not their values.
+        let tree = if ran.is_some() { parse_display(&expr).ok() } else { parsed.ok() };
+        self.history.push(Record { expr, tree, result, value });
         if self.history.len() > 200 {
             self.history.remove(0);
         }
@@ -165,15 +215,22 @@ impl Calc {
 
     /// RPN: push what is typed. A number is pushed as is; anything else is evaluated as an
     /// expression (`pi`, `2sqrt(2)`). Returns false and shows the error when it doesn't parse.
-    fn commit(&mut self, sys: &System) -> bool {
-        let typed = self.input.text().trim();
+    fn commit(&mut self, sys: &mut System) -> bool {
+        let typed = String::from(self.input.text().trim());
         if typed.is_empty() {
             return true;
         }
-        match eval(typed, &Ctx { vars: sys.vars, ..ctx(sys, self.rpn.level(1).unwrap_or(0.0)) }) {
+        let level1 = self.rpn.level(1).unwrap_or(0.0);
+        let src = match self.run_programs(&typed, sys, level1) {
+            Ok(r) => r.unwrap_or_else(|| typed.clone()),
+            Err(e) => {
+                self.message = Some(e);
+                return false;
+            }
+        };
+        match eval(&src, &Ctx { vars: sys.vars, ..ctx(sys, level1) }) {
             Ok(v) => {
                 // Keep what was typed: an expression stays visible on its level.
-                let typed = String::from(typed);
                 self.rpn.push_expr(v, &typed);
                 self.input.clear();
                 true
@@ -185,7 +242,7 @@ impl Calc {
         }
     }
 
-    fn rpn_apply(&mut self, op: Op, sys: &System) {
+    fn rpn_apply(&mut self, op: Op, sys: &mut System) {
         if !self.commit(sys) {
             return;
         }
@@ -213,7 +270,7 @@ impl Calc {
         AppAction::Redraw
     }
 
-    fn handle_rpn(&mut self, key: Key, sys: &System) -> AppAction {
+    fn handle_rpn(&mut self, key: Key, sys: &mut System) -> AppAction {
         if let Some(sel) = self.timeline {
             return self.handle_timeline(key, sel);
         }
@@ -677,14 +734,14 @@ impl App for Calc {
         // RPN: a function from the Toolbox works on level 1 and a constant is pushed, as the
         // keys do; typing "sin()" on an RPN line would mean nothing.
         if self.last_sys.entry.is_rpn() {
-            let sys = self.last_sys;
+            let mut sys = self.last_sys;
             if let Some(f) = prisme_math::FUNCTIONS.iter().find(|f| text == alloc::format!("{f}()")) {
-                self.rpn_apply(Op::Func(f), &sys);
+                self.rpn_apply(Op::Func(f), &mut sys);
                 return Some(AppAction::Redraw);
             }
             if !text.ends_with("()") {
                 self.input.type_text(text);
-                self.commit(&sys); // pushes pi, e...
+                self.commit(&mut sys); // pushes pi, e...
                 return Some(AppAction::Redraw);
             }
         }
@@ -696,6 +753,11 @@ impl App for Calc {
         }
         self.update_completion();
         Some(AppAction::Redraw)
+    }
+
+    fn toolbox(&mut self, sys: &System) -> Option<prisme_ui::toolbox::Toolbox> {
+        let lines = self.programs.as_ref()?.toolbox(sys);
+        Some(prisme_ui::toolbox::Toolbox::new(false).with_tab("Program", lines))
     }
 
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
