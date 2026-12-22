@@ -39,7 +39,7 @@ fn fs_with(files: &[(&str, &str)]) -> prisme_fs::SharedFs {
 
 fn mock(answer: &'static str) -> (Calc, Rc<RefCell<Vec<String>>>) {
     let calls = Rc::new(RefCell::new(Vec::new()));
-    let fs = fs_with(&[("geo.py", "def area(r):\n    return pi*r*r\n\ndef sin(x):\n    return 0\n")]);
+    let fs = fs_with(&[("geo.py", "@export\ndef area(r):\n    return pi*r*r\n\n@export\ndef sin(x):\n    return 0\n")]);
     let p = Programs::new(Box::new(Mock { calls: calls.clone(), answer }), fs);
     (Calc::new().with_programs(p), calls)
 }
@@ -125,13 +125,13 @@ fn the_toolbox_lists_the_functions() {
 #[cfg(not(target_arch = "arm"))]
 #[test]
 fn calc_runs_a_real_program() {
-    let fs = fs_with(&[("geo.py", "def hyp(a, b):\n    return (a*a + b*b) ** 0.5\n")]);
+    let fs = fs_with(&[("geo.py", "@export\ndef hyp(a, b):\n    return (a*a + b*b) ** 0.5\n")]);
     let mut c = Calc::new().with_programs(Programs::new(prisme_python::engine(), fs.clone()));
     let mut sys = algebraic();
     enter(&mut c, &mut sys, "hyp(3,4)+1");
     assert_eq!(c.last_result(), Some(&Ok("6".into())));
     // An edit in the Program app counts at once.
-    fs.borrow_mut().write("/home/user/programs/geo.py", "def hyp(a, b):\n    return a + b\n", false).unwrap();
+    fs.borrow_mut().write("/home/user/programs/geo.py", "@export\ndef hyp(a, b):\n    return a + b\n", false).unwrap();
     enter(&mut c, &mut sys, "hyp(3,4)");
     assert_eq!(c.last_result(), Some(&Ok("7".into())));
     sys.exam = true;
