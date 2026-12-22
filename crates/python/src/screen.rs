@@ -22,13 +22,15 @@ pub const H: i32 = HEIGHT as i32 - BAR_H;
 const QUEUE: usize = 32;
 
 /// How the screen answers a request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Now(Result<String, String>),
     /// Answer when a key comes ([`Screen::key_for_waiting`]).
     WaitKey,
     /// Answer with a typed line; the argument is the prompt.
     Input(String),
+    /// Answer when the user has answered this menu, form or message.
+    Dialog(Box<crate::dialog::Dialog>),
     /// Not a screen request.
     NotMine,
 }
@@ -119,6 +121,12 @@ impl Screen {
             },
             "touch" => self.touch.map(|(x, y)| format!("{x} {y}")).unwrap_or_default(),
             "input" => return Answer::Input(arg.into()),
+            v if crate::dialog::VERBS.contains(&v) => {
+                return match crate::dialog::Dialog::open(v, arg) {
+                    Ok(d) => Answer::Dialog(Box::new(d)),
+                    Err(e) => Answer::Now(Err(e)),
+                }
+            }
             _ => return Answer::NotMine,
         }))
     }

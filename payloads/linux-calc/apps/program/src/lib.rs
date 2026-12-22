@@ -275,6 +275,8 @@ impl App for Program {
 
     fn title(&self, sys: &System) -> String {
         match (&self.view, &self.name) {
+            // A script's form names itself, as HP OS's INPUT does.
+            (View::Run { .. }, _) if self.runner.form_title().is_some() => self.runner.title(sys),
             (View::Edit | View::Snip(_), Some(n)) => format!("Program {n}"),
             (View::Run { .. }, Some(n)) => format!("Run {n}"),
             (View::Run { .. }, None) => self.runner.title(sys),
@@ -486,6 +488,18 @@ impl App for Program {
             }
         }
         AppAction::Redraw
+    }
+
+    fn help(&self, sys: &System) -> Option<String> {
+        match self.view {
+            View::Run { .. } => self.runner.help(sys),
+            _ => None,
+        }
+    }
+
+    fn clear(&mut self, sys: &mut System) -> bool {
+        // Shift+Esc puts a script's form back to its defaults.
+        matches!(self.view, View::Run { .. }) && self.runner.asking() && self.runner.clear(sys)
     }
 
     fn insert(&mut self, text: &str) -> Option<AppAction> {

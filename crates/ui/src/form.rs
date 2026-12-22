@@ -1,10 +1,12 @@
 //! Input forms, as on HP OS: a page of labelled fields. A **number** field is typed (Enter edits,
 //! Enter again stores; `pi`, `-2*pi` and the like are worked out); a **choice** field opens a
-//! list with ✓ on the current value; a **toggle** flips. ↑↓ choose a field, Esc closes a list or
+//! list with ✓ on the current value; a **toggle** flips; a **text** field is typed with
+//! letters on. ↑↓ choose a field, Esc closes a list or
 //! the form, Shift+Esc (the app's Clear) puts every field back to its default. Touch: tap a field
 //! to select it, tap it again to change it. Each field has a help line, shown by the host above
 //! the soft keys.
 
+use alloc::borrow::Cow;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -14,8 +16,8 @@ use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 
 use crate::font::{BODY, CH, LABEL, ROW};
-use crate::input::{draw_line_in, Input, TextInput};
-use crate::{fill, text, text_width, System, CONTENT, WIDTH_I};
+use crate::input::{draw_line_in, Alpha, Input, TextInput};
+use crate::{fill, text, text_width, System, CONTENT, HELP_H, WIDTH_I};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -23,29 +25,61 @@ pub enum Value {
     /// Index into the field's options.
     Choice(usize),
     Toggle(bool),
+    Text(String),
 }
+
+/// A label, a help line or an option: fixed in an app, made at run time by a script.
+pub type Label = Cow<'static, str>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
-    pub label: &'static str,
-    pub help: &'static str,
+    pub label: Label,
+    pub help: Label,
     pub value: Value,
     pub default: Value,
     /// For choices.
-    pub options: &'static [&'static str],
+    pub options: Vec<Label>,
+    /// A number field that takes whole numbers only.
+    pub whole: bool,
 }
 
 impl Field {
-    pub fn number(label: &'static str, help: &'static str, v: f64) -> Self {
-        Field { label, help, value: Value::Number(v), default: Value::Number(v), options: &[] }
+    fn new(label: impl Into<Label>, help: impl Into<Label>, v: Value) -> Self {
+        Field {
+            label: label.into(),
+            help: help.into(),
+            default: v.clone(),
+            value: v,
+            options: Vec::new(),
+            whole: false,
+        }
     }
 
-    pub fn choice(label: &'static str, help: &'static str, options: &'static [&'static str], i: usize) -> Self {
-        Field { label, help, value: Value::Choice(i), default: Value::Choice(i), options }
+    pub fn number(label: impl Into<Label>, help: impl Into<Label>, v: f64) -> Self {
+        Self::new(label, help, Value::Number(v))
     }
 
-    pub fn toggle(label: &'static str, help: &'static str, on: bool) -> Self {
-        Field { label, help, value: Value::Toggle(on), default: Value::Toggle(on), options: &[] }
+    pub fn choice(label: impl Into<Label>, help: impl Into<Label>, options: &'static [&'static str], i: usize) -> Self {
+        Self::choices(label, help, options.iter().map(|o| Label::Borrowed(o)).collect(), i)
+    }
+
+    /// A choice among options made at run time.
+    pub fn choices(label: impl Into<Label>, help: impl Into<Label>, options: Vec<Label>, i: usize) -> Self {
+        Field { options, ..Self::new(label, help, Value::Choice(i)) }
+    }
+
+    pub fn toggle(label: impl Into<Label>, help: impl Into<Label>, on: bool) -> Self {
+        Self::new(label, help, Value::Toggle(on))
+    }
+
+    pub fn text(label: impl Into<Label>, help: impl Into<Label>, s: &str) -> Self {
+        Self::new(label, help, Value::Text(s.into()))
+    }
+
+    /// Whole numbers only (a number field).
+    pub fn whole(mut self) -> Self {
+        self.whole = true;
+        self
     }
 
     /// The default differs from the starting value (when a form opens on current settings).
@@ -57,8 +91,9 @@ impl Field {
     fn shown(&self) -> String {
         match &self.value {
             Value::Number(v) => number(*v),
-            Value::Choice(i) => self.options.get(*i).copied().unwrap_or("").into(),
+            Value::Choice(i) => self.options.get(*i).map_or("", |o| o).into(),
             Value::Toggle(on) => (if *on { "[x]" } else { "[ ]" }).into(),
+            Value::Text(s) => s.clone(),
         }
     }
 }
@@ -95,6 +130,10 @@ pub struct Form {
 const TOP: i32 = CONTENT.top_left.y + 4;
 const FIELD_H: i32 = ROW + 4;
 const LABEL_RIGHT: i32 = 118;
+/// The bottom of the form: the help line goes below.
+const BOTTOM: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - HELP_H;
+/// Fields on screen at once; more scroll.
+const SHOWN: usize = ((BOTTOM - TOP) / FIELD_H) as usize;
 
 impl Form {
     pub fn new(fields: Vec<Field>) -> Self {
@@ -123,9 +162,19 @@ impl Form {
         matches!(self.value(label), Some(Value::Toggle(true)))
     }
 
+    /// A field is being typed in or its list is open.
+    pub fn editing(&self) -> bool {
+        self.edit.is_some() || self.list.is_some()
+    }
+
     /// The selected field's help, or what is wrong with what was typed.
-    pub fn help(&self) -> &'static str {
-        self.error.unwrap_or_else(|| self.fields.get(self.sel).map_or("", |f| f.help))
+    pub fn help(&self) -> &str {
+        self.error.unwrap_or_else(|| self.fields.get(self.sel).map_or("", |f| &*f.help))
+    }
+
+    /// The first field on screen.
+    fn first(&self) -> usize {
+        self.sel.saturating_sub(SHOWN - 1)
     }
 
     pub fn softkeys(&self) -> [&'static str; 6] {
@@ -174,6 +223,14 @@ impl Form {
                 self.edit = Some(inp);
                 FormAction::Redraw
             }
+            Value::Text(s) => {
+                let mut inp = TextInput::new();
+                inp.set(s);
+                // Letters on, as HP OS does for names.
+                inp.alpha = Alpha::LowerLock;
+                self.edit = Some(inp);
+                FormAction::Redraw
+            }
             Value::Choice(i) => {
                 self.list = Some(*i);
                 FormAction::Redraw
@@ -195,18 +252,17 @@ impl Form {
                 }
                 if let Some(cur) = self.list {
                     // A tap in the open list picks that option.
-                    let n = self.fields[self.sel].options.len();
+                    let rows = self.list_rows();
                     let top = self.list_top();
                     let i = (y - top) / ROW;
-                    if (0..n as i32).contains(&i) && y >= top {
-                        self.list = Some(i as usize);
+                    if (0..rows as i32).contains(&i) && y >= top {
+                        self.list = Some(self.list_first(cur) + i as usize);
                         return self.key(Key::Enter);
                     }
-                    let _ = cur;
                     return self.cancel();
                 }
-                let i = ((y - TOP) / FIELD_H) as usize;
-                if i >= self.fields.len() {
+                let i = self.first() + ((y - TOP) / FIELD_H) as usize;
+                if i >= self.fields.len() || y >= BOTTOM {
                     return FormAction::None;
                 }
                 if i == self.sel {
@@ -230,17 +286,27 @@ impl Form {
             return match key {
                 Key::Esc => self.cancel(),
                 _ => match inp.key(key) {
+                    Input::Submit(s) if matches!(self.fields[self.sel].value, Value::Text(_)) => {
+                        self.fields[self.sel].value = Value::Text(s);
+                        self.edit = None;
+                        FormAction::Changed
+                    }
                     Input::Submit(s) => {
                         let ctx = prisme_math::Ctx { degrees: sys.angle == crate::Angle::Deg, ..Default::default() };
+                        let whole = self.fields[self.sel].whole;
                         match prisme_math::eval(&s, &ctx).ok() {
-                            Some(v) if v.is_finite() => {
+                            Some(v) if v.is_finite() && (!whole || v == libm::trunc(v) && v.abs() < 9e15) => {
                                 self.fields[self.sel].value = Value::Number(v);
                                 self.edit = None;
                                 self.error = None;
                                 FormAction::Changed
                             }
-                            _ => {
-                                self.error = Some("Not a number: try again or Esc");
+                            r => {
+                                self.error = Some(if r.is_some_and(f64::is_finite) {
+                                    "Not a whole number: try again or Esc"
+                                } else {
+                                    "Not a number: try again or Esc"
+                                });
                                 self.edit = Some({
                                     let mut i = TextInput::new();
                                     i.set(&s);
@@ -301,18 +367,34 @@ impl Form {
         FormAction::Redraw
     }
 
+    /// Choice rows on screen at once; longer lists scroll.
+    fn list_rows(&self) -> usize {
+        self.fields[self.sel].options.len().min(((BOTTOM - TOP) / ROW) as usize)
+    }
+
+    /// The open list goes under its field, or higher when it would not fit.
     fn list_top(&self) -> i32 {
-        TOP + self.sel as i32 * FIELD_H + FIELD_H
+        let under = TOP + (self.sel - self.first()) as i32 * FIELD_H + FIELD_H;
+        under.min(BOTTOM - self.list_rows() as i32 * ROW - 2).max(TOP)
+    }
+
+    /// The first option on screen in the open list.
+    fn list_first(&self, cur: usize) -> usize {
+        cur.saturating_sub(self.list_rows().saturating_sub(1))
     }
 
     pub fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let label = MonoTextStyle::new(LABEL, t.muted);
         let field_x = LABEL_RIGHT + 6;
-        for (i, f) in self.fields.iter().enumerate() {
-            let y = TOP + i as i32 * FIELD_H;
+        let first = self.first();
+        for (i, f) in self.fields.iter().enumerate().skip(first).take(SHOWN) {
+            let y = TOP + (i - first) as i32 * FIELD_H;
             let on = i == self.sel;
             let l = alloc::format!("{}:", f.label);
+            // A long label keeps its end, the colon by the field.
+            let skip = l.chars().count() - crate::font::fit(&l, LABEL_RIGHT - 4).min(l.chars().count());
+            let l: String = l.chars().skip(skip).collect();
             text(fb, &l, Point::new(LABEL_RIGHT - text_width(&l, label), y + 3), label);
             let w = WIDTH_I - 6 - field_x;
             let r = Rectangle::new(Point::new(field_x, y), Size::new(w as u32, (FIELD_H - 2) as u32));
@@ -325,7 +407,9 @@ impl Form {
                 }
                 _ => {
                     let st = MonoTextStyle::new(BODY, t.ink);
-                    text(fb, &f.shown(), Point::new(field_x + 4, y + (FIELD_H - 2 - CH) / 2), st);
+                    let s = f.shown();
+                    let s: String = s.chars().take(crate::font::fit(&s, w - 8)).collect();
+                    text(fb, &s, Point::new(field_x + 4, y + (FIELD_H - 2 - CH) / 2), st);
                 }
             }
         }
@@ -333,15 +417,15 @@ impl Form {
         if let Some(cur) = self.list {
             let f = &self.fields[self.sel];
             let top = self.list_top();
-            let w = f.options.iter().map(|o| crate::font::width(o)).max().unwrap_or(20) + 30;
-            let r = Rectangle::new(
-                Point::new(field_x, top),
-                Size::new(w as u32, (f.options.len() as i32 * ROW + 2) as u32),
-            );
+            let w =
+                (f.options.iter().map(|o| crate::font::width(o)).max().unwrap_or(20) + 30).min(WIDTH_I - 6 - field_x);
+            let rows = self.list_rows();
+            let r = Rectangle::new(Point::new(field_x, top), Size::new(w as u32, (rows as i32 * ROW + 2) as u32));
             fill(fb, r, t.paper);
             let _ = r.into_styled(PrimitiveStyle::with_stroke(t.ink, 1)).draw(fb);
-            for (k, o) in f.options.iter().enumerate() {
-                let y = top + 1 + k as i32 * ROW;
+            let first = self.list_first(cur);
+            for (k, o) in f.options.iter().enumerate().skip(first).take(rows) {
+                let y = top + 1 + (k - first) as i32 * ROW;
                 let hl = k == cur;
                 if hl {
                     fill(fb, Rectangle::new(Point::new(field_x + 1, y), Size::new(w as u32 - 2, ROW as u32)), t.sel);
