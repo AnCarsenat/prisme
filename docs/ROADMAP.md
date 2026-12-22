@@ -54,8 +54,11 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
 - **Libraries for Rust and Python** (requested): a `prisme` library so programs reach the
   calculator's maths (CAS, Home variables, Graph functions), the screen and keys (draw, read keys,
   menus and input forms like the built-in apps), files, and settings.
-  - Rust: a crate (`prisme-sdk`) on top of `prisme-ui` / `prisme-cas` / `prisme-fs`, with a
-    template to build an app and drop it in the Application Library.
+  - Rust: the `prisme-sdk` crate, done ([SDK.md](SDK.md)): one prelude over `prisme-ui` /
+    `prisme-hal` / `prisme-math` / `prisme-cas` / `prisme-fs`, drawing in the theme, a list view,
+    a test harness with golden frames, and a template app (`templates/app`). Next: apps found
+    and listed by the launcher without editing it, a timer for games and animations, and a way
+    to build an app outside this repository.
   - Python: a `prisme` module. Done: the CAS, the calculator's own maths and the Home variables
     ([PYTHON.md](PYTHON.md)); the screen, keys, touch, `input()` and the clock, with scripts
     running in the background (On stops them). Next: menus and input forms, and a check on

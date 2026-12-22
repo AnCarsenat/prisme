@@ -1190,6 +1190,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "prisme-app-template"
+version = "0.1.0"
+dependencies = [
+ "prisme-sdk",
+]
+
+[[package]]
 name = "prisme-calc"
 version = "0.1.0"
 dependencies = [
@@ -1302,6 +1309,18 @@ dependencies = [
  "prisme-fs",
  "prisme-hal",
  "prisme-python",
+ "prisme-ui",
+]
+
+[[package]]
+name = "prisme-sdk"
+version = "0.1.0"
+dependencies = [
+ "embedded-graphics",
+ "prisme-cas",
+ "prisme-fs",
+ "prisme-hal",
+ "prisme-math",
  "prisme-ui",
 ]
 

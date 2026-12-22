@@ -1,0 +1,27 @@
+[package]
+name = "prisme-sdk"
+description = "Write Pr1sme apps: one prelude, a themed drawing helper, a list view and a test harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# Not on crates.io yet; lets workspace path dependencies pass the wildcard check.
+publish = false
+
+[features]
+default = []
+# The test harness (`prisme_sdk::testing`): drive an app with keys and taps, compare frames
+# with golden PNG files. Turn it on in `[dev-dependencies]`.
+std = ["prisme-hal/std"]
+
+[dependencies]
+embedded-graphics = { workspace = true }
+prisme-cas = { workspace = true }
+prisme-fs = { workspace = true }
+prisme-hal = { workspace = true }
+prisme-math = { workspace = true }
+prisme-ui = { workspace = true }
+
+[dev-dependencies]
+prisme-hal = { workspace = true, features = ["std"] }

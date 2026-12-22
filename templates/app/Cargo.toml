@@ -1,0 +1,16 @@
+[package]
+name = "prisme-app-template"
+description = "Template Pr1sme app (a unit converter) built with prisme-sdk: copy it to start your own"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+prisme-sdk = { workspace = true }
+
+[dev-dependencies]
+# The test harness.
+prisme-sdk = { workspace = true, features = ["std"] }
