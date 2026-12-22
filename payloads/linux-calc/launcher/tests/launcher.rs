@@ -673,6 +673,42 @@ fn golden_python_run_and_toolbox() {
     golden(&h, "python-toolbox.png");
 }
 
+// ---- programs called from Calc and the CAS ----
+
+const GEO: &str =
+    "from math import pi\n\ndef area(r):\n    return pi*r**2\n\ndef hyp(a, b):\n    return (a*a + b*b) ** 0.5\n";
+
+fn with_geo() -> Host {
+    let h = host(LIGHT);
+    h.fs().borrow_mut().write("/home/user/programs/geo.py", GEO, false).unwrap();
+    h
+}
+
+/// The real interpreter runs the program (host only: no ARM Python under qemu-arm). Only the
+/// numbers show, so the image does not depend on which Python it is.
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn golden_calc_calls_a_program() {
+    let mut h = with_geo();
+    h.handle(key(Key::D2)); // Calc, textbook
+    type_line(&mut h, "area(2)");
+    type_line(&mut h, "hyp(3,4)+1");
+    press(&mut h, &keys_for("2area(1"));
+    golden(&h, "calc-program.png");
+}
+
+#[test]
+fn the_toolbox_lists_program_functions_in_calc() {
+    let mut h = with_geo();
+    h.handle(key(Key::D2)); // Calc
+                            // Math, Const, Catlg, then Program.
+    press(&mut h, &[Key::Toolbox, Key::Toolbox, Key::Toolbox, Key::Toolbox]);
+    assert!(h.toolbox_open());
+    golden(&h, "calc-program-toolbox.png");
+    h.handle(key(Key::Enter)); // area()
+    assert!(!h.toolbox_open());
+}
+
 // ---- apps keep their data; ps and kill ----
 
 fn screen(h: &Host) -> Vec<[u8; 3]> {

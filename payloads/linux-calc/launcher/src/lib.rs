@@ -399,13 +399,24 @@ pub fn exam_blocked(id: AppId, sys: &System) -> bool {
     sys.exam_cfg.blocks(if id == AppId::Program { "Python" } else { info(id).name })
 }
 
+/// The functions of the programs in the Program app, run by a Python of their own. `cas`
+/// answers `prisme.cas` in them (the CAS app lends its own instead).
+fn programs(fs: &prisme_fs::SharedFs, cas: Option<Box<dyn prisme_cas::Cas>>) -> prisme_python::Programs {
+    let p = prisme_python::Programs::new(prisme_python::engine(), fs.clone());
+    match cas {
+        Some(c) => p.with_cas(c),
+        None => p,
+    }
+}
+
 /// Create the app for an id, on the session's filesystem and process list.
 pub fn open(id: AppId, fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> Box<dyn App> {
     let cas = prisme_cas::engine();
     let engine = cas.name();
     match id {
-        AppId::Cas => Box::new(prisme_cas_app::CasApp::new(cas)),
-        AppId::Calc => Box::new(prisme_calc::Calc::new()),
+        // Calc and the CAS call the programs' functions by name.
+        AppId::Cas => Box::new(prisme_cas_app::CasApp::new(cas).with_programs(programs(fs, None))),
+        AppId::Calc => Box::new(prisme_calc::Calc::new().with_programs(programs(fs, Some(cas)))),
         AppId::Graph => Box::new(prisme_graph::Graph::new()),
         AppId::Python => Box::new(prisme_python_app::PythonApp::new(prisme_python::engine(), fs.clone()).with_cas(cas)),
         AppId::Program => {

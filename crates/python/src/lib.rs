@@ -21,10 +21,12 @@ mod host;
 mod menus;
 #[cfg(feature = "std")]
 pub mod process;
+pub mod programs;
 pub mod screen;
 
 pub use host::Services;
 pub use menus::toolbox;
+pub use programs::Programs;
 
 /// What one run produced.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
