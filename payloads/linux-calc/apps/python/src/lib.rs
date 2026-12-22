@@ -5,7 +5,8 @@
 //! **reset**. `from math import *` is already done, so `sin(pi/2)` and `sqrt(2)` work.
 //!
 //! Keys type Python: `^` gives `**`, x² gives `**2`, LOG gives `log10()`. The Toolbox has a
-//! **Python** tab for what has no key (`:`, quotes, `def`, `while`, comparisons...).
+//! **Python** tab for what has no key (`:`, quotes, `def`, `while`, comparisons...), an
+//! **Import** tab with the modules there are, and a **Module** tab with what the imported ones hold.
 //! Soft keys: **run** a `.py` file from `/home/user/programs`, templates for `def`, `for`, `if`
 //! and `print`, and **reset**. ↑↓ recall earlier lines; Esc clears, then leaves.
 //!
@@ -31,6 +32,7 @@ use prisme_hal::{Event, Framebuffer, Key};
 use prisme_python::{Python, Services};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{Input, TextInput};
+use prisme_ui::toolbox::Toolbox;
 use prisme_ui::{fill_rect, text, App, AppAction, System, CONTENT, WIDTH_I};
 
 const LABELS: [&str; 6] = ["run", "def", "for", "if", "print", "reset"];
@@ -319,6 +321,10 @@ impl App for PythonApp {
             self.input.type_text(text);
         }
         Some(AppAction::Redraw)
+    }
+
+    fn toolbox(&mut self, _: &System) -> Option<Toolbox> {
+        Some(prisme_python::toolbox(&mut *self.engine))
     }
 
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {

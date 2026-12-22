@@ -620,6 +620,17 @@ impl prisme_python::Python for PyLike {
         };
         prisme_python::Output { text: text.into(), error: error.map(String::from) }
     }
+    fn names(&mut self) -> prisme_python::Names {
+        let list = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        prisme_python::Names {
+            available: list("prisme math cmath random time json re os sys"),
+            imported: vec![
+                ("prisme".into(), list("angle() calc() cas() vars")),
+                ("random".into(), list("choice() getrandbits() randint() random() randrange() seed() uniform()")),
+            ],
+            defined: list("area() r"),
+        }
+    }
     fn restart(&mut self) {}
 }
 
@@ -1092,5 +1103,33 @@ fn an_exam_that_hides_files_hides_the_home_variables() {
         h.sys.exam = false;
         h.handle(key(Key::Down));
         assert_eq!(h.sys.var("A"), after, "{data:?}");
+    }
+}
+
+#[test]
+fn golden_python_modules_in_the_toolbox() {
+    // In the Python app and at the Shell's >>> prompt alike.
+    let mut shell = host(LIGHT);
+    let sh = prisme_shell::Shell::new().with_python(Box::new(PyLike), Box::new(prisme_cas::Unavailable));
+    shell.open_app(Box::new(sh));
+    shell.handle(key(Key::Toolbox));
+    golden(&shell, "shell-toolbox.png");
+    shell.handle(key(Key::Esc));
+    type_line(&mut shell, "python");
+    for (mut h, name) in [(python_host(), "python"), (shell, "shell-python")] {
+        h.handle(key(Key::Toolbox));
+        h.handle(tap(53 * 3 + 10, 230)); // Import
+        press(&mut h, &[Key::Down, Key::Down, Key::Down]);
+        golden(&h, &format!("{name}-import.png"));
+        h.handle(key(Key::Enter)); // import random
+        h.handle(key(Key::Enter));
+        h.handle(key(Key::Toolbox));
+        h.handle(tap(53 * 4 + 10, 230)); // Module
+        press(&mut h, &[Key::D2, Key::Down, Key::Down]); // random > randint
+        golden(&h, &format!("{name}-module.png"));
+        h.handle(key(Key::Enter));
+        assert!(!h.toolbox_open());
+        press(&mut h, &[Key::D1]); // inside the brackets
+        golden(&h, &format!("{name}-module-inserted.png"));
     }
 }

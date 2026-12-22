@@ -30,6 +30,17 @@ vars["R"] = r
 print("root", r)
 ```
 
+## In the Toolbox
+
+In the Python app, and in the Shell at the `>>>` prompt, the Toolbox key shows two more tabs:
+
+- **Import**: the modules this Python has. Picking one types `import random`.
+- **Module**: once something is imported, what each module holds (`random` > `randint()` types
+  `random.randint()`), and under **Defined here** your own functions and variables, with what you
+  imported by name.
+
+Both are read from the running session, so they show what the interpreter really has.
+
 ## Not there yet
 
 Drawing, reading keys, `input()` and menus. The module is tested with CPython; it is written to

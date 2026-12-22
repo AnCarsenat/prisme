@@ -15,12 +15,15 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 mod host;
+mod menus;
 #[cfg(feature = "std")]
 pub mod process;
 
 pub use host::Services;
+pub use menus::toolbox;
 
 /// What one run produced.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -29,6 +32,17 @@ pub struct Output {
     pub text: String,
     /// `NameError: name 'x' is not defined` — the error's type and message, one line.
     pub error: Option<String>,
+}
+
+/// What a session can use, for the Toolbox. Functions are written `name()`, the rest `name`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Names {
+    /// Modules this interpreter has, ready to import.
+    pub available: Vec<String>,
+    /// Imported modules, under the name the session gave them, and what each holds.
+    pub imported: Vec<(String, Vec<String>)>,
+    /// Defined in the session, or imported by name (`from random import randint`).
+    pub defined: Vec<String>,
 }
 
 /// What answers a script's calls to the `prisme` module while it runs.
@@ -44,6 +58,10 @@ pub trait Python {
     /// Run `code` in the session: variables and imports stay for the next run.
     /// Its `prisme` calls go to `host`.
     fn run(&mut self, code: &str, host: &mut dyn Host) -> Output;
+    /// What can be imported, what is, and what the session defined.
+    fn names(&mut self) -> Names {
+        Names::default()
+    }
     /// Forget every variable: a fresh interpreter.
     fn restart(&mut self);
 }

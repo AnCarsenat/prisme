@@ -686,6 +686,14 @@ impl App for Shell {
         self.run(cmd, sys)
     }
 
+    /// At the `>>>` prompt, the Python app's Toolbox.
+    fn toolbox(&mut self, sys: &System) -> Option<prisme_ui::toolbox::Toolbox> {
+        if self.py.is_none() || Self::python_blocked(sys) {
+            return None;
+        }
+        self.python.as_mut().map(|p| prisme_python::toolbox(&mut **p))
+    }
+
     fn insert(&mut self, text: &str) -> Option<AppAction> {
         self.input.type_text(text);
         Some(AppAction::Redraw)

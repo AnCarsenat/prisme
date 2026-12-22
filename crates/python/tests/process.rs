@@ -165,3 +165,41 @@ fn a_slow_cas_command_does_not_use_up_the_time_limit() {
     let out = with(&mut p, &mut s, "import prisme\nwhile True:\n    prisme.cas('slow')");
     assert!(out.error.unwrap().starts_with("stopped after"));
 }
+
+#[test]
+fn names_follow_the_session() {
+    let mut p = Process::new();
+    let n = p.names();
+    for m in ["prisme", "math", "random", "json"] {
+        assert!(n.available.iter().any(|a| a == m), "{m}");
+    }
+    assert!(n.imported.is_empty() && n.defined.is_empty(), "what is there from the start is not listed: {n:?}");
+
+    ok(&mut p, "import random as r, prisme\nfrom json import dumps\nx = 3\ndef area(a): return a*a\n");
+    let n = p.names();
+    let names: Vec<&str> = n.imported.iter().map(|m| m.0.as_str()).collect();
+    assert_eq!(names, ["prisme", "r"], "under the name the session uses");
+    assert_eq!(n.imported[0].1, ["angle()", "calc()", "cas()", "vars"]);
+    assert!(n.imported[1].1.iter().any(|f| f == "randint()"));
+    assert_eq!(n.defined, ["area()", "dumps()", "x"]);
+    // Asking changes nothing in the session.
+    assert!(p.run("json", &mut Nothing).error.unwrap().starts_with("NameError"));
+
+    p.restart();
+    assert!(p.names().imported.is_empty());
+}
+
+#[test]
+fn every_offered_module_imports() {
+    let mut p = Process::new();
+    for m in p.names().available {
+        ok(&mut p, &format!("import {m}"));
+    }
+    let n = p.names();
+    for (m, holds) in &n.imported {
+        assert!(!holds.is_empty(), "{m} shows nothing");
+        for item in holds {
+            ok(&mut p, &format!("_ = {m}.{}", item.trim_end_matches("()")));
+        }
+    }
+}

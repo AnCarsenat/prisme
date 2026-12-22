@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{Host, Output, Python};
+use crate::{Host, Names, Output, Python};
 
 const DRIVER: &str = include_str!("driver.py");
 const MARK: &str = "\u{0}\u{1}prisme\u{1}\u{0}";
@@ -223,6 +223,41 @@ impl Python for Process {
                 Output { text: String::new(), error: Some("the interpreter stopped; variables were reset".into()) }
             }
         }
+    }
+
+    fn names(&mut self) -> Names {
+        let mut names = Names::default();
+        if !self.start() {
+            return names;
+        }
+        let Ok((text, _)) = self.request(&["M".into()], &mut NoCalls) else { return names };
+        let mut defined = false;
+        for line in text.lines() {
+            let (kind, name) = line.split_once(' ').unwrap_or((line, ""));
+            let item = match kind {
+                "a" => {
+                    names.available.push(name.into());
+                    continue;
+                }
+                "m" => {
+                    names.imported.push((name.into(), Vec::new()));
+                    continue;
+                }
+                "d" => {
+                    defined = true;
+                    continue;
+                }
+                "f" => format!("{name}()"),
+                "v" => String::from(name),
+                _ => continue,
+            };
+            if defined {
+                names.defined.push(item);
+            } else if let Some((_, holds)) = names.imported.last_mut() {
+                holds.push(item);
+            }
+        }
+        names
     }
 
     fn restart(&mut self) {
