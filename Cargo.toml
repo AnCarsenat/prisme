@@ -10,6 +10,7 @@ members = [
     "payloads/linux-calc/apps/calc",
     "payloads/linux-calc/apps/cas",
     "payloads/linux-calc/apps/graph",
+    "payloads/linux-calc/apps/program",
     "payloads/linux-calc/apps/python",
     "payloads/linux-calc/apps/shell",
     "payloads/linux-calc/apps/sysapps",
@@ -34,6 +35,7 @@ prisme-launcher = { path = "payloads/linux-calc/launcher" }
 prisme-math = { path = "crates/math" }
 prisme-python = { path = "crates/python", default-features = false }
 prisme-python-app = { path = "payloads/linux-calc/apps/python" }
+prisme-program = { path = "payloads/linux-calc/apps/program" }
 prisme-ui = { path = "crates/ui" }
 prisme-calc = { path = "payloads/linux-calc/apps/calc" }
 prisme-cas-app = { path = "payloads/linux-calc/apps/cas" }

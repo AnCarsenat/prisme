@@ -5,6 +5,9 @@
 //! Backspace deletes (Shift+Backspace: the character after), arrows move, Shift+←→ go to the
 //! line ends, Shift+↑↓ a page. Soft keys: open, save, save as, new, close. Leaving or opening
 //! another file with unsaved changes asks first. Touch: tap to place the cursor, drag to scroll.
+//!
+//! For code ([`Editor::for_code`], the Program app): Enter keeps the line's indentation, one level
+//! more after a `:`.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -56,6 +59,10 @@ pub struct Editor {
     mode: Mode,
     message: Option<String>,
     drag: Option<u16>,
+    /// Python indentation on Enter.
+    code: bool,
+    /// A line shown in the accent colour (where an error is), until the next key.
+    marked: Option<usize>,
 }
 
 /// Every file under `dir`, as paths relative to it.
@@ -87,6 +94,46 @@ impl Editor {
             mode: Mode::Edit,
             message: None,
             drag: None,
+            code: false,
+            marked: None,
+        }
+    }
+
+    /// For programs: Enter indents as Python wants.
+    pub fn for_code(fs: SharedFs) -> Self {
+        Editor { code: true, ..Editor::new(fs) }
+    }
+
+    /// Put the cursor on line `row` (0-based), after its indentation, and mark it.
+    pub fn go_to(&mut self, row: usize) {
+        self.row = row.min(self.lines.len() - 1);
+        self.col = self.lines[self.row].chars().take_while(|c| *c == ' ').count();
+        self.marked = Some(self.row);
+        self.keep_visible();
+    }
+
+    /// A message on the bottom line, until the next key.
+    pub fn say(&mut self, message: &str) {
+        self.message = Some(message.into());
+    }
+
+    /// Save to the file's own path. False if it has none or saving failed.
+    pub fn save_now(&mut self) -> bool {
+        match self.path.clone() {
+            Some(p) => !self.dirty || self.save_to(&p),
+            None => false,
+        }
+    }
+
+    /// Type `s` at the cursor; its lines after the first get the current line's indentation.
+    fn insert_block(&mut self, s: &str) {
+        let indent: String = self.lines[self.row].chars().take_while(|c| *c == ' ').collect();
+        for (i, part) in s.split('\n').enumerate() {
+            if i > 0 {
+                self.newline_plain();
+                self.insert_str(&indent);
+            }
+            self.insert_str(part);
         }
     }
 
@@ -176,6 +223,19 @@ impl Editor {
     }
 
     fn newline(&mut self) {
+        let before: String = self.lines[self.row].chars().take(self.col).collect();
+        self.newline_plain();
+        if self.code {
+            // The same indentation, one level more after a ':' (def, if, for...).
+            let mut n = before.chars().take_while(|c| *c == ' ').count();
+            if before.trim_end().ends_with(':') {
+                n += 4;
+            }
+            self.insert_str(&" ".repeat(n));
+        }
+    }
+
+    fn newline_plain(&mut self) {
         let at = self.byte(self.col);
         let rest = self.lines[self.row].split_off(at);
         self.lines.insert(self.row + 1, rest);
@@ -319,6 +379,7 @@ impl App for Editor {
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
         if let Event::Key { pressed: true, .. } = ev {
             self.message = None;
+            self.marked = None;
         }
         match (&mut self.mode, ev) {
             (Mode::Edit, Event::Key { key, pressed: true }) => self.key_edit(key),
@@ -464,7 +525,10 @@ impl App for Editor {
         if !matches!(self.mode, Mode::Edit) {
             return None;
         }
-        if !text.is_empty() {
+        if text.contains('\n') {
+            self.insert_block(text);
+            self.keep_visible();
+        } else if !text.is_empty() {
             self.insert_str(text);
             self.keep_visible();
         }
@@ -521,8 +585,16 @@ impl App for Editor {
         let cols = ((WIDTH_I - gutter - 4) / CHAR_W) as usize;
         for (k, l) in self.lines.iter().enumerate().skip(self.top).take(ROWS) {
             let y = TEXT_TOP + (k - self.top) as i32 * LINE_H;
+            if self.marked == Some(k) {
+                let band = Rectangle::new(
+                    Point::new(gutter - 2, y - 1),
+                    Size::new((WIDTH_I - gutter + 2) as u32, LINE_H as u32),
+                );
+                fill_rect(fb, band, t.hair);
+            }
             let n = format!("{}", k + 1);
-            text(fb, &n, Point::new(gutter - 6 - text_width(&n, small), y), small);
+            let num = if self.marked == Some(k) { MonoTextStyle::new(LABEL, t.accent) } else { small };
+            text(fb, &n, Point::new(gutter - 6 - text_width(&n, small), y), num);
             let shown: String = l.chars().skip(self.left).take(cols).collect();
             text(fb, &shown, Point::new(gutter + 2, y), ink);
             if k == self.row && matches!(self.mode, Mode::Edit | Mode::Discard(_)) {

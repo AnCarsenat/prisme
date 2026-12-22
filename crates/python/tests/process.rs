@@ -160,7 +160,7 @@ fn a_cas_blocked_by_the_exam_is_blocked_from_scripts() {
     let mut s = System { exam: true, ..System::default() };
     assert!(s.exam_cfg.blocks("CAS"));
     let out = with(&mut p, &mut s, "import prisme\nprisme.cas('1+1')");
-    assert_eq!(out.error.as_deref(), Some("ValueError: the CAS is not available in exam mode"));
+    assert_eq!(out.error.as_deref(), Some("ValueError: the CAS is not available in exam mode (line 2)"));
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn a_background_run_prints_asks_and_ends() {
     });
     assert_eq!(out, "awho? ADA\n", "printed text arrives as it is printed, prompt included");
     assert_eq!(asked, ["input:who? "]);
-    assert_eq!(err.as_deref(), Some("ZeroDivisionError: division by zero"));
+    assert_eq!(err.as_deref(), Some("ZeroDivisionError: division by zero (line 4)"));
     assert_eq!(ok(&mut p, "name"), "'ada'\n", "the session goes on");
 }
 
@@ -310,4 +310,16 @@ fn the_drawing_example_in_the_guide_runs() {
         Ok(if verb == "wait_key" { keys.next().unwrap().into() } else { String::new() })
     });
     assert_eq!((err, frames), (None, 3));
+}
+
+#[test]
+fn errors_in_programs_name_their_line() {
+    let mut p = Process::new();
+    let err = |p: &mut Process, code: &str| p.run(code, &mut Nothing).error.unwrap();
+    assert_eq!(err(&mut p, "x = 1\ny = 2\nprint(z)"), "NameError: name 'z' is not defined (line 3)");
+    // Inside a function: the line in the function, where it went wrong.
+    assert_eq!(err(&mut p, "def f():\n    return 1/0\n\nf()"), "ZeroDivisionError: division by zero (line 2)");
+    let syntax = err(&mut p, "x = 1\nif x\n    pass");
+    assert!(syntax.starts_with("SyntaxError: ") && syntax.ends_with("(line 2)"), "{syntax}");
+    assert_eq!(err(&mut p, "1/0"), "ZeroDivisionError: division by zero", "one line: no line number");
 }

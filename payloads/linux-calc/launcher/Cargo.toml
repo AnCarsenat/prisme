@@ -19,6 +19,7 @@ prisme-fs = { workspace = true }
 prisme-hal = { workspace = true }
 # The real interpreter (a child process) on the calculator and the desktop.
 prisme-python = { workspace = true, features = ["std"] }
+prisme-program = { workspace = true }
 prisme-python-app = { workspace = true }
 prisme-shell = { workspace = true }
 prisme-sysapps = { workspace = true }
