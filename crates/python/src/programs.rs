@@ -138,13 +138,13 @@ fn arguments(inner: &str) -> Vec<&str> {
     out
 }
 
+/// Gives the value of a call: (function name, its arguments as written) to the text put in
+/// its place.
+pub type Caller<'a> = dyn FnMut(&str, &[&str]) -> Result<String, String> + 'a;
+
 /// `expr` with each call to a name `known` accepts replaced by `(value)`, what `call` gives for
 /// it, innermost calls first (`area(area(1))`). `None`: no such call in `expr`.
-pub fn expand(
-    expr: &str,
-    known: &dyn Fn(&str) -> bool,
-    call: &mut dyn FnMut(&str, &[&str]) -> Result<String, String>,
-) -> Result<Option<String>, String> {
+pub fn expand(expr: &str, known: &dyn Fn(&str) -> bool, call: &mut Caller<'_>) -> Result<Option<String>, String> {
     let mut calls = Vec::new();
     scan(expr, |name, open| {
         if let Some(open) = open.filter(|_| known(name)) {
