@@ -314,6 +314,10 @@ impl Programs {
 
 /// A number written for the CAS (Giac): `1.5*10^(-7)` rather than an `e` it could misread.
 pub fn cas_number(v: f64) -> String {
+    // A whole number stays exact: 12, not 12.0, which Giac would treat as approximate.
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        return format!("{}", v as i64);
+    }
     let s = format!("{v:?}");
     match s.split_once('e') {
         Some((m, e)) => format!("{m}*10^({e})"),
@@ -387,6 +391,8 @@ mod tests {
         assert_eq!(python_number(1e300), "1e300");
         assert_eq!(calc_number(1.5e-7), "1.5E-7");
         assert_eq!(cas_number(1.5e-7), "1.5*10^(-7)");
+        assert_eq!(cas_number(12.0), "12", "whole numbers stay exact in the CAS");
+        assert_eq!(cas_number(-3.0), "-3");
         assert_eq!(cas_number(12.5), "12.5");
         assert_eq!(module_name("area.py"), "area");
         assert_eq!(module_name("my prog.py"), "program");

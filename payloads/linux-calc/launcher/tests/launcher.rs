@@ -1381,3 +1381,34 @@ fn golden_program_write_run_fix() {
     h.handle(tap(10, 230)); // fix
     golden(&h, "program-fix.png");
 }
+
+/// A program's function in the CAS, with the real Giac and the real interpreter.
+#[cfg(all(feature = "giac", not(target_arch = "arm")))]
+#[test]
+fn real_giac_calls_a_program_function() {
+    use prisme_ui::App;
+    let fs = prisme_fs::shared();
+    fs.borrow_mut()
+        .write(
+            "/home/user/programs/geo.py",
+            "def area(r):\n    return 3*r**2\n\ndef tri_n(n):\n    return n*(n+1)//2\n",
+            false,
+        )
+        .unwrap();
+    let programs = prisme_python::Programs::new(prisme_python::engine(), fs.clone());
+    let mut cas = prisme_cas_app::CasApp::new(prisme_cas::engine()).with_programs(programs);
+    let mut sys = System::default();
+    let mut run = |cas: &mut prisme_cas_app::CasApp, line: &str| {
+        cas.insert(line);
+        cas.handle(key(Key::Enter), &mut sys);
+        cas.last().cloned().unwrap()
+    };
+    assert_eq!(run(&mut cas, "area(2)+x"), Ok("12+x".into()), "exact: 12, not 12.0");
+    assert_eq!(run(&mut cas, "factor(x^2-1)"), Ok("(x-1)*(x+1)".into()), "Giac's own commands untouched");
+    assert_eq!(run(&mut cas, "tri_n(4)"), Ok("10".into()));
+    // A function defined in the CAS keeps its CAS meaning, even with a program's name.
+    // (Not with `area` or `tri`: Giac has commands by those names and does not let them be redefined.)
+    assert!(run(&mut cas, "tri_n(r):=r+1").is_ok());
+    assert_eq!(run(&mut cas, "tri_n(5)"), Ok("6".into()), "the CAS function (the program gives 15)");
+    assert_eq!(run(&mut cas, "tri_n(x)"), Ok("x+1".into()), "the CAS function, symbolic");
+}
