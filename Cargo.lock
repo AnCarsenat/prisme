@@ -1269,6 +1269,7 @@ dependencies = [
  "prisme-python",
  "prisme-python-app",
  "prisme-shell",
+ "prisme-solve",
  "prisme-sysapps",
  "prisme-ui",
 ]
@@ -1350,6 +1351,14 @@ dependencies = [
  "prisme-launcher",
  "softbuffer",
  "winit",
+]
+
+[[package]]
+name = "prisme-solve"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "prisme-sdk",
 ]
 
 [[package]]

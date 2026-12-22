@@ -105,7 +105,9 @@ fn left_right_step_through_all_apps_and_wrap() {
     assert_eq!(l.selected(), AppId::Calc);
     l.handle(key(Key::Left));
     l.handle(key(Key::Left));
-    assert_eq!(l.selected(), AppId::Program, "left from the first app wraps to the last");
+    assert_ne!(l.selected(), AppId::Calc, "left from the first app wraps to the last");
+    l.handle(key(Key::Right));
+    assert_eq!(l.selected(), AppId::Cas, "and right from the last back to the first");
 }
 
 #[test]
@@ -114,9 +116,11 @@ fn up_down_stay_in_the_column_and_skip_empty_cells() {
     l.handle(key(Key::Down));
     assert_eq!(l.selected(), AppId::Editor);
     l.handle(key(Key::Down));
+    assert_eq!(l.selected(), AppId::Solve, "the third row");
+    l.handle(key(Key::Down));
     assert_eq!(l.selected(), AppId::Cas, "down past the last row wraps to the top");
     l.handle(key(Key::Up));
-    assert_eq!(l.selected(), AppId::Editor, "up from the top wraps to the lowest app in the column");
+    assert_eq!(l.selected(), AppId::Solve, "up from the top wraps to the lowest app in the column");
     let mut l = Launcher::new();
     for _ in 0..4 {
         l.handle(key(Key::Right));
@@ -150,7 +154,8 @@ fn tap_opens_the_cell_under_the_finger() {
     assert_eq!(l.handle(tap(10, 90)), Action::Launch(AppId::Editor));
     assert_eq!(Launcher::hit(10, 5), None, "top bar");
     assert_eq!(Launcher::hit(300, 90), Some(9), "Program");
-    assert_eq!(Launcher::hit(10, 150), None, "empty cell");
+    assert_eq!(Launcher::hit(10, 150), Some(10), "Solve");
+    assert_eq!(Launcher::hit(300, 150), None, "empty cell");
     assert_eq!(Launcher::hit(10, 220), None, "bottom line");
 }
 
@@ -1411,4 +1416,45 @@ fn real_giac_calls_a_program_function() {
     assert!(run(&mut cas, "tri_n(r):=r+1").is_ok());
     assert_eq!(run(&mut cas, "tri_n(5)"), Ok("6".into()), "the CAS function (the program gives 15)");
     assert_eq!(run(&mut cas, "tri_n(x)"), Ok("x+1".into()), "the CAS function, symbolic");
+}
+
+// ---- Solve ----
+
+/// Tap soft key `i` (0..6).
+fn softkey(h: &mut Host, i: u16) {
+    h.handle(tap(i * 53 + 10, 232));
+}
+
+#[test]
+fn golden_solve_stores_answers_for_calc() {
+    let mut h = host(LIGHT);
+    h.open(AppId::Solve);
+    assert_eq!(h.app_name(), Some("Solve"));
+    type_line(&mut h, "A^2+B^2=C^2");
+    golden(&h, "solve-symb.png");
+    h.handle(key(Key::Num));
+    type_line(&mut h, "3"); // A
+    h.handle(key(Key::Down));
+    type_line(&mut h, "4"); // B
+    h.handle(key(Key::Down));
+    type_line(&mut h, "1"); // C: the guess
+    softkey(&mut h, 2); // Solve
+    assert_eq!(h.sys.var("C"), Some(5.0));
+    golden(&h, "solve-num.png");
+    // Calc sees the answer.
+    h.handle(key(Key::Home));
+    type_line(&mut h, "C*2");
+    golden(&h, "solve-calc-sees-c.png");
+}
+
+#[test]
+fn golden_solve_linear_system_dark() {
+    let mut h = host(DARK);
+    h.open(AppId::Solve);
+    softkey(&mut h, 4); // linear
+    softkey(&mut h, 1); // 2×2
+    for c in ["2", "3", "8", "1", "-1", "-1"] {
+        type_line(&mut h, c);
+    }
+    golden(&h, "solve-linear-dark.png");
 }

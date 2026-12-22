@@ -25,6 +25,7 @@ does not start under Wine 11 (it calls WinRT DNS-SD discovery, which Wine does n
 | 11 | Soft keys: **menu buttons** (open a menu) look different from **command buttons** | all the same | done |
 | 12 | Settings are **input forms** with pages ("Page 1/3"): text fields, choose lists (✓ on the current value), toggles; Enter on a field opens its list | tabs of rows | done |
 | 13 | Tap the right of the title bar: **Quick Settings** (angle, calendar) | taps change angle / CAS directly, panel | kept ours: one tap instead of two |
+| 14 | **Solve** app: E1..E9 with check boxes; Num view of the variables, Solve from the value as guess, answers named Zero / Sign Reversal / Extremum; **Linear Solver** grid | none | done (one Solve app, two pages; see `docs/APPS.md`) |
 
 ## Pr1sme does it better: keep
 
