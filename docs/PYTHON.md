@@ -226,7 +226,25 @@ In the Python app, and in the Shell at the `>>>` prompt, the Toolbox key shows t
 
 Both are read from the running session, so they show what the interpreter really has.
 
-## Not there yet
+## MicroPython and CPython
 
-The module is tested with CPython; it is written to run on MicroPython too, but has not been tried
-on it yet.
+The calculator runs **MicroPython 1.29.0** (ADR-0015); the simulator on a desktop uses
+`micropython` if it is installed, else `python3` (`PRISME_PYTHON` picks another). Everything on
+this page works on both, and the tests run on both: CPython in the gauntlet, MicroPython with
+`tools/micropython/test.sh` (`--arm`: the calculator's own build, under `qemu-arm`). What a
+student may notice on the calculator:
+
+- **Messages** are MicroPython's: `name 'x' isn't defined`, `divide by zero`. A missing indent
+  is a `SyntaxError`, not an `IndentationError`. The line number is given either way.
+- **Dicts** do not keep the order things were put in: `print(form(...))` and `{"b": 1, "a": 2}`
+  print in MicroPython's own order. Reading `r["Size"]` is the same everywhere. `prisme.vars`,
+  `lists` and `matrices` print in name order on both.
+- **Fewer modules**: `math`, `cmath`, `random`, `time`, `collections`, `heapq`, `array`,
+  `struct`, `json`, `re`, `os` and `sys` are there; `statistics`, `fractions`, `decimal`,
+  `datetime`, `itertools`, `functools`, `bisect` and `string` are not. The Toolbox's **Import**
+  tab lists what the running interpreter has.
+- `time.monotonic()` is not in MicroPython's `time`; `prisme.monotonic()` works on both.
+- Floats are 64-bit doubles on both, and print the same.
+
+To build MicroPython yourself: `tools/micropython/build.sh` (this computer) or `--arm` (the
+calculator), see `tools/README.md`.
