@@ -1,0 +1,55 @@
+# Pr1sme Linux payload for QEMU's mcimx6ul-evk (i.MX6UL, Cortex-A7: the HP Prime G2's SoC
+# family). Built by tools/image/build.sh, which sets PRISME_TC (toolchain), PRISME_BIN (the
+# pr1sme binary) and BR2_DL_DIR. Output: zImage, imx6ul-14x14-evk.dtb, rootfs.cpio.gz
+# (an initramfs: RAM-booted, nothing written anywhere).
+
+# CPU
+BR2_arm=y
+BR2_cortex_a7=y
+BR2_ARM_EABIHF=y
+BR2_ARM_FPU_NEON_VFPV4=y
+
+# Toolchain: the project's Bootlin armv7-eabihf musl toolchain (GCC 15.3, musl 1.2.6,
+# headers 5.10), the one tools/giac/build-arm.sh downloads and Giac is built with.
+BR2_TOOLCHAIN_EXTERNAL=y
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
+BR2_TOOLCHAIN_EXTERNAL_PREINSTALLED=y
+BR2_TOOLCHAIN_EXTERNAL_PATH="$(PRISME_TC)"
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="arm-buildroot-linux-musleabihf"
+BR2_TOOLCHAIN_EXTERNAL_GCC_15=y
+BR2_TOOLCHAIN_EXTERNAL_HEADERS_5_10=y
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM_MUSL=y
+BR2_TOOLCHAIN_EXTERNAL_CXX=y
+BR2_TOOLCHAIN_EXTERNAL_OPENMP=y
+
+BR2_JLEVEL=4
+BR2_OPTIMIZE_S=y
+
+# System: BusyBox init, devtmpfs, no getty (board/common/rootfs-overlay/etc/inittab starts
+# pr1sme and a serial shell).
+BR2_TARGET_GENERIC_HOSTNAME="pr1sme"
+BR2_TARGET_GENERIC_ISSUE="Pr1sme"
+BR2_INIT_BUSYBOX=y
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS=y
+# BR2_TARGET_GENERIC_GETTY is not set
+BR2_SYSTEM_DHCP=""
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_PRISME_PATH)/board/common/rootfs-overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_PRISME_PATH)/board/common/post-build.sh"
+
+# Kernel: the 6.18 long-term series as pinned (and hashed) by this Buildroot release.
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_LATEST_6_18=y
+BR2_LINUX_KERNEL_USE_DEFCONFIG=y
+BR2_LINUX_KERNEL_DEFCONFIG="imx_v6_v7"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux.fragment"
+BR2_LINUX_KERNEL_ZIMAGE=y
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+BR2_LINUX_KERNEL_INTREE_DTS_NAME="nxp/imx/imx6ul-14x14-evk"
+
+# Userspace: BusyBox (default) and MicroPython (ADR-0015).
+BR2_PACKAGE_MICROPYTHON=y
+
+# Root filesystem: an initramfs only.
+BR2_TARGET_ROOTFS_CPIO=y
+BR2_TARGET_ROOTFS_CPIO_GZIP=y
+# BR2_TARGET_ROOTFS_TAR is not set

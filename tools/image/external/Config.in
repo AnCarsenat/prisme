@@ -1,0 +1,2 @@
+# Pr1sme has no Buildroot packages of its own yet: the pr1sme binary is built by cargo
+# (tools/image/build.sh) and installed by board/common/post-build.sh.

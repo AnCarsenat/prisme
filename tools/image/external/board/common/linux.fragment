@@ -1,0 +1,15 @@
+# Pr1sme on top of imx_v6_v7_defconfig (ADR-0003): drivers built in, no modules to load,
+# tickless, an initramfs root, framebuffer and input devices for the launcher.
+# CONFIG_MODULES is not set
+CONFIG_NO_HZ_IDLE=y
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_GZIP=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+CONFIG_INPUT_EVDEV=y
+CONFIG_FB=y
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_SUSPEND=y
+# The launcher owns the screen: no text console or logo drawn on it (the console is serial).
+# CONFIG_FRAMEBUFFER_CONSOLE is not set
+# CONFIG_LOGO is not set

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Started by init (/etc/inittab, respawn): run the launcher in the user's home; if it exits,
+# say so and pause a second before init starts it again (no tight crash loop).
+export HOME=/home/user
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+cd "$HOME" || cd /
+echo "pr1sme-session: starting /usr/bin/pr1sme"
+/usr/bin/pr1sme
+echo "pr1sme-session: pr1sme exited with status $?; restarting"
+sleep 1

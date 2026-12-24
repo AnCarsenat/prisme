@@ -1,0 +1,32 @@
+# Stand-in for the `pr1sme` device binary, until the launcher's Linux backend (fbdev/evdev)
+# lands. It proves the image boots: prints the "Pr1sme up" marker, fills /dev/fb0 if there is
+# one, and checks that Giac (linked in) and MicroPython (in the rootfs) answer.
+# Built for armv7-unknown-linux-musleabihf by tools/image/build.sh; kept out of the workspace.
+[package]
+name = "pr1sme-standin"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "pr1sme"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+default = []
+# Link Giac through prisme-cas (needs tools/giac/build-arm.sh and tools/giac/arm-env.sh).
+giac = ["prisme-cas/giac"]
+
+[dependencies]
+prisme-cas = { path = "../../../crates/cas" }
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

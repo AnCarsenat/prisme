@@ -18,8 +18,13 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
 - CI: build FIT, boot in emulator, assert the menu + a payload run.
 
 ## Phase 2 — Linux default payload (emulation)
-- Minimal kernel config; tickless; framebuffer; input.
-- Minimal rootfs + single-launcher init.
+- Minimal kernel config; tickless; framebuffer; input. Started: `tools/image/` builds Linux
+  6.18 (imx_v6_v7 + a Pr1sme fragment: no modules, tickless, no fbcon) with Buildroot and boots
+  it on QEMU `mcimx6ul-evk`; QEMU's LCDIF gives a framebuffer. Keys and touch: not modelled.
+- Minimal rootfs + single-launcher init — done in emulation: an initramfs with BusyBox init
+  starting `/usr/bin/pr1sme` (restarted if it exits), MicroPython, Giac linked in;
+  `tools/image/run-qemu.sh --smoke` checks it. Next: the real launcher binary (device backend),
+  then the G2 board files once hardware facts are confirmed (`tools/image/external/board/g2`).
 - Rust launcher: touch grid, app lifecycle, backlight/battery stubs.
 - Suspend-to-RAM in emulation where modelable; real STR deferred to hardware.
 
