@@ -127,6 +127,7 @@ fn kit(name: &str, dcd_addr: u32, uuu: &str) -> PathBuf {
     // the address of the write, patched below (0x2C + 4 + 4 = offset of the address)
     imx[0x2C + 8..0x2C + 12].copy_from_slice(&dcd_addr.to_be_bytes());
     imx.extend(b"\0kernel_addr_r=0x80800000\0fdt_addr_r=0x83000000\0ramdisk_addr_r=0x88000000\0");
+    imx.extend(read("uboot-help-readonly.bin"));
     let mut zimage = vec![0u8; 0x40];
     zimage[0x24..0x28].copy_from_slice(&0x016F_2818u32.to_le_bytes());
     let data = b"070701 cpio initramfs, fake".to_vec();
@@ -196,6 +197,62 @@ fn a_corrupt_ramdisk_or_a_missing_file_is_refused() {
     fs::remove_file(dir.join("linux.config")).unwrap();
     refused(&check_kit(&dir), "linux.config: cannot read");
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn uboot_help_of_compiled_out_commands_is_refused() {
+    let r = check_uboot_help(&read("uboot-help-readonly.bin"));
+    assert!(r.is_ok(), "{r:#?}");
+    // Upstream help: every removed command is named.
+    let r = check_uboot_help(&read("uboot-help-upstream.bin"));
+    for (text, _) in UBOOT_REMOVED_HELP {
+        refused(&r, &format!("help text \"{text}\""));
+    }
+    // The commands left out but `i2c write`'s help kept (the bug this rule was added for).
+    let r = check_uboot_help(&read("uboot-help-i2c-write.bin"));
+    refused(&r, "compiled-out i2c write");
+    assert_eq!(r.failures.len(), 2, "{r:#?}");
+    // No help text at all proves nothing: refused.
+    refused(&check_uboot_help(b"\0\0\0"), "U-Boot's help text not found");
+    // Through the whole kit, as check.sh runs it.
+    let dir = kit("help", 0x021B_0000, &real_script());
+    let p = dir.join("u-boot-dtb.imx");
+    let mut imx = fs::read(&p).unwrap();
+    imx.extend(read("uboot-help-upstream.bin"));
+    fs::write(&p, imx).unwrap();
+    refused(&check_kit(&dir), "help text \"memory write (fill)\" of the compiled-out mw");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// In the read-only patch, every help line of a removed command sits between
+/// `#if !IS_ENABLED(CONFIG_PRISME_READONLY)` and `#endif` (within one hunk).
+#[test]
+fn the_readonly_patch_guards_the_help_it_removes() {
+    let patch =
+        repo("tools/image/external/board/g2/uboot/0002-cmd-add-PRISME_READONLY-leaving-out-the-commands-tha.patch");
+    let mut guarded = false;
+    let mut seen = vec![false; UBOOT_REMOVED_HELP.len()];
+    for line in patch.lines() {
+        if line.starts_with("@@") || line.starts_with("diff ") {
+            guarded = false;
+        } else if line == "+#if !IS_ENABLED(CONFIG_PRISME_READONLY)" {
+            guarded = true;
+        } else if line == "+#endif" {
+            guarded = false;
+        }
+        if !(line.starts_with(' ') || line.starts_with('+')) {
+            continue;
+        }
+        for (i, (text, _)) in UBOOT_REMOVED_HELP.iter().enumerate() {
+            if line.contains(text) {
+                assert!(guarded, "{text:?} is not inside a PRISME_READONLY guard: {line}");
+                seen[i] = true;
+            }
+        }
+    }
+    for (i, (text, _)) in UBOOT_REMOVED_HELP.iter().enumerate() {
+        assert!(seen[i], "{text:?} is not in the patch");
+    }
 }
 
 #[test]

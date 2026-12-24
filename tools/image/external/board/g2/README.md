@@ -9,7 +9,7 @@ for [`tools/g2/ramboot`](../../../../g2/ramboot) (human procedure:
 | Here | What |
 |---|---|
 | `uboot/0001-…patch` | U-Boot board `mx6ull_prime`: DCD, device tree (UART1, I2C1/2, USB OTG), RAM-only environment with the read-only diagnostics (`pr1sme_diag`) and the boot (`pr1sme_linux`), console on USB CDC ACM (0525:a4a7) |
-| `uboot/0002-…patch` | `CONFIG_PRISME_READONLY`: U-Boot without `mw`, `mm`, `nm`, `cp`, `i2c mw/mm/nm/write` |
+| `uboot/0002-…patch` | `CONFIG_PRISME_READONLY`: U-Boot without `mw`, `mm`, `nm`, `cp`, `i2c mw/mm/nm/write`, nor their help text |
 | `linux/imx6ull-hp-prime-g2.dts` | Linux 6.18 device tree |
 | `linux/linux.fragment` | the G2 kernel options (safety, size, G2 drivers), after `board/common/linux.fragment` |
 | `rootfs-overlay/etc/inittab` | the root shell on the USB serial port (`ttyGS0`) |
