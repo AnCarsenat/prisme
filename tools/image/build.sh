@@ -4,7 +4,8 @@
 # ~/.cache/prisme (PRISME_CACHE): no sudo, nothing installed on the system.
 #
 #   tools/image/build.sh            # = qemu: QEMU mcimx6ul-evk (i.MX6UL), see run-qemu.sh
-#   tools/image/build.sh g2         # HP Prime G2: pending hardware facts (refuses for now)
+#   tools/image/build.sh g2         # HP Prime G2, milestone 1: the RAM-boot kit (tools/g2/ramboot),
+#                                   # checked by tools/g2/check.sh, deleted if a check fails
 #   tools/image/build.sh qemu source  # only download every source and check its hash
 #
 # Environment:
@@ -40,10 +41,7 @@ JOBS=${PRISME_JOBS:-4}
 
 case $TARGET in
     qemu) DEFCONFIG=pr1sme_qemu_defconfig ;;
-    g2)
-        echo "build.sh g2: the G2 image is pending hardware facts (display, keys, touch, DRAM," >&2
-        echo "power pins); see tools/image/external/board/g2/README.md. Nothing was built." >&2
-        exit 2 ;;
+    g2) DEFCONFIG=pr1sme_g2_defconfig ;;
     *) echo "usage: $0 [qemu|g2]" >&2; exit 2 ;;
 esac
 OUT=$IMG/out-$TARGET
@@ -132,21 +130,67 @@ BIN=$OUT/pr1sme-bin/pr1sme
 #    kernel when it differs from the one last built.
 echo "== Buildroot $BR_VERSION: $DEFCONFIG"
 br "$DEFCONFIG" > /dev/null
-FRAGMENT=$HERE/external/board/common/linux.fragment
+FRAGMENT=$OUT/linux.fragment.current
+cat "$HERE/external/board/common/linux.fragment" > "$FRAGMENT"
+if [ "$TARGET" = g2 ]; then
+    cat "$HERE/external/board/g2/linux/linux.fragment" \
+        "$HERE/external/board/g2/linux/imx6ull-hp-prime-g2.dts" >> "$FRAGMENT"
+fi
 if [ -d "$OUT/build" ] && ! cmp -s "$FRAGMENT" "$OUT/linux.fragment.built"; then
     echo "== kernel fragment changed: rebuilding the kernel"
     br linux-dirclean
 fi
+if [ "$TARGET" = g2 ] && [ -d "$OUT/build" ] &&
+   ! cat "$HERE"/external/board/g2/uboot/*.patch | cmp -s - "$OUT/uboot.patches.built"; then
+    echo "== U-Boot patches changed: rebuilding U-Boot"
+    br uboot-dirclean
+fi
 br
 cp "$FRAGMENT" "$OUT/linux.fragment.built"
+[ "$TARGET" != g2 ] || cat "$HERE"/external/board/g2/uboot/*.patch > "$OUT/uboot.patches.built"
 
-# 6. Report.
+# 6. G2: assemble the RAM-boot kit and check it; a kit that fails a check is deleted.
 I=$OUT/images
+if [ "$TARGET" = g2 ]; then
+    KIT=$OUT/kit
+    rm -rf "$KIT"
+    mkdir -p "$KIT"
+    UB=$(ls -d "$OUT"/build/uboot-*/ | head -1)
+    LK=$(ls -d "$OUT"/build/linux-[0-9]*/ | head -1)
+    cp "$I/u-boot-dtb.imx" "$I/zImage" "$I/imx6ull-hp-prime-g2.dtb" "$I/rootfs.cpio.uboot" "$KIT/"
+    cp "$UB/u-boot.dtb" "$KIT/u-boot.dtb"
+    cp "$UB/.config" "$KIT/u-boot.config"
+    cp "$LK/.config" "$KIT/linux.config"
+    cp "$ROOT/tools/g2/ramboot/ramboot.uu" "$KIT/"
+    {
+        echo "Pr1sme G2 RAM-boot kit (milestone 1), built $(date -u +%Y-%m-%dT%H:%MZ)"
+        echo "source: $(cd "$ROOT" && git describe --always --dirty 2>/dev/null || echo unknown)"
+        echo "U-Boot: $(basename "$UB")  Linux: $(basename "$LK")  Buildroot: $BR_VERSION"
+    } > "$KIT/KIT-INFO"
+    (cd "$KIT" && sha256sum -- * > SHA256SUMS)
+    echo "== safety check of the kit (tools/g2/check.sh)"
+    if ! "$ROOT/tools/g2/check.sh" "$KIT"; then
+        rm -rf "$KIT"
+        echo "build.sh g2: the kit FAILED its safety check and was deleted." >&2
+        exit 1
+    fi
+fi
+
+# 7. Report.
 echo
 echo "Pr1sme image ($TARGET) in $I, built in $(( ($(date +%s) - start) / 60 )) min:"
-for f in zImage imx6ul-14x14-evk.dtb rootfs.cpio.gz; do
+case $TARGET in
+    qemu) FILES="zImage imx6ul-14x14-evk.dtb rootfs.cpio.gz" ;;
+    g2) FILES="u-boot-dtb.imx zImage imx6ull-hp-prime-g2.dtb rootfs.cpio.uboot" ;;
+esac
+for f in $FILES; do
     printf '  %-24s %8s KiB\n' "$f" $(( $(stat -c %s "$I/$f") / 1024 ))
 done
 printf '  %-24s %8s KiB\n' "(rootfs unpacked)" "$(du -sk --apparent-size "$OUT/target" | cut -f1)"
 printf '  %-24s %8s KiB\n' "(/usr/bin/pr1sme)" $(( $(stat -c %s "$OUT/target/usr/bin/pr1sme") / 1024 ))
-echo "Run it: tools/image/run-qemu.sh   (smoke test: tools/image/run-qemu.sh --smoke)"
+if [ "$TARGET" = g2 ]; then
+    echo "The RAM-boot kit, checked: $OUT/kit. First test on a G2 (a human step, nothing written to"
+    echo "the calculator): docs/GUIDE.md, then tools/g2/ramboot/ramboot.sh."
+else
+    echo "Run it: tools/image/run-qemu.sh   (smoke test: tools/image/run-qemu.sh --smoke)"
+fi

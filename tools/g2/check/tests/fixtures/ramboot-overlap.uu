@@ -1,0 +1,16 @@
+uuu_version 1.5.0
+# Test fixture for tools/g2/check: ramboot-overlap.uu (must be refused).
+# Pr1sme on the HP Prime G2, milestone 1: a RAM boot. The i.MX ROM's Serial Download
+# Protocol (SDP) copies each file into the calculator's RAM, then starts U-Boot. Nothing
+# is written to the calculator's NAND, fuses or PMIC; power it off (or press RESET) and
+# it is a stock HP Prime again. tools/g2/check refuses any other kind of line here.
+#
+# 1. The ROM runs U-Boot's DCD (DRAM set-up), then copies U-Boot to 0x877ff000 (from its IVT).
+SDP: boot -f u-boot-dtb.imx -nojump
+# 2. Linux, its device tree and the initramfs (U-Boot's kernel_addr_r, fdt_addr_r,
+#    ramdisk_addr_r: board/g2/uboot, mx6ull_prime.env).
+SDP: write -f zImage -addr 0x80800000
+SDP: write -f imx6ull-hp-prime-g2.dtb -addr 0x83000000
+SDP: write -f rootfs.cpio.uboot -addr 0x80800020
+# 3. Start U-Boot: it waits for the USB console, prints the read-only diagnostics, boots Linux.
+SDP: jump -f u-boot-dtb.imx -ivt

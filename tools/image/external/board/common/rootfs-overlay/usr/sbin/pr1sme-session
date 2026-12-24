@@ -4,6 +4,12 @@
 export HOME=/home/user
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 cd "$HOME" || cd /
+# No screen (the G2 in milestone 1: its display driver is not there yet): say so once and wait,
+# rather than restart pr1sme every second.
+if [ ! -e "${PRISME_FB:-/dev/fb0}" ]; then
+    echo "pr1sme-session: no ${PRISME_FB:-/dev/fb0}, pr1sme not started (use the shell)"
+    exec sleep 2147483647
+fi
 echo "pr1sme-session: starting /usr/bin/pr1sme"
 /usr/bin/pr1sme
 echo "pr1sme-session: pr1sme exited with status $?; restarting"

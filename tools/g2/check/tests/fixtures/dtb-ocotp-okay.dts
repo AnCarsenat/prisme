@@ -1,0 +1,27 @@
+// Test fixture for tools/g2/check (prisme-g2-check): dtb-ocotp-okay
+/dts-v1/;
+/ {
+	model = "fixture";
+	soc {
+		
+		nand-controller@1806000 {
+			compatible = "fsl,imx6q-gpmi-nand";
+			status = "disabled";
+		};
+		efuse@21bc000 {
+			compatible = "fsl,imx6ull-ocotp", "syscon";
+			status = "okay";
+		};
+		i2c@21a0000 {
+			compatible = "fsl,imx6ul-i2c", "fsl,imx21-i2c";
+			pmic@8 {
+				compatible = "nxp,pf1550";
+				status = "disabled";
+			};
+		};
+		keypad@20b8000 {
+			compatible = "fsl,imx6ul-kpp", "fsl,imx21-kpp";
+			
+		};
+	};
+};

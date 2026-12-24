@@ -1,36 +1,61 @@
-# HP Prime G2 board support — pending hardware facts
+# HP Prime G2 board support — milestone 1 (RAM boot), untested on hardware
 
-The G2 image (`tools/image/build.sh g2`) is deliberately not built yet: its device tree and
-kernel fragment need facts confirmed on real units, not guesses (AGENTS.md, `boot/CONTRACT.md`).
+`tools/image/build.sh g2` builds everything the first device test needs and assembles the kit
+for [`tools/g2/ramboot`](../../../../g2/ramboot) (human procedure:
+[`docs/GUIDE.md`](../../../../../docs/GUIDE.md#first-test-on-a-g2-ram-boot-nothing-written)).
+**Nothing here has run on a G2 yet.** The facts behind it are desk research
+([`docs/HARDWARE.md`](../../../../../docs/HARDWARE.md)); the test is what confirms them.
 
-## Known so far (desk research, to confirm on our units; sources in `docs/HARDWARE.md`)
-
-- SoC i.MX6ULL (Cortex-A7), **256 MiB DDR3 at 0x80000000**.
-- Mainline Linux has **no** HP Prime device tree. The starting point is zephray's *prinux*
-  work (GPL-2.0): `zephray/linux-imx-pne`, `arch/arm/boot/dts/imx6ull-14x14-prime.dts` (and its
-  `-nobbt` variant) plus an mxsfb patch for the panel (ILI9322, LCDIF 8-bit serial RGB). Nothing
-  from it is copied here yet; importing it needs a licence/provenance note (AGENTS.md).
-- Mainline drivers exist for the other blocks (PF1550 PMIC/charger/on-key, Goodix touch,
-  imx_keypad, chipidea USB); the likely gap is LCDIF serial RGB in DRM mxsfb.
-
-## Still needed
-
-| Needed | For |
+| Here | What |
 |---|---|
-| A G2 DTS (from prinux, rebased on mainline, reviewed) | `/dev/fb0`, keys, touch, power |
-| Panel bring-up on mainline (serial RGB) | the framebuffer |
-| Touch controller per production lot (GT5688 or other) | evdev touch |
-| UART pads (if any) or a USB gadget console | debug console |
-| How the image is RAM-loaded (ROM SDP + U-Boot, gated human step) | the first boot |
+| `uboot/0001-…patch` | U-Boot board `mx6ull_prime`: DCD, device tree (UART1, I2C1/2, USB OTG), RAM-only environment with the read-only diagnostics (`pr1sme_diag`) and the boot (`pr1sme_linux`), console on USB CDC ACM (0525:a4a7) |
+| `uboot/0002-…patch` | `CONFIG_PRISME_READONLY`: U-Boot without `mw`, `mm`, `nm`, `cp`, `i2c mw/mm/nm/write` |
+| `linux/imx6ull-hp-prime-g2.dts` | Linux 6.18 device tree |
+| `linux/linux.fragment` | the G2 kernel options (safety, size, G2 drivers), after `board/common/linux.fragment` |
+| `rootfs-overlay/etc/inittab` | the root shell on the USB serial port (`ttyGS0`) |
 
-## Safety rules for every G2 image
+## Safety rules (enforced on the built files by `tools/g2/check.sh`, not by these comments)
 
-1. **RAM boot via initramfs only.** Nothing is written to the calculator.
-2. **NAND controller disabled in the device tree** (`&gpmi { status = "disabled"; }`) and
-   `CONFIG_MTD_NAND_GPMI_NAND` off. The stock Prime DTS has `nand-on-flash-bbt`: Linux would
-   *write* a bad-block table into the stock unit's NAND.
-3. **No fuse (OCOTP) writes**: no `nvmem` write path; any U-Boot used has `CONFIG_CMD_FUSE=n`
-   and `CONFIG_CMD_NAND=n`; no U-Boot `nand`/`fuse` commands are ever run.
-4. No PF1550 regulator voltage writes in early tests.
+1. **RAM boot only.** The root filesystem is an initramfs; the U-Boot environment lives in RAM.
+2. **No NAND access.** `&gpmi` disabled in both device trees; the kernel has no MTD at all
+   (zephray's non-`nobbt` tree has `nand-on-flash-bbt`: Linux would *write* a bad-block table
+   into HP's NAND); U-Boot has no NAND, MTD, UBI, MMC or SPI-flash code or command.
+3. **No fuse writes.** U-Boot: no `fuse` command (`hab_status` and `md` of the OCOTP shadow
+   registers only read). Linux: no OCOTP nvmem driver, OCOTP node disabled, no `/dev/mem`.
+4. **No PMIC voltage writes.** No PF1550 regulator or charger driver; the PF1550 node is
+   disabled (the mainline core driver, 6.19+, unlocks the PMIC's OTP/test registers at probe);
+   no cpufreq; no userspace I2C (`/dev/i2c-*`); U-Boot's I2C write subcommands compiled out
+   (it only reads the PMIC: ID and charger status).
+5. **No flashing route from the host.** U-Boot has no DFU, fastboot, SDP, mass storage, bmode;
+   the uuu script may only contain `SDP: boot`, `SDP: write -addr` (to RAM) and `SDP: jump`.
 
-`build.sh g2` will check rules 2 and 3 on the built DTB and kernel config and refuse otherwise.
+## What milestone 1 has and lacks
+
+| Block | State |
+|---|---|
+| DRAM (256 MiB DDR3) | zephray's DCD, run by the ROM |
+| Console | USB serial: U-Boot's CDC ACM, then Linux `g_serial` (`ttyGS0`); UART1 too (no known pads) |
+| Keypad (i.MX KPP, 50 keys) | `imx-keypad` with Pr1sme's codes (`crates/hal-linux/src/keymap.rs`). Which key sits at each matrix position is read from zephray's comments (the alpha legends); confirm with `evtest` / `hexdump /dev/input/event*` |
+| Touch | Goodix `gt5688` on I2C2 0x14 (other lots may carry another controller) |
+| Battery voltage | ADC1 channel 1 through IIO (reference assumed 3.3 V) |
+| RTC | SNVS |
+| Display (LCDIF + ILI9322, 8-bit serial RGB) | **off**: mainline DRM mxsfb has no serial-RGB mode; zephray patched the old fbdev driver (commit "prime: modify mxsfb to support serial rgb mode"). Port in milestone 2. pr1sme waits (no `/dev/fb0`) |
+| On key, charger (PF1550) | **off** (see rule 4); milestone 2, after review |
+| Backlight (PWM7), LED, suspend, cpufreq | off |
+
+Sizes (2026-12-24 build): `zImage` 3.6 MiB, gzip (the generic i.MX kernel: 11 MiB), DTB
+25 KiB, `u-boot-dtb.imx` 207 KiB, `rootfs.cpio.uboot` 13.3 MiB.
+
+## Provenance and licences
+
+| What | From | Licence |
+|---|---|---|
+| U-Boot | mainline v2026.10 (Buildroot's pinned, hashed release) | GPL-2.0+ |
+| DCD (`imximage.cfg` DATA lines) | zephray/uboot, branch `imx_v2018.03_4.14.98_2.0.0_ga`, commit `83c84d5e5b7a72855f4455c499b23ee6ead4f74d`, `board/hp/mx6ull_prime/imximage.cfg` (sha256 `1cb4cef2…aee41`); plugin and CSF variants dropped | GPL-2.0+ |
+| U-Boot board file, header, Kconfig | written for Pr1sme from mainline `board/nxp/mx6ullevk` (Freescale, GPL-2.0+) | GPL-2.0+ |
+| Pin data (U-Boot and Linux device trees), keypad positions, I2C addresses, interrupt lines | zephray/linux-imx-pne, branch `imx_4.14.98_2.0.0_ga`, commit `371433a62906e13328dd50818e5206cec6b33ce3`, `arch/arm/boot/dts/imx6ull-14x14-prime-nobbt.dts` (sha256 `c470f904…b4d4`) | GPL-2.0-only (the Linux DTS keeps that SPDX header; it is a separate file built into the separate DTB, ADR-0008 aggregation) |
+| Read-only commands patch (`0002`) | written for Pr1sme | GPL-2.0+ |
+
+Nothing from HP's firmware (ADR-0003); nothing from Lefony OS. The U-Boot patches are in
+`git format-patch` form, applied by Buildroot (`BR2_TARGET_UBOOT_PATCH`); to refresh them,
+apply them to a U-Boot v2026.10 tree, commit, and `git format-patch -2`.

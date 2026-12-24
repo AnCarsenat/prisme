@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * HP Prime G2 calculator (i.MX6ULL, 256 MiB DDR3): Pr1sme device tree for mainline Linux
+ * 6.18, milestone 1 (RAM boot over USB, nothing written to the calculator).
+ *
+ * Adapted from zephray's imx6ull-14x14-prime-nobbt.dts, GPL-2.0-only,
+ * Copyright (C) 2016 Freescale Semiconductor, Inc., and zephray:
+ *   https://github.com/zephray/linux-imx-pne
+ *   branch imx_4.14.98_2.0.0_ga, commit 371433a62906e13328dd50818e5206cec6b33ce3,
+ *   arch/arm/boot/dts/imx6ull-14x14-prime-nobbt.dts
+ *   (sha256 c470f90401b58c2337284c60af212ca18bb06aa3fcea26a39adc1df6616eb4d4).
+ * Taken from it: pin multiplexing and pad settings, the I2C addresses, the touch and PMIC
+ * interrupt lines, the keypad matrix positions. Changed: the key codes (Pr1sme's
+ * G2_KEYPAD contract, crates/hal-linux/src/keymap.rs), the touch compatible (the units
+ * seen so far carry a GT5688), and everything that could write to the calculator, below.
+ * Provenance: tools/image/external/board/g2/README.md. Nothing here comes from HP's
+ * firmware (ADR-0003).
+ *
+ * SAFETY (milestone 1, enforced by tools/g2/check.sh on the compiled DTB):
+ *  - &gpmi (the NAND controller) is disabled. zephray's non-"nobbt" tree has
+ *    nand-on-flash-bbt, which makes Linux WRITE a bad-block table into HP's NAND.
+ *  - The PF1550 PMIC is described but disabled: the mainline driver (6.19+, not in 6.18)
+ *    unlocks the PMIC's OTP/test registers at probe, more than a read; no regulator is
+ *    described, so Linux can never change a PMIC voltage. The On key (KEY_POWER from the
+ *    PF1550 on-key) therefore waits for milestone 2.
+ *  - No OCOTP (fuse) consumer, no cpufreq operating points (they change core voltages).
+ *  - The display (LCDIF + ILI9322, 8-bit serial RGB) is disabled: mainline DRM mxsfb has
+ *    no serial-RGB mode (zephray patched the old fbdev driver). Milestone 1 proves the
+ *    boot through the USB serial console instead.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include "nxp/imx/imx6ull.dtsi"
+
+/ {
+	model = "HP Prime G2";
+	compatible = "hp,prime-g2", "fsl,imx6ull";
+
+	chosen {
+		stdout-path = &uart1;
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x10000000>;
+	};
+
+	/* The ADC reference: VDD_ADC, assumed 3.3 V (no control, nothing is switched). */
+	reg_vref_adc: regulator-vref-adc {
+		compatible = "regulator-fixed";
+		regulator-name = "vref-adc";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+	};
+};
+
+/* Battery voltage on ADC1 channel 1 (pad GPIO1_IO01): in_voltage1_raw. */
+&adc1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_adc1>;
+	vref-supply = <&reg_vref_adc>;
+	num-channels = <2>;
+	status = "okay";
+};
+
+/* NAND controller: OFF. Nothing may touch HP's NAND in milestone 1. */
+&gpmi {
+	status = "disabled";
+};
+
+&i2c1 {
+	clock-frequency = <100000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_i2c1>;
+	status = "okay";
+
+	/* Disabled in milestone 1, see the header. */
+	pmic@8 {
+		compatible = "nxp,pf1550";
+		reg = <0x08>;
+		/* interrupt: pad SNVS_TAMPER4 (GPIO5_IO04, in iomuxc-snvs) */
+		interrupt-parent = <&gpio5>;
+		interrupts = <4 IRQ_TYPE_LEVEL_LOW>;
+		status = "disabled";
+
+		onkey {
+			compatible = "nxp,pf1550-onkey";
+			linux,keycode = <KEY_POWER>;
+			wakeup-source;
+		};
+	};
+};
+
+&i2c2 {
+	clock-frequency = <100000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_i2c2>;
+	status = "okay";
+
+	touchscreen@14 {
+		compatible = "goodix,gt5688";
+		reg = <0x14>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_touch>;
+		interrupt-parent = <&gpio1>;
+		interrupts = <25 IRQ_TYPE_EDGE_FALLING>;
+		irq-gpios = <&gpio1 25 0>;
+		reset-gpios = <&gpio1 24 0>;
+	};
+};
+
+/*
+ * The 50-key matrix. Positions from zephray's tree; which G2 key sits at each one is read
+ * from zephray's comments (the key's alphabetic legend), to confirm on a unit (evtest).
+ * Codes: the G2_KEYPAD table of crates/hal-linux/src/keymap.rs.
+ */
+&kpp {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_kpp>;
+	keypad,num-rows = <8>;
+	keypad,num-columns = <8>;
+	linux,keymap = <
+		MATRIX_KEY(1, 0, KEY_F23)		/* EEX (P) */
+		MATRIX_KEY(1, 1, KEY_KP0)		/* 0 (") */
+		MATRIX_KEY(1, 2, KEY_KPSLASH)		/* ÷ (T) */
+		MATRIX_KEY(1, 3, KEY_KPASTERISK)	/* × (X) */
+		MATRIX_KEY(1, 4, KEY_KPMINUS)		/* − (:) */
+		MATRIX_KEY(1, 5, KEY_KPPLUS)		/* + (;) */
+		MATRIX_KEY(1, 6, KEY_SPACE)		/* Space */
+		MATRIX_KEY(1, 7, KEY_LEFT)		/* Left */
+		MATRIX_KEY(2, 0, KEY_BACKSPACE)		/* Backspace */
+		MATRIX_KEY(2, 1, KEY_F13)		/* x,t,θ,n (D) */
+		MATRIX_KEY(2, 2, KEY_F11)		/* Template (C) */
+		MATRIX_KEY(2, 3, KEY_LEFTALT)		/* Alpha */
+		MATRIX_KEY(2, 4, KEY_F14)		/* a b/c (E) */
+		MATRIX_KEY(2, 5, KEY_F9)		/* Vars (A) */
+		MATRIX_KEY(2, 6, KEY_F16)		/* sin (G) */
+		MATRIX_KEY(2, 7, KEY_F10)		/* Toolbox (B) */
+		MATRIX_KEY(3, 0, KEY_F22)		/* (−) (M) */
+		MATRIX_KEY(3, 1, KEY_F21)		/* x² (L) */
+		MATRIX_KEY(3, 2, KEY_F20)		/* Log (K) */
+		MATRIX_KEY(3, 3, KEY_F19)		/* Ln (J) */
+		MATRIX_KEY(3, 4, KEY_F18)		/* tan (I) */
+		MATRIX_KEY(3, 5, KEY_F17)		/* cos (H) */
+		MATRIX_KEY(3, 6, KEY_LEFTSHIFT)		/* Shift */
+		MATRIX_KEY(3, 7, KEY_F15)		/* x^y (F) */
+		MATRIX_KEY(4, 0, KEY_F5)		/* Num */
+		MATRIX_KEY(4, 1, KEY_F4)		/* Plot */
+		MATRIX_KEY(4, 2, KEY_F3)		/* Symb */
+		MATRIX_KEY(4, 3, KEY_HOME)		/* Home */
+		MATRIX_KEY(4, 4, KEY_F2)		/* Apps */
+		MATRIX_KEY(4, 5, KEY_DOWN)		/* Down */
+		MATRIX_KEY(4, 6, KEY_ESC)		/* Esc */
+		MATRIX_KEY(4, 7, KEY_KPLEFTPAREN)	/* ( ) (N) */
+		MATRIX_KEY(5, 0, KEY_KP9)		/* 9 (S) */
+		MATRIX_KEY(5, 1, KEY_F7)		/* CAS */
+		MATRIX_KEY(5, 2, KEY_F8)		/* Menu */
+		MATRIX_KEY(5, 3, KEY_F6)		/* View */
+		MATRIX_KEY(5, 4, KEY_UP)		/* Up */
+		MATRIX_KEY(5, 5, KEY_KP1)		/* 1 (Y) */
+		MATRIX_KEY(5, 6, KEY_KPDOT)		/* . */
+		MATRIX_KEY(5, 7, KEY_F1)		/* Help */
+		MATRIX_KEY(6, 0, KEY_KPCOMMA)		/* , (O) */
+		MATRIX_KEY(6, 1, KEY_KP8)		/* 8 (R) */
+		MATRIX_KEY(6, 2, KEY_KP7)		/* 7 (Q) */
+		MATRIX_KEY(6, 3, KEY_KP6)		/* 6 (W) */
+		MATRIX_KEY(6, 4, KEY_KP5)		/* 5 (V) */
+		MATRIX_KEY(6, 5, KEY_KP4)		/* 4 (U) */
+		MATRIX_KEY(6, 6, KEY_KP3)		/* 3 (#) */
+		MATRIX_KEY(6, 7, KEY_KP2)		/* 2 (Z) */
+		MATRIX_KEY(7, 0, KEY_ENTER)		/* Enter */
+		MATRIX_KEY(7, 1, KEY_RIGHT)		/* Right */
+	>;
+	status = "okay";
+};
+
+/* Display: OFF in milestone 1 (no serial-RGB mode in mainline DRM mxsfb). */
+&lcdif {
+	status = "disabled";
+};
+
+/* Fuses: no Linux consumer (CONFIG_NVMEM_IMX_OCOTP is off too). */
+&ocotp {
+	status = "disabled";
+};
+
+/* UART1: the SoC's console UART (no known pads on the G2; harmless if unconnected). */
+&uart1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_uart1>;
+	status = "okay";
+};
+
+/* The micro-USB port: a USB device (gadget serial console, ttyGS0). */
+&usbotg1 {
+	dr_mode = "peripheral";
+	srp-disable;
+	hnp-disable;
+	adp-disable;
+	status = "okay";
+};
+
+&usbphy1 {
+	fsl,tx-d-cal = <106>;
+};
+
+&iomuxc {
+	pinctrl_adc1: adc1grp {
+		fsl,pins = <
+			MX6UL_PAD_GPIO1_IO01__GPIO1_IO01	0x000b0
+		>;
+	};
+
+	pinctrl_i2c1: i2c1grp {
+		fsl,pins = <
+			MX6UL_PAD_UART4_TX_DATA__I2C1_SCL	0x4001b8b0
+			MX6UL_PAD_UART4_RX_DATA__I2C1_SDA	0x4001b8b0
+		>;
+	};
+
+	pinctrl_i2c2: i2c2grp {
+		fsl,pins = <
+			MX6UL_PAD_UART5_TX_DATA__I2C2_SCL	0x4001b8b0
+			MX6UL_PAD_UART5_RX_DATA__I2C2_SDA	0x4001b8b0
+		>;
+	};
+
+	pinctrl_kpp: kppgrp {
+		fsl,pins = <
+			MX6UL_PAD_ENET1_RX_EN__KPP_ROW01	0x1b010
+			MX6UL_PAD_ENET1_TX_DATA1__KPP_ROW02	0x1b010
+			MX6UL_PAD_ENET1_TX_CLK__KPP_ROW03	0x1b010
+			MX6UL_PAD_ENET2_RX_DATA0__KPP_ROW04	0x1b010
+			MX6UL_PAD_ENET2_RX_EN__KPP_ROW05	0x1b010
+			MX6UL_PAD_ENET2_TX_DATA1__KPP_ROW06	0x1b010
+			MX6UL_PAD_ENET2_TX_CLK__KPP_ROW07	0x1b010
+			MX6UL_PAD_ENET1_RX_DATA1__KPP_COL00	0x110b0
+			MX6UL_PAD_ENET1_TX_DATA0__KPP_COL01	0x110b0
+			MX6UL_PAD_ENET1_TX_EN__KPP_COL02	0x110b0
+			MX6UL_PAD_ENET1_RX_ER__KPP_COL03	0x110b0
+			MX6UL_PAD_ENET2_RX_DATA1__KPP_COL04	0x110b0
+			MX6UL_PAD_ENET2_TX_DATA0__KPP_COL05	0x110b0
+			MX6UL_PAD_ENET2_TX_EN__KPP_COL06	0x110b0
+			MX6UL_PAD_ENET2_RX_ER__KPP_COL07	0x110b0
+		>;
+	};
+
+	pinctrl_touch: touchgrp {
+		fsl,pins = <
+			MX6UL_PAD_UART3_TX_DATA__GPIO1_IO24	0x17059	/* reset */
+			MX6UL_PAD_UART3_RX_DATA__GPIO1_IO25	0x1b0b0	/* interrupt */
+		>;
+	};
+
+	pinctrl_uart1: uart1grp {
+		fsl,pins = <
+			MX6UL_PAD_UART1_TX_DATA__UART1_DCE_TX	0x1b0b1
+			MX6UL_PAD_UART1_RX_DATA__UART1_DCE_RX	0x1b0b1
+		>;
+	};
+};

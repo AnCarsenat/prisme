@@ -22,6 +22,7 @@ members = [
     "payloads/linux-calc/device",
     "payloads/linux-calc/launcher",
     "templates/app",
+    "tools/g2/check",
     "tools/sim",
 ]
 

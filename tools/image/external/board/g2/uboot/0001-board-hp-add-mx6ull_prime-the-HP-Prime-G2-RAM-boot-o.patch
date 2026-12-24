@@ -1,0 +1,537 @@
+From 5274f18f4156ac24ac1171cea5b43d03fff57475 Mon Sep 17 00:00:00 2001
+From: Pr1sme <noreply@invalid>
+Date: Thu, 24 Dec 2026 11:59:49 +0100
+Subject: [PATCH 1/2] board: hp: add mx6ull_prime, the HP Prime G2 (RAM boot
+ only)
+
+The HP Prime G2 calculator (i.MX6ULL, 256 MiB DDR3), booted from RAM over
+the i.MX ROM serial downloader. DCD from zephray/uboot (GPL-2.0+, commit
+83c84d5e5b7a), pin data from zephray/linux-imx-pne (commit 371433a62906).
+Console on UART1 and USB CDC ACM; environment in RAM only; no NAND, MMC,
+SPI flash, fuse, DFU, fastboot, SDP or bmode commands.
+---
+ arch/arm/dts/Makefile                        |   1 +
+ arch/arm/dts/imx6ull-hp-prime-g2-u-boot.dtsi |  11 ++
+ arch/arm/dts/imx6ull-hp-prime-g2.dts         |  80 ++++++++++++++
+ arch/arm/mach-imx/mx6/Kconfig                |  11 ++
+ board/hp/mx6ull_prime/Kconfig                |  15 +++
+ board/hp/mx6ull_prime/Makefile               |   3 +
+ board/hp/mx6ull_prime/imximage.cfg           | 103 +++++++++++++++++++
+ board/hp/mx6ull_prime/mx6ull_prime.c         |  44 ++++++++
+ board/hp/mx6ull_prime/mx6ull_prime.env       |  41 ++++++++
+ configs/mx6ull_prime_defconfig               |  82 +++++++++++++++
+ include/configs/mx6ull_prime.h               |  26 +++++
+ 11 files changed, 417 insertions(+)
+ create mode 100644 arch/arm/dts/imx6ull-hp-prime-g2-u-boot.dtsi
+ create mode 100644 arch/arm/dts/imx6ull-hp-prime-g2.dts
+ create mode 100644 board/hp/mx6ull_prime/Kconfig
+ create mode 100644 board/hp/mx6ull_prime/Makefile
+ create mode 100644 board/hp/mx6ull_prime/imximage.cfg
+ create mode 100644 board/hp/mx6ull_prime/mx6ull_prime.c
+ create mode 100644 board/hp/mx6ull_prime/mx6ull_prime.env
+ create mode 100644 configs/mx6ull_prime_defconfig
+ create mode 100644 include/configs/mx6ull_prime.h
+
+diff --git a/arch/arm/dts/Makefile b/arch/arm/dts/Makefile
+index 37d3b6fd..d977ec5b 100644
+--- a/arch/arm/dts/Makefile
++++ b/arch/arm/dts/Makefile
+@@ -803,6 +803,7 @@ dtb-$(CONFIG_MX6UL) += \
+ 
+ dtb-$(CONFIG_MX6ULL) += \
+ 	imx6ull-14x14-evk.dtb \
++	imx6ull-hp-prime-g2.dtb \
+ 	imx6ull-colibri-emmc-eval-v3.dtb \
+ 	imx6ull-colibri-eval-v3.dtb \
+ 	imx6ull-myir-mys-6ulx-eval.dtb \
+diff --git a/arch/arm/dts/imx6ull-hp-prime-g2-u-boot.dtsi b/arch/arm/dts/imx6ull-hp-prime-g2-u-boot.dtsi
+new file mode 100644
+index 00000000..3aa6a76f
+--- /dev/null
++++ b/arch/arm/dts/imx6ull-hp-prime-g2-u-boot.dtsi
+@@ -0,0 +1,11 @@
++// SPDX-License-Identifier: GPL-2.0+
++
++#include "imx6ull-u-boot.dtsi"
++
++&pinctrl_uart1 {
++	bootph-all;
++};
++
++&uart1 {
++	bootph-all;
++};
+diff --git a/arch/arm/dts/imx6ull-hp-prime-g2.dts b/arch/arm/dts/imx6ull-hp-prime-g2.dts
+new file mode 100644
+index 00000000..f4be8e03
+--- /dev/null
++++ b/arch/arm/dts/imx6ull-hp-prime-g2.dts
+@@ -0,0 +1,80 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * HP Prime G2 calculator (i.MX6ULL, 256 MiB DDR3): U-Boot device tree for the
++ * Pr1sme RAM boot. Only the console UART, the two I2C buses (read-only
++ * diagnostics) and the USB OTG port (CDC ACM console) are enabled.
++ *
++ * Pin data from zephray's imx6ull-14x14-prime-nobbt.dts (GPL-2.0,
++ * https://github.com/zephray/linux-imx-pne commit 371433a62906).
++ * The NAND controller is disabled: nothing may touch HP's NAND.
++ */
++
++/dts-v1/;
++
++#include "imx6ull.dtsi"
++
++/ {
++	model = "HP Prime G2";
++	compatible = "hp,prime-g2", "fsl,imx6ull";
++
++	chosen {
++		stdout-path = &uart1;
++	};
++
++	memory@80000000 {
++		device_type = "memory";
++		reg = <0x80000000 0x10000000>;
++	};
++};
++
++&gpmi {
++	status = "disabled";
++};
++
++&i2c1 {
++	clock-frequency = <100000>;
++	pinctrl-names = "default";
++	pinctrl-0 = <&pinctrl_i2c1>;
++	status = "okay";
++};
++
++&i2c2 {
++	clock-frequency = <100000>;
++	pinctrl-names = "default";
++	pinctrl-0 = <&pinctrl_i2c2>;
++	status = "okay";
++};
++
++&uart1 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&pinctrl_uart1>;
++	status = "okay";
++};
++
++&usbotg1 {
++	dr_mode = "peripheral";
++	status = "okay";
++};
++
++&iomuxc {
++	pinctrl_i2c1: i2c1grp {
++		fsl,pins = <
++			MX6UL_PAD_UART4_TX_DATA__I2C1_SCL	0x4001b8b0
++			MX6UL_PAD_UART4_RX_DATA__I2C1_SDA	0x4001b8b0
++		>;
++	};
++
++	pinctrl_i2c2: i2c2grp {
++		fsl,pins = <
++			MX6UL_PAD_UART5_TX_DATA__I2C2_SCL	0x4001b8b0
++			MX6UL_PAD_UART5_RX_DATA__I2C2_SDA	0x4001b8b0
++		>;
++	};
++
++	pinctrl_uart1: uart1grp {
++		fsl,pins = <
++			MX6UL_PAD_UART1_TX_DATA__UART1_DCE_TX	0x1b0b1
++			MX6UL_PAD_UART1_RX_DATA__UART1_DCE_RX	0x1b0b1
++		>;
++	};
++};
+diff --git a/arch/arm/mach-imx/mx6/Kconfig b/arch/arm/mach-imx/mx6/Kconfig
+index cc6369db..e76c84dc 100644
+--- a/arch/arm/mach-imx/mx6/Kconfig
++++ b/arch/arm/mach-imx/mx6/Kconfig
+@@ -449,6 +449,16 @@ config TARGET_MX6UL_ENGICAM
+ 	select SUPPORT_SPL
+ 	imply CMD_DM
+ 
++config TARGET_MX6ULL_PRIME
++	bool "HP Prime G2 calculator (i.MX6ULL), RAM boot only"
++	depends on MX6ULL
++	select DM
++	imply CMD_DM
++	help
++	  The HP Prime G2 graphing calculator, booted from RAM over USB (the
++	  i.MX ROM serial downloader). This board never writes the NAND, the
++	  fuses or the PMIC: see board/hp/mx6ull_prime/README.
++
+ config TARGET_MX6ULL_14X14_EVK
+ 	bool "Support mx6ull_14x14_evk"
+ 	depends on MX6ULL
+@@ -728,6 +738,7 @@ source "board/nxp/mx6sxsabresd/Kconfig"
+ source "board/nxp/mx6sxsabreauto/Kconfig"
+ source "board/nxp/mx6ul_14x14_evk/Kconfig"
+ source "board/nxp/mx6ullevk/Kconfig"
++source "board/hp/mx6ull_prime/Kconfig"
+ source "board/bosch/acc/Kconfig"
+ source "board/grinn/liteboard/Kconfig"
+ source "board/phytec/pcm058/Kconfig"
+diff --git a/board/hp/mx6ull_prime/Kconfig b/board/hp/mx6ull_prime/Kconfig
+new file mode 100644
+index 00000000..b9067447
+--- /dev/null
++++ b/board/hp/mx6ull_prime/Kconfig
+@@ -0,0 +1,15 @@
++if TARGET_MX6ULL_PRIME
++
++config SYS_BOARD
++	default "mx6ull_prime"
++
++config SYS_VENDOR
++	default "hp"
++
++config SYS_CONFIG_NAME
++	default "mx6ull_prime"
++
++config IMX_CONFIG
++	default "board/hp/mx6ull_prime/imximage.cfg"
++
++endif
+diff --git a/board/hp/mx6ull_prime/Makefile b/board/hp/mx6ull_prime/Makefile
+new file mode 100644
+index 00000000..b4868985
+--- /dev/null
++++ b/board/hp/mx6ull_prime/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0+
++
++obj-y  := mx6ull_prime.o
+diff --git a/board/hp/mx6ull_prime/imximage.cfg b/board/hp/mx6ull_prime/imximage.cfg
+new file mode 100644
+index 00000000..5c2cf733
+--- /dev/null
++++ b/board/hp/mx6ull_prime/imximage.cfg
+@@ -0,0 +1,103 @@
++/*
++ * Copyright (C) 2016 Freescale Semiconductor, Inc.
++ *
++ * DCD (DRAM set-up) for the HP Prime G2: the values are zephray's, from
++ * https://github.com/zephray/uboot commit 83c84d5e5b7a72855f4455c499b23ee6ead4f74d,
++ * board/hp/mx6ull_prime/imximage.cfg (GPL-2.0+), measured on the hardware
++ * (not taken from HP code). Pr1sme: the plugin and CSF variants are left out.
++ *
++ * SPDX-License-Identifier:	GPL-2.0+
++ *
++ * Refer docs/README.imxmage for more details about how-to configure
++ * and create imximage boot image
++ *
++ * The syntax is taken as close as possible with the kwbimage
++ */
++
++#include <config.h>
++
++/* image version */
++
++IMAGE_VERSION 2
++
++/*
++ * Boot Device : one of
++ * spi/sd/nand/onenand, qspi/nor
++ */
++
++/* The ROM serial downloader ignores the boot device; "sd" puts the IVT at 0x400. */
++BOOT_FROM	sd
++
++/*
++ * Device Configuration Data (DCD)
++ *
++ * Each entry must have the format:
++ * Addr-type           Address        Value
++ *
++ * where:
++ *	Addr-type register length (1,2 or 4 bytes)
++ *	Address	  absolute address of the register
++ *	value	  value to be stored in the register
++ */
++
++DATA 4 0x020c4068 0xffffffff
++DATA 4 0x020c406c 0xffffffff
++DATA 4 0x020c4070 0xffffffff
++DATA 4 0x020c4074 0xffffffff
++DATA 4 0x020c4078 0xffffffff
++DATA 4 0x020c407c 0xffffffff
++DATA 4 0x020c4080 0xffffffff
++
++DATA 4 0x020E04B4 0x000C0000
++DATA 4 0x020E04AC 0x00000000
++DATA 4 0x020E027C 0x00000030
++DATA 4 0x020E0250 0x00000030
++DATA 4 0x020E024C 0x00000030
++DATA 4 0x020E0490 0x00000030
++DATA 4 0x020E0288 0x000C0030
++DATA 4 0x020E0270 0x00000000
++DATA 4 0x020E0260 0x00000030
++DATA 4 0x020E0264 0x00000030
++DATA 4 0x020E04A0 0x00000030
++DATA 4 0x020E0494 0x00020000
++DATA 4 0x020E0280 0x00000030
++DATA 4 0x020E0284 0x00000030
++DATA 4 0x020E04B0 0x00020000
++DATA 4 0x020E0498 0x00000030
++DATA 4 0x020E04A4 0x00000030
++DATA 4 0x020E0244 0x00000030
++DATA 4 0x020E0248 0x00000030
++DATA 4 0x021B001C 0x00008000
++DATA 4 0x021B0800 0xA1390003
++DATA 4 0x021B080C 0x00150019
++DATA 4 0x021B083C 0x41550153
++DATA 4 0x021B0848 0x40403A3E
++DATA 4 0x021B0850 0x40402F2A
++DATA 4 0x021B081C 0x33333333
++DATA 4 0x021B0820 0x33333333
++DATA 4 0x021B082C 0xf3333333
++DATA 4 0x021B0830 0xf3333333
++DATA 4 0x021B08C0 0x00944009
++DATA 4 0x021B08b8 0x00000800
++DATA 4 0x021B0004 0x0002002D
++DATA 4 0x021B0008 0x1B333030
++DATA 4 0x021B000C 0x3F4354F3
++DATA 4 0x021B0010 0xB66D0B63
++DATA 4 0x021B0014 0x01FF00DB
++DATA 4 0x021B0018 0x00211740
++DATA 4 0x021B001C 0x00008000
++DATA 4 0x021B002C 0x000026D2
++DATA 4 0x021B0030 0x00431023
++DATA 4 0x021B0040 0x00000047
++DATA 4 0x021B0000 0x83180000
++DATA 4 0x021B0890 0x00400A38
++DATA 4 0x021B001C 0x02008032
++DATA 4 0x021B001C 0x00008033
++DATA 4 0x021B001C 0x00048031
++DATA 4 0x021B001C 0x15208030
++DATA 4 0x021B001C 0x04008040
++DATA 4 0x021B0020 0x00007800
++DATA 4 0x021B0818 0x00000227
++DATA 4 0x021B0004 0x0002556D
++DATA 4 0x021B0404 0x00011006
++DATA 4 0x021B001C 0x00000000
+diff --git a/board/hp/mx6ull_prime/mx6ull_prime.c b/board/hp/mx6ull_prime/mx6ull_prime.c
+new file mode 100644
+index 00000000..e5a996c9
+--- /dev/null
++++ b/board/hp/mx6ull_prime/mx6ull_prime.c
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * HP Prime G2 calculator (i.MX6ULL, 256 MiB DDR3), RAM boot only.
++ *
++ * Based on board/nxp/mx6ullevk/mx6ullevk.c (Copyright (C) 2016 Freescale
++ * Semiconductor, Inc.) and on zephray's board/hp/mx6ull_prime (GPL-2.0+,
++ * https://github.com/zephray/uboot, commit 83c84d5e5b7a). Pin setup comes
++ * from the device tree; this file only sizes the DRAM and names the board.
++ *
++ * Nothing here writes the NAND, the fuses or the PMIC (Pr1sme safety rules).
++ */
++
++#include <init.h>
++#include <asm/arch/clock.h>
++#include <asm/arch/imx-regs.h>
++#include <asm/arch/sys_proto.h>
++#include <asm/global_data.h>
++#include <asm/io.h>
++#include <config.h>
++#include <linux/sizes.h>
++
++DECLARE_GLOBAL_DATA_PTR;
++
++int dram_init(void)
++{
++	gd->ram_size = imx_ddr_size();
++
++	return 0;
++}
++
++int board_init(void)
++{
++	/* Address of boot parameters */
++	gd->bd->bi_boot_params = PHYS_SDRAM + 0x100;
++
++	return 0;
++}
++
++int checkboard(void)
++{
++	puts("Board: HP Prime G2 (Pr1sme RAM boot: NAND, fuses and PMIC untouched)\n");
++
++	return 0;
++}
+diff --git a/board/hp/mx6ull_prime/mx6ull_prime.env b/board/hp/mx6ull_prime/mx6ull_prime.env
+new file mode 100644
+index 00000000..304b459f
+--- /dev/null
++++ b/board/hp/mx6ull_prime/mx6ull_prime.env
+@@ -0,0 +1,41 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/*
++ * HP Prime G2, Pr1sme RAM boot. The environment lives in RAM only
++ * (ENV_IS_NOWHERE): nothing is ever saved. Addresses match
++ * tools/g2/ramboot/ramboot.uu, which loads the files there over USB.
++ */
++
++kernel_addr_r=0x80800000
++fdt_addr_r=0x83000000
++ramdisk_addr_r=0x88000000
++initrd_high=0xffffffff
++fdt_high=0xffffffff
++bootargs=console=ttymxc0,115200 console=ttyGS0,115200 PRISME_BOARD=g2
++
++/* The console: UART1 (no known pads) and USB serial (CDC ACM, 0525:a4a7). */
++/* Starting usbacm waits until the computer opens the port (or Ctrl-C). */
++pr1sme_console=setenv stdin serial,usbacm; setenv stdout serial,usbacm;
++	setenv stderr serial,usbacm
++pr1sme_banner=echo; echo "Pr1sme for the HP Prime G2: RAM boot.";
++	echo "Nothing is written to the NAND, the fuses or the PMIC.";
++	echo "Power off or press RESET to return to HP OS."; echo
++
++/* Read-only diagnostics: hab_status, fuse shadows, boot mode, I2C, PMIC, keypad. */
++pr1sme_diag=echo "== Pr1sme G2 diagnostics (read-only) =="; version;
++	echo "-- HAB (secure boot) status"; hab_status;
++	echo "-- OCOTP fuse shadow registers 0x021bc400..: LOCK CFG0-6 MEM0-4 (read)";
++	md.l 0x021bc400 0x30;
++	echo "-- SRC_SBMR1 (BOOT_CFG)"; md.l 0x020d8004 1;
++	echo "-- SRC_SBMR2 (BMOD, SEC_CONFIG, BT_FUSE_SEL)"; md.l 0x020d801c 1;
++	echo "-- SRC_GPR9 SRC_GPR10"; md.l 0x020d8040 2;
++	echo "-- I2C1: PMIC PF1550 expected at 0x08"; i2c dev 0; i2c probe;
++	echo "-- PF1550 registers 0x00-0x0f (device ID, OTP flavor, revision)";
++	i2c md 0x08 0x00 0x10;
++	echo "-- PF1550 charger registers 0x80-0x8f (status)"; i2c md 0x08 0x80 0x10;
++	echo "-- I2C2: touch controller expected at 0x14 (or 0x5d, 0x26)"; i2c dev 1;
++	i2c probe;
++	echo "-- KPP keypad registers (KPCR KPSR KDDR KPDR)"; md.w 0x020b8000 4;
++	echo "== end of diagnostics =="
++
++/* Boot the kernel, device tree and initramfs that ramboot.uu put in RAM. */
++pr1sme_linux=echo "== booting Linux from RAM"; bootz ${kernel_addr_r} ${ramdisk_addr_r} ${fdt_addr_r}
+diff --git a/configs/mx6ull_prime_defconfig b/configs/mx6ull_prime_defconfig
+new file mode 100644
+index 00000000..6f83369a
+--- /dev/null
++++ b/configs/mx6ull_prime_defconfig
+@@ -0,0 +1,82 @@
++CONFIG_ARM=y
++CONFIG_ARCH_MX6=y
++CONFIG_TEXT_BASE=0x87800000
++CONFIG_SYS_MALLOC_LEN=0x1000000
++CONFIG_NR_DRAM_BANKS=1
++CONFIG_ENV_SIZE=0x2000
++CONFIG_MX6ULL=y
++CONFIG_TARGET_MX6ULL_PRIME=y
++CONFIG_DM_GPIO=y
++CONFIG_DEFAULT_DEVICE_TREE="imx6ull-hp-prime-g2"
++CONFIG_IMX_HAB=y
++CONFIG_SUPPORT_RAW_INITRD=y
++CONFIG_BOOTDELAY=5
++CONFIG_USE_BOOTCOMMAND=y
++CONFIG_BOOTCOMMAND="run pr1sme_diag; run pr1sme_linux"
++CONFIG_USE_PREBOOT=y
++CONFIG_PREBOOT="run pr1sme_console; run pr1sme_banner"
++CONFIG_ENV_SOURCE_FILE="mx6ull_prime"
++CONFIG_CONSOLE_MUX=y
++CONFIG_SYS_CONSOLE_IS_IN_ENV=y
++CONFIG_SYS_PBSIZE=532
++CONFIG_HUSH_PARSER=y
++CONFIG_SYS_MAXARGS=32
++CONFIG_PRISME_READONLY=y
++CONFIG_CMD_BOOTZ=y
++CONFIG_CMD_I2C=y
++# CONFIG_CMD_BOOTEFI is not set
++# CONFIG_CMD_ELF is not set
++# CONFIG_CMD_FDT is not set
++# CONFIG_CMD_GO is not set
++# CONFIG_CMD_IMI is not set
++# CONFIG_CMD_XIMG is not set
++# CONFIG_CMD_EXPORTENV is not set
++# CONFIG_CMD_IMPORTENV is not set
++# CONFIG_CMD_SAVEENV is not set
++# CONFIG_CMD_ERASEENV is not set
++# CONFIG_CMD_CRC32 is not set
++# CONFIG_CMD_LOADB is not set
++# CONFIG_CMD_LOADS is not set
++# CONFIG_CMD_FLASH is not set
++# CONFIG_CMD_NAND is not set
++# CONFIG_CMD_MMC is not set
++# CONFIG_CMD_SF is not set
++# CONFIG_CMD_MTD is not set
++# CONFIG_CMD_UBI is not set
++# CONFIG_CMD_FUSE is not set
++# CONFIG_CMD_BMODE is not set
++# CONFIG_CMD_DFU is not set
++# CONFIG_CMD_FASTBOOT is not set
++# CONFIG_CMD_USB_SDP is not set
++# CONFIG_CMD_USB_MASS_STORAGE is not set
++# CONFIG_CMD_PMIC is not set
++# CONFIG_CMD_REGULATOR is not set
++# CONFIG_CMD_GPIO is not set
++# CONFIG_CMD_SETEXPR is not set
++# CONFIG_CMD_NET is not set
++# CONFIG_CMD_EFICONFIG is not set
++CONFIG_OF_CONTROL=y
++CONFIG_ENV_IS_NOWHERE=y
++CONFIG_NO_NET=y
++CONFIG_DM_I2C=y
++CONFIG_SYS_I2C_MXC=y
++# CONFIG_MMC is not set
++# CONFIG_MTD is not set
++CONFIG_PINCTRL=y
++CONFIG_PINCTRL_IMX6=y
++CONFIG_DM_SERIAL=y
++CONFIG_MXC_UART=y
++CONFIG_USB=y
++CONFIG_USB_GADGET=y
++CONFIG_USB_GADGET_MANUFACTURER="Pr1sme"
++CONFIG_USB_GADGET_VENDOR_NUM=0x0525
++CONFIG_USB_GADGET_PRODUCT_NUM=0xa4a7
++CONFIG_CI_UDC=y
++CONFIG_USB_GADGET_DOWNLOAD=y
++CONFIG_USB_FUNCTION_ACM=y
++# CONFIG_USB_FUNCTION_FASTBOOT is not set
++# CONFIG_USB_FUNCTION_SDP is not set
++# CONFIG_USB_FUNCTION_MASS_STORAGE is not set
++# CONFIG_DFU is not set
++# CONFIG_FASTBOOT is not set
++# CONFIG_EFI_LOADER is not set
+diff --git a/include/configs/mx6ull_prime.h b/include/configs/mx6ull_prime.h
+new file mode 100644
+index 00000000..27710dc9
+--- /dev/null
++++ b/include/configs/mx6ull_prime.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: GPL-2.0+ */
++/*
++ * Copyright (C) 2016 Freescale Semiconductor, Inc.
++ *
++ * HP Prime G2 calculator (i.MX6ULL, 256 MiB DDR3), RAM boot only. Based on
++ * include/configs/mx6ullevk.h and zephray's mx6ull_prime.h (GPL-2.0+).
++ */
++#ifndef __MX6ULL_PRIME_CONFIG_H
++#define __MX6ULL_PRIME_CONFIG_H
++
++#include <asm/arch/imx-regs.h>
++#include <linux/sizes.h>
++#include "mx6_common.h"
++
++#define PHYS_SDRAM_SIZE			SZ_256M
++
++#define CFG_MXC_UART_BASE		UART1_BASE
++
++/* Physical Memory Map */
++#define PHYS_SDRAM			MMDC0_ARB_BASE_ADDR
++
++#define CFG_SYS_SDRAM_BASE		PHYS_SDRAM
++#define CFG_SYS_INIT_RAM_ADDR		IRAM_BASE_ADDR
++#define CFG_SYS_INIT_RAM_SIZE		IRAM_SIZE
++
++#endif
+-- 
+2.98.0
+

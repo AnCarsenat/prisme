@@ -24,9 +24,9 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
   give input (`tools/image/run-qemu.sh --gui`). The G2's keypad, touch and PMIC: not modelled.
 - Minimal rootfs + single-launcher init — done in emulation: an initramfs with BusyBox init
   starting `/usr/bin/pr1sme` (restarted if it exits), MicroPython, Giac linked in;
-  `tools/image/run-qemu.sh --smoke` checks it boots, draws, takes keys and restarts. Next: the
-  G2 board files once hardware facts are confirmed (`tools/image/external/board/g2`), a
-  trimmed kernel.
+  `tools/image/run-qemu.sh --smoke` checks it boots, draws, takes keys and restarts. The G2
+  board files and a trimmed kernel (3.6 MiB) exist for the RAM-boot test (phase 4); they are
+  confirmed only once a unit has run them.
 - Rust launcher: touch grid, app lifecycle, backlight/battery stubs.
 - Suspend-to-RAM in emulation where modelable; real STR deferred to hardware.
 
@@ -38,6 +38,17 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
 
 ## Phase 4 — Hardware bring-up (gated, human-run)
 - Hardware facts gathered so far, with sources and confidence: [HARDWARE.md](HARDWARE.md).
+- **Milestone 1, the RAM-boot kit — prepared, untested on hardware**: `tools/image/build.sh g2`
+  builds U-Boot (mainline 2026.10 + an `mx6ull_prime` board: zephray's DCD, read-only commands,
+  environment in RAM), Linux 6.18 with a G2 device tree (keypad, Goodix touch, ADC battery, USB
+  serial console; NAND, fuses, PMIC and display off) and the usual initramfs;
+  `tools/g2/check.sh` refuses any NAND, fuse or PMIC write path in the built files;
+  `tools/g2/ramboot/ramboot.sh` loads it all into RAM over the ROM's USB download mode. Human
+  procedure: [GUIDE.md](GUIDE.md#first-test-on-a-g2-ram-boot-nothing-written). Waiting for a
+  volunteer with a G2.
+- Milestone 2 (after the RAM test): display (serial-RGB LCDIF on mainline DRM), On key and
+  charger (PF1550 drivers, reviewed), idle power-off; then the dual-boot route (ADR-0001 tension,
+  HARDWARE.md §1.2).
 - Confirm RAM size / NAND OOB layout on real units. (open questions)
 - Find and validate an install route (USB if one exists, else SoC recovery mode); verify **HP OS still
   boots** first.
