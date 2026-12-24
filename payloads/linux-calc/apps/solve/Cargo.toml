@@ -1,0 +1,17 @@
+[package]
+name = "prisme-solve"
+description = "Pr1sme Solve app: HP's Solve (equations, numeric solver, systems) and Linear Solver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+libm = "0.2"
+prisme-sdk = { workspace = true }
+
+[dev-dependencies]
+# The test harness.
+prisme-sdk = { workspace = true, features = ["std"] }
