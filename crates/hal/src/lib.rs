@@ -98,6 +98,13 @@ pub trait Platform {
         None
     }
 
+    /// Milliseconds since an arbitrary start (boot, the backend's creation), from a steady clock
+    /// that never goes back, whatever happens to the wall clock. `None` if the backend has none.
+    /// For animations, timers and timeouts; [`Platform::clock`] is the time of day.
+    fn millis(&self) -> Option<u64> {
+        None
+    }
+
     /// False once the backend has been closed (simulator window shut). Payloads exit their
     /// loop then.
     fn is_open(&self) -> bool {

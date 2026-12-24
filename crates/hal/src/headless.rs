@@ -24,6 +24,8 @@ pub struct Headless {
     pub battery: Option<Battery>,
     /// Time to report (fixed, so snapshots are reproducible).
     pub clock: Option<Clock>,
+    /// Steady time to report, in milliseconds (fixed unless a test moves it).
+    pub millis: Option<u64>,
 }
 
 impl Headless {
@@ -110,6 +112,10 @@ impl Platform for Headless {
 
     fn clock(&self) -> Option<Clock> {
         self.clock
+    }
+
+    fn millis(&self) -> Option<u64> {
+        self.millis
     }
 
     fn is_open(&self) -> bool {
