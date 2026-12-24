@@ -62,8 +62,12 @@ about 30 seconds. Disk: 316 MB of sources, 3.3 GB of build output (`~/.cache/pri
   `/usr/sbin/pr1sme-session` with `respawn` (it runs `/usr/bin/pr1sme` and pauses a second if
   it exits, so init restarts it without a tight loop), and a root shell on the serial console
   (press Enter).
-- pr1sme keeps the apps' files under `/var/lib/pr1sme` (in RAM: the initramfs); `/home/user`
-  is a link to its home folder, seeded on start with `programs/hello.py`.
+- pr1sme keeps the apps' files under `/var/lib/pr1sme` (its default `PRISME_ROOT`, in RAM: the
+  initramfs) and seeds its home folder there on start. The rootfs also has a real `/home/user`
+  (`programs/hello.py`, `notes.txt`) owned by an unprivileged `user` (uid 1000, in the
+  overlay's `/etc/passwd` and `/etc/group`; ownership and modes set by
+  [`permissions.txt`](external/board/common/permissions.txt)), so moving pr1sme to
+  `PRISME_ROOT=/` or running the interpreter as that user is a small change.
 - Settings come from the environment; kernel command-line `NAME=value` words reach pr1sme
   through init (`run-qemu.sh` passes `PRISME_IDLE_OFF=0`). See
   [`payloads/linux-calc/README.md`](../../payloads/linux-calc/README.md).

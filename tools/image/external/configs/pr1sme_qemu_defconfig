@@ -34,6 +34,7 @@ BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS=y
 # BR2_TARGET_GENERIC_GETTY is not set
 BR2_SYSTEM_DHCP=""
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_PRISME_PATH)/board/common/rootfs-overlay"
+BR2_ROOTFS_DEVICE_TABLE="system/device_table.txt $(BR2_EXTERNAL_PRISME_PATH)/board/common/permissions.txt"
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_PRISME_PATH)/board/common/post-build.sh"
 
 # Kernel: the 6.18 long-term series as pinned (and hashed) by this Buildroot release.

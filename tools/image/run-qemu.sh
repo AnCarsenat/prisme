@@ -10,9 +10,9 @@
 # QEMU (11.1+) models the i.MX6UL LCDIF, so Linux has a framebuffer; a USB keyboard and a USB
 # tablet (touch) are plugged in. The smoke test waits for pr1sme's "started" line, checks the
 # screen shows the launcher and reacts to a key (screenshots through the QEMU monitor), runs
-# MicroPython from the serial shell, finds the home folder, kills pr1sme and waits for init to
-# start it again. PRISME_SMOKE_TIMEOUT (seconds, default 180) bounds each wait;
-# PRISME_SCREENSHOT=file.png keeps a screenshot of the launcher.
+# MicroPython from the serial shell (and has it read a file in the home folder), kills pr1sme
+# and waits for init to start it again. PRISME_SMOKE_TIMEOUT (seconds, default 180) bounds
+# each wait; PRISME_SCREENSHOT=file.png keeps a screenshot of the launcher.
 set -euo pipefail
 CACHE=${PRISME_CACHE:-$HOME/.cache/prisme}
 I=${PRISME_IMAGE_DIR:-$CACHE/image/out-qemu/images}
@@ -118,6 +118,8 @@ send "micropython -c \"from math import *; print('MP-OK', [n*n for n in range(1,
 wait_for "MP-OK \[1, 4, 9, 16, 25\] 1.4142"
 send "test -f /home/user/programs/hello.py && echo HOME-OK"
 wait_for "^HOME-OK"
+send "micropython -c \"print('FILE-OK', len(open('/home/user/programs/hello.py').read().splitlines()))\""
+wait_for "^FILE-OK 3"
 send "killall pr1sme; echo KILLED"
 wait_for "^KILLED"
 wait_for "pr1sme: started" 2
