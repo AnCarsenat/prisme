@@ -64,7 +64,7 @@ pub fn translate(key: &WKey, text: Option<&str>, ctrl_held: bool) -> Vec<Key> {
                 let c = s.chars().next();
                 // Ctrl+1..6: soft key 1..6, the G2 way (Shift, Menu, then its number).
                 if let Some(d @ '1'..='6') = c {
-                    return vec![Key::Shift, Key::Menu, for_char(d)[0]];
+                    return vec![Key::Shift, Key::Menu, Key::for_char(d)[0]];
                 }
                 return c.and_then(ctrl).into_iter().collect();
             }
