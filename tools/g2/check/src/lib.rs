@@ -12,7 +12,7 @@
 //! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node; Linux: the OCOTP (fuse) node disabled |
 //! | `linux.config` | no modules, no MTD at all, no OCOTP nvmem, no MMC, no PF1550 drivers, no cpufreq, no `/dev/mem`, no I2C or SPI userspace access; an initramfs and the USB serial gadget |
 //! | `u-boot.config` | the `mx6ull_prime` board; environment in RAM only; the read-only command set (`PRISME_READONLY`); no NAND, MTD, UBI, MMC, SPI flash, fuse, DFU, fastboot, SDP, mass-storage, bmode, saveenv, PMIC, regulator or GPIO commands |
-//! | `u-boot-dtb.imx` | an i.MX IVT without plugin; its DCD (run by the ROM) writes only the clock, pin and DRAM controllers |
+//! | `u-boot-dtb.imx` | an i.MX IVT without plugin; its DCD (run by the ROM) writes only the clock, pin and DRAM controllers; no help text of a command `PRISME_READONLY` compiles out |
 //! | `ramboot.uu` | only `SDP: boot -nojump`, `SDP: write -addr` and `SDP: jump -ivt` lines (no `FB:`, `ucmd`, flash, NAND, fuse, burn, erase…); every write inside DRAM, below U-Boot's relocation area, overlapping neither U-Boot nor another write, at the address U-Boot's environment boots from |
 //! | `zImage`, `rootfs.cpio.uboot` | a zImage within the size budget; a U-Boot ramdisk image whose CRC32 matches |
 
@@ -266,6 +266,50 @@ pub fn check_uboot_config(text: &str) -> Report {
     let mut r = Report::default();
     let cfg = parse_config(text);
     check_config(&mut r, "u-boot.config", &cfg, UBOOT_FORBIDDEN, UBOOT_REQUIRED);
+    r
+}
+
+/// Help text of the commands `PRISME_READONLY` compiles out (`mm`, `nm`, `mw`, `cp`,
+/// `i2c mm/mw/nm/write`): none may remain in U-Boot's image, so that `help` lists only what the
+/// prompt accepts and a build where the patch did not apply (the commands still there, with
+/// their help) is caught on the built file, not only in `.config`.
+pub const UBOOT_REMOVED_HELP: &[(&str, &str)] = &[
+    ("memory modify (auto-incrementing address)", "mm"),
+    ("memory modify (constant address)", "nm"),
+    ("memory write (fill)", "mw"),
+    ("memory copy", "cp"),
+    ("i2c mm chip", "i2c mm"),
+    ("i2c mw chip", "i2c mw"),
+    ("i2c nm chip", "i2c nm"),
+    ("write to I2C device", "i2c mm/mw/nm"),
+    ("i2c write memaddress", "i2c write"),
+    ("to I2C; the -s option", "i2c write"),
+];
+
+/// Help text that must be present: `md`'s (a kept command). Without it the search above
+/// would prove nothing (help text missing or not stored as plain text).
+pub const UBOOT_KEPT_HELP: &str = "memory display";
+
+fn find(hay: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Check U-Boot's image (`u-boot-dtb.imx`) for the help text of compiled-out commands.
+pub fn check_uboot_help(img: &[u8]) -> Report {
+    let mut r = Report::default();
+    let tag = "u-boot-dtb.imx";
+    if !find(img, UBOOT_KEPT_HELP.as_bytes()) {
+        r.fail(format!("{tag}: no \"{UBOOT_KEPT_HELP}\" (md's help): U-Boot's help text not found"));
+        return r;
+    }
+    for (text, cmd) in UBOOT_REMOVED_HELP {
+        if find(img, text.as_bytes()) {
+            r.fail(format!("{tag}: help text \"{text}\" of the compiled-out {cmd} is present"));
+        }
+    }
+    if r.is_ok() {
+        r.ok(format!("{tag}: no help text of mm, nm, mw, cp, i2c mm/mw/nm/write"));
+    }
     r
 }
 
@@ -618,6 +662,7 @@ pub fn check_kit(dir: &Path) -> Report {
     r.merge(check_uboot_config(&text("u-boot.config")));
     let (imx, uboot) = check_imx(&data["u-boot-dtb.imx"]);
     r.merge(imx);
+    r.merge(check_uboot_help(&data["u-boot-dtb.imx"]));
     r.merge(check_zimage(&data["zImage"]));
     r.merge(check_ramdisk(&data["rootfs.cpio.uboot"]));
     let (uuu, cmds) = parse_uuu(&text("ramboot.uu"));

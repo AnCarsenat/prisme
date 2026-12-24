@@ -1,4 +1,4 @@
-From c9a2103ed83a1ac50dc9ecd59d24c056e57b47e7 Mon Sep 17 00:00:00 2001
+From fc19ea084f7852b4df39622240a42b57e87738dc Mon Sep 17 00:00:00 2001
 From: Pr1sme <noreply@invalid>
 Date: Thu, 24 Dec 2026 11:59:58 +0100
 Subject: [PATCH 2/2] cmd: add PRISME_READONLY, leaving out the commands that
@@ -7,11 +7,13 @@ Subject: [PATCH 2/2] cmd: add PRISME_READONLY, leaving out the commands that
 mm, nm, mw and cp, and i2c mm, mw, nm and write, are left out so that a
 typo at the prompt of the HP Prime G2 RAM boot cannot program a fuse
 controller register or a PMIC voltage. md, cmp and the i2c reads stay.
+The i2c help text leaves out the removed subcommands too, so it lists
+only what the prompt accepts.
 ---
  cmd/Kconfig |  8 ++++++++
- cmd/i2c.c   | 12 ++++++++----
+ cmd/i2c.c   | 16 ++++++++++++----
  cmd/mem.c   | 16 ++++++++++++----
- 3 files changed, 28 insertions(+), 8 deletions(-)
+ 3 files changed, 32 insertions(+), 8 deletions(-)
 
 diff --git a/cmd/Kconfig b/cmd/Kconfig
 index ff90a870..013fa259 100644
@@ -33,7 +35,7 @@ index ff90a870..013fa259 100644
  	bool "md, mm, nm, mw, cp, cmp, base, loop"
  	default y
 diff --git a/cmd/i2c.c b/cmd/i2c.c
-index e021067e..306444f3 100644
+index e021067e..21a64a45 100644
 --- a/cmd/i2c.c
 +++ b/cmd/i2c.c
 @@ -295,7 +295,7 @@ static int do_i2c_read(struct cmd_tbl *cmdtp, int flag, int argc,
@@ -89,6 +91,24 @@ index e021067e..306444f3 100644
  #if CONFIG_IS_ENABLED(DM_I2C)
  	U_BOOT_CMD_MKENT(flags, 2, 1, do_i2c_flags, "", ""),
  	U_BOOT_CMD_MKENT(olen, 2, 1, do_i2c_olen, "", ""),
+@@ -1960,13 +1964,17 @@ U_BOOT_LONGHELP(i2c,
+ #endif  /* CONFIG_I2C_EDID */
+ 	"i2c loop chip address[.0, .1, .2] [# of objects] - looping read of device\n"
+ 	"i2c md chip address[.0, .1, .2] [# of objects] - read from I2C device\n"
++#if !IS_ENABLED(CONFIG_PRISME_READONLY)
+ 	"i2c mm chip address[.0, .1, .2] - write to I2C device (auto-incrementing)\n"
+ 	"i2c mw chip address[.0, .1, .2] value [count] - write to I2C device (fill)\n"
+ 	"i2c nm chip address[.0, .1, .2] - write to I2C device (constant address)\n"
++#endif
+ 	"i2c probe [address] - test for and show device(s) on the I2C bus\n"
+ 	"i2c read chip address[.0, .1, .2] length memaddress - read to memory\n"
++#if !IS_ENABLED(CONFIG_PRISME_READONLY)
+ 	"i2c write memaddress chip address[.0, .1, .2] length [-s] - write memory\n"
+ 	"          to I2C; the -s option selects bulk write in a single transaction\n"
++#endif
+ #if CONFIG_IS_ENABLED(DM_I2C)
+ 	"i2c flags chip [flags] - set or get chip flags\n"
+ 	"i2c olen chip [offset_length] - set or get chip offset length\n"
 diff --git a/cmd/mem.c b/cmd/mem.c
 index 68eb6989..a4ba9afe 100644
 --- a/cmd/mem.c
