@@ -1,0 +1,15 @@
+[package]
+name = "prisme-hal-linux"
+description = "Pr1sme device backend on Linux: fbdev display, evdev keys and touch, sysfs power"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+prisme-hal = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.191"

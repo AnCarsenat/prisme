@@ -1,5 +1,6 @@
-//! The filesystem Pr1sme apps share (Shell, Files). A trait, so the device can back it with the
-//! real Linux filesystem; [`MemFs`] keeps files in memory (simulator and tests, until then).
+//! The filesystem Pr1sme apps share (Shell, Files). A trait with two backends: [`MemFs`] keeps
+//! files in memory (simulator and tests); `DiskFs` (feature `std`) keeps them on the device's
+//! disk, under a root directory.
 //!
 //! Apps hold a [`SharedFs`]: one filesystem for the whole session, so a file made in the Shell
 //! shows up in Files and survives leaving the app.
@@ -10,6 +11,13 @@
 #![no_std]
 
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
+
+#[cfg(feature = "std")]
+mod disk;
+#[cfg(feature = "std")]
+pub use disk::DiskFs;
 
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -25,6 +33,10 @@ pub enum FsError {
     IsADirectory,
     Exists,
     NotEmpty,
+    /// The disk refused (read-only, not ours). Only from a disk backend.
+    PermissionDenied,
+    /// Any other disk failure. Only from a disk backend.
+    Io,
 }
 
 impl core::fmt::Display for FsError {
@@ -35,6 +47,8 @@ impl core::fmt::Display for FsError {
             FsError::IsADirectory => "Is a directory",
             FsError::Exists => "File exists",
             FsError::NotEmpty => "Directory not empty",
+            FsError::PermissionDenied => "Permission denied",
+            FsError::Io => "Input/output error",
         })
     }
 }
@@ -86,6 +100,29 @@ fn copy_tree(fs: &mut dyn Fs, from: &str, to: &str) -> Result<(), FsError> {
     }
 }
 
+/// Lay down the starting tree on an empty filesystem: `/etc` (hostname, os-release), the home
+/// folder `/home/user` with `programs/hello.py` and `notes.txt`, and `/tmp`. Existing entries
+/// are left alone.
+pub fn seed(fs: &mut dyn Fs) {
+    for d in ["/etc", "/home", "/home/user", "/home/user/programs", "/tmp"] {
+        let _ = fs.mkdir(d);
+    }
+    let files = [
+        ("/etc/hostname", "pr1sme\n"),
+        ("/etc/os-release", "NAME=Pr1sme\nID=prisme\nVERSION=0.1.0\n"),
+        (
+            "/home/user/programs/hello.py",
+            "# Run me from the Python app: run, then Enter.\nfor n in range(1, 6):\n    print(n, n**2, round(sqrt(n), 4))\n",
+        ),
+        ("/home/user/notes.txt", "Welcome to Pr1sme.\nThis is your home folder.\n"),
+    ];
+    for (path, data) in files {
+        if !fs.exists(path) {
+            let _ = fs.write(path, data, false);
+        }
+    }
+}
+
 /// Parent directory of a normalised absolute path ("/" for top-level entries).
 pub fn parent(path: &str) -> &str {
     match path.rfind('/') {
@@ -124,20 +161,10 @@ impl MemFs {
         Self::default()
     }
 
-    /// A small starting tree: a home folder, /etc and /tmp.
+    /// A small starting tree: a home folder, /etc and /tmp (see [`seed`]).
     pub fn seeded() -> Self {
         let mut fs = Self::new();
-        for d in ["/etc", "/home", "/home/user", "/home/user/programs", "/tmp"] {
-            let _ = fs.mkdir(d);
-        }
-        let _ = fs.write("/etc/hostname", "pr1sme\n", false);
-        let _ = fs.write("/etc/os-release", "NAME=Pr1sme\nID=prisme\nVERSION=0.1.0\n", false);
-        let _ = fs.write(
-            "/home/user/programs/hello.py",
-            "# Run me from the Python app: run, then Enter.\nfor n in range(1, 6):\n    print(n, n**2, round(sqrt(n), 4))\n",
-            false,
-        );
-        let _ = fs.write("/home/user/notes.txt", "Welcome to Pr1sme.\nThis is your home folder.\n", false);
+        seed(&mut fs);
         fs
     }
 

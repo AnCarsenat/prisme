@@ -78,6 +78,17 @@ mainline i.MX6ULL support:
   TBD.
 - **CAS integration**: a thin Rust crate wraps libgiac; the launcher and Python both call through it.
 
+### Device backend (`crates/hal-linux`, `payloads/linux-calc/device`)
+
+The launcher talks to a `prisme_hal::Platform`. On Linux that is `prisme-hal-linux`: `/dev/fb0`
+(fbdev, 16/24/32 bpp), evdev keys and touch found by capability, sysfs backlight and battery
+(power_supply, or the G2's ADC voltage through IIO), `poll(2)` for waiting. It is a separate
+crate so `prisme-hal` stays `no_std` without `libc`. The `pr1sme` binary (`/usr/bin/pr1sme` in
+the image) opens it, keeps the apps' files on disk with `prisme_fs::DiskFs`, and runs the
+launcher until SIGTERM. Until suspend is proven on the G2, "off" blanks the panel, and an idle
+timer runs `poweroff` so a RAM-booted calculator does not drain its cell. Keymap, settings and
+file layout: [`payloads/linux-calc/README.md`](../payloads/linux-calc/README.md).
+
 ## Optional payload: bare-metal (`payloads/baremetal/`)
 
 Reserved by ADR-0002/0003 for a later instant-on build. Would be `no_std` Rust on Cortex-A7 with its
