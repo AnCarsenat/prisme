@@ -944,7 +944,7 @@ impl prisme_cas::Cas for Plotter {
         let g: fn(f64) -> Option<f64> = match f {
             "sin(x)" => |x| Some(x.sin()),
             "x^3-3*x" => |x| Some(x * x * x - 3.0 * x),
-            "1/x" => |x| (x != 0.0).then(|| 1.0 / x),
+            "1/x" => |x| (x != 0.0).then_some(1.0 / x),
             "sqrt(-1-x^2)" => |_| None,
             _ => return Err("not in the stand-in".into()),
         };
