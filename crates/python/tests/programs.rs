@@ -49,7 +49,8 @@ fn what_is_not_a_number_is_an_error() {
 fn an_error_in_the_program_names_its_file_and_line() {
     let mut p = programs(&[("oops.py", "@export\ndef f(x):\n    return x\n\nprint(undefined)\n")]);
     let e = p.call(&find(&p, "f"), &[1.0], &mut System::default(), None).unwrap_err();
-    assert_eq!(e, "oops.py: NameError: name 'undefined' is not defined (line 5)");
+    // MicroPython says "isn't defined".
+    assert_eq!(e.replace("isn't", "is not"), "oops.py: NameError: name 'undefined' is not defined (line 5)");
 }
 
 #[test]

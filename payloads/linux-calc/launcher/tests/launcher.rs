@@ -717,6 +717,19 @@ fn golden_calc_calls_a_program() {
     golden(&h, "calc-program.png");
 }
 
+/// Autocompletion offers a program's exported function, its file in the help line; completed,
+/// its argument hint shows inside the brackets.
+#[test]
+fn completion_offers_program_functions_in_calc() {
+    let mut h = with_geo();
+    h.handle(key(Key::D2)); // Calc, textbook
+    press(&mut h, &keys_for("1+ar"));
+    golden(&h, "complete-calc-program.png");
+    h.handle(key(Key::Right)); // area(|)
+    press(&mut h, &keys_for("2"));
+    golden(&h, "complete-calc-program-hint.png");
+}
+
 #[test]
 fn the_toolbox_lists_program_functions_in_calc() {
     let mut h = with_geo();
@@ -1357,7 +1370,8 @@ fn a_script_asks_with_a_menu_a_form_and_a_message_over_its_drawing() {
 #[cfg(not(target_arch = "arm"))]
 #[test]
 fn a_script_asks_over_the_console_and_esc_answers_none() {
-    let code = "from prisme import *\nprint('pick a mode')\nm = menu('Mode', ['deg', 'rad', 'grad'])\nprint('mode', m)\nprint(form('Ask', [('Name', 'ada'), ('Age', 30), ('Exact', False)]))\nprint(form('Again', [('N', 1)]))\n";
+    // The form's values one by one: MicroPython prints a dict in its own order.
+    let code = "from prisme import *\nprint('pick a mode')\nm = menu('Mode', ['deg', 'rad', 'grad'])\nprint('mode', m)\nf = form('Ask', [('Name', 'ada'), ('Age', 30), ('Exact', False)])\nprint(f['Name'], f['Age'], f['Exact'])\nprint(form('Again', [('N', 1)]))\n";
     let mut h = live_python(&[("a.py", code)]);
     run_file(&mut h, 0);
     tick_until(&mut h, |h| h.busy());

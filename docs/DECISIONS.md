@@ -183,6 +183,11 @@ real G2 is a manual, human-run, explicitly gated step**, never done by automatio
 - Some hardware-specific bugs (real NAND timing, power rails, panel quirks) only surface on device;
   those are batched into deliberate, logged hardware sessions.
 
+**Update (2026-12).** QEMU master now models the i.MX6UL display controller (LCDIF), so a
+framebuffer can be tested in emulation; the keypad, touch, PMIC, ADC and NAND are still not
+modelled, and the boot ROM (SDP) cannot be emulated. First contact with a stock G2 needs SDP,
+which means opening the case ([HARDWARE.md](HARDWARE.md) §1).
+
 ---
 
 ## ADR-0008 — License: GPL-3.0-or-later
@@ -387,6 +392,12 @@ down with it.
 a separate process costs a few MB of RAM, acceptable on 256 MB. Python stays blocked in exam mode
 (ADR-0014). Cross-building MicroPython for the rootfs joins the ARM Giac build in the payload work.
 
+*Update.* Pinned to MicroPython **v1.29.0** (commit `0fd6c573`, MIT), built from its own GitHub
+repository by `tools/micropython/build.sh`: the unix port, without ffi, ssl, btree and frozen
+modules (they need other repositories or system libraries), static for ARMv7 musl with the Giac
+toolchain (about 530 KB, stripped). The Python tests pass on it, on the host and as the ARM build
+under `qemu-arm` (`tools/micropython/test.sh`); `docs/PYTHON.md` lists what differs from CPython.
+
 ## ADR-0016 — Exam settings: blocked apps, files, password, time limit
 
 **Context.** Exams differ: some allow a CAS, some only a scientific calculator; some want the
@@ -425,6 +436,16 @@ source; `crates/ui/src/prisme_sans.rs`, generated), GPL-3.0-or-later like the re
 
 **Consequences.** One font to maintain, ours to extend (more scripts, sizes). Every width is
 measured (`font::width`, `fit`, `wrap`); no screen assumes a character width any more.
+
+**Revision (font review).** Digits stay tabular (all 5 px), so number columns in Stats, Matrices
+and the solvers line up when right-aligned. Accents are two-pixel marks over a blank row, so é è
+ê, à â and î ï no longer look alike (î and ï were the same glyph); the dot of i sits over its
+stem; ≤ ≥ rest on the baseline; → has a real head, with ← ↑ ↓ beside it. Added … (Solve cuts
+long text with it; it showed `?`), ≈ ∫ ∂ □ and the Greek letters physics uses (η κ ν ρ τ χ ψ,
+Γ Λ Π). The small face now has every glyph of the normal one except accented letters, ² ³ and
+arrows, since an exponent may hold anything typed. A character without a glyph draws a dotted
+box instead of `?`, and a test scans every string literal in the tree so a new character
+cannot ship without its glyph.
 
 ## Open questions (not yet decided)
 

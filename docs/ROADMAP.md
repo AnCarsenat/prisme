@@ -30,6 +30,7 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
 - Measure RAM/perf; trim Giac feature set to fit. Compare capability vs HP's Giac 1.5.0.
 
 ## Phase 4 — Hardware bring-up (gated, human-run)
+- Hardware facts gathered so far, with sources and confidence: [HARDWARE.md](HARDWARE.md).
 - Confirm RAM size / NAND OOB layout on real units. (open questions)
 - Find and validate an install route (USB if one exists, else SoC recovery mode); verify **HP OS still
   boots** first.
@@ -66,8 +67,9 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
     MicroPython itself.
 - **Making programs easily** (requested): the Program app, done ([PYTHON.md](PYTHON.md)):
   a catalog, templates, snippets, the Toolbox, run/stop, errors that open the editor on their line.
-  Programs' functions are callable from Calc and the CAS by name (numbers in, a number out).
-  Next: more examples and a short guide; program functions in autocompletion.
+  Programs' functions are callable from Calc and the CAS by name (numbers in, a number out),
+  and offered by their autocompletion with argument hints.
+  Next: more examples and a short guide.
 
 **Rule:** no phase starts flashing hardware before Phase 4's recovery path is proven. Everything up
 to Phase 3 is emulator-only and safe for autonomous work.

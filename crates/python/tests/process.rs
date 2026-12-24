@@ -10,6 +10,12 @@ use prisme_python::{Host, Live, Python, Services};
 use prisme_ui::data::Matrix;
 use prisme_ui::{Angle, System};
 
+/// An error in CPython's words: MicroPython, the calculator's interpreter, says "isn't defined"
+/// and "divide by zero" where CPython says "is not defined" and "division by zero".
+fn cpython_words(e: &str) -> String {
+    e.replace("isn't defined", "is not defined").replace("divide by zero", "division by zero")
+}
+
 /// For scripts that do not use `prisme`.
 struct Nothing;
 impl Host for Nothing {
@@ -72,7 +78,10 @@ fn blocks_and_functions() {
 #[test]
 fn errors_are_one_line() {
     let mut p = Process::new();
-    assert_eq!(p.run("1/0", &mut Nothing).error.as_deref(), Some("ZeroDivisionError: division by zero"));
+    assert_eq!(
+        p.run("1/0", &mut Nothing).error.map(|e| cpython_words(&e)).as_deref(),
+        Some("ZeroDivisionError: division by zero")
+    );
     let out = p.run("print('before')\nnope", &mut Nothing);
     assert_eq!(out.text, "before\n");
     assert!(out.error.unwrap().starts_with("NameError"));
@@ -115,7 +124,9 @@ fn math_is_ready_like_on_a_calculator() {
 
 #[test]
 fn version() {
-    assert!(Process::new().name().contains("Python 3."));
+    let name = Process::new().name();
+    // CPython on a desktop, MicroPython (ADR-0015) as on the calculator.
+    assert!(name.starts_with("Python 3.") || name.starts_with("MicroPython 1."), "{name}");
 }
 
 #[test]
@@ -309,7 +320,7 @@ fn a_background_run_prints_asks_and_ends() {
     });
     assert_eq!(out, "awho? ADA\n", "printed text arrives as it is printed, prompt included");
     assert_eq!(asked, ["input:who? "]);
-    assert_eq!(err.as_deref(), Some("ZeroDivisionError: division by zero (line 4)"));
+    assert_eq!(err.map(|e| cpython_words(&e)).as_deref(), Some("ZeroDivisionError: division by zero (line 4)"));
     assert_eq!(ok(&mut p, "name"), "'ada'\n", "the session goes on");
 }
 
@@ -381,7 +392,7 @@ fn the_drawing_example_in_the_guide_runs() {
 #[test]
 fn errors_in_programs_name_their_line() {
     let mut p = Process::new();
-    let err = |p: &mut Process, code: &str| p.run(code, &mut Nothing).error.unwrap();
+    let err = |p: &mut Process, code: &str| cpython_words(&p.run(code, &mut Nothing).error.unwrap());
     assert_eq!(err(&mut p, "x = 1\ny = 2\nprint(z)"), "NameError: name 'z' is not defined (line 3)");
     // Inside a function: the line in the function, where it went wrong.
     assert_eq!(err(&mut p, "def f():\n    return 1/0\n\nf()"), "ZeroDivisionError: division by zero (line 2)");

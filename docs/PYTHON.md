@@ -59,7 +59,10 @@ def helper(x):      # private: only geo.py uses it
 ```
 
 Only top-level functions can be exported, and not names starting with `_`. Then `area(2)` in Calc gives `12.5663706144`, and so do `2area(A+1)`, `area(2)=>B`, `area(1)`
-Enter in RPN, or `area(area(1))`. The Toolbox lists them under **Program**.
+Enter in RPN, or `area(area(1))`. The Toolbox lists them under **Program**, and autocompletion
+offers them as their name is typed: `ar` shows `area(r)` with `area(r)  from geo.py` on the help
+line, **Right** types `area()` with the cursor inside, and the argument hint (`area(r): from
+geo.py`) shows in the brackets. A built-in name comes first where the order ties.
 
 - Calc evaluates the arguments to numbers, then Python runs the program in a fresh session (its
   top-level code too, except under `if __name__ == "__main__":`) and calls the function. Whole
@@ -74,8 +77,12 @@ Enter in RPN, or `area(area(1))`. The Toolbox lists them under **Program**.
   defined in two programs is taken from the first file, A to Z. The screen, keys and `input()` are
   for the Python app; `prisme.cas`, `prisme.calc`, the Home variables, the lists and the
   matrices work.
+- Autocompletion reads the programs when a name starts being typed, when the cursor goes into
+  the brackets of a name it does not know, and when the Toolbox opens: once a name, not at every
+  key (a scan of 20 programs, 800 functions, takes about 2 ms on a PC). A function written
+  while a name is being typed shows from the next name on.
 - Exam mode: when it blocks Python, calls are refused (`programs are not available in exam
-  mode`) and the Program tab is hidden.
+  mode`), the Program tab is hidden and autocompletion offers no program function.
 
 ## The `prisme` module
 
@@ -219,7 +226,25 @@ In the Python app, and in the Shell at the `>>>` prompt, the Toolbox key shows t
 
 Both are read from the running session, so they show what the interpreter really has.
 
-## Not there yet
+## MicroPython and CPython
 
-The module is tested with CPython; it is written to run on MicroPython too, but has not been tried
-on it yet.
+The calculator runs **MicroPython 1.29.0** (ADR-0015); the simulator on a desktop uses
+`micropython` if it is installed, else `python3` (`PRISME_PYTHON` picks another). Everything on
+this page works on both, and the tests run on both: CPython in the gauntlet, MicroPython with
+`tools/micropython/test.sh` (`--arm`: the calculator's own build, under `qemu-arm`). What a
+student may notice on the calculator:
+
+- **Messages** are MicroPython's: `name 'x' isn't defined`, `divide by zero`. A missing indent
+  is a `SyntaxError`, not an `IndentationError`. The line number is given either way.
+- **Dicts** do not keep the order things were put in: `print(form(...))` and `{"b": 1, "a": 2}`
+  print in MicroPython's own order. Reading `r["Size"]` is the same everywhere. `prisme.vars`,
+  `lists` and `matrices` print in name order on both.
+- **Fewer modules**: `math`, `cmath`, `random`, `time`, `collections`, `heapq`, `array`,
+  `struct`, `json`, `re`, `os` and `sys` are there; `statistics`, `fractions`, `decimal`,
+  `datetime`, `itertools`, `functools`, `bisect` and `string` are not. The Toolbox's **Import**
+  tab lists what the running interpreter has.
+- `time.monotonic()` is not in MicroPython's `time`; `prisme.monotonic()` works on both.
+- Floats are 64-bit doubles on both, and print the same.
+
+To build MicroPython yourself: `tools/micropython/build.sh` (this computer) or `--arm` (the
+calculator), see `tools/README.md`.
