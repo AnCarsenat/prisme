@@ -499,7 +499,13 @@ pub enum HostAction {
 }
 
 impl Host {
+    /// A host on a fresh in-memory filesystem (simulator, tests).
     pub fn new(sys: System) -> Self {
+        Self::with_fs(sys, prisme_fs::shared())
+    }
+
+    /// A host whose apps share `fs` (the device passes its on-disk filesystem).
+    pub fn with_fs(sys: System, fs: prisme_fs::SharedFs) -> Self {
         let mut h = Self {
             sys,
             home: Launcher::new(),
@@ -507,7 +513,7 @@ impl Host {
             panel: None,
             shift: false,
             pressed_softkey: None,
-            fs: prisme_fs::shared(),
+            fs,
             toolbox: None,
             fg: (None, 0),
             background: Vec::new(),
@@ -910,9 +916,15 @@ fn toolbox_for(app: &mut dyn App, sys: &System) -> Toolbox {
     app.toolbox(sys).unwrap_or_else(|| if app.name() == "CAS" { Toolbox::cas() } else { Toolbox::new(false) })
 }
 
-/// The main loop. Returns when the platform closes.
+/// The main loop, on an in-memory filesystem. Returns when the platform closes.
 pub fn run<P: Platform>(p: &mut P, theme: Theme) {
-    let mut host = Host::new(System { theme, ..System::default() });
+    run_with_fs(p, theme, prisme_fs::shared())
+}
+
+/// The main loop with the apps' files on `fs` (the device: `prisme_fs::DiskFs`). Returns when
+/// the platform closes.
+pub fn run_with_fs<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs) {
+    let mut host = Host::with_fs(System { theme, ..System::default() }, fs);
     let mut dirty = true;
     let mut shown_minute = None;
     let mut backlight = None;
