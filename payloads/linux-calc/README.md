@@ -3,3 +3,150 @@
 Minimal Linux calculator: tickless kernel, single-launcher init, Rust touch-GUI launcher, and
 Giac/Xcas via a Rust FFI crate (ADR-0003/0004/0005). Userspace above the FFI boundary is
 auto-mergeable; kernel/power bits touching suspend are reviewed.
+
+| Folder | What |
+|---|---|
+| `launcher/` | home screen, global keys, the main loop (`run`, `run_with_fs`) |
+| `apps/` | the apps (Calc, CAS, Graph, Python, Shell, …) |
+| `device/` | `pr1sme`, the program the image starts, on the Linux backend (`crates/hal-linux`) |
+
+## The device program: `pr1sme`
+
+The image starts `/usr/bin/pr1sme` (as root, from init). It is one static ARMv7 binary (musl),
+no shared libraries needed:
+
+```sh
+cargo build --release -p prisme-device --target armv7-unknown-linux-musleabihf
+# -> target/armv7-unknown-linux-musleabihf/release/pr1sme   (about 1.3 MB stripped, without Giac)
+```
+
+```text
+pr1sme [--dark] [--root DIR | --mem]
+```
+
+- `--dark`: dark theme.
+- Files: the apps see `/home/user/...`, `/tmp`, `/etc/hostname` (Shell, Files, Program, Python
+  programs in `/home/user/programs`). On disk they live under a root folder, `--root` or
+  `$PRISME_ROOT`, default **`/var/lib/pr1sme`**: the app path `/home/user/notes.txt` is the file
+  `/var/lib/pr1sme/home/user/notes.txt`. The starting tree (home folder, `programs/hello.py`,
+  `notes.txt`, `/etc`, `/tmp`) is written on first start only; user files are never
+  overwritten. Mount the writable partition there, or pass `--root /` to map paths one to one
+  (then the Shell can delete system files). `..` never leaves the root. If the root cannot be
+  created (read-only filesystem), files are kept in memory and a line is logged. `--mem` forces
+  that.
+- Logs go to stderr, one line each, prefixed `pr1sme:`: the display mode, each input device and
+  what it was taken for, backlight and battery sources, failures.
+- SIGTERM or SIGINT: the main loop ends, the console is put back in text mode, exit 0.
+- Exit 1 if the framebuffer cannot be opened, 2 on a bad argument.
+- Python: the apps start `$PRISME_PYTHON`, else `micropython`, else `python3`, from `PATH`.
+
+### Settings (environment)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PRISME_ROOT` | `/var/lib/pr1sme` | where the apps' files live (see above) |
+| `PRISME_FB` | `/dev/fb0` | framebuffer device |
+| `PRISME_INPUT` | `/dev/input` | folder scanned for `event*` devices |
+| `PRISME_SYSFS` | `/sys` | sysfs root |
+| `PRISME_TTY` | `/dev/tty0` | console switched to graphics mode (`KDSETMODE`) so fbcon stops drawing; `none` to leave it |
+| `PRISME_TOUCH` | — | touch calibration: comma list of `swap-xy`, `invert-x`, `invert-y` |
+| `PRISME_BATTERY` | — | `off`: no battery readout |
+| `PRISME_BATTERY_ADC` | first `/sys/bus/iio/devices/iio:device*/in_voltage1_raw` | IIO raw voltage file of the battery |
+| `PRISME_BATTERY_RATIO` | `2` | cell voltage ÷ ADC voltage (the board's divider): **provisional** |
+| `PRISME_BATTERY_CURVE` | `3300:0,3500:5,3600:10,3700:30,3750:45,3800:55,3850:65,3900:72,4000:84,4100:94,4200:100` | cell `mV:%` points, linear between: **provisional**, generic Li-ion |
+| `PRISME_OFF` | `blank` | what the On key's "off" does: `blank` (backlight off, wait for a key or touch) or `mem` (suspend to RAM via `/sys/power/state`, blanking if refused) |
+| `PRISME_IDLE_OFF` | `15` | minutes without input (on or blanked) before `PRISME_IDLE_OFF_CMD` runs; `0`: never |
+| `PRISME_IDLE_OFF_CMD` | `poweroff` | run with `/bin/sh -c`; the panel is blanked first |
+
+Suspend stays opt-in until suspend and wake-up are proven on a G2 (nobody has done it yet): a
+calculator that suspends but cannot wake loses its RAM-booted system. Without suspend, the idle
+power-off is what keeps a forgotten calculator from draining its cell.
+
+### Display
+
+`/dev/fb0` through `FBIOGET_VSCREENINFO`/`FBIOGET_FSCREENINFO` and `mmap`. The launcher draws
+320×240 RGB565; the backend converts to what the driver reports: 16 bpp (copied as is when it is
+RGB565), 24 or 32 bpp (XRGB8888, which the known G2 Linux port uses), any channel order, using
+`line_length` and the pan offset. A larger framebuffer (QEMU, a PC) shows the panel at its
+top-left; a smaller one its top-left part.
+
+### Input
+
+Every `/dev/input/event*` is examined (`EVIOCGBIT`); with none, the folder is scanned again
+every 2 s. A device is used as:
+
+- **touch** if it has `ABS_X`+`ABS_Y` or `ABS_MT_POSITION_X`+`_Y` (Goodix GT5688/GT928 on the
+  G2, QEMU's `usb-tablet`, a USB touchscreen). The axis ranges (`EVIOCGABS`) are scaled to
+  320×240, then `PRISME_TOUCH` applies. `BTN_TOUCH`/`BTN_LEFT` or the first MT slot's tracking
+  id say whether the finger is down; one Down/Move/Up per `SYN_REPORT`. Only the first finger is
+  followed (no pinch yet).
+- **PC keyboard** if it has the letter keys (QEMU, USB): read like the simulator reads one —
+  what the key types on a **US layout** becomes the G2 keys that type it (`a` → Shift, Alpha,
+  Vars; `A` → Alpha, Vars), Ctrl+letter is a maths key (Ctrl+S sin, C cos, T tan, L ln, G log,
+  P x^y, Q x², N (−), E EEX, X x,t,θ,n, A a b/c), Tab is Shift, Alt is Alpha, Delete is
+  Shift+Backspace, Pause is On; the other keys as in the table below.
+- **G2 keypad** if it has any key of the table below and no letter keys (the matrix keypad, the
+  PMIC's on-key). Presses and releases pass through, so held keys work.
+
+#### Keymap for the device tree
+
+The G2 keypad is the i.MX keypad controller (`imx-keypad`, 8×8 matrix, 50 keys). Its node's
+`linux,keymap` must give each key the code below, `MATRIX_KEY(row, col, code)`; rows and columns
+come from the board. **On is not in the matrix**: it is the PF1550 on-key (`pf1550-onkey`), which
+sends `KEY_POWER`. The table lives in one place, `crates/hal-linux/src/keymap.rs` (`G2_KEYPAD`),
+with a test that every key has one code and no code two keys. Every code means the same on a PC
+keyboard (F1–F12 are the simulator's function keys; F13–F23 do not exist on PC keyboards).
+
+| G2 key | HP code | Linux code | | G2 key | HP code | Linux code |
+|---|---|---|---|---|---|---|
+| Apps | 0 | `KEY_F2` | | Ln | 24 | `KEY_F19` |
+| Symb | 1 | `KEY_F3` | | Log | 25 | `KEY_F20` |
+| Up | 2 | `KEY_UP` | | x² | 26 | `KEY_F21` |
+| Help | 3 | `KEY_F1` | | (−) | 27 | `KEY_F22` |
+| Esc | 4 | `KEY_ESC` | | ( ) | 28 | `KEY_KPLEFTPAREN` |
+| Home | 5 | `KEY_HOME` | | , | 29 | `KEY_KPCOMMA` |
+| Plot | 6 | `KEY_F4` | | Enter | 30 | `KEY_ENTER` |
+| Left | 7 | `KEY_LEFT` | | EEX | 31 | `KEY_F23` |
+| Right | 8 | `KEY_RIGHT` | | 7 8 9 | 32–34 | `KEY_KP7` `KEY_KP8` `KEY_KP9` |
+| View | 9 | `KEY_F6` | | ÷ | 35 | `KEY_KPSLASH` |
+| CAS | 10 | `KEY_F7` | | Alpha | 36 | `KEY_LEFTALT` |
+| Num | 11 | `KEY_F5` | | 4 5 6 | 37–39 | `KEY_KP4` `KEY_KP5` `KEY_KP6` |
+| Down | 12 | `KEY_DOWN` | | × | 40 | `KEY_KPASTERISK` |
+| Menu | 13 | `KEY_F8` | | Shift | 41 | `KEY_LEFTSHIFT` |
+| Vars | 14 | `KEY_F9` | | 1 2 3 | 42–44 | `KEY_KP1` `KEY_KP2` `KEY_KP3` |
+| Toolbox | 15 | `KEY_F10` | | − | 45 | `KEY_KPMINUS` |
+| Template | 16 | `KEY_F11` | | **On** | 46 | `KEY_POWER` (PF1550 on-key) |
+| x,t,θ,n | 17 | `KEY_F13` | | 0 | 47 | `KEY_KP0` |
+| a b/c | 18 | `KEY_F14` | | . | 48 | `KEY_KPDOT` |
+| Backspace | 19 | `KEY_BACKSPACE` | | Space | 49 | `KEY_SPACE` |
+| x^y | 20 | `KEY_F15` | | + | 50 | `KEY_KPPLUS` |
+| sin | 21 | `KEY_F16` | | | | |
+| cos | 22 | `KEY_F17` | | | | |
+| tan | 23 | `KEY_F18` | | | | |
+
+Also accepted from any keyboard: `KEY_KPENTER` (Enter), `KEY_HELP` (Help), `KEY_MENU` (Menu),
+`KEY_F12` (On), `KEY_RIGHTALT` (Alpha).
+
+### Power
+
+- Backlight: the first `/sys/class/backlight/*`, level 0–255 scaled to `max_brightness` (0 is
+  off, any other level at least 1). On the G2: PWM7.
+- Battery: a `power_supply` of type `Battery` with `capacity` if there is one (boards with a
+  gauge). The G2 has none: its cell voltage is on ADC1 channel 1, read through IIO
+  (`in_voltage1_raw` × `in_voltage1_scale` or `in_voltage_scale` × `PRISME_BATTERY_RATIO`), then
+  `PRISME_BATTERY_CURVE`. "Charging" is shown when a `power_supply` reports `status` =
+  `Charging` (the PF1550 charger), not merely when USB is plugged in: the PF1550 does not charge
+  until the OS enables it. Read at most every 10 s.
+- Clock: local time from the system clock and `TZ`/`/etc/localtime`. `millis` (timers,
+  animations): `CLOCK_MONOTONIC` since `pr1sme` started.
+- Nothing here writes NAND, fuses or PMIC registers. The only writes are the backlight
+  `brightness`, `/sys/power/state` (with `PRISME_OFF=mem`) and the idle command.
+
+### Testing
+
+The pure parts are unit tests that run on the host and, in the gauntlet's `arm` stage, under
+`qemu-arm`: keymap, evdev decoding from byte buffers, touch scaling and calibration, pixel
+conversion and `line_length` handling, sysfs parsing on fake trees, settings, the idle timer,
+`DiskFs` against `MemFs`, arguments. No test opens `/dev/fb0` or `/dev/input`. Running the whole
+program needs a framebuffer: in QEMU (`-device usb-kbd -device usb-tablet` give a PC keyboard and
+a touch) or on the G2. That is the image's system test.
