@@ -5,7 +5,7 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_hal::{Framebuffer, HEIGHT, WIDTH};
 
-use crate::font::{LABEL, LH};
+use crate::font::{LABEL, LH, SMALL};
 use crate::{fill, text, text_width, Theme, SOFT_H};
 
 /// Width of one soft key. 6 × 53 = 318; the last key takes the remaining 2 px.
@@ -14,6 +14,16 @@ const TOP: i32 = HEIGHT as i32 - SOFT_H;
 
 /// Draw the menu. `pressed` highlights a key while the finger is on it.
 pub fn draw(fb: &mut Framebuffer, t: &Theme, labels: &[&str; 6], pressed: Option<usize>) {
+    draw_keys(fb, t, labels, pressed, false);
+}
+
+/// Draw the menu armed for the keyboard (Shift+Menu): each key that does something carries its
+/// number, 1 to 6, the digit that presses it; `sel` is the one Enter presses.
+pub fn draw_numbered(fb: &mut Framebuffer, t: &Theme, labels: &[&str; 6], sel: Option<usize>) {
+    draw_keys(fb, t, labels, sel, true);
+}
+
+fn draw_keys(fb: &mut Framebuffer, t: &Theme, labels: &[&str; 6], pressed: Option<usize>, numbered: bool) {
     fill(fb, Rectangle::new(Point::new(0, TOP), Size::new(WIDTH, SOFT_H as u32)), t.paper);
     let hair = PrimitiveStyle::with_stroke(t.hair, 1);
     let _ = Line::new(Point::new(0, TOP), Point::new(WIDTH as i32 - 1, TOP)).into_styled(hair).draw(fb);
@@ -36,8 +46,16 @@ pub fn draw(fb: &mut Framebuffer, t: &Theme, labels: &[&str; 6], pressed: Option
         if !label.is_empty() {
             let ink = if on { t.sel_ink } else { t.ink };
             let st = MonoTextStyle::new(LABEL, ink);
-            let tw = text_width(label, st).min(w - 4);
-            text(fb, label, Point::new(x + (w - tw) / 2, TOP + (SOFT_H - LH) / 2 + 1), st);
+            // Numbered: the digit in the left corner, the label centred in what is left.
+            let (lx, lw) = if numbered { (x + 8, w - 9) } else { (x, w) };
+            if numbered {
+                let n = [b'1' + i as u8];
+                let digit = core::str::from_utf8(&n).unwrap_or("");
+                let num = MonoTextStyle::new(SMALL, if on { t.sel_ink } else { t.accent });
+                text(fb, digit, Point::new(x + 3, TOP + 2), num);
+            }
+            let tw = text_width(label, st).min(lw - 4);
+            text(fb, label, Point::new(lx + (lw - tw) / 2, TOP + (SOFT_H - LH) / 2 + 1), st);
             if menu {
                 for k in 0..3 {
                     fill(fb, Rectangle::new(Point::new(x + w - 8 + k, TOP + 3 + k), Size::new(1, 3 - k as u32)), ink);
