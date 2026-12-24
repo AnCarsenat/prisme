@@ -72,7 +72,8 @@ Enter in RPN, or `area(area(1))`. The Toolbox lists them under **Program**.
   catalog) or a function defined in the CAS (`f(x):=...`) the CAS's.
 - Each call reads the program again, so an edit in the Program app counts at once. A function
   defined in two programs is taken from the first file, A to Z. The screen, keys and `input()` are
-  for the Python app; `prisme.cas`, `prisme.calc` and the Home variables work.
+  for the Python app; `prisme.cas`, `prisme.calc`, the Home variables, the lists and the
+  matrices work.
 - Exam mode: when it blocks Python, calls are refused (`programs are not available in exam
   mode`) and the Program tab is hidden.
 
@@ -86,15 +87,23 @@ Enter in RPN, or `area(area(1))`. The Toolbox lists them under **Program**.
 | `cas(expr, approx=True)` | The same with decimal answers: `float(cas("int(x,x,0,3)", approx=True))` is `4.5` |
 | `calc(expr)` | Computes as Calc does and returns a number at full precision: `calc("2A+1")` |
 | `vars["A"]` | The Home variables, shared with Calc: read, set (`vars["A"] = 5`), delete, `"A" in vars`, loop over the names |
+| `lists["L1"]` | The lists L0 to L9 of the Matrices app, as Python lists of numbers: read, set from any numbers (`lists["L2"] = [1, 2.5]`, a `range`, a generator), delete, `"L1" in lists`, loop over the names |
+| `matrices["M1"]` | The matrices M0 to M9, as lists of rows: `matrices["M1"] = [[1, 2], [3, 4]]`; the same as `lists` |
 | `angle()` | `"deg"` or `"rad"`: the setting `cas` and `calc` follow |
 
 
 - What the calculator refuses (a syntax error, a division by zero) raises `ValueError`; a Home
   variable that is not set raises `KeyError`. Home variables are A to Z except E, T, X and Y.
+- Lists and matrices: an empty one is not set (`KeyError`), and storing an empty one (`[]`)
+  deletes it. Another name than L0-L9 or M0-M9, a `nan`, an infinity, a complex number, rows of
+  different lengths or more than 10000 values raise `ValueError`. The values are `float`s, read
+  again on each use: change a copy, then store it back (`l = lists["L1"]; l.append(5);
+  lists["L1"] = l`).
 - CAS variables are shared with the CAS app: after `cas("f(x):=x^2")`, `f(3)` works there.
 - In the Shell a run is stopped after 10 s. Time spent in `cas` and `calc` does not count, up to a
   minute in all. In the Python app there is no limit: On stops a script.
-- In exam mode, `cas` is refused whenever the CAS app is blocked.
+- In exam mode, `cas` is refused whenever the CAS app is blocked. When an exam hides or
+  erases the Home variables, the lists and the matrices, scripts see none of them either.
 
 ```python
 from prisme import *
@@ -103,6 +112,17 @@ from prisme import *
 r = float(cas("fsolve(x^3-x-1,x,1)", approx=True))
 vars["R"] = r
 print("root", r)
+```
+
+```python
+from prisme import *
+
+# L1 from the Matrices app: its mean, the gaps to it in L2, and a Vandermonde matrix in M1.
+data = lists["L1"]
+m = sum(data) / len(data)
+print("mean", m)
+lists["L2"] = [x - m for x in data]
+matrices["M1"] = [[1, x, x * x] for x in data]
 ```
 
 ## The screen, the keys, the clock (Python app)

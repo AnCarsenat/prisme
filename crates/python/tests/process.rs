@@ -7,6 +7,7 @@ use std::time::Duration;
 use prisme_cas::{Cas, Settings};
 use prisme_python::process::Process;
 use prisme_python::{Host, Live, Python, Services};
+use prisme_ui::data::Matrix;
 use prisme_ui::{Angle, System};
 
 /// For scripts that do not use `prisme`.
@@ -155,6 +156,71 @@ fn scripts_share_the_home_variables() {
 }
 
 #[test]
+fn scripts_share_the_lists_and_matrices() {
+    let mut p = Process::new();
+    let mut s = System::default();
+    s.lists[1] = vec![0.1, 2.0, 3.5];
+    s.matrices[1] = Matrix::from_rows(&[&[1.0, 2.0], &[3.0, 4.0]]);
+    let code = "from prisme import *\nprint(lists['L1'], matrices['M1'], 'L1' in lists, 'L2' in lists, list(matrices), len(lists))";
+    assert_eq!(with(&mut p, &mut s, code).text, "[0.1, 2.0, 3.5] [[1.0, 2.0], [3.0, 4.0]] True False ['M1'] 1\n");
+    // Any iterable of numbers; every digit is kept.
+    let code = "lists['L2'] = (x / 10 for x in range(3))\nlists['L0'] = [True, 7, 1e-300]\nmatrices['M2'] = [[0.1, 2], (3, -4.5)]\ndel lists['L1']";
+    assert_eq!(with(&mut p, &mut s, code).error, None);
+    assert_eq!(s.lists[2], [0.0, 0.1, 0.2]);
+    assert_eq!(s.lists[0], [1.0, 7.0, 1e-300]);
+    assert!(s.lists[1].is_empty());
+    assert_eq!(s.matrices[2], Matrix::from_rows(&[&[0.1, 2.0], &[3.0, -4.5]]));
+    assert_eq!(
+        with(&mut p, &mut s, "print(sorted(lists), matrices)").text,
+        "['L0', 'L2'] {'M1': [[1.0, 2.0], [3.0, 4.0]], 'M2': [[0.1, 2.0], [3.0, -4.5]]}\n"
+    );
+    assert_eq!(with(&mut p, &mut s, "lists['L1']").error.as_deref(), Some("KeyError: 'L1'"));
+    assert_eq!(with(&mut p, &mut s, "matrices['M5']").error.as_deref(), Some("KeyError: 'M5'"));
+    for bad in [
+        "lists['M1'] = [1]",
+        "lists['L10'] = [1]",
+        "matrices['L1'] = [[1]]",
+        "matrices['m1']",
+        "lists[1]",
+        "lists['L3'] = [1, float('nan')]",
+        "lists['L3'] = [float('inf')]",
+        "lists['L3'] = [1j]",
+        "matrices['M3'] = [[1, 2], [3]]",
+        "matrices['M3'] = [[]]",
+        "lists['L3'] = [0] * 10001",
+    ] {
+        let err = with(&mut p, &mut s, bad).error.unwrap();
+        assert!(err.starts_with("ValueError"), "{bad}: {err}");
+    }
+    assert!(with(&mut p, &mut s, "lists['L3'] = ['1']").error.unwrap().starts_with("TypeError"));
+    assert!(s.lists[3].is_empty() && s.matrices[3].is_empty(), "nothing was stored");
+    // Emptying is deleting.
+    assert_eq!(
+        with(&mut p, &mut s, "lists['L0'] = []\nmatrices['M1'] = []\nprint(list(lists), list(matrices))").text,
+        "['L2'] ['M2']\n"
+    );
+}
+
+#[test]
+fn the_data_example_in_the_guide_runs() {
+    let doc = include_str!("../../../docs/PYTHON.md");
+    let example = doc
+        .split("```python\n")
+        .skip(1)
+        .map(|b| b.split("```").next().unwrap())
+        .find(|b| b.contains("lists["))
+        .unwrap();
+    let mut p = Process::new();
+    let mut s = System::default();
+    s.lists[1] = vec![2.0, 4.0, 9.0];
+    let out = with(&mut p, &mut s, example);
+    assert_eq!(out.error, None);
+    assert_eq!(out.text, "mean 5.0\n");
+    assert_eq!(s.lists[2], [-3.0, -1.0, 4.0]);
+    assert_eq!(s.matrices[1], Matrix::from_rows(&[&[1.0, 2.0, 4.0], &[1.0, 4.0, 16.0], &[1.0, 9.0, 81.0]]));
+}
+
+#[test]
 fn a_cas_blocked_by_the_exam_is_blocked_from_scripts() {
     let mut p = Process::new();
     let mut s = System { exam: true, ..System::default() };
@@ -186,7 +252,7 @@ fn names_follow_the_session() {
     let n = p.names();
     let names: Vec<&str> = n.imported.iter().map(|m| m.0.as_str()).collect();
     assert_eq!(names, ["prisme", "r"], "under the name the session uses");
-    for name in ["cas()", "calc()", "circle()", "wait_key()", "monotonic()", "WIDTH", "vars"] {
+    for name in ["cas()", "calc()", "circle()", "wait_key()", "monotonic()", "WIDTH", "vars", "lists", "matrices"] {
         assert!(n.imported[0].1.iter().any(|x| x == name), "{name}");
     }
     assert!(n.imported[1].1.iter().any(|f| f == "randint()"));
