@@ -137,7 +137,8 @@ Also accepted from any keyboard: `KEY_KPENTER` (Enter), `KEY_HELP` (Help), `KEY_
   `PRISME_BATTERY_CURVE`. "Charging" is shown when a `power_supply` reports `status` =
   `Charging` (the PF1550 charger), not merely when USB is plugged in: the PF1550 does not charge
   until the OS enables it. Read at most every 10 s.
-- Clock: local time from the system clock and `TZ`/`/etc/localtime`.
+- Clock: local time from the system clock and `TZ`/`/etc/localtime`. `millis` (timers,
+  animations): `CLOCK_MONOTONIC` since `pr1sme` started.
 - Nothing here writes NAND, fuses or PMIC registers. The only writes are the backlight
   `brightness`, `/sys/power/state` (with `PRISME_OFF=mem`) and the idle command.
 

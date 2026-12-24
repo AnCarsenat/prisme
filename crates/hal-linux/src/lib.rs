@@ -10,6 +10,7 @@
 //! | backlight | `/sys/class/backlight/*/brightness`, scaled to `max_brightness` |
 //! | battery | `/sys/class/power_supply` (gauge, charger status) or an IIO ADC voltage ([`sysfs`]) |
 //! | clock | `localtime_r` (`TZ`, else `/etc/localtime`) |
+//! | millis | `CLOCK_MONOTONIC` (through `std::time::Instant`), from the backend's creation |
 //! | off | blank and wait for a key, or suspend to RAM (`/sys/power/state`), opt-in |
 //! | idle | after N idle minutes, a command (`poweroff`): a RAM-booted G2 must not drain its cell |
 //!
@@ -208,6 +209,8 @@ mod device {
         idle: Idle,
         cfg: Config,
         warned_suspend: bool,
+        /// Start of [`Platform::millis`].
+        started: Instant,
     }
 
     impl Device {
@@ -257,6 +260,7 @@ mod device {
                 idle: Idle::new(cfg.idle_off, Instant::now()),
                 cfg,
                 warned_suspend: false,
+                started: Instant::now(),
             };
             d.rescan();
             Ok(d)
@@ -429,6 +433,11 @@ mod device {
 
         fn clock(&self) -> Option<Clock> {
             sys::local_time()
+        }
+
+        fn millis(&self) -> Option<u64> {
+            // `Instant` is CLOCK_MONOTONIC on Linux: steady, unaffected by setting the time.
+            Some(self.started.elapsed().as_millis() as u64)
         }
 
         fn is_open(&self) -> bool {
