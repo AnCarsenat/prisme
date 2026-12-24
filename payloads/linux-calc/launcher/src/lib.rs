@@ -873,15 +873,18 @@ impl Host {
                 // Shift+Menu: the soft keys from the keyboard, on every screen that has some.
                 Key::Menu if self.shift && self.softkey_labels().is_some_and(|l| l.iter().any(|s| !s.is_empty())) => {
                     self.shift = false;
-                    // The app saw Shift too: a second one cancels it, as for Shift+Home. Not for
-                    // a running script, which reads keys: it just saw the Shift that was pressed.
+                    // The app saw Shift too: it forgets it (a running script that reads keys keeps
+                    // seeing the Shift that was pressed; its input() line does not stay shifted).
                     if self.toolbox.is_none() {
-                        if let Some(app) = self.app.as_mut().filter(|a| !a.busy()) {
-                            app.handle(Event::Key { key: Key::Shift, pressed: true }, &mut self.sys);
+                        if let Some(app) = &mut self.app {
+                            app.cancel_shift(&mut self.sys);
                         }
                     }
                     let labels = self.softkey_labels().unwrap_or_default();
-                    self.armed = Some(labels.iter().position(|s| !s.is_empty()).unwrap_or(0));
+                    // Start on the Toolbox's current tab, else on the first key there is.
+                    let current = self.toolbox.as_ref().map(|tb| tb.tab()).filter(|&t| !labels[t].is_empty());
+                    self.armed =
+                        Some(current.unwrap_or_else(|| labels.iter().position(|s| !s.is_empty()).unwrap_or(0)));
                     return HostAction::Redraw;
                 }
                 // On stops a running script, as on HP's Python; otherwise it turns the calculator off.
@@ -896,9 +899,9 @@ impl Host {
                 // CAS = the CAS, Apps = the Application Library, Shift+Esc = Clear.
                 Key::Home | Key::Cas | Key::Esc if self.shift && self.panel.is_none() => {
                     self.shift = false;
-                    // The app saw Shift too; a second Shift cancels its pending shift.
+                    // The app saw Shift too: it forgets it.
                     if let Some(app) = &mut self.app {
-                        app.handle(Event::Key { key: Key::Shift, pressed: true }, &mut self.sys);
+                        app.cancel_shift(&mut self.sys);
                     }
                     match key {
                         Key::Esc => {
