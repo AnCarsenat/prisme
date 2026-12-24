@@ -8,13 +8,14 @@
 #   tools/image/build.sh qemu source  # only download every source and check its hash
 #
 # Environment:
-#   PRISME_BIN=path     use this ARM binary as /usr/bin/pr1sme instead of building one
-#   PRISME_NO_GIAC=1    build pr1sme without Giac (no tools/giac/build-arm.sh needed)
+#   PRISME_BIN=path     use this ARM binary as /usr/bin/pr1sme instead of building prisme-device
+#   PRISME_NO_GIAC=1    build pr1sme without Giac
 #
 # Downloads, each checked before use: Buildroot (pinned SHA-256, from buildroot.org), GNU bc if
 # the system has none (pinned SHA-256, from ftp.gnu.org; the kernel build needs it), and what
-# Buildroot itself fetches (kernel.org, BusyBox, MicroPython), checked against the hashes that
-# ship with that Buildroot release. The toolchain and Giac come from tools/giac/build-arm.sh.
+# Buildroot itself fetches (kernel.org, BusyBox), checked against the hashes that ship with that
+# Buildroot release. The toolchain and Giac come from tools/giac/build-arm.sh, MicroPython from
+# tools/micropython/build.sh (pinned release commit).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 HERE=$ROOT/tools/image
@@ -79,7 +80,12 @@ if ! command -v bc >/dev/null && [ ! -x "$HOSTTOOLS/bin/bc" ]; then
         make -j"$JOBS" MAKEINFO=true >> ../bc.log 2>&1 && make install MAKEINFO=true >> ../bc.log 2>&1)
 fi
 
-# 3. Buildroot.
+# 3. MicroPython: the pinned, tested static ARM build (tools/micropython/build.sh, ADR-0015).
+MPY=$CACHE/micropython/ports/unix/build-arm/micropython
+echo "== MicroPython for ARM (tools/micropython/build.sh --arm)"
+"$ROOT/tools/micropython/build.sh" --arm
+
+# Buildroot.
 (cd "$DL" && fetch "$BR_URL" "buildroot-$BR_VERSION.tar.xz" "$BR_SHA")
 [ -d "$BR" ] || tar xJf "$DL/buildroot-$BR_VERSION.tar.xz" -C "$IMG"
 
@@ -88,7 +94,7 @@ BIN=
 br() {
     env -i HOME="$HOME" TERM="${TERM:-dumb}" LANG=C.UTF-8 \
         PATH="$HOSTTOOLS/bin:/usr/local/bin:/usr/bin:/bin" \
-        PRISME_TC="$TC" PRISME_BIN="$BIN" BR2_DL_DIR="$DL" \
+        PRISME_TC="$TC" PRISME_BIN="$BIN" PRISME_MICROPYTHON="$MPY" BR2_DL_DIR="$DL" \
         make -C "$BR" O="$OUT" BR2_EXTERNAL="$HERE/external" BR2_JLEVEL="$JOBS" "$@"
 }
 if [ "$ACTION" = source ]; then
@@ -98,45 +104,29 @@ if [ "$ACTION" = source ]; then
     exit 0
 fi
 
-# 4. The pr1sme binary: PRISME_BIN if given; else the workspace's `pr1sme` binary (the launcher,
-#    once its device backend lands); else the stand-in in tools/image/standin.
-mkdir -p "$OUT"
+# 4. The pr1sme binary: PRISME_BIN if given, else prisme-device (payloads/linux-calc/device)
+#    built here, with Giac linked in unless PRISME_NO_GIAC is set. Stripped for the image.
+mkdir -p "$OUT/pr1sme-bin"
 if [ -n "${PRISME_BIN:-}" ]; then
-    BIN=$(realpath "$PRISME_BIN")
-    echo "== pr1sme: using $BIN"
+    SRC_BIN=$(realpath "$PRISME_BIN")
+    echo "== pr1sme: using $SRC_BIN"
 else
-    # Which workspace package has a `pr1sme` binary, and whether it has a `giac` feature.
-    read -r PKG HAS_GIAC < <(cd "$ROOT" && cargo metadata --no-deps --format-version 1 --locked |
-        python3 -I -c '
-import json, sys
-m = json.load(sys.stdin)
-for p in m["packages"]:
-    if any(t["name"] == "pr1sme" and "bin" in t["kind"] for t in p["targets"]):
-        print(p["name"], int("giac" in p["features"])); break
-else:
-    print("- 0")')
-    if [ "$PKG" = "-" ]; then
-        SRC=$HERE/standin
-        CARGO_ARGS=(--manifest-path "$SRC/Cargo.toml")
-        HAS_GIAC=1
-        echo "== pr1sme: stand-in (no workspace package has a pr1sme binary yet)"
-    else
-        SRC=$ROOT
-        CARGO_ARGS=(-p "$PKG" --bin pr1sme)
-        echo "== pr1sme: building $PKG"
-    fi
     export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}
-    if [ -z "${PRISME_NO_GIAC:-}" ] && [ "$HAS_GIAC" = 1 ]; then
-        TD=$SRC/target/image-giac
-        (cd "$SRC" && "$ROOT/tools/giac/arm-env.sh" cargo build --release --locked --target $RUST_TARGET \
-            --target-dir "$TD" --features giac "${CARGO_ARGS[@]}")
+    if [ -z "${PRISME_NO_GIAC:-}" ]; then
+        echo "== pr1sme: prisme-device, with Giac"
+        TD=$ROOT/target/image-giac
+        (cd "$ROOT" && "$ROOT/tools/giac/arm-env.sh" cargo build --release --locked --target $RUST_TARGET \
+            --target-dir "$TD" --features giac -p prisme-device --bin pr1sme)
     else
-        TD=$SRC/target
-        (cd "$SRC" && cargo build --release --locked --target $RUST_TARGET "${CARGO_ARGS[@]}")
+        echo "== pr1sme: prisme-device, without Giac"
+        TD=$ROOT/target
+        (cd "$ROOT" && cargo build --release --locked --target $RUST_TARGET -p prisme-device --bin pr1sme)
     fi
-    BIN=$TD/$RUST_TARGET/release/pr1sme
+    SRC_BIN=$TD/$RUST_TARGET/release/pr1sme
 fi
-file "$BIN" | grep -q 'ARM' || { echo "$BIN is not an ARM binary" >&2; exit 1; }
+file "$SRC_BIN" | grep -q 'ARM' || { echo "$SRC_BIN is not an ARM binary" >&2; exit 1; }
+BIN=$OUT/pr1sme-bin/pr1sme
+"$TC/bin/arm-buildroot-linux-musleabihf-strip" -o "$BIN" "$SRC_BIN"
 
 # 5. Buildroot.
 echo "== Buildroot $BR_VERSION: $DEFCONFIG"

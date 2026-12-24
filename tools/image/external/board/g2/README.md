@@ -3,7 +3,7 @@
 The G2 image (`tools/image/build.sh g2`) is deliberately not built yet: its device tree and
 kernel fragment need facts confirmed on real units, not guesses (AGENTS.md, `boot/CONTRACT.md`).
 
-## Known so far (desk research, to confirm on our units)
+## Known so far (desk research, to confirm on our units; sources in `docs/HARDWARE.md`)
 
 - SoC i.MX6ULL (Cortex-A7), **256 MiB DDR3 at 0x80000000**.
 - Mainline Linux has **no** HP Prime device tree. The starting point is zephray's *prinux*

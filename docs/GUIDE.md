@@ -111,18 +111,18 @@ Keys: [`tools/sim/README.md`](../tools/sim/README.md).
 
 ### The real system image, in QEMU
 
-To try the Linux system the calculator will run (kernel, BusyBox, MicroPython and Pr1sme in
-an initramfs), boot it in QEMU's i.MX6UL machine, the G2's chip family. Linux only; needs
-`qemu-system-arm`, Rust, and about 10 GB and an hour or more for the first build, all in
-`~/.cache/prisme` (no sudo):
+To try the Linux system the calculator will run (Linux, BusyBox, MicroPython and Pr1sme with
+Giac, in an initramfs), boot it in QEMU's i.MX6UL machine, the G2's chip family. Linux only;
+needs Rust and `qemu-system-arm` 11.1 or later. The first build downloads and compiles
+everything (about an hour, 4 GB, all in `~/.cache/prisme`, no sudo):
 
 ```
-tools/image/build.sh            # downloads and builds everything (checked against pinned hashes)
-tools/image/run-qemu.sh         # boots it; the serial console is in your terminal, Ctrl-A X quits
+tools/image/build.sh            # downloads (checked against pinned hashes) and builds
+tools/image/run-qemu.sh --gui   # boots it in a window; your keyboard and mouse drive Pr1sme
 ```
 
-Details and sizes: [`tools/image/README.md`](../tools/image/README.md). There are no keys or
-touch in QEMU yet; the screen is not shown (headless), only checked by `run-qemu.sh --smoke`.
+Your PC keyboard types as in the simulator; the mouse is the touch screen. Details, sizes and
+what QEMU does not model (the G2's own keypad, battery): [`tools/image/README.md`](../tools/image/README.md).
 
 ## What this guide is waiting for
 

@@ -1,6 +1,6 @@
 # Pr1sme Linux payload for QEMU's mcimx6ul-evk (i.MX6UL, Cortex-A7: the HP Prime G2's SoC
 # family). Built by tools/image/build.sh, which sets PRISME_TC (toolchain), PRISME_BIN (the
-# pr1sme binary) and BR2_DL_DIR. Output: zImage, imx6ul-14x14-evk.dtb, rootfs.cpio.gz
+# pr1sme binary), PRISME_MICROPYTHON and BR2_DL_DIR. Output: zImage, imx6ul-14x14-evk.dtb, rootfs.cpio.gz
 # (an initramfs: RAM-booted, nothing written anywhere).
 
 # CPU
@@ -46,8 +46,9 @@ BR2_LINUX_KERNEL_ZIMAGE=y
 BR2_LINUX_KERNEL_DTS_SUPPORT=y
 BR2_LINUX_KERNEL_INTREE_DTS_NAME="nxp/imx/imx6ul-14x14-evk"
 
-# Userspace: BusyBox (default) and MicroPython (ADR-0015).
-BR2_PACKAGE_MICROPYTHON=y
+# Userspace: BusyBox (default). MicroPython (ADR-0015) is not Buildroot's package but the
+# pinned, tested static build of tools/micropython/build.sh --arm, installed by post-build.sh,
+# so the device runs exactly the interpreter Pr1sme's Python tests pass on.
 
 # Root filesystem: an initramfs only.
 BR2_TARGET_ROOTFS_CPIO=y
