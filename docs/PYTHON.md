@@ -59,7 +59,10 @@ def helper(x):      # private: only geo.py uses it
 ```
 
 Only top-level functions can be exported, and not names starting with `_`. Then `area(2)` in Calc gives `12.5663706144`, and so do `2area(A+1)`, `area(2)=>B`, `area(1)`
-Enter in RPN, or `area(area(1))`. The Toolbox lists them under **Program**.
+Enter in RPN, or `area(area(1))`. The Toolbox lists them under **Program**, and autocompletion
+offers them as their name is typed: `ar` shows `area(r)` with `area(r)  from geo.py` on the help
+line, **Right** types `area()` with the cursor inside, and the argument hint (`area(r): from
+geo.py`) shows in the brackets. A built-in name comes first where the order ties.
 
 - Calc evaluates the arguments to numbers, then Python runs the program in a fresh session (its
   top-level code too, except under `if __name__ == "__main__":`) and calls the function. Whole
@@ -74,8 +77,12 @@ Enter in RPN, or `area(area(1))`. The Toolbox lists them under **Program**.
   defined in two programs is taken from the first file, A to Z. The screen, keys and `input()` are
   for the Python app; `prisme.cas`, `prisme.calc`, the Home variables, the lists and the
   matrices work.
+- Autocompletion reads the programs when a name starts being typed, when the cursor goes into
+  the brackets of a name it does not know, and when the Toolbox opens: once a name, not at every
+  key (a scan of 20 programs, 800 functions, takes about 2 ms on a PC). A function written
+  while a name is being typed shows from the next name on.
 - Exam mode: when it blocks Python, calls are refused (`programs are not available in exam
-  mode`) and the Program tab is hidden.
+  mode`), the Program tab is hidden and autocompletion offers no program function.
 
 ## The `prisme` module
 

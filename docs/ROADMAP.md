@@ -65,8 +65,9 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
     MicroPython itself.
 - **Making programs easily** (requested): the Program app, done ([PYTHON.md](PYTHON.md)):
   a catalog, templates, snippets, the Toolbox, run/stop, errors that open the editor on their line.
-  Programs' functions are callable from Calc and the CAS by name (numbers in, a number out).
-  Next: more examples and a short guide; program functions in autocompletion.
+  Programs' functions are callable from Calc and the CAS by name (numbers in, a number out),
+  and offered by their autocompletion with argument hints.
+  Next: more examples and a short guide.
 
 **Rule:** no phase starts flashing hardware before Phase 4's recovery path is proven. Everything up
 to Phase 3 is emulator-only and safe for autonomous work.
