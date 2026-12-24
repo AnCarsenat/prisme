@@ -18,3 +18,4 @@ prisme-ui = { workspace = true }
 
 [dev-dependencies]
 prisme-hal = { workspace = true, features = ["std"] }
+prisme-python = { workspace = true, features = ["std"] }
