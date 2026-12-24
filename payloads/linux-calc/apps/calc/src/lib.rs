@@ -34,7 +34,7 @@ use embedded_graphics::primitives::Rectangle;
 use embedded_graphics::primitives::{Line, PrimitiveStyle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_math::{eval, parse, parse_display, Ctx, Node, Op, Rpn};
-use prisme_python::programs::{calc_number, expand, Programs};
+use prisme_python::programs::{blocked, calc_number, expand, Function, Programs};
 use prisme_ui::complete::{Completed, Completion};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{draw_line, Alpha, Input, TextInput};
@@ -135,6 +135,11 @@ impl Calc {
     pub fn with_programs(mut self, programs: Programs) -> Self {
         self.programs = Some(programs);
         self
+    }
+
+    /// The names offered as one is typed, and the argument hint (for tests).
+    pub fn completion(&self) -> &Completion {
+        &self.complete
     }
 
     /// `src` with each call to a program function replaced by its value; `None`: no such call.
@@ -588,12 +593,21 @@ impl Calc {
 impl Calc {
     fn update_completion(&mut self) {
         let w = if self.math_active { self.math.word() } else { self.input.word().into() };
-        self.complete.update(&w, false);
         let call = if self.math_active {
             self.math.call_context()
         } else {
             prisme_ui::complete::call_context(self.input.before_cursor())
         };
+        // The programs' functions: read again when a name starts or the cursor enters an unknown
+        // call, not at every key; none while exam mode blocks Python.
+        if let Some(p) = &self.programs {
+            if blocked(&self.last_sys) {
+                self.complete.set_extra(Vec::new());
+            } else if self.complete.wants_extra(&w, call.as_ref().map(|c| c.0.as_str())) {
+                self.complete.set_extra(p.completions(&self.last_sys, &builtin));
+            }
+        }
+        self.complete.update(&w, false);
         self.complete.set_call(call, false);
     }
 
@@ -783,7 +797,11 @@ impl App for Calc {
     }
 
     fn toolbox(&mut self, sys: &System) -> Option<prisme_ui::toolbox::Toolbox> {
-        let lines = self.programs.as_ref()?.toolbox(sys);
+        let p = self.programs.as_ref()?;
+        let fns = if blocked(sys) { Vec::new() } else { p.functions() };
+        // Read for the tab: autocompletion gets the same list.
+        self.complete.set_extra(fns.iter().filter(|f| !builtin(&f.name)).map(Function::completion).collect());
+        let lines = fns.iter().map(Function::toolbox_line).collect();
         Some(prisme_ui::toolbox::Toolbox::new(false).with_tab("Program", lines))
     }
 

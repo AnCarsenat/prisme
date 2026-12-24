@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 
 use prisme_cas::Cas;
 use prisme_fs::SharedFs;
+use prisme_ui::complete::Extra;
 use prisme_ui::toolbox::Line;
 use prisme_ui::System;
 
@@ -39,6 +40,19 @@ pub struct Function {
     pub params: String,
     /// The program's file, "area.py".
     pub file: String,
+}
+
+impl Function {
+    /// For autocompletion: `area(r)`, "from geo.py".
+    pub fn completion(&self) -> Extra {
+        Extra { name: self.name.clone(), args: self.params.clone(), about: format!("from {}", self.file) }
+    }
+
+    /// Its line in the Toolbox's "Program" tab, which types `name()`.
+    pub fn toolbox_line(&self) -> Line {
+        let label = format!("{}({})", self.name, self.params);
+        Line::item(&label, &format!("{}()", self.name), format!("{label}  from {}", self.file))
+    }
 }
 
 /// The functions a program exports: `def name(...)` at the start of a line, marked `@export`
@@ -316,13 +330,16 @@ impl Programs {
         if blocked(sys) {
             return Vec::new();
         }
-        self.functions()
-            .into_iter()
-            .map(|f| {
-                let label = format!("{}({})", f.name, f.params);
-                Line::item(&label, &format!("{}()", f.name), format!("{label}  from {}", f.file))
-            })
-            .collect()
+        self.functions().iter().map(Function::toolbox_line).collect()
+    }
+
+    /// The functions autocompletion offers, those `builtin` does not claim; none in exam mode
+    /// (as the Toolbox's tab). Reads every program: call it once a name, not once a key.
+    pub fn completions(&self, sys: &System, builtin: &dyn Fn(&str) -> bool) -> Vec<Extra> {
+        if blocked(sys) {
+            return Vec::new();
+        }
+        self.functions().iter().filter(|f| !builtin(&f.name)).map(Function::completion).collect()
     }
 }
 

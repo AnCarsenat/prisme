@@ -138,3 +138,67 @@ fn calc_runs_a_real_program() {
     enter(&mut c, &mut sys, "hyp(3,4)");
     assert_eq!(c.last_result(), Some(&Err(EXAM.into())));
 }
+
+// ---- autocompletion ----
+
+fn type_keys(c: &mut Calc, sys: &mut System, keys: &[Key]) {
+    for &k in keys {
+        c.handle(Event::Key { key: k, pressed: true }, sys);
+    }
+}
+
+#[test]
+fn completion_offers_program_functions() {
+    let (mut c, calls) = mock("3");
+    let mut sys = algebraic();
+    c.handle(Event::Key { key: Key::Esc, pressed: true }, &mut sys);
+    c.insert("1+ar");
+    assert_eq!(c.completion().names(), ["area"]);
+    assert_eq!(c.completion().help().unwrap(), "area(r)  from geo.py");
+    type_keys(&mut c, &mut sys, &[Key::Right]); // area(|)
+    assert_eq!(c.completion().call_hint().unwrap(), "area(r): from geo.py", "the argument hint");
+    type_keys(&mut c, &mut sys, &[Key::D2, Key::Enter]);
+    assert_eq!(*calls.borrow(), ["__r = area(2)"], "area() was typed, the cursor inside");
+    assert_eq!(c.last_result(), Some(&Ok("4".into())));
+    c.insert("si");
+    assert_eq!(c.completion().names(), ["sin", "sinh"], "the program's sin is not offered: Calc's wins");
+}
+
+#[test]
+fn programs_are_read_once_a_name() {
+    let mut sys = algebraic();
+    let fs = prisme_fs::shared();
+    let mut c =
+        Calc::new().with_programs(Programs::new(Box::new(Mock { calls: Default::default(), answer: "1" }), fs.clone()));
+    c.handle(Event::Key { key: Key::Esc, pressed: true }, &mut sys);
+    c.insert("a");
+    fs.borrow_mut().write("/home/user/programs/geo.py", "@export\ndef arc(r):\n    return r\n", false).unwrap();
+    c.insert("r");
+    assert!(c.completion().names().is_empty(), "the same name: not read again at each key");
+    c.insert("+");
+    c.insert("ar");
+    assert_eq!(c.completion().names(), ["arc"], "a new name: read again");
+}
+
+#[test]
+fn exam_mode_offers_no_programs() {
+    let (mut c, _) = mock("1");
+    let mut sys = System { exam: true, ..algebraic() };
+    c.handle(Event::Key { key: Key::Esc, pressed: true }, &mut sys);
+    c.insert("ar");
+    assert!(c.completion().names().is_empty());
+    c.insert("ea(");
+    assert_eq!(c.completion().call_hint(), None);
+    // Leaving exam mode offers them again; entering it takes them away at once.
+    sys.exam = false;
+    type_keys(&mut c, &mut sys, &[Key::Esc]);
+    c.insert("ar");
+    assert_eq!(c.completion().names(), ["area"]);
+    sys.exam = true;
+    type_keys(&mut c, &mut sys, &[Key::Backspace]);
+    assert!(c.completion().names().is_empty(), "{:?}", c.completion().names());
+    // The Toolbox, which reads the programs too, gives none either.
+    let _ = c.toolbox(&sys);
+    c.insert("a");
+    assert!(c.completion().names().is_empty());
+}

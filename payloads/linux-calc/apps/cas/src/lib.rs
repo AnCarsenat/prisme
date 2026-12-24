@@ -37,7 +37,7 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_cas::{Cas, Settings};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
-use prisme_python::programs::{cas_number, expand, Programs};
+use prisme_python::programs::{blocked, cas_number, expand, Function, Programs};
 use prisme_ui::complete::{Completed, Completion};
 use prisme_ui::font::{BODY, LABEL, LH};
 use prisme_ui::input::Alpha;
@@ -71,6 +71,11 @@ struct Plot {
 /// Points sampled for a plot (about one per 2 px).
 const SAMPLES: usize = 150;
 const PLOT_H: i32 = 64;
+
+/// A name the CAS documents (its catalog): the CAS's own, which no program takes over.
+fn documented(name: &str) -> bool {
+    prisme_ui::catalog::lookup(name).is_some()
+}
 
 /// `plot(f)`, `plot(f, x=a..b)`: (f, variable, a, b as typed).
 fn plot_command(input: &str) -> Option<(String, String, String, String)> {
@@ -121,6 +126,8 @@ pub struct CasApp {
     browse: Option<(usize, bool)>,
     /// Runs the functions programs define, when given.
     programs: Option<Programs>,
+    /// Exam mode blocks Python, as of the last event: autocompletion offers no programs then.
+    exam_blocked: bool,
 }
 
 impl CasApp {
@@ -135,6 +142,7 @@ impl CasApp {
             vars_menu: None,
             browse: None,
             programs: None,
+            exam_blocked: false,
         }
     }
 
@@ -144,12 +152,17 @@ impl CasApp {
         self
     }
 
+    /// The names offered as one is typed, and the argument hint (for tests).
+    pub fn completion(&self) -> &Completion {
+        &self.complete
+    }
+
     /// `input` with each call to a program function replaced by its value; `None`: no such call.
     fn run_programs(&mut self, input: &str, sys: &mut System) -> Result<Option<String>, String> {
         let Some(p) = &mut self.programs else { return Ok(None) };
         // Being defined here (`f(x):=...`) or documented: the CAS's own.
         let defining = input.split_once(":=").map(|(l, _)| l.split('(').next().unwrap_or("").trim());
-        let documented = |n: &str| prisme_ui::catalog::lookup(n).is_some() || defining == Some(n);
+        let documented = |n: &str| documented(n) || defining == Some(n);
         let mut used = p.used(input, &documented);
         if used.is_empty() {
             return Ok(None);
@@ -223,12 +236,23 @@ impl CasApp {
     /// The names offered, and the hint for the function the cursor is in.
     fn update_completion(&mut self) {
         let w = self.word();
-        self.complete.update(&w, true);
         let call = if self.two_d {
             self.math.call_context()
         } else {
             prisme_ui::complete::call_context(self.input.before_cursor())
         };
+        // The programs' functions: read again when a name starts or the cursor enters an unknown
+        // call, not at every key; none while exam mode blocks Python.
+        if let Some(p) = &self.programs {
+            if self.exam_blocked {
+                self.complete.set_extra(Vec::new());
+            } else if self.complete.wants_extra(&w, call.as_ref().map(|c| c.0.as_str())) {
+                let fns = p.functions();
+                self.complete
+                    .set_extra(fns.iter().filter(|f| !documented(&f.name)).map(Function::completion).collect());
+            }
+        }
+        self.complete.update(&w, true);
         self.complete.set_call(call, true);
     }
 
@@ -567,11 +591,17 @@ impl App for CasApp {
     }
 
     fn toolbox(&mut self, sys: &System) -> Option<prisme_ui::toolbox::Toolbox> {
-        let lines = self.programs.as_ref()?.toolbox(sys);
+        self.exam_blocked = blocked(sys);
+        let p = self.programs.as_ref()?;
+        let fns = if blocked(sys) { Vec::new() } else { p.functions() };
+        // Read for the tab: autocompletion gets the same list.
+        self.complete.set_extra(fns.iter().filter(|f| !documented(&f.name)).map(Function::completion).collect());
+        let lines = fns.iter().map(Function::toolbox_line).collect();
         Some(prisme_ui::toolbox::Toolbox::cas().with_tab("Program", lines))
     }
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
+        self.exam_blocked = blocked(sys);
         self.sync(sys);
         if let Some(m) = &mut self.vars_menu {
             return match m.handle(ev) {
@@ -617,6 +647,7 @@ impl App for CasApp {
     }
 
     fn softkey(&mut self, index: usize, sys: &mut System) -> AppAction {
+        self.exam_blocked = blocked(sys);
         self.sync(sys);
         if index >= COMMANDS.len() {
             return AppAction::Toolbox;

@@ -108,3 +108,37 @@ fn exam_mode_refuses_programs() {
     let tabs: Vec<&str> = s.app.toolbox(&System::default()).unwrap().tab_names().collect();
     assert_eq!(tabs.last(), Some(&"Program"));
 }
+
+#[test]
+fn completion_offers_program_functions() {
+    let mut s = setup();
+    let mut sys = System::default();
+    s.app.handle(Event::Key { key: Key::Esc, pressed: true }, &mut sys);
+    s.app.insert("2*vo");
+    assert_eq!(s.app.completion().names(), ["vol"]);
+    assert_eq!(s.app.completion().help().unwrap(), "vol(r, h)  from geo.py");
+    s.app.handle(Event::Key { key: Key::Right, pressed: true }, &mut sys); // vol(|)
+    s.app.insert("1,");
+    assert_eq!(s.app.completion().call_hint().unwrap(), "vol(r, h): from geo.py");
+    s.app.insert("2");
+    s.app.handle(Event::Key { key: Key::Enter, pressed: true }, &mut sys);
+    assert_eq!(*s.calls.borrow(), ["__r = vol(1, 2)"], "vol() was typed, the cursor inside");
+    s.app.insert("fac");
+    assert_eq!(s.app.completion().names(), ["factor", "factorial"], "Giac's factor, not the program's");
+}
+
+#[test]
+fn exam_mode_offers_no_programs() {
+    let mut s = setup();
+    let mut sys = System { exam: true, ..System::default() };
+    s.app.handle(Event::Key { key: Key::Esc, pressed: true }, &mut sys);
+    s.app.insert("vo");
+    assert!(s.app.completion().names().is_empty());
+    s.app.insert("l(");
+    assert_eq!(s.app.completion().call_hint(), None);
+    let _ = s.app.toolbox(&sys);
+    assert!(s.app.completion().extra().is_empty(), "the Toolbox's read gives none either");
+    sys.exam = false;
+    let _ = s.app.toolbox(&sys);
+    assert_eq!(s.app.completion().extra().len(), 2, "vol and area; factor is Giac's");
+}

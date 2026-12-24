@@ -717,6 +717,19 @@ fn golden_calc_calls_a_program() {
     golden(&h, "calc-program.png");
 }
 
+/// Autocompletion offers a program's exported function, its file in the help line; completed,
+/// its argument hint shows inside the brackets.
+#[test]
+fn completion_offers_program_functions_in_calc() {
+    let mut h = with_geo();
+    h.handle(key(Key::D2)); // Calc, textbook
+    press(&mut h, &keys_for("1+ar"));
+    golden(&h, "complete-calc-program.png");
+    h.handle(key(Key::Right)); // area(|)
+    press(&mut h, &keys_for("2"));
+    golden(&h, "complete-calc-program-hint.png");
+}
+
 #[test]
 fn the_toolbox_lists_program_functions_in_calc() {
     let mut h = with_geo();
