@@ -112,9 +112,18 @@ pub trait App {
         None
     }
 
-    /// Called often while [`App::busy`] (a script running), and about once a second otherwise.
+    /// Called often while [`App::busy`] (a script running), about once a second otherwise, and
+    /// sooner when [`App::next_tick`] asks. It may also come early (after any key): read
+    /// [`System::millis`] to know how much time has passed.
     fn tick(&mut self, _sys: &mut System) -> AppAction {
         AppAction::None
+    }
+
+    /// In how many milliseconds the app wants its next [`App::tick`] (an animation frame, a
+    /// blinking cursor, a timer running out). `None`: no hurry, about once a second. The host
+    /// waits no less than [`MIN_TICK_MS`]; see [`tick_wait`].
+    fn next_tick(&self, _sys: &System) -> Option<u32> {
+        None
     }
 
     /// Something is running that needs ticks soon (and the On key stops it).
@@ -132,6 +141,26 @@ pub trait App {
     fn toolbox(&mut self, _sys: &System) -> Option<toolbox::Toolbox> {
         None
     }
+}
+
+/// The longest a host waits between two ticks: the top bar's clock stays current.
+pub const IDLE_TICK_MS: u32 = 1000;
+/// How often a [`App::busy`] app is ticked.
+pub const BUSY_TICK_MS: u32 = 15;
+/// The shortest wait [`App::next_tick`] can ask for (100 ticks a second at most).
+pub const MIN_TICK_MS: u32 = 10;
+
+/// How long a host waits for an event before the next tick: a second when idle, less when the
+/// app is busy or asked for an earlier tick (`next`), never under [`MIN_TICK_MS`] for `next`.
+pub fn tick_wait(busy: bool, next: Option<u32>) -> u32 {
+    let mut wait = IDLE_TICK_MS;
+    if busy {
+        wait = wait.min(BUSY_TICK_MS);
+    }
+    if let Some(ms) = next {
+        wait = wait.min(ms.max(MIN_TICK_MS));
+    }
+    wait
 }
 
 pub(crate) fn fill(fb: &mut Framebuffer, r: Rectangle, c: Rgb565) {
@@ -164,4 +193,30 @@ pub fn text_width(s: &str, st: MonoTextStyle<'_, Rgb565>) -> i32 {
         return s.chars().count() as i32 * font::MONO_W;
     }
     font::width(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_wait_is_a_second_when_idle() {
+        assert_eq!(tick_wait(false, None), IDLE_TICK_MS);
+        assert_eq!(tick_wait(false, Some(5000)), IDLE_TICK_MS, "never longer than a second");
+    }
+
+    #[test]
+    fn tick_wait_is_short_while_busy() {
+        assert_eq!(tick_wait(true, None), BUSY_TICK_MS);
+        assert_eq!(tick_wait(true, Some(500)), BUSY_TICK_MS);
+        assert_eq!(tick_wait(true, Some(12)), 12, "an earlier tick asked for wins");
+    }
+
+    #[test]
+    fn tick_wait_follows_next_tick_with_a_floor() {
+        assert_eq!(tick_wait(false, Some(250)), 250);
+        assert_eq!(tick_wait(false, Some(MIN_TICK_MS)), MIN_TICK_MS);
+        assert_eq!(tick_wait(false, Some(0)), MIN_TICK_MS, "no busy spinning");
+        assert_eq!(tick_wait(true, Some(1)), MIN_TICK_MS);
+    }
 }

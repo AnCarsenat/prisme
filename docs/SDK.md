@@ -82,7 +82,8 @@ impl App for Counter {
 | `help` | A line above the soft keys ("Enter function"), as on HP OS |
 | `clear` | Shift+Esc: wipe the history or the form |
 | `insert` | Text chosen in the Toolbox; return `Some` if you have an entry to put it in |
-| `tick` | Called about once a second, often while `busy` is true |
+| `tick` | Called about once a second, often while `busy` is true, sooner when `next_tick` asks |
+| `next_tick` | Milliseconds until you want the next `tick` (animations, timers); see §4 |
 | `busy`, `interrupt` | Something is running; On stops it |
 | `softkeys_shown` | `false` for a full-screen view that takes every touch |
 | `toolbox` | Your own Toolbox |
@@ -129,8 +130,35 @@ Keep it dense: small text, thin lines, no boxes around everything. Look at the b
 - Files: take a `SharedFs` in your constructor (the launcher passes the session's) and use
   `prisme_sdk::fs`.
 
-There is no monotonic clock or timer in the API yet: `tick` comes about once a second (often
-while `busy()`), and `sys.clock` has minute resolution.
+### Time and timers
+
+`sys.millis` is the steady clock: milliseconds from an arbitrary start, never going back
+(`None` on a backend without one). The launcher sets it before every `handle`, `tick` and
+`draw`. `tick` comes about once a second; to be woken sooner, return the milliseconds you want
+to wait from `next_tick` (at least 10 ms: `MIN_TICK_MS`). `tick` can also come early (after a
+key), so check the time rather than counting ticks. `Every` does that:
+
+```rust
+struct Blink { every: Every, on: bool }   // Every::new(500)
+
+impl App for Blink {
+    fn tick(&mut self, sys: &mut System) -> AppAction {
+        if self.every.fired(sys) {          // a period ended since it last said so
+            self.on = !self.on;
+            return AppAction::Redraw;
+        }
+        AppAction::None
+    }
+    fn next_tick(&self, sys: &System) -> Option<u32> {
+        self.every.left(sys)               // ms until it fires
+    }
+    // ...
+}
+```
+
+The first `fired` starts it; a late tick fires once, not once per period missed; `reset`
+starts it again. `elapsed(sys, since)` is the time since a `sys.millis` you kept. Python has
+`prisme.monotonic()` ([PYTHON.md](PYTHON.md)).
 
 ## 5. Test it
 
@@ -155,6 +183,17 @@ fn counts() {
 `press`, `keys`, `tap(x, y)` (on the soft-key row it taps the soft key), `softkey(i)`,
 `tap_softkey(label)`, `tick`, `frame()`; `h.sys` is the shared state (set `h.sys.theme = DARK`,
 the angle, variables). The clock and battery are fixed so frames do not change with the time.
+
+The steady clock starts at 0 and moves only when the test says, so timed apps test the same way
+every run: `h.advance(ms)` lets `ms` pass and ticks once; `h.run_for(ms)` lets `ms` pass with the
+ticks the launcher would give (`next_tick`, `busy`) and returns how many asked for a redraw;
+`h.millis()` reads it.
+
+```rust
+h.tap_softkey("go");
+h.advance(0);                       // starts the Every
+assert_eq!(h.run_for(1000), 20);    // Every::new(50): 20 frames in a second
+```
 
 A missing golden image is written and the test fails once: look at it, then commit it. After a
 deliberate change to the look, `UPDATE_GOLDEN=1 cargo test -p prisme-myapp` rewrites them; the new
