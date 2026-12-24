@@ -4,6 +4,7 @@ members = [
     "crates/cas",
     "crates/fs",
     "crates/hal",
+    "crates/hal-linux",
     "crates/math",
     "crates/python",
     "crates/sdk",
@@ -18,6 +19,7 @@ members = [
     "payloads/linux-calc/apps/solve",
     "payloads/linux-calc/apps/stats",
     "payloads/linux-calc/apps/sysapps",
+    "payloads/linux-calc/device",
     "payloads/linux-calc/launcher",
     "templates/app",
     "tools/sim",
@@ -36,6 +38,7 @@ png = "0.17"
 prisme-cas = { path = "crates/cas" }
 prisme-fs = { path = "crates/fs" }
 prisme-hal = { path = "crates/hal", default-features = false }
+prisme-hal-linux = { path = "crates/hal-linux" }
 prisme-launcher = { path = "payloads/linux-calc/launcher" }
 prisme-math = { path = "crates/math" }
 prisme-python = { path = "crates/python", default-features = false }

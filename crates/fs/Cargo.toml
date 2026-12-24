@@ -1,9 +1,13 @@
 [package]
 name = "prisme-fs"
-description = "Pr1sme filesystem interface, shared by Shell and Files; in-memory implementation"
+description = "Pr1sme filesystem interface, shared by Shell and Files; in-memory and on-disk implementations"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish = false
+
+[features]
+# `DiskFs`: files on the real disk (the device). The simulator and tests use `MemFs`.
+std = []

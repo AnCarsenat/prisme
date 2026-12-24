@@ -3,7 +3,8 @@
 //! Apps never touch hardware directly. They draw into a [`Framebuffer`] (320×240, RGB565, the
 //! G2 panel format) with `embedded-graphics`, and react to [`Event`]s (G2 keys, touch, power
 //! button). A [`Platform`] backend provides both: the desktop simulator, the headless test
-//! backend, and later the real device (`/dev/fb0` + evdev). The same app code runs on all of them.
+//! backend, and the real device (`prisme-hal-linux`: `/dev/fb0` + evdev). The same app code
+//! runs on all of them.
 //!
 //! The core is `no_std` + `alloc` so a future bare-metal payload can reuse it.
 
@@ -19,7 +20,7 @@ mod key;
 #[cfg(feature = "std")]
 pub mod headless;
 
-pub use framebuffer::Framebuffer;
+pub use framebuffer::{rgb565_to_rgb888, Framebuffer};
 pub use key::Key;
 
 /// Panel width in pixels.

@@ -1,0 +1,22 @@
+[package]
+name = "prisme-device"
+description = "pr1sme: the calculator program the G2 image starts (launcher on the Linux backend)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "pr1sme"
+path = "src/main.rs"
+
+[dependencies]
+prisme-fs = { workspace = true, features = ["std"] }
+prisme-hal-linux = { workspace = true }
+prisme-launcher = { workspace = true }
+
+[features]
+# Link Giac in (needs PRISME_GIAC_DIR, see crates/cas).
+giac = ["prisme-launcher/giac"]

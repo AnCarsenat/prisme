@@ -1231,6 +1231,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "prisme-device"
+version = "0.1.0"
+dependencies = [
+ "prisme-fs",
+ "prisme-hal-linux",
+ "prisme-launcher",
+]
+
+[[package]]
 name = "prisme-fs"
 version = "0.1.0"
 
@@ -1251,6 +1260,14 @@ version = "0.1.0"
 dependencies = [
  "embedded-graphics",
  "png",
+]
+
+[[package]]
+name = "prisme-hal-linux"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "prisme-hal",
 ]
 
 [[package]]

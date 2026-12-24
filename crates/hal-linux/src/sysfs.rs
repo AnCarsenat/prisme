@@ -1,0 +1,272 @@
+//! sysfs: backlight, battery, charger. Every lookup takes the sysfs root (`/sys` on the
+//! device), so tests run on a fake tree in a temporary folder.
+//!
+//! The G2 has no fuel gauge: its battery level is a voltage on the SoC's ADC (IIO), turned into
+//! a percentage by a curve. Boards with a gauge (`/sys/class/power_supply/*` of type `Battery`
+//! with a `capacity`) are read directly.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use prisme_hal::Battery;
+
+fn read_trim(p: &Path) -> Option<String> {
+    fs::read_to_string(p).ok().map(|s| s.trim().into())
+}
+
+/// Entries of a directory, in name order.
+fn entries(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    v.sort();
+    v
+}
+
+/// The panel backlight (`/sys/class/backlight/<first>/`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Backlight {
+    pub brightness: PathBuf,
+    pub max: u32,
+}
+
+impl Backlight {
+    pub fn find(sys: &Path) -> Option<Backlight> {
+        entries(&sys.join("class/backlight")).into_iter().find_map(|d| {
+            let max = read_trim(&d.join("max_brightness"))?.parse().ok()?;
+            Some(Backlight { brightness: d.join("brightness"), max })
+        })
+    }
+
+    /// The sysfs value for a level 0..=255: 0 is off, any other level at least 1.
+    pub fn value(level: u8, max: u32) -> u32 {
+        if level == 0 || max == 0 {
+            return 0;
+        }
+        (level as u64 * max as u64).div_ceil(255).clamp(1, max as u64) as u32
+    }
+
+    pub fn set(&self, level: u8) -> io::Result<()> {
+        fs::write(&self.brightness, alloc::format!("{}\n", Self::value(level, self.max)))
+    }
+}
+
+/// Battery voltage (mV) → charge (%): points sorted by voltage, linear in between.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Curve(Vec<(u32, u8)>);
+
+impl Curve {
+    /// A generic single-cell Li-ion discharge curve at light load. **Provisional**: to be
+    /// measured on a G2 (`PRISME_BATTERY_CURVE` overrides it).
+    pub const DEFAULT: &'static str =
+        "3300:0,3500:5,3600:10,3700:30,3750:45,3800:55,3850:65,3900:72,4000:84,4100:94,4200:100";
+
+    /// `mV:%` pairs separated by commas; `None` if malformed or empty.
+    pub fn parse(s: &str) -> Option<Curve> {
+        let mut v = Vec::new();
+        for pair in s.split(',') {
+            let (mv, pc) = pair.trim().split_once(':')?;
+            let pc: u8 = pc.trim().parse().ok()?;
+            v.push((mv.trim().parse().ok()?, pc.min(100)));
+        }
+        v.sort_unstable();
+        (!v.is_empty()).then_some(Curve(v))
+    }
+
+    pub fn percent(&self, mv: u32) -> u8 {
+        let p = &self.0;
+        if mv <= p[0].0 {
+            return p[0].1;
+        }
+        for w in p.windows(2) {
+            let ((v0, c0), (v1, c1)) = (w[0], w[1]);
+            if mv <= v1 {
+                let t = (mv - v0) as i64 * (c1 as i64 - c0 as i64) / (v1 - v0).max(1) as i64;
+                return (c0 as i64 + t) as u8;
+            }
+        }
+        p[p.len() - 1].1
+    }
+}
+
+/// Where the charge comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Gauge {
+    /// A `power_supply` with `capacity` (percent).
+    Capacity(PathBuf),
+    /// An IIO voltage channel: `raw` × `scale` (mV per step) × `ratio` (the board's divider)
+    /// gives the cell voltage, then `curve`.
+    Adc { raw: PathBuf, scale: Option<PathBuf>, ratio: f32, curve: Curve },
+}
+
+/// Battery readout: a gauge plus whatever reports charging.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatteryReader {
+    pub gauge: Gauge,
+    /// `status` files of every power supply: one saying `Charging` means charging.
+    pub status: Vec<PathBuf>,
+}
+
+/// Battery settings (from the environment, see the crate docs).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BatteryConfig {
+    /// `PRISME_BATTERY`: `off` disables the readout.
+    pub off: bool,
+    /// `PRISME_BATTERY_ADC`: an IIO `*_raw` file to use instead of looking for one.
+    pub adc: Option<PathBuf>,
+    /// `PRISME_BATTERY_RATIO`: cell voltage / ADC voltage. Default 2 (provisional).
+    pub ratio: Option<f32>,
+    /// `PRISME_BATTERY_CURVE`.
+    pub curve: Option<Curve>,
+}
+
+impl BatteryReader {
+    pub fn find(sys: &Path, cfg: &BatteryConfig) -> Option<BatteryReader> {
+        if cfg.off {
+            return None;
+        }
+        let supplies = entries(&sys.join("class/power_supply"));
+        let status = supplies.iter().map(|d| d.join("status")).filter(|p| p.exists()).collect();
+        let fuel = supplies
+            .iter()
+            .find(|d| read_trim(&d.join("type")).as_deref() == Some("Battery") && d.join("capacity").exists());
+        let gauge = match (fuel, &cfg.adc) {
+            (Some(d), None) => Gauge::Capacity(d.join("capacity")),
+            (_, adc) => {
+                let raw = match adc {
+                    Some(p) => p.clone(),
+                    None => entries(&sys.join("bus/iio/devices"))
+                        .into_iter()
+                        .map(|d| d.join("in_voltage1_raw"))
+                        .find(|p| p.exists())?,
+                };
+                let dir = raw.parent().unwrap_or(Path::new("/"));
+                let name = raw.file_name()?.to_str()?;
+                let channel_scale = dir.join(name.replace("_raw", "_scale"));
+                let scale = [channel_scale, dir.join("in_voltage_scale")].into_iter().find(|p| p.exists());
+                Gauge::Adc {
+                    raw,
+                    scale,
+                    ratio: cfg.ratio.unwrap_or(2.0),
+                    curve: cfg.curve.clone().unwrap_or_else(|| Curve::parse(Curve::DEFAULT).expect("default curve")),
+                }
+            }
+        };
+        Some(BatteryReader { gauge, status })
+    }
+
+    /// The cell voltage in mV, for an ADC gauge.
+    pub fn millivolts(&self) -> Option<u32> {
+        let Gauge::Adc { raw, scale, ratio, .. } = &self.gauge else { return None };
+        let raw: f32 = read_trim(raw)?.parse().ok()?;
+        let scale: f32 = match scale {
+            Some(p) => read_trim(p)?.parse().ok()?,
+            None => 1.0,
+        };
+        Some((raw * scale * ratio).max(0.0) as u32)
+    }
+
+    pub fn read(&self) -> Option<Battery> {
+        let percent = match &self.gauge {
+            Gauge::Capacity(p) => read_trim(p)?.parse::<i32>().ok()?.clamp(0, 100) as u8,
+            Gauge::Adc { curve, .. } => curve.percent(self.millivolts()?),
+        };
+        let charging = self.status.iter().any(|p| read_trim(p).as_deref() == Some("Charging"));
+        Some(Battery { percent, charging })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::format;
+
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(tag: &str) -> Tree {
+            let p = std::env::temp_dir().join(format!("prisme-sysfs-{tag}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            Tree(p)
+        }
+
+        fn file(&self, rel: &str, data: &str) -> &Self {
+            let p = self.0.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, data).unwrap();
+            self
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn backlight_scales_to_its_maximum() {
+        assert_eq!(Backlight::value(0, 7), 0);
+        assert_eq!(Backlight::value(1, 7), 1, "dim is never off");
+        assert_eq!(Backlight::value(255, 7), 7);
+        assert_eq!(Backlight::value(128, 100), 51);
+        assert_eq!(Backlight::value(255, 0), 0);
+        let t = Tree::new("bl");
+        t.file("class/backlight/b/max_brightness", "100\n").file("class/backlight/b/brightness", "3\n");
+        let b = Backlight::find(&t.0).unwrap();
+        assert_eq!(b.max, 100);
+        b.set(255).unwrap();
+        assert_eq!(fs::read_to_string(t.0.join("class/backlight/b/brightness")).unwrap(), "100\n");
+        assert_eq!(Backlight::find(&t.0.join("nothing")), None);
+    }
+
+    #[test]
+    fn curve() {
+        let c = Curve::parse(Curve::DEFAULT).unwrap();
+        assert_eq!(c.percent(3000), 0);
+        assert_eq!(c.percent(4300), 100);
+        assert_eq!(c.percent(3700), 30);
+        assert_eq!(c.percent(3650), 20);
+        assert_eq!(Curve::parse("4200:100, 3000:0").unwrap().percent(3600), 50, "points are sorted");
+        assert_eq!(Curve::parse("x"), None);
+        assert_eq!(Curve::parse(""), None);
+    }
+
+    #[test]
+    fn fuel_gauge_and_charger_status() {
+        let t = Tree::new("gauge");
+        t.file("class/power_supply/bat/type", "Battery\n")
+            .file("class/power_supply/bat/capacity", "87\n")
+            .file("class/power_supply/bat/status", "Discharging\n")
+            .file("class/power_supply/usb/type", "USB\n")
+            .file("class/power_supply/usb/status", "Charging\n");
+        let r = BatteryReader::find(&t.0, &BatteryConfig::default()).unwrap();
+        assert_eq!(r.read(), Some(Battery { percent: 87, charging: true }));
+        assert_eq!(BatteryReader::find(&t.0, &BatteryConfig { off: true, ..Default::default() }), None);
+    }
+
+    #[test]
+    fn adc_voltage_like_the_g2() {
+        let t = Tree::new("adc");
+        // A PF1550-style charger without a gauge, and the SoC ADC.
+        t.file("class/power_supply/charger/type", "Mains\n")
+            .file("class/power_supply/charger/status", "Not charging\n")
+            .file("bus/iio/devices/iio:device0/in_voltage1_raw", "2300\n")
+            .file("bus/iio/devices/iio:device0/in_voltage_scale", "0.805664062\n");
+        let r = BatteryReader::find(&t.0, &BatteryConfig::default()).unwrap();
+        // 2300 × 0.8057 × 2 ≈ 3706 mV.
+        assert_eq!(r.millivolts(), Some(3706));
+        assert_eq!(r.read(), Some(Battery { percent: 31, charging: false }));
+        let cfg = BatteryConfig { ratio: Some(1.0), curve: Curve::parse("0:0,3706:100"), ..Default::default() };
+        let r = BatteryReader::find(&t.0, &cfg).unwrap();
+        assert_eq!(r.read().unwrap().percent, 50);
+    }
+
+    #[test]
+    fn nothing_to_read() {
+        let t = Tree::new("none");
+        assert_eq!(BatteryReader::find(&t.0, &BatteryConfig::default()), None);
+    }
+}

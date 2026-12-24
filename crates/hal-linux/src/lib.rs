@@ -1,0 +1,517 @@
+//! Linux device backend for Pr1sme (ADR-0010): a [`prisme_hal::Platform`] on the kernel's
+//! standard interfaces, so the launcher runs unchanged on the G2 image, in QEMU, or on any
+//! Linux board with a framebuffer.
+//!
+//! | Need | Interface |
+//! |---|---|
+//! | display | `/dev/fb0`: fbdev ioctls, `mmap`, 16/24/32 bpp ([`fbdev`]) |
+//! | keys, touch | evdev `/dev/input/event*`, found by capability ([`evdev`], [`keymap`]) |
+//! | waiting | `poll(2)` on the input devices, with the caller's timeout |
+//! | backlight | `/sys/class/backlight/*/brightness`, scaled to `max_brightness` |
+//! | battery | `/sys/class/power_supply` (gauge, charger status) or an IIO ADC voltage ([`sysfs`]) |
+//! | clock | `localtime_r` (`TZ`, else `/etc/localtime`) |
+//! | millis | `CLOCK_MONOTONIC` (through `std::time::Instant`), from the backend's creation |
+//! | off | blank and wait for a key, or suspend to RAM (`/sys/power/state`), opt-in |
+//! | idle | after N idle minutes, a command (`poweroff`): a RAM-booted G2 must not drain its cell |
+//!
+//! It is its own crate, not a `prisme-hal` feature, so `prisme-hal` stays `no_std` with no
+//! `libc`: payloads that never run on Linux (bare metal) never see this code. Everything that
+//! can be computed without a device (keymap, evdev decoding, touch scaling, pixel formats,
+//! sysfs parsing, configuration) is plain code with unit tests that also run under `qemu-arm`;
+//! the system calls are confined to `sys` (Linux only), the one module with `unsafe`.
+//!
+//! Configuration comes from environment variables, listed on [`Config::from_vars`].
+
+extern crate alloc;
+
+pub mod evdev;
+pub mod fbdev;
+pub mod keymap;
+#[cfg(target_os = "linux")]
+mod sys;
+pub mod sysfs;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+pub use evdev::Calibration;
+pub use sysfs::{BatteryConfig, Curve};
+
+/// Log a line to stderr, prefixed for the system log.
+#[macro_export]
+macro_rules! log {
+    ($($t:tt)*) => { eprintln!("pr1sme: {}", format_args!($($t)*)) };
+}
+
+/// What "off" (the On key, ADR-0003) does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OffMode {
+    /// Backlight off, wait for a key or a touch. Safe everywhere; draws power.
+    Blank,
+    /// Suspend to RAM (`mem` into `/sys/power/state`), blanking instead if refused. Only once
+    /// suspend and wake-up are proven on the board.
+    Mem,
+}
+
+/// Backend settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub fb: PathBuf,
+    pub input: PathBuf,
+    pub sys: PathBuf,
+    /// The console to switch to graphics mode; `None` leaves the console alone.
+    pub tty: Option<PathBuf>,
+    pub touch: Calibration,
+    pub battery: BatteryConfig,
+    pub off: OffMode,
+    /// Idle time before [`Config::idle_cmd`] runs; `None`: never.
+    pub idle_off: Option<Duration>,
+    pub idle_cmd: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self::from_vars(|_| None)
+    }
+}
+
+impl Config {
+    /// Settings from the process environment ([`Config::from_vars`]).
+    pub fn from_env() -> Config {
+        Config::from_vars(|k| std::env::var(k).ok())
+    }
+
+    /// Settings from variables (`get(name)`), each with a default:
+    ///
+    /// | Variable | Default | Meaning |
+    /// |---|---|---|
+    /// | `PRISME_FB` | `/dev/fb0` | framebuffer device |
+    /// | `PRISME_INPUT` | `/dev/input` | folder scanned for `event*` |
+    /// | `PRISME_SYSFS` | `/sys` | sysfs root (backlight, battery, power) |
+    /// | `PRISME_TTY` | `/dev/tty0` | console put in graphics mode; `none` to leave it |
+    /// | `PRISME_TOUCH` | — | `swap-xy`, `invert-x`, `invert-y` (comma list) |
+    /// | `PRISME_BATTERY` | — | `off`: no battery readout |
+    /// | `PRISME_BATTERY_ADC` | first `iio:device*/in_voltage1_raw` | IIO raw voltage file |
+    /// | `PRISME_BATTERY_RATIO` | `2` | cell voltage / ADC voltage (provisional) |
+    /// | `PRISME_BATTERY_CURVE` | [`Curve::DEFAULT`] | `mV:%` points (provisional) |
+    /// | `PRISME_OFF` | `blank` | `blank` or `mem` (suspend to RAM) |
+    /// | `PRISME_IDLE_OFF` | `15` | idle minutes before `PRISME_IDLE_OFF_CMD`; `0`: never |
+    /// | `PRISME_IDLE_OFF_CMD` | `poweroff` | run with `/bin/sh -c` |
+    pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Config {
+        let path = |k: &str, d: &str| PathBuf::from(get(k).unwrap_or_else(|| d.into()));
+        let tty = match get("PRISME_TTY").as_deref() {
+            Some("none") | Some("") => None,
+            Some(p) => Some(PathBuf::from(p)),
+            None => Some(PathBuf::from("/dev/tty0")),
+        };
+        let minutes: f32 = get("PRISME_IDLE_OFF").and_then(|s| s.trim().parse().ok()).unwrap_or(15.0);
+        Config {
+            fb: path("PRISME_FB", "/dev/fb0"),
+            input: path("PRISME_INPUT", "/dev/input"),
+            sys: path("PRISME_SYSFS", "/sys"),
+            tty,
+            touch: get("PRISME_TOUCH").map(|s| Calibration::parse(&s)).unwrap_or_default(),
+            battery: BatteryConfig {
+                off: get("PRISME_BATTERY").as_deref() == Some("off"),
+                adc: get("PRISME_BATTERY_ADC").map(PathBuf::from),
+                ratio: get("PRISME_BATTERY_RATIO").and_then(|s| s.trim().parse().ok()),
+                curve: get("PRISME_BATTERY_CURVE").and_then(|s| Curve::parse(&s)),
+            },
+            off: if get("PRISME_OFF").as_deref() == Some("mem") { OffMode::Mem } else { OffMode::Blank },
+            idle_off: (minutes > 0.0).then(|| Duration::from_secs_f32(minutes * 60.0)),
+            idle_cmd: get("PRISME_IDLE_OFF_CMD").unwrap_or_else(|| "poweroff".into()),
+        }
+    }
+}
+
+/// The idle power-off timer: input restarts it; it fires once per idle period.
+#[derive(Clone, Debug)]
+pub struct Idle {
+    limit: Option<Duration>,
+    since: Instant,
+    fired: bool,
+}
+
+impl Idle {
+    pub fn new(limit: Option<Duration>, now: Instant) -> Idle {
+        Idle { limit, since: now, fired: false }
+    }
+
+    /// The user did something.
+    pub fn input(&mut self, now: Instant) {
+        self.since = now;
+        self.fired = false;
+    }
+
+    /// Time to power off (and not done yet for this idle period).
+    pub fn due(&self, now: Instant) -> bool {
+        self.limit.is_some_and(|l| !self.fired && now.duration_since(self.since) >= l)
+    }
+
+    pub fn fire(&mut self) {
+        self.fired = true;
+    }
+
+    /// Milliseconds until [`Idle::due`], to bound a wait; `None` when it will not fire.
+    pub fn remaining_ms(&self, now: Instant) -> Option<u32> {
+        let l = self.limit.filter(|_| !self.fired)?;
+        let left = l.saturating_sub(now.duration_since(self.since));
+        Some(left.as_millis().min(u32::MAX as u128) as u32)
+    }
+}
+
+/// The shorter of two optional waits (`None`: forever).
+pub fn min_wait(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use device::Device;
+
+#[cfg(target_os = "linux")]
+pub use sys::{catch_termination, terminated};
+
+#[cfg(target_os = "linux")]
+mod device {
+    use super::*;
+    use crate::evdev::{scan, InputDevice};
+    use crate::fbdev::Display;
+    use crate::sysfs::{Backlight, BatteryReader};
+    use std::cell::Cell;
+    use std::collections::VecDeque;
+    use std::io;
+    use std::os::fd::AsRawFd;
+
+    use prisme_hal::{Battery, Clock, Event, Framebuffer, Platform, TouchPhase};
+
+    /// With no input device, look again this often (a USB keyboard plugged in late).
+    const RESCAN: Duration = Duration::from_secs(2);
+    const BATTERY_EVERY: Duration = Duration::from_secs(10);
+
+    /// The calculator on Linux: framebuffer, evdev, sysfs.
+    pub struct Device {
+        fb: Framebuffer,
+        display: Display,
+        _console: Option<sys::GraphicsConsole>,
+        inputs: Vec<InputDevice>,
+        queue: VecDeque<Event>,
+        last_scan: Instant,
+        backlight: Option<Backlight>,
+        /// Level the launcher asked for, restored after an idle blank.
+        level: u8,
+        idle_blanked: bool,
+        battery: Option<BatteryReader>,
+        battery_cache: Cell<Option<(Instant, Option<Battery>)>>,
+        idle: Idle,
+        cfg: Config,
+        warned_suspend: bool,
+        /// Start of [`Platform::millis`].
+        started: Instant,
+    }
+
+    impl Device {
+        /// Open the framebuffer and the input devices. Fails only without a usable
+        /// framebuffer; missing input, backlight or battery are logged and done without.
+        pub fn open(cfg: Config) -> io::Result<Device> {
+            let display =
+                Display::open(&cfg.fb).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", cfg.fb.display())))?;
+            let l = display.layout();
+            log!(
+                "display {}: {}x{}, {} bytes per pixel, {} bytes per line",
+                cfg.fb.display(),
+                l.xres,
+                l.yres,
+                l.format.bytes,
+                l.line_length
+            );
+            let console = cfg.tty.as_ref().and_then(|t| {
+                let r = std::fs::OpenOptions::new().write(true).open(t).and_then(|f| sys::GraphicsConsole::enter(&f));
+                if let Err(e) = &r {
+                    log!("console {} stays in text mode: {e}", t.display());
+                }
+                r.ok()
+            });
+            let backlight = Backlight::find(&cfg.sys);
+            match &backlight {
+                Some(b) => log!("backlight {} (max {})", b.brightness.display(), b.max),
+                None => log!("no backlight control"),
+            }
+            let battery = BatteryReader::find(&cfg.sys, &cfg.battery);
+            match &battery {
+                Some(b) => log!("battery: {:?}", b.gauge),
+                None => log!("no battery readout"),
+            }
+            let mut d = Device {
+                fb: Framebuffer::new(),
+                display,
+                _console: console,
+                inputs: Vec::new(),
+                queue: VecDeque::new(),
+                last_scan: Instant::now(),
+                backlight,
+                level: 255,
+                idle_blanked: false,
+                battery,
+                battery_cache: Cell::new(None),
+                idle: Idle::new(cfg.idle_off, Instant::now()),
+                cfg,
+                warned_suspend: false,
+                started: Instant::now(),
+            };
+            d.rescan();
+            Ok(d)
+        }
+
+        fn rescan(&mut self) {
+            self.inputs = scan(&self.cfg.input, self.cfg.touch);
+            self.last_scan = Instant::now();
+            if self.inputs.is_empty() {
+                log!("no keyboard or touchscreen in {} (retrying)", self.cfg.input.display());
+            }
+            for i in &self.inputs {
+                log!("input {}", i.describe());
+            }
+        }
+
+        /// Wait up to `wait` ms for input and queue what came. `Err(Interrupted)` on a signal.
+        fn pump(&mut self, wait: Option<u32>) -> io::Result<()> {
+            if self.inputs.is_empty() && self.last_scan.elapsed() >= RESCAN {
+                self.rescan();
+            }
+            let wait = if self.inputs.is_empty() { min_wait(wait, Some(RESCAN.as_millis() as u32)) } else { wait };
+            let fds: Vec<_> = self.inputs.iter().map(|i| i.file.as_raw_fd()).collect();
+            let ready = sys::poll(&fds, wait)?;
+            let mut out = Vec::new();
+            let mut gone = Vec::new();
+            for i in ready {
+                if let Err(e) = self.inputs[i].read_events(&mut out) {
+                    log!("input {} gone: {e}", self.inputs[i].path.display());
+                    gone.push(i);
+                }
+            }
+            for i in gone.into_iter().rev() {
+                self.inputs.remove(i);
+            }
+            if !out.is_empty() {
+                self.input_seen();
+            }
+            self.queue.extend(out);
+            Ok(())
+        }
+
+        fn input_seen(&mut self) {
+            self.idle.input(Instant::now());
+            if self.idle_blanked {
+                self.idle_blanked = false;
+                self.write_backlight(self.level);
+            }
+        }
+
+        fn check_idle(&mut self) {
+            if !self.idle.due(Instant::now()) {
+                return;
+            }
+            self.idle.fire();
+            log!("idle: running {:?}", self.cfg.idle_cmd);
+            self.write_backlight(0);
+            self.idle_blanked = true;
+            match std::process::Command::new("/bin/sh").arg("-c").arg(&self.cfg.idle_cmd).status() {
+                Ok(s) if s.success() => {}
+                Ok(s) => log!("idle command failed: {s}"),
+                Err(e) => log!("idle command failed: {e}"),
+            }
+        }
+
+        fn write_backlight(&self, level: u8) {
+            if let Some(b) = &self.backlight {
+                if let Err(e) = b.set(level) {
+                    log!("backlight: {e}");
+                }
+            }
+        }
+
+        /// Off without suspend: wait for a key press or a touch, then drop what was queued.
+        fn blank_until_input(&mut self) {
+            self.queue.clear();
+            loop {
+                if sys::terminated() {
+                    return;
+                }
+                self.check_idle();
+                let wait = self.idle.remaining_ms(Instant::now());
+                let _ = self.pump(wait);
+                let woke = self.queue.iter().any(|e| {
+                    matches!(e, Event::Key { pressed: true, .. } | Event::Touch { phase: TouchPhase::Down, .. })
+                });
+                self.queue.clear();
+                if woke {
+                    return;
+                }
+            }
+        }
+    }
+
+    impl Platform for Device {
+        fn framebuffer(&mut self) -> &mut Framebuffer {
+            &mut self.fb
+        }
+
+        fn present(&mut self) {
+            self.display.show(self.fb.pixels());
+        }
+
+        fn next_event(&mut self, timeout_ms: Option<u32>) -> Option<Event> {
+            let deadline = timeout_ms.map(|t| Instant::now() + Duration::from_millis(t as u64));
+            loop {
+                if let Some(e) = self.queue.pop_front() {
+                    return Some(e);
+                }
+                if sys::terminated() {
+                    return None;
+                }
+                self.check_idle();
+                let now = Instant::now();
+                let left = deadline.map(|d| d.saturating_duration_since(now).as_millis() as u32);
+                if left == Some(0) {
+                    return None;
+                }
+                match self.pump(min_wait(left, self.idle.remaining_ms(now))) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => {
+                        log!("poll: {e}");
+                        return None;
+                    }
+                }
+            }
+        }
+
+        fn set_backlight(&mut self, level: u8) {
+            self.level = level;
+            self.idle_blanked = false;
+            self.write_backlight(level);
+        }
+
+        fn suspend(&mut self) {
+            if self.cfg.off == OffMode::Mem {
+                let state = self.cfg.sys.join("power/state");
+                match std::fs::write(&state, "mem") {
+                    Ok(()) => {
+                        // Resumed. Drop the key that woke us and anything else pending.
+                        let _ = self.pump(Some(0));
+                        self.queue.clear();
+                        self.idle.input(Instant::now());
+                        return;
+                    }
+                    Err(e) if !self.warned_suspend => {
+                        self.warned_suspend = true;
+                        log!("suspend refused ({}: {e}); blanking instead", state.display());
+                    }
+                    Err(_) => {}
+                }
+            }
+            self.blank_until_input();
+            self.idle.input(Instant::now());
+        }
+
+        fn battery(&self) -> Option<Battery> {
+            let reader = self.battery.as_ref()?;
+            let now = Instant::now();
+            if let Some((at, b)) = self.battery_cache.get() {
+                if now.duration_since(at) < BATTERY_EVERY {
+                    return b;
+                }
+            }
+            let b = reader.read();
+            self.battery_cache.set(Some((now, b)));
+            b
+        }
+
+        fn clock(&self) -> Option<Clock> {
+            sys::local_time()
+        }
+
+        fn millis(&self) -> Option<u64> {
+            // `Instant` is CLOCK_MONOTONIC on Linux: steady, unaffected by setting the time.
+            Some(self.started.elapsed().as_millis() as u64)
+        }
+
+        fn is_open(&self) -> bool {
+            !sys::terminated()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_defaults() {
+        let c = Config::default();
+        assert_eq!(c.fb, PathBuf::from("/dev/fb0"));
+        assert_eq!(c.input, PathBuf::from("/dev/input"));
+        assert_eq!(c.tty, Some(PathBuf::from("/dev/tty0")));
+        assert_eq!(c.off, OffMode::Blank, "suspend is opt-in until proven on the G2");
+        assert_eq!(c.idle_off, Some(Duration::from_secs(15 * 60)));
+        assert_eq!(c.idle_cmd, "poweroff");
+        assert!(!c.battery.off);
+    }
+
+    #[test]
+    fn config_from_variables() {
+        let vars = [
+            ("PRISME_FB", "/dev/fb1"),
+            ("PRISME_TTY", "none"),
+            ("PRISME_TOUCH", "invert-y"),
+            ("PRISME_BATTERY", "off"),
+            ("PRISME_BATTERY_RATIO", "1.5"),
+            ("PRISME_BATTERY_CURVE", "3000:0,4000:100"),
+            ("PRISME_OFF", "mem"),
+            ("PRISME_IDLE_OFF", "0"),
+            ("PRISME_IDLE_OFF_CMD", "echo bye"),
+        ];
+        let c = Config::from_vars(|k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()));
+        assert_eq!(c.fb, PathBuf::from("/dev/fb1"));
+        assert_eq!(c.tty, None);
+        assert!(c.touch.invert_y);
+        assert!(c.battery.off);
+        assert_eq!(c.battery.ratio, Some(1.5));
+        assert_eq!(c.battery.curve.unwrap().percent(3500), 50);
+        assert_eq!(c.off, OffMode::Mem);
+        assert_eq!(c.idle_off, None);
+        assert_eq!(c.idle_cmd, "echo bye");
+        let half = Config::from_vars(|k| (k == "PRISME_IDLE_OFF").then(|| "0.5".into()));
+        assert_eq!(half.idle_off, Some(Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn idle_timer_fires_once_per_idle_period() {
+        let t0 = Instant::now();
+        let mut idle = Idle::new(Some(Duration::from_secs(60)), t0);
+        assert!(!idle.due(t0 + Duration::from_secs(59)));
+        assert_eq!(idle.remaining_ms(t0 + Duration::from_secs(59)), Some(1000));
+        assert!(idle.due(t0 + Duration::from_secs(60)));
+        idle.fire();
+        assert!(!idle.due(t0 + Duration::from_secs(120)), "once");
+        assert_eq!(idle.remaining_ms(t0), None);
+        idle.input(t0 + Duration::from_secs(200));
+        assert!(!idle.due(t0 + Duration::from_secs(230)));
+        assert!(idle.due(t0 + Duration::from_secs(260)));
+        let never = Idle::new(None, t0);
+        assert!(!never.due(t0 + Duration::from_secs(1 << 20)));
+        assert_eq!(never.remaining_ms(t0), None);
+    }
+
+    #[test]
+    fn waits() {
+        assert_eq!(min_wait(Some(5), Some(3)), Some(3));
+        assert_eq!(min_wait(None, Some(3)), Some(3));
+        assert_eq!(min_wait(Some(5), None), Some(5));
+        assert_eq!(min_wait(None, None), None);
+    }
+}

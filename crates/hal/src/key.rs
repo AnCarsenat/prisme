@@ -1,3 +1,6 @@
+use alloc::vec;
+use alloc::vec::Vec;
+
 /// A physical key of the HP Prime G2 keyboard.
 ///
 /// The discriminant is the key's code in HP's own numbering (what PPL's `GETKEY`/`WAIT(-1)`
@@ -187,6 +190,47 @@ impl Key {
             _ => return None,
         })
     }
+
+    /// The G2 keys to tap to type `c`, the way a user would on the calculator: a small letter
+    /// is Shift, Alpha, key; a capital is Alpha, key. Empty when no G2 key types it. Used by
+    /// backends whose keyboard produces characters (the simulator, a PC keyboard on the device).
+    pub fn for_char(c: char) -> Vec<Key> {
+        let one = |k| vec![k];
+        match c {
+            '0' => one(Key::D0),
+            '1' => one(Key::D1),
+            '2' => one(Key::D2),
+            '3' => one(Key::D3),
+            '4' => one(Key::D4),
+            '5' => one(Key::D5),
+            '6' => one(Key::D6),
+            '7' => one(Key::D7),
+            '8' => one(Key::D8),
+            '9' => one(Key::D9),
+            '.' => one(Key::Dot),
+            ',' => one(Key::Comma),
+            ' ' => one(Key::Space),
+            '+' => one(Key::Plus),
+            '-' => one(Key::Minus),
+            '*' => one(Key::Multiply),
+            '/' => one(Key::Divide),
+            '^' => one(Key::Pow),
+            '(' => one(Key::Paren),
+            '[' => vec![Key::Shift, Key::Paren],
+            // The bracket key types "()": ")" steps over the closing bracket.
+            ')' | ']' => one(Key::Right),
+            '=' => vec![Key::Shift, Key::Dot],
+            '<' => vec![Key::Shift, Key::D4],
+            '>' => vec![Key::Shift, Key::D5],
+            c if c.is_ascii_lowercase() => vec![Key::Shift, Key::Alpha, Key::for_alpha(c).expect("letter")],
+            c if c.is_ascii_uppercase() => vec![Key::Alpha, Key::for_alpha(c).expect("letter")],
+            // Other Alpha legends: # : " _ ;
+            c => match Key::for_alpha(c) {
+                Some(k) => vec![Key::Alpha, k],
+                None => vec![],
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -211,6 +255,18 @@ mod tests {
         }
         assert_eq!(Key::Sin.alpha(), Some('G'));
         assert_eq!(Key::Enter.alpha(), None);
+    }
+
+    #[test]
+    fn typing_characters() {
+        for c in '0'..='9' {
+            assert_eq!(Key::for_char(c)[0].digit(), c.to_digit(10).map(|d| d as u8));
+        }
+        assert_eq!(Key::for_char('a'), [Key::Shift, Key::Alpha, Key::Vars]);
+        assert_eq!(Key::for_char('A'), [Key::Alpha, Key::Vars]);
+        assert_eq!(Key::for_char('='), [Key::Shift, Key::Dot]);
+        assert_eq!(Key::for_char(';'), [Key::Alpha, Key::Plus]);
+        assert!(Key::for_char('é').is_empty());
     }
 
     #[test]
