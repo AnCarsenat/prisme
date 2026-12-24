@@ -27,3 +27,9 @@ Cargo.lock.bak
 
 # QEMU core dumps from crashed emulated test runs
 *.core
+
+# Linux image outputs (tools/image builds in ~/.cache/prisme; never commit them)
+*.cpio
+*.cpio.gz
+*.ppm
+/tools/image/out*/

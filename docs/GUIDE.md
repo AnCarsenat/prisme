@@ -109,6 +109,21 @@ cargo run -p prisme-sim -- --dark  # dark theme
 
 Keys: [`tools/sim/README.md`](../tools/sim/README.md).
 
+### The real system image, in QEMU
+
+To try the Linux system the calculator will run (Linux, BusyBox, MicroPython and Pr1sme with
+Giac, in an initramfs), boot it in QEMU's i.MX6UL machine, the G2's chip family. Linux only;
+needs Rust and `qemu-system-arm` 11.1 or later. The first build downloads and compiles
+everything (about an hour, 4 GB, all in `~/.cache/prisme`, no sudo):
+
+```
+tools/image/build.sh            # downloads (checked against pinned hashes) and builds
+tools/image/run-qemu.sh --gui   # boots it in a window; your keyboard and mouse drive Pr1sme
+```
+
+Your PC keyboard types as in the simulator; the mouse is the touch screen. Details, sizes and
+what QEMU does not model (the G2's own keypad, battery): [`tools/image/README.md`](../tools/image/README.md).
+
 ## What this guide is waiting for
 
 | Step | Waiting for |

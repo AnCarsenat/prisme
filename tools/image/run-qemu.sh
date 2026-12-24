@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Boot the Pr1sme image (tools/image/build.sh) on QEMU's mcimx6ul-evk (i.MX6UL, Cortex-A7, the
+# HP Prime G2's SoC family), 256 MiB like the G2. Nothing is written anywhere: the root
+# filesystem is an initramfs in the emulated RAM.
+#
+#   tools/image/run-qemu.sh            # serial console on this terminal (Ctrl-A X quits)
+#   tools/image/run-qemu.sh --gui      # the same, plus a window: the screen, keyboard and mouse
+#   tools/image/run-qemu.sh --smoke    # smoke test: exits 0 if every check passes, else 1
+#
+# QEMU (11.1+) models the i.MX6UL LCDIF, so Linux has a framebuffer; a USB keyboard and a USB
+# tablet (touch) are plugged in. The smoke test waits for pr1sme's "started" line, checks the
+# screen shows the launcher and reacts to a key (screenshots through the QEMU monitor), runs
+# MicroPython from the serial shell (and has it read a file in the home folder), kills pr1sme
+# and waits for init to start it again. PRISME_SMOKE_TIMEOUT (seconds, default 180) bounds
+# each wait; PRISME_SCREENSHOT=file.png keeps a screenshot of the launcher.
+set -euo pipefail
+CACHE=${PRISME_CACHE:-$HOME/.cache/prisme}
+I=${PRISME_IMAGE_DIR:-$CACHE/image/out-qemu/images}
+for f in zImage imx6ul-14x14-evk.dtb rootfs.cpio.gz; do
+    [ -f "$I/$f" ] || { echo "run-qemu: $I/$f missing; run tools/image/build.sh first" >&2; exit 1; }
+done
+
+# PRISME_IDLE_OFF=0: no idle power-off in the emulator (init passes it on to pr1sme).
+QEMU=(qemu-system-arm -M mcimx6ul-evk -m 256M
+    -kernel "$I/zImage" -dtb "$I/imx6ul-14x14-evk.dtb" -initrd "$I/rootfs.cpio.gz"
+    -append "console=ttymxc0,115200 quiet PRISME_IDLE_OFF=0"
+    -device usb-kbd,bus=usb-bus.1 -device usb-tablet,bus=usb-bus.0)
+
+case "${1:-}" in
+    "") exec "${QEMU[@]}" -display none -serial mon:stdio ;;
+    --gui) exec "${QEMU[@]}" -display gtk,zoom-to-fit=on -serial mon:stdio ;;
+    --smoke) ;;
+    *) echo "usage: $0 [--gui | --smoke]" >&2; exit 2 ;;
+esac
+
+TIMEOUT=${PRISME_SMOKE_TIMEOUT:-180}
+D=$(mktemp -d)
+LOG=$D/console.log
+mkfifo "$D/serial.in" "$D/serial.out"
+: > "$LOG"
+"${QEMU[@]}" -display none -monitor "unix:$D/monitor,server=on,wait=off" -serial "pipe:$D/serial" &
+QPID=$!
+cat "$D/serial.out" >> "$LOG" &
+CPID=$!
+exec 3> "$D/serial.in"
+cleanup() {
+    exec 3>&- || true
+    kill "$QPID" "$CPID" 2>/dev/null || true
+    wait 2>/dev/null || true
+    rm -rf "$D"
+}
+trap cleanup EXIT
+t0=$(date +%s)
+
+fail() { echo "run-qemu: FAILED: $*"; tr -d '\r' < "$LOG" | tail -n 40; exit 1; }
+# wait_for PATTERN [COUNT]: until the console has COUNT (default 1) lines matching PATTERN.
+wait_for() {
+    local pat=$1 n=${2:-1} start
+    start=$(date +%s)
+    while [ "$(grep -c -- "$pat" "$LOG" || true)" -lt "$n" ]; do
+        kill -0 "$QPID" 2>/dev/null || fail "QEMU exited while waiting for '$pat'"
+        [ $(( $(date +%s) - start )) -lt "$TIMEOUT" ] || fail "no '$pat' within ${TIMEOUT}s"
+        sleep 0.5
+    done
+}
+send() { printf '%s\n' "$1" >&3; }
+# monitor COMMAND: one QEMU monitor command.
+monitor() {
+    python3 -I -c '
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+s.sendall((sys.argv[2] + "\n").encode()); time.sleep(1); s.close()' "$D/monitor" "$1"
+}
+# screen FILE: screenshot; keeps the panel area (top-left 320x240) in FILE.panel and prints
+# how many colours it has.
+screen() {
+    rm -f "$1"
+    monitor "screendump $1"
+    python3 -I -c '
+import sys
+data = open(sys.argv[1], "rb").read()
+magic, size, maxval, px = data.split(b"\n", 3)
+w, h = map(int, size.split())
+rows = [px[3 * w * y:3 * w * y + 3 * min(w, 320)] for y in range(min(h, 240))]
+open(sys.argv[1] + ".panel", "wb").write(b"".join(rows))
+print(len({r[i:i + 3] for r in rows for i in range(0, len(r), 3)}))' "$1"
+}
+
+wait_for "pr1sme: started"
+echo "run-qemu: pr1sme started $(( $(date +%s) - t0 ))s after power-on"
+grep "pr1sme:" "$LOG" | tr -d '\r' | sed 's/^/  /'
+sleep 3   # first frame
+
+colours=$(screen "$D/a.ppm")
+[ "$colours" -ge 3 ] || fail "the screen shows $colours colour(s): the launcher did not draw"
+if [ -n "${PRISME_SCREENSHOT:-}" ]; then
+    # PPM to PNG with Python's standard library only.
+    python3 -I -c '
+import struct, sys, zlib
+magic, size, maxval, px = open(sys.argv[1], "rb").read().split(b"\n", 3)
+w, h = map(int, size.split())
+raw = b"".join(b"\0" + px[3 * w * y:3 * w * (y + 1)] for y in range(h))
+chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+open(sys.argv[2], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))' "$D/a.ppm" "$PRISME_SCREENSHOT"
+fi
+monitor "sendkey right"
+sleep 2
+screen "$D/b.ppm" > /dev/null
+if cmp -s "$D/a.ppm.panel" "$D/b.ppm.panel"; then
+    fail "the screen did not change after a key press (USB keyboard)"
+fi
+echo "run-qemu: screen ok (launcher drawn, $colours colours) and a key press changed it"
+
+send ""   # activate the serial shell (askfirst)
+sleep 1
+send "micropython -c \"from math import *; print('MP-OK', [n*n for n in range(1, 6)], round(sqrt(2), 4))\""
+wait_for "MP-OK \[1, 4, 9, 16, 25\] 1.4142"
+send "test -f /home/user/programs/hello.py && echo HOME-OK"
+wait_for "^HOME-OK"
+send "micropython -c \"print('FILE-OK', len(open('/home/user/programs/hello.py').read().splitlines()))\""
+wait_for "^FILE-OK 3"
+send "killall pr1sme; echo KILLED"
+wait_for "^KILLED"
+wait_for "pr1sme: started" 2
+echo "run-qemu: init restarted pr1sme"
+send "uname -sr; echo SMOKE-\$((6*7))"
+wait_for "^SMOKE-42"
+echo "----- console (tail) -----"
+tr -d '\r' < "$LOG" | tail -n 25
+echo "--------------------------"
+echo "run-qemu: smoke ok ($(( $(date +%s) - t0 ))s)"

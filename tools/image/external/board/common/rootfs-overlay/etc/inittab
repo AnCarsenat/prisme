@@ -1,0 +1,16 @@
+# Pr1sme init (BusyBox): mount, run rcS, start the launcher and restart it if it exits.
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -o remount,rw /
+::sysinit:/bin/mkdir -p /dev/pts /dev/shm
+::sysinit:/bin/mount -a
+::sysinit:/bin/hostname -F /etc/hostname
+::sysinit:/etc/init.d/rcS
+
+# The calculator: one process, restarted by init if it ever exits.
+::respawn:/usr/sbin/pr1sme-session
+
+# Development shell on the serial console (QEMU; the G2 has no exposed serial by default).
+console::askfirst:-/bin/sh
+
+::shutdown:/etc/init.d/rcK
+::shutdown:/bin/umount -a -r
