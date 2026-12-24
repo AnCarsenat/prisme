@@ -392,6 +392,12 @@ down with it.
 a separate process costs a few MB of RAM, acceptable on 256 MB. Python stays blocked in exam mode
 (ADR-0014). Cross-building MicroPython for the rootfs joins the ARM Giac build in the payload work.
 
+*Update.* Pinned to MicroPython **v1.29.0** (commit `0fd6c573`, MIT), built from its own GitHub
+repository by `tools/micropython/build.sh`: the unix port, without ffi, ssl, btree and frozen
+modules (they need other repositories or system libraries), static for ARMv7 musl with the Giac
+toolchain (about 530 KB, stripped). The Python tests pass on it, on the host and as the ARM build
+under `qemu-arm` (`tools/micropython/test.sh`); `docs/PYTHON.md` lists what differs from CPython.
+
 ## ADR-0016 — Exam settings: blocked apps, files, password, time limit
 
 **Context.** Exams differ: some allow a CAS, some only a scientific calculator; some want the
