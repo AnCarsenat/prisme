@@ -56,9 +56,10 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
   menus and input forms like the built-in apps), files, and settings.
   - Rust: the `prisme-sdk` crate, done ([SDK.md](SDK.md)): one prelude over `prisme-ui` /
     `prisme-hal` / `prisme-math` / `prisme-cas` / `prisme-fs`, drawing in the theme, a list view,
-    a test harness with golden frames, and a template app (`templates/app`). Next: apps found
-    and listed by the launcher without editing it, a timer for games and animations, and a way
-    to build an app outside this repository.
+    a test harness with golden frames and a fake steady clock, timers (`sys.millis`, `Every`,
+    `App::next_tick`) for games and animations, and a template app (`templates/app`). Next:
+    apps found and listed by the launcher without editing it, and a way to build an app
+    outside this repository.
   - Python: a `prisme` module. Done: the CAS, the calculator's own maths and the Home variables
     ([PYTHON.md](PYTHON.md)); the screen, keys, touch, `input()` and the clock, with scripts
     running in the background (On stops them). Next: menus and input forms, and a check on

@@ -19,7 +19,8 @@
 //! the soft-key row into [`App::softkey`], keeps the global keys from the app as the launcher
 //! does (Apps leaves; On, Home and CAS do nothing here), and draws frames with the top bar, help
 //! line and soft keys ([`crate::render`]). Its [`System`] has a fixed clock and battery, so
-//! frames do not change with the time of day.
+//! frames do not change with the time of day, and a steady clock (`sys.millis`) that starts at
+//! 0 and moves only when the test says: [`Harness::advance`] or [`Harness::run_for`].
 
 use std::path::Path;
 use std::string::String;
@@ -46,7 +47,7 @@ pub struct Harness<A: App> {
 
 impl<A: App> Harness<A> {
     pub fn new(app: A) -> Self {
-        let sys = System { clock: Some(CLOCK), battery: Some(BATTERY), ..System::default() };
+        let sys = System { clock: Some(CLOCK), battery: Some(BATTERY), millis: Some(0), ..System::default() };
         Harness { app, sys, exited: false, toolbox: false, last: AppAction::None }
     }
 
@@ -124,10 +125,40 @@ impl<A: App> Harness<A> {
         self.app.softkeys(&self.sys).iter().map(|s| String::from(*s)).collect()
     }
 
-    /// Time passes: one [`App::tick`].
+    /// One [`App::tick`], the clock standing still.
     pub fn tick(&mut self) -> AppAction {
         let a = self.app.tick(&mut self.sys);
         self.after(a)
+    }
+
+    /// The steady clock now, in milliseconds (`sys.millis`; 0 at the start).
+    pub fn millis(&self) -> u64 {
+        self.sys.millis.unwrap_or(0)
+    }
+
+    /// `ms` milliseconds pass, then one [`App::tick`], as when the launcher wakes up.
+    pub fn advance(&mut self, ms: u64) -> AppAction {
+        self.sys.millis = Some(self.millis() + ms);
+        self.tick()
+    }
+
+    /// `ms` milliseconds pass as on the calculator: the app is ticked whenever the launcher
+    /// would tick it ([`prisme_ui::tick_wait`]: a second when idle, sooner when busy or when
+    /// [`App::next_tick`] asks), the last time at the end. Returns how many ticks asked for a
+    /// redraw (frames shown).
+    pub fn run_for(&mut self, ms: u64) -> usize {
+        let end = self.millis() + ms;
+        let mut redraws = 0;
+        while self.millis() < end {
+            let wait = prisme_ui::tick_wait(self.app.busy(), self.app.next_tick(&self.sys)) as u64;
+            if self.advance(wait.min(end - self.millis())) != AppAction::None {
+                redraws += 1;
+            }
+            if self.exited {
+                break;
+            }
+        }
+        redraws
     }
 
     /// The app asked to leave (Esc, a "back" soft key, or the Apps key).
@@ -241,6 +272,96 @@ mod tests {
         // The soft-key row is drawn: not all paper at the bottom.
         let paper = prisme_ui::LIGHT.paper;
         assert!((0..320).any(|x| light.pixel(x, 235) != Some(paper)));
+    }
+
+    /// A dot that moves 4 px every 50 ms while it goes; the "go" soft key starts and stops it.
+    struct Dot {
+        x: i32,
+        every: Every,
+        going: bool,
+    }
+
+    impl App for Dot {
+        fn name(&self) -> &str {
+            "Dot"
+        }
+        fn softkeys(&self, _: &System) -> [&str; 6] {
+            ["go", "", "", "", "", "back"]
+        }
+        fn handle(&mut self, _: Event, _: &mut System) -> AppAction {
+            AppAction::None
+        }
+        fn softkey(&mut self, i: usize, _: &mut System) -> AppAction {
+            match i {
+                0 => {
+                    self.going = !self.going;
+                    self.every.reset();
+                    AppAction::Redraw
+                }
+                5 => AppAction::Exit,
+                _ => AppAction::None,
+            }
+        }
+        fn tick(&mut self, sys: &mut System) -> AppAction {
+            if self.going && self.every.fired(sys) {
+                self.x += 4;
+                return AppAction::Redraw;
+            }
+            AppAction::None
+        }
+        fn next_tick(&self, sys: &System) -> Option<u32> {
+            if self.going {
+                self.every.left(sys)
+            } else {
+                None
+            }
+        }
+        fn draw(&self, fb: &mut Framebuffer, sys: &System) {
+            let mut s = Screen::new(fb, sys);
+            s.clear();
+            let ink = s.t.ink;
+            s.fill(Rectangle::new(Point::new(self.x, 100), Size::new(4, 4)), ink);
+        }
+    }
+
+    fn dot() -> Harness<Dot> {
+        Harness::new(Dot { x: 10, every: Every::new(50), going: false })
+    }
+
+    #[test]
+    fn the_clock_starts_at_zero_and_moves_when_told() {
+        let mut h = dot();
+        assert_eq!(h.millis(), 0);
+        assert_eq!(h.sys.millis, Some(0));
+        h.tick();
+        assert_eq!(h.millis(), 0, "a tick alone takes no time");
+        h.advance(1234);
+        assert_eq!(h.millis(), 1234);
+        assert_eq!(h.run_for(3000), 0, "a still app is not redrawn");
+        assert_eq!(h.millis(), 4234);
+    }
+
+    #[test]
+    fn an_animation_runs_on_the_fake_clock() {
+        let mut h = dot();
+        let still = h.frame();
+        h.tap_softkey("go");
+        assert_eq!(h.advance(0), AppAction::None, "the first tick starts the timer");
+        assert_eq!(h.advance(49), AppAction::None);
+        assert_eq!(h.advance(1), AppAction::Redraw);
+        assert_eq!(h.app.x, 14);
+        assert_ne!(h.frame(), still, "the dot moved");
+        // A second at the rate the app asks for: 20 frames.
+        assert_eq!(h.run_for(1000), 20);
+        assert_eq!(h.app.x, 14 + 20 * 4);
+        // A late tick moves it once, not for every period missed.
+        h.advance(500);
+        assert_eq!(h.app.x, 14 + 21 * 4);
+        h.tap_softkey("go");
+        assert_eq!(h.run_for(1000), 0, "stopped");
+        let frame = h.frame();
+        assert_eq!(dot().frame(), still, "the same start gives the same frame");
+        assert_ne!(frame, still);
     }
 
     #[test]
