@@ -61,7 +61,12 @@ pub fn translate(key: &WKey, text: Option<&str>, ctrl_held: bool) -> Vec<Key> {
         WKey::Named(n) => named(*n).into_iter().collect(),
         WKey::Character(s) => {
             if ctrl_held {
-                return s.chars().next().and_then(ctrl).into_iter().collect();
+                let c = s.chars().next();
+                // Ctrl+1..6: soft key 1..6, the G2 way (Shift, Menu, then its number).
+                if let Some(d @ '1'..='6') = c {
+                    return vec![Key::Shift, Key::Menu, Key::for_char(d)[0]];
+                }
+                return c.and_then(ctrl).into_iter().collect();
             }
             // Prefer the text the layout produced (handles Shift, AltGr, dead keys).
             let t = text.unwrap_or(s.as_str());
@@ -98,6 +103,9 @@ mod tests {
         assert_eq!(translate(&WKey::Named(NamedKey::Delete), None, false), [Key::Shift, Key::Backspace]);
         assert_eq!(translate(&ch("s"), Some("\u{13}"), true), [Key::Sin]);
         assert_eq!(translate(&ch("x"), None, true), [Key::Xttn]);
+        assert_eq!(translate(&ch("1"), None, true), [Key::Shift, Key::Menu, Key::D1]);
+        assert_eq!(translate(&ch("6"), Some("6"), true), [Key::Shift, Key::Menu, Key::D6]);
+        assert_eq!(translate(&ch("7"), None, true), [] as [Key; 0], "no seventh soft key");
     }
 
     #[test]

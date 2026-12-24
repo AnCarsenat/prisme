@@ -9,7 +9,7 @@
 //! - **A PC keyboard** (QEMU, USB): any device that has the letter keys. It is read like the
 //!   simulator reads one (`tools/sim/src/keymap.rs`): what the key types — on a US layout,
 //!   since evdev reports positions — becomes the G2 keys that type it ([`Key::for_char`]),
-//!   Ctrl+letter is a function key, and the keys without a character (arrows, F1–F12, Esc…)
+//!   Ctrl+letter is a function key, Ctrl+1..6 a soft key (Shift, Menu, digit), and the keys without a character (arrows, F1–F12, Esc…)
 //!   map as in [`G2_KEYPAD`]. Each press becomes taps (press, release) of G2 keys.
 //!
 //! The G2 codes were chosen so that every one also means the same thing on a PC keyboard:
@@ -310,6 +310,10 @@ impl Keymap {
         }
         if let Some((plain, shifted)) = us_char(code) {
             if self.ctrl {
+                // Ctrl+1..6: soft key 1..6 (Shift, Menu, its number), as in the simulator.
+                if ('1'..='6').contains(&plain) {
+                    return [vec![Key::Shift, Key::Menu], Key::for_char(plain)].concat();
+                }
                 return ctrl(plain).into_iter().collect();
             }
             return Key::for_char(if self.shift { shifted } else { plain });
@@ -388,6 +392,8 @@ mod tests {
         assert_eq!(m.key(KEY_S, 1), taps(&[Key::Sin]));
         assert_eq!(m.key(KEY_X, 1), taps(&[Key::Xttn]));
         assert!(m.key(KEY_Z, 1).is_empty(), "Ctrl+z means nothing");
+        assert_eq!(m.key(KEY_1, 1), taps(&[Key::Shift, Key::Menu, Key::D1]), "soft key 1");
+        assert_eq!(m.key(KEY_6, 1), taps(&[Key::Shift, Key::Menu, Key::D6]));
         m.key(KEY_LEFTCTRL, 0);
         assert_eq!(m.key(KEY_G, 1), taps(&[Key::Shift, Key::Alpha, Key::Sin]), "g is the letter on Sin");
     }

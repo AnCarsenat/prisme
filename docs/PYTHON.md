@@ -135,7 +135,9 @@ matrices["M1"] = [[1, x, x * x] for x in data]
 ## The screen, the keys, the clock (Python app)
 
 A script runs in the background: what it prints shows as it prints, and **On** (or the **stop**
-soft key) stops it, with no time limit. Its variables go with it when it is stopped.
+soft key) stops it, with no time limit. Its variables go with it when it is stopped. While it draws, the
+soft keys are hidden: Shift+Menu shows them numbered, then 6 (or Enter) stops it. A script
+reading keys sees that Shift, but not the Menu or the number.
 
 | | |
 |---|---|

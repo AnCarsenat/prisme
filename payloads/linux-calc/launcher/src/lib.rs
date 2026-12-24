@@ -9,6 +9,10 @@
 //! **On** suspends, **Apps** or **Home** go back to the home screen, **Shift+Home** opens the
 //! status panel (date, time, battery; angle, CAS mode, entry, theme).
 //!
+//! The soft keys are touch buttons, as on HP OS; **Shift+Menu** reaches them from the keyboard
+//! on every screen (an app, the Toolbox, a form, a full-screen plot, a running script): the
+//! labels get numbers, then **1–6** (or ←→ and Enter) presses one and Esc cancels.
+//!
 //! Keyboard-first: arrows move, **digits 1–9 then 0 open an app** (as menus number them), Enter opens the selected one,
 //! Alpha + letter jumps to the app starting with that letter.
 
@@ -461,6 +465,8 @@ pub struct Host {
     /// Shift was pressed and not yet used: Shift+Home opens the status panel.
     shift: bool,
     pressed_softkey: Option<usize>,
+    /// Shift+Menu armed the soft keys for the keyboard: the one Enter presses.
+    armed: Option<usize>,
     /// The session's filesystem, shared by Shell and Files.
     fs: prisme_fs::SharedFs,
     /// The Toolbox menu, when open over an app.
@@ -513,6 +519,7 @@ impl Host {
             panel: None,
             shift: false,
             pressed_softkey: None,
+            armed: None,
             fs,
             toolbox: None,
             fg: (None, 0),
@@ -540,6 +547,7 @@ impl Host {
         }
         self.fg = (None, 0);
         self.toolbox = None;
+        self.armed = None;
     }
 
     /// Exam mode starting or ending: the time limit, and what happens to your files.
@@ -674,6 +682,89 @@ impl Host {
         self.toolbox.is_some()
     }
 
+    /// Shift+Menu armed the soft keys: the one Enter would press.
+    pub fn softkeys_armed(&self) -> Option<usize> {
+        self.armed
+    }
+
+    /// The soft keys on screen, whoever draws them (the Toolbox over an app, the app, the
+    /// Application Library); `None` while the status panel is open.
+    fn softkey_labels(&self) -> Option<[alloc::string::String; 6]> {
+        let own = |k: [&str; 6]| k.map(alloc::string::String::from);
+        if self.panel.is_some() {
+            None
+        } else if let Some(tb) = &self.toolbox {
+            Some(own(tb.softkeys()))
+        } else if let Some(app) = &self.app {
+            Some(own(app.softkeys(&self.sys)))
+        } else {
+            Some(own(self.home.softkeys()))
+        }
+    }
+
+    /// Press soft key `i` from the keyboard, as a tap on it would.
+    fn press_softkey(&mut self, i: usize) -> HostAction {
+        if self.toolbox.is_none() {
+            if let Some(app) = &mut self.app {
+                // Directly, so a full-screen plot (soft keys hidden) gets the key, not a tap.
+                let a = app.softkey(i, &mut self.sys);
+                return match self.app_action(a) {
+                    HostAction::None => HostAction::Redraw,
+                    other => other,
+                };
+            }
+        }
+        let x = (i as i32 * softkeys::KEY_W + softkeys::KEY_W / 2) as u16;
+        match self.handle_event(Event::Touch { x, y: HEIGHT as u16 - 2, phase: TouchPhase::Up }) {
+            HostAction::None => HostAction::Redraw,
+            other => other,
+        }
+    }
+
+    /// A key while the soft keys are armed: 1–6 or ←→ Enter press one, Esc or Menu cancel.
+    /// Any other key or a touch disarms them and goes on as usual (`None`).
+    fn armed_event(&mut self, ev: Event) -> Option<HostAction> {
+        let sel = self.armed?;
+        let Event::Key { key, pressed: true } = ev else {
+            if matches!(ev, Event::Touch { .. }) {
+                self.armed = None;
+            }
+            return None;
+        };
+        let used = self.softkey_labels().map_or([false; 6], |l| l.map(|s| !s.is_empty()));
+        let step = |d: usize| (1..=6).map(|k| (sel + k * d) % 6).find(|&j| used[j]).unwrap_or(sel);
+        Some(match key {
+            Key::Left => {
+                self.armed = Some(step(5));
+                HostAction::Redraw
+            }
+            Key::Right => {
+                self.armed = Some(step(1));
+                HostAction::Redraw
+            }
+            Key::Enter => {
+                self.armed = None;
+                self.press_softkey(sel)
+            }
+            Key::Esc | Key::Menu => {
+                self.armed = None;
+                HostAction::Redraw
+            }
+            k => match k.digit() {
+                Some(d @ 1..=6) if used[d as usize - 1] => {
+                    self.armed = None;
+                    self.press_softkey(d as usize - 1)
+                }
+                // An empty slot: nothing to press, stay armed.
+                Some(1..=6) => HostAction::None,
+                _ => {
+                    self.armed = None;
+                    return None;
+                }
+            },
+        })
+    }
+
     /// Open an app: the kept one if it ran before (with its data), else a new one.
     pub fn open(&mut self, id: AppId) {
         self.leave();
@@ -725,6 +816,16 @@ impl Host {
         if let Some(tb) = &self.toolbox {
             tb.draw(fb, &self.sys);
         }
+        // Armed by Shift+Menu: the soft keys numbered, shown even over a full-screen plot.
+        if let (Some(sel), Some(labels)) = (self.armed, self.softkey_labels()) {
+            let t = self.sys.theme;
+            let y = HEIGHT as i32 - prisme_ui::SOFT_H - prisme_ui::HELP_H;
+            let strip = Rectangle::new(Point::new(0, y), Size::new(WIDTH, prisme_ui::HELP_H as u32));
+            let _ = strip.into_styled(PrimitiveStyle::with_fill(t.paper)).draw(fb);
+            let hint = "Soft keys: 1-6, or < > and Enter. Esc: cancel";
+            prisme_ui::text(fb, hint, Point::new(4, y), MonoTextStyle::new(LABEL, t.muted));
+            softkeys::draw_numbered(fb, &t, &labels.each_ref().map(|s| s.as_str()), Some(sel));
+        }
         if let Some(p) = &self.panel {
             p.draw(fb, &self.sys);
         }
@@ -748,19 +849,41 @@ impl Host {
     }
 
     pub fn handle(&mut self, ev: Event) -> HostAction {
+        let armed = self.armed.is_some();
         let a = self.handle_event(ev);
         let before = self.app.is_some();
         self.sync();
         if before && self.app.is_none() {
+            self.armed = None;
             return HostAction::Redraw; // the app on screen was killed
+        }
+        if a == HostAction::None && armed != self.armed.is_some() {
+            return HostAction::Redraw; // the numbers on the soft keys come or go
         }
         a
     }
 
     fn handle_event(&mut self, ev: Event) -> HostAction {
+        if let Some(a) = self.armed_event(ev) {
+            return a;
+        }
         // Global keys first.
         if let Event::Key { key, pressed: true } = ev {
             match key {
+                // Shift+Menu: the soft keys from the keyboard, on every screen that has some.
+                Key::Menu if self.shift && self.softkey_labels().is_some_and(|l| l.iter().any(|s| !s.is_empty())) => {
+                    self.shift = false;
+                    // The app saw Shift too: a second one cancels it, as for Shift+Home. Not for
+                    // a running script, which reads keys: it just saw the Shift that was pressed.
+                    if self.toolbox.is_none() {
+                        if let Some(app) = self.app.as_mut().filter(|a| !a.busy()) {
+                            app.handle(Event::Key { key: Key::Shift, pressed: true }, &mut self.sys);
+                        }
+                    }
+                    let labels = self.softkey_labels().unwrap_or_default();
+                    self.armed = Some(labels.iter().position(|s| !s.is_empty()).unwrap_or(0));
+                    return HostAction::Redraw;
+                }
                 // On stops a running script, as on HP's Python; otherwise it turns the calculator off.
                 Key::On => {
                     let stopped = match &mut self.app {

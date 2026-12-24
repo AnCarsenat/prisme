@@ -4,6 +4,26 @@ What the built-in apps do, one section each. For writing your own, see [SDK.md](
 Each app keeps its data while it sits in the background (`ps` and `kill` in the Shell show
 and free them).
 
+## Soft keys from the keyboard (Shift+Menu)
+
+The six buttons along the bottom of the screen are touch buttons, as on HP OS. **Shift+Menu**
+reaches them from the keyboard, on every screen that has some: an app, the Application
+Library, the Toolbox (its tabs and OK), forms (cancel / OK), a full-screen plot (its soft keys
+show while armed, as Menu shows them) and a running script (**stop**).
+
+- Shift+Menu arms them: each label gets its number, 1 to 6, and the help line says what to do.
+- **1**–**6** presses that key. Or **←** **→** choose one (empty slots are skipped) and
+  **Enter** presses it.
+- **Esc** or **Menu** cancels. Any other key, or a touch, cancels and then does what it always
+  does (armed, then `7`, types 7).
+
+Why this combination: the soft keys need a key that no screen uses, for every screen. Digits,
+Shift+digit (`<`, `>`, `pi`...) and Alpha+digit (letters) all type; Menu alone already has a
+meaning in full-screen plots (show the soft keys) and in the Program editor (more). Shift+Menu
+means nothing anywhere, so it can be taken by the launcher once for every app; after it, the
+digits are free to number the keys, as HP's menus number their lines. A script waiting for keys
+sees the Shift (it was pressed), but not the Menu or the number after it.
+
 ## Matrices (matrices M0–M9, lists L0–L9)
 
 HP OS's Matrix and List catalogs (Shift+4, Shift+7) in one app; the **lists / matrices** soft
