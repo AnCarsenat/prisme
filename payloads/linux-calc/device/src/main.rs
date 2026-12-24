@@ -88,7 +88,7 @@ fn main() -> ExitCode {
     };
     let theme = if args.dark { prisme_launcher::DARK } else { prisme_launcher::LIGHT };
     log!("started");
-    prisme_launcher::run_with_fs(&mut device, theme, fs);
+    prisme_launcher::run_logged(&mut device, theme, fs, &mut |line| log!("{line}"));
     log!("stopped");
     ExitCode::SUCCESS
 }
@@ -102,7 +102,7 @@ fn python_files(root: &std::path::Path) {
         Some(v) => log!("python: scripts confined to {}/home/user (Landlock {v})", root.display()),
         None => log!("python: no Landlock in this kernel; scripts are refused while an exam hides files"),
     }
-    set_files(Some(Files::under(root, &[prisme_launcher::EXAM_STORE])));
+    set_files(Some(Files::under(root, &prisme_launcher::EXAM_STORES)));
 }
 
 /// `--python CODE`: one script, as the Python app runs it (in `/home/user`, confined), with no

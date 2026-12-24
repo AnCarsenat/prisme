@@ -29,7 +29,7 @@ prisme-solve = { workspace = true }
 prisme-ui = { workspace = true }
 
 [dev-dependencies]
-prisme-fs = { workspace = true, features = ["std"] }
+prisme-fs = { workspace = true, features = ["std", "faults"] }
 prisme-math = { workspace = true }
 prisme-hal = { workspace = true, features = ["std"] }
 
