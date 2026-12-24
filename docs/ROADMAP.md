@@ -30,6 +30,7 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
 - Measure RAM/perf; trim Giac feature set to fit. Compare capability vs HP's Giac 1.5.0.
 
 ## Phase 4 — Hardware bring-up (gated, human-run)
+- Hardware facts gathered so far, with sources and confidence: [HARDWARE.md](HARDWARE.md).
 - Confirm RAM size / NAND OOB layout on real units. (open questions)
 - Find and validate an install route (USB if one exists, else SoC recovery mode); verify **HP OS still
   boots** first.

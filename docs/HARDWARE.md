@@ -1,0 +1,186 @@
+# HP Prime G2: hardware facts for Pr1sme bring-up
+
+> Desk research, not yet confirmed on the project's own units. Every fact carries a source and a
+> confidence level; "Open questions only hardware can answer" lists what bring-up must check.
+> Nothing here is from HP's firmware (ADR-0003). Lefony OS is listed for completeness only: its
+> approach (patching HP's executable, constants recovered from HP firmware) is not reused.
+
+Date: 2026-12-24. Read-only desk research. No software was downloaded or installed; GitHub sources were read as text through the API.
+
+**Confidence levels.** **H** means a primary source (source code, a device tree, a datasheet, or a project's own measured logs). **M** means a single secondary source or an inference from code. **L** means forum hearsay or my inference.
+
+**Key sources** (cited by short name below):
+- **[prinux]** zephray/prinux README and `flash_utility/*.uu`. https://github.com/zephray/prinux (scripts are public domain; v0.1 release 2019-10-26)
+- **[zuboot]** zephray/uboot, branch `imx_v2018.03_4.14.98_2.0.0_ga`, `board/hp/mx6ull_prime/*`, `include/configs/mx6ull_prime.h`, `configs/mx6ull_prime_defconfig`. https://github.com/zephray/uboot (U-Boot, GPL-2.0+)
+- **[zdts]** zephray/linux-imx-pne, branch `imx_4.14.98_2.0.0_ga`, `arch/arm/boot/dts/imx6ull-14x14-prime.dts` (+ `-nobbt.dts`). https://github.com/zephray/linux-imx-pne (Linux 4.14 NXP vendor tree, GPL-2.0-only; the DTS header is GPL-2.0-only)
+- **[lefony]** maikopruett/Lefony-OS, files `hardware/prime_g2/README.md`, `BATTERY-CHARGER.md`, `docs/LEFONY-NATIVE-TOUCH.md`, `docs/UBOOT-ONESHOT-RECOVERY.md`, `native/prime_g2/nand_layout.json`, `vm/README.md`, `LICENSE.md`. https://github.com/maikopruett/Lefony-OS (2026; mixed licence, see §2)
+- **[uefi]** imbushuo/PrimeG2Pkg, UEFI for the G2 that boots Windows IoT and Linux. https://github.com/imbushuo/PrimeG2Pkg (README says GPLv2)
+- **[wiki]** Wikipedia, HP Prime. https://en.wikipedia.org/wiki/HP_Prime
+- **[raymii]** "But can your calculator run Linux" (an updated prinux port with the new touch controller, X11 and Doom). https://raymii.org/s/articles/But_can_your_calculator_run_Linux.html (not reachable from here; content known only from search snippets and from [lefony]'s citations)
+- **[qemu]** QEMU master: `hw/arm/fsl-imx6ul.c`, `hw/arm/mcimx6ul-evk.c`, `hw/display/imx6ul_lcdif.c`. https://github.com/qemu/qemu
+- **[mainline]** torvalds/linux master tree listing and `drivers/input/touchscreen/goodix.c`.
+
+---
+
+## 1. G2 hardware
+
+### 1.1 Facts
+
+| Item | Fact | Conf. | Source |
+|---|---|---|---|
+| Model | HP Prime G2 = **2AP18AA**, hardware rev D, July 2018 | H | [wiki], [prinux] |
+| SoC | **NXP i.MX6ULL** (Cortex-A7). Wikipedia gives **MCIMX6Y2**. The exact speed/temperature suffix is not published. DT operating points reach 900 MHz; imbushuo says it runs at 396 MHz. | H (family), M (part) | [wiki], [zdts], [uefi] |
+| RAM | **256 MiB DDR3(L)** at `0x80000000–0x8FFFFFFF`, 16-bit MMDC. The DCD DRAM-init table is in `board/hp/mx6ull_prime/imximage.cfg` (plus `plugin.S`). | H | [zuboot] `PHYS_SDRAM_SIZE SZ_256M`, DCD; [lefony] observed |
+| NAND | **512 MiB raw SLC NAND** on GPMI: 2048-byte pages, 64-byte OOB, 128 KiB erase blocks (4096 blocks), BCH 8 bit/512 B. The chip part number is **not published**. | H (geometry), unknown (part) | [lefony] `nand_layout.json`; [prinux] backup offsets cover 0–512 MiB |
+| NAND layout, prinux | `mtdparts=gpmi-nand:4m(boot),8m(kernel),1m(dtb),1m(misc),-(rootfs)`. This is **prinux's own** layout, written by `flash_linux_to_nand.uu`, not HP's. Linux writes a flash BBT in the last blocks (Lefony reserves the last 256 KiB as `nand_bbt`). | H | [zuboot], [lefony] |
+| NAND layout, **stock HP** | **Not publicly documented.** HP's bootloader must sit in the i.MX ROM boot area (FCB/DBBT plus bootstream at the start of NAND), because ROM boots it. HP OS (FreeRTOS) and its filesystem follow. | M (boot area), unknown (rest) | i.MX ROM behaviour; [wiki] FreeRTOS |
+| Display controller | **Ilitek ILI9322** driver IC. It is controlled over **bit-banged 3-wire SPI** (mode 3, 100 kHz): SCK GPIO4_IO21, CS GPIO4_IO22, MOSI GPIO4_IO23, reset GPIO3_IO04, **no MISO** (registers cannot be read back). | H | [zdts], [lefony] |
+| Display pixels | **LCDIF**, **8-bit serial RGB**: each pixel goes out as 3 transfers, so the physical horizontal count is 960 while the logical framebuffer is 320×240. Pixel clock 18 MHz, about 60.2 Hz. The Linux framebuffer was XRGB8888 at 1280-byte stride. zephray had to **patch mxsfb for "serial RGB mode"**; mainline DRM mxsfb probably lacks it. The panel supply is PF1550 **LDO1 3.3 V**, which must be enabled on a cold boot. | H (timings, patch), M (mainline gap) | [zdts] commit "prime: modify mxsfb to support serial rgb mode" (2019-07-14), [lefony] |
+| Backlight | PWM7 (pad CSI_VSYNC), enable GPIO2_IO21 | H | [zdts] |
+| Touch | **Goodix** on **I2C2 @ 0x14**, IRQ GPIO1_IO25 (falling edge), reset GPIO1_IO24. The DT says `goodix,gt928`, but a live unit reported product **5688** fw 0200, so the silicon is **GT5688**. Mainline `goodix.c` supports `"5688"` and `goodix,gt5688`. The newer port added an optional Ilitek at 0x26 for another variant, so **touch controllers differ between production lots**. | H (one unit), M (variants) | [zdts], [lefony], [mainline], [raymii] snippet |
+| Keyboard | **i.MX KPP** keypad controller at `0x020b8000`, 8×8 matrix with **50 keys populated**. Rows ROW1–7 and columns COL0–7 are on ENET1/ENET2 pads; the full pin list is in [zdts] `pinctrl_kpp_1`. A decoded keymap is in [lefony] `reference/keypad-matrix.csv`. **ON is not in the matrix**: it is the PF1550 on-key (and the SNVS power key). | H | [zdts], [lefony] |
+| PMIC / charger | **NXP PF1550** on **I2C1 @ 0x08**, IRQ GPIO5_IO04 (SNVS_TAMPER4). It provides SW1–3, VREFDDR, LDO1–3, the charger and the on-key. **Charger op-mode resets to mode 1 (system powered from VBUS, battery NOT charged)**: an OS must write `CHG_OPER=BAT_ON`. HP's OTP charge limits stay in force. There is **no fuel gauge**: the battery level comes from i.MX **ADC1 ch1** (GPIO1_IO01) voltage. Mainline has `pf1550` MFD, regulator, charger and onkey drivers. | H | [zdts], [lefony] BATTERY-CHARGER.md, [mainline] tree |
+| USB | **USB OTG1** micro-B, used as peripheral (`dr_mode="peripheral"`). Linux exposes `g_serial` (`ttyGS0`) as the console. Host mode works only with external VBUS. | H | [zdts], [prinux], [uefi] |
+| RTC | Only the on-SoC **SNVS_LP SRTC** (PF1550 has no RTC). Whether time survives "coma"/battery removal is **unknown**. | M | i.MX6ULL RM; [lefony] SNVS notes |
+| Debug UART | U-Boot and DT use **UART1** (UART1_TX/RX pads, `ttymxc0`, 115200). **No public test-point location.** Everyone uses USB serial instead. | H (UART1), unknown (pads) | [zuboot], [zdts], [prinux] |
+| LED | A GPIO1_IO02 "heartbeat" LED is declared (probably not user-visible) | M | [zdts] |
+| Reset | There is a **RESET push-button on the back** (under the keypad / through a hole) | H | [prinux] |
+| Boot-mode strap | A solder pad exposes **BOOT_MODE1**, pulled up to 3.3 V by 10 kΩ. Shorting it to GND while pressing RESET puts the ROM in **Serial Download (SDP)**, which shows up as "SE Blank 6ULL", **USB 15a2:0080**. Photo: https://www.zephray.me/api/media/1565879188956-sdp-mode.jpg. **This requires opening the case.** | H | [prinux], [lefony] |
+| SDP without opening | Not possible from stock HP OS. Once *our* bootloader is in NAND, there are two routes: (a) U-Boot's own `sdp 0` gadget (USB `cafe:5053`, Lefony "one-shot" via an SNVS LPGPR token); (b) i.MX `SRC_GPR9`/`SRC_GPR10` bit 28 boot-mode override plus a warm reset (U-Boot `bmode usb`). Route (b) is reported unreliable after a watchdog reset. Erasing mtd0 also forces ROM fallback to SDP, which is destructive. | H (a, from Lefony logs), M (b) | [lefony] UBOOT-ONESHOT-RECOVERY.md; [prinux]; NXP forum https://community.nxp.com/t5/i-MX-Processors/How-to-enter-USB-serial-download-mode-in-software/m-p/446633 |
+| BOOT_CFG / fuses | BOOT_MODE[1:0]: 00 = boot from fuses, 01 = serial downloader, 10 = internal boot. The G2 runs at 10, and shorting MODE1 gives 00. That this lands in SDP implies **BT_FUSE_SEL = 0**: the boot config is not taken from fuses and the ROM falls to SDP. The actual BOOT_CFG/eFuse values have not been published. | H (table), M (inference) | https://docs.foundries.io/90/reference-manual/boards/imx6ull.html; NXP forum https://community.nxp.com/thread/429745 |
+| HP's updater and SDP | **No evidence** that HP's Connectivity Kit uses ROM SDP. HP updates and "recovery mode" (hold Symb at power-on; C+F+O at power-on for the test menu) run inside HP's own bootloader/firmware over USB HID. | L | hpmuseum threads, e.g. https://hpmuseum.org/forum/thread-15008.html (G1-era advice mostly) |
+
+### 1.2 Contradictions with current Pr1sme docs (worth fixing)
+
+- `boot/CONTRACT.md` says the display is "320×240 16-bit". On hardware the panel bus is 8-bit serial RGB, and Linux used a 32-bit XRGB8888 framebuffer. 16-bit is a choice we may make, not a hardware fact.
+- ADR-0007 says "QEMU does not model the display". Upstream QEMU gained an **i.MX6UL LCDIF model in April 2026** (see §4).
+- ADR-0001 says "HP OS region never written" and "menu at power-on". The ROM boots exactly one bootstream from the NAND boot area, which today holds **HP's bootloader**. A power-on menu therefore **requires writing the ROM boot area**: the FCB plus our bootstream, keeping HP's original bootstream bytes unmodified and chain-loading them. Otherwise Pr1sme stays RAM-only via SDP. This is the central design tension; §6 has details.
+
+---
+
+## 2. Existing open work on the G2
+
+| Project | What it is / what works | Loading method | Licence | Conf. |
+|---|---|---|---|---|
+| **prinux** (zephray, 2019) | Buildroot Linux 4.14 (NXP vendor kernel). Checked off: DDR init, U-Boot, LCD SPI and fbdev, PWM backlight, touchscreen, PMIC, keypad, NAND. **Standby not done.** No UI. | ROM SDP via pad short, then `uuu`: `run_linux_in_ram.uu` (U-Boot `-nojump`, zImage @0x80800000, DTB @0x83000000, cpio rootfs @0x86800000 under about 15 MB, then jump). Also NAND backup/restore/flash via NXP mfgtools initramfs plus `kobs-ng`. | Scripts public domain; U-Boot fork GPL-2.0+; kernel GPL-2.0 | H |
+| **zephray/uboot** `mx6ull_prime` | U-Boot 2018.03 (NXP). NAND boot, UART1 console, no USB, no video, no PMIC, bootdelay 0. Board DTS is mostly an EVK copy. | — | GPL-2.0+ | H |
+| **zephray/linux-imx-pne** | The kernel with `imx6ull-14x14-prime.dts` and `-nobbt.dts` variants, plus the mxsfb serial-RGB patch. The repo is still active (pushed 2026-12). | — | GPL-2.0 | H |
+| **Updated prinux port** (2026, article on raymii.org) | Newer touch controller support, USB serial getty, X11, Doom. The `RaymiiOrg/prinux-linux` commit `8739abed…` cited by Lefony is **not reachable on GitHub from here** (404). | same as prinux | GPL-2.0 (kernel) | M |
+| **PrimeG2Pkg** (imbushuo, 2019) | EDK2 UEFI; boots Windows 10 IoT and Linux. USB host needs external VBUS. | prinux tools plus imbushuo's U-Boot fork | GPLv2 (README) | H |
+| **Lefony OS** (2026) | Bare-metal Upsilon port: LCD, keypad, GT5688 touch, PF1550 charger, ADC battery, NAND littlefs. One-shot U-Boot SDP recovery. Prime-specific **QEMU models** (LCD/ILI9322, KPP, Goodix, PF1550, USB, NAND). Claims HP + Lefony **dual boot**: HP V15751 booted from its menu on hardware once, but the installed dual-boot layout is "**not qualified on hardware**" and `physical_ab_migration_allowed: false`. | ROM SDP or U-Boot SDP, then their installer. It replaces the kernel mtd and keeps prinux U-Boot. | **Mixed.** Core/docs CC-BY-NC-SA-4.0 (**not GPL-compatible**). QEMU models and U-Boot patches GPL-2.0-or-later. Host installer/tools GPL-3.0-or-later. | H (their claims), M (maturity) |
+
+**Is there a safe dual-boot?** No, not to the standard of ADR-0001 and ADR-0013. Lefony's approach (a) patches HP's executable in RAM with a "version-specific filesystem-boundary patch" on every HP boot, and (b) shrinks HP's filesystem. **Both conflict with ADR-0003 ("never modify HP firmware")**. Some of Lefony's battery constants are described as "recovered" from the shipping HP firmware. **Pr1sme must not reuse those parts, even as ideas.** Lefony's GPL-2.0+ QEMU models and U-Boot patches are licence-compatible, but would need a provenance review before reuse. ADR-0001 already forbids copying Lefony's core.
+
+**Parisse fork.** Bernard Parisse (the Giac author) has a fork of prinux (https://github.com/parisseb/prinux). It is the same as upstream, with no extra work.
+
+**Mainline status.**
+- No Prime DTS exists in mainline Linux or U-Boot.
+- Mainline drivers exist for every major block: PF1550 (mfd, regulator, charger, onkey), ILI9322 panel, Goodix GT5688, imx_keypad, GPMI NAND, chipidea USB, SNVS RTC.
+- The likely gap is **LCDIF 8-bit serial RGB (RGB888_3X8)** in the DRM mxsfb driver. M confidence.
+
+---
+
+## 3. i.MX6ULL boot ROM: RAM-only boot over USB
+
+| Fact | Conf. | Source |
+|---|---|---|
+| The SDP USB device is HID class, **VID:PID 15a2:0080** for 6ULL. Commands: WRITE_FILE, DCD_WRITE, JUMP_ADDRESS, READ/WRITE_REGISTER, ERROR_STATUS. | H | [lefony]; NXP RM ch. 8 "Serial Downloader"; uuu |
+| To run code, the image needs an **IVT** (plus boot data). The **DCD** inside it programs MMDC (DRAM) before anything is loaded into DDR. Alternatively, load SPL into OCRAM and let SPL init DRAM. `u-boot-dtb.imx` contains IVT + DCD. Then `SDP: boot -nojump` (ROM runs DCD, loads U-Boot), `SDP: write` kernel/dtb/rootfs into DDR, and `SDP: jump -ivt`. | H | [prinux] `run_linux_in_ram.uu`, [zuboot] `imximage.cfg` |
+| The G2 DCD is already public in [zuboot] `board/hp/mx6ull_prime/imximage.cfg`. It is derived from the Freescale EVK, GPL-2.0+. DDR timings came from HP hardware measurement, not from HP code. | H | [zuboot] |
+| **Tools.** NXP **uuu** (mfgtools) is **BSD-3-Clause**. Boundary Devices **imx_usb_loader** is **LGPL-2.1**. Bootlin **snagboot** is **GPL-2.0**. Mainline U-Boot has SDP gadget support (`CONFIG_SPL_USB_SDP_SUPPORT`, `sdp` command). All are libusb/hidapi, and none needs sudo if a udev rule grants access to 15a2:0080. | H | https://github.com/nxp-imx/mfgtools, https://github.com/boundarydevices/imx_usb_loader, https://github.com/bootlin/snagboot |
+| **HAB on retail G2s is OPEN on every unit reported publicly.** zephray's unsigned U-Boot runs both via ROM SDP and from NAND on many units (prinux, imbushuo, Lefony, raymii). A closed part would refuse it. **This is not proven for every production lot.** Later lots changed the touch controller, so HP could also have changed fuses. | H (reported units), unknown (all lots) | inference from [prinux], [uefi], [lefony] |
+| **Closed HAB with an unsigned image:** the ROM refuses to execute it (authentication fails) and stays in or falls back to the serial downloader. The **RAM load does not brick**: nothing persistent is touched. Closing HAB needs an explicit OCOTP fuse write (SEC_CONFIG), which is **irreversible**. Never ship code paths that write OCOTP (disable U-Boot `fuse`, avoid `nvmem` writes). | H (mechanism) | NXP HAB guide; https://docs.foundries.io/95/reference-manual/security/secure-boot-imx-habv4.html; https://dev.variscite.com/dart-6ul/yocto/high-assurance-boot/ |
+| Open HAB still logs events. U-Boot `hab_status` reports whether the part is open or closed, read-only. **This is the cheapest way to settle the HAB question per unit.** | H | foundries.io doc above |
+| The i.MX6ULL has no CAAM (HAB uses the SW engine) | M | Variscite doc |
+
+---
+
+## 4. QEMU
+
+| Fact | Conf. | Source |
+|---|---|---|
+| The `mcimx6ul-evk` machine models the **i.MX6UL** (not the ULL): a single Cortex-A7, default 512 MiB RAM (use `-m 256M` to match the G2). | H | [qemu] `mcimx6ul-evk.c`, docs |
+| **Modelled:** CCM, SRC, GPCv2, SNVS, GPIO, GPT, EPIT, ECSPI, I2C, UART, ENET, USB (chipidea + usbphy), USDHC, WDT, and **LCDIF** (`hw/display/imx6ul_lcdif.c`, added 2026-04-12, so present in **v11.1+, verify**; the latest tag is v11.2.0). | H | [qemu] |
+| **Stubs ("unimplemented"):** IOMUXC, MMDC, OCOTP, PWM, ADC, APBH-DMA/**GPMI NAND**, SDMA, SAI, CAN, CSU, TZASC. **No KPP**, no PF1550, no Goodix, no ILI9322. | H | [qemu] `fsl-imx6ul.c` |
+| Linux boots with mainline `imx_v6_v7_defconfig` and `-M mcimx6ul-evk -m 256M -kernel zImage -dtb imx6ul-14x14-evk.dtb -append "console=ttymxc0" -nographic`. For G2-like work, write a "G2-on-QEMU" DTS that keeps UART1/I2C/GPIO/LCDIF and disables GPMI/KPP/PWM. A 6ULL DTS needs care because IOMUXC offsets differ from the 6UL; since IOMUXC is a stub, pinctrl writes are ignored. | M | standard practice; [qemu] |
+| There is no ROM model: SDP and DCD are not emulated, so boot uses `-kernel`/`-bios u-boot.bin` directly. The real NAND boot path can't be tested in QEMU. | H | [qemu] |
+| **Closeness to the G2:** right CPU core, interrupt controller, UART, I2C, GPIO, LCDIF and USB IP. Missing: panel serial-RGB semantics, keypad, touch, PMIC/charger, ADC, NAND, power states. Lefony's out-of-tree QEMU models (GPL-2.0-or-later) cover these and could be studied or reused after a provenance check. | H | [lefony] vm/README.md |
+
+---
+
+## 5. Risks
+
+| Risk | Bricks? | Reversible? | Notes |
+|---|---|---|---|
+| RAM-only boot via ROM SDP | No (ROM is mask, re-enterable) | Yes, press RESET | Main residual risks: wrong PMIC regulator writes (over-voltage on SW1/LDOs) and ESD/shorts while the case is open. **Never write PF1550 voltage registers in early tests.** |
+| **Linux NAND driver during "RAM-only" boot** | Can corrupt HP data | Maybe not | `nand-on-flash-bbt` in the Prime DTS makes Linux **create and write a BBT in the last NAND blocks** if none exists. On stock HP NAND that **writes to HP's flash**, and it may mis-mark blocks as bad because HP's OOB layout differs. zephray added a `-nobbt` DTS for this reason. **For any first test, disable `&gpmi` in the DT and do not run U-Boot `nand` commands.** Read-only NAND use comes later, behind a reviewed driver config (no BBT write, `nand_bbt` read-only). |
+| Writing the NAND boot area (FCB/bootstream) | **Yes, soft-brick** (the pad-short SDP route always remains) | Yes, if a raw dump of the boot area exists, ROM SDP still works (open case), and HAB is open | Keep two bootstream copies (`kobs-ng` writes redundant copies). An HP OS update via the Connectivity Kit may overwrite our boot area (unknown). |
+| Full raw NAND restore | — | Unreliable | prinux's raw `nanddump --noecc --oob` backup is author-disclaimed. **Bug: `restore_nand.uu` restores only 0–256 MiB** of the 512 MiB backed up, and backup filenames are inconsistent (`.gz` only on the last chunk). **Do not use as-is.** |
+| Fuse (OCOTP) writes | **Permanent brick or lock** | **No** | Exclude every fuse-writing path from builds (U-Boot `CONFIG_CMD_FUSE=n`, no nvmem write). |
+| Battery: charger left in mode 1 | No | Yes | Under our OS with USB plugged in, the **battery does not charge** unless `CHG_OPER=BAT_ON` is set. A user may think it charged. |
+| Battery: no suspend | No | Yes | prinux has no standby. A RAM-booted OS left on drains the cell. Deep discharge of Li-ion can trigger protection ("coma"); recovery is unknown. **Add an idle auto power-off** (PF1550 power-off) in the first payload. |
+| Battery-cold vs warm boot | No | Yes | LDO1 (panel 3.3 V) may be left on by the previous OS on a warm boot and hide missing init. Test from a cold start. |
+| Wrong pad shorted | **Hardware damage** | No | Pad-short is a human, gated step with a photo guide. Never short with the unit on USB and battery out without checking. |
+| Exam mode / integrity | — | — | Nothing here touches HP exam mode. Our payload must not claim to be HP or emulate HP exam LEDs (ADR-0009). |
+
+---
+
+## Open questions only hardware can answer
+
+1. Is HAB open on *our* units? Run `hab_status` from RAM-loaded U-Boot, or read OCOTP_CFG5 SEC_CONFIG read-only. Record the serial-number / date-code lot.
+2. What are BOOT_CFG / eFuse values and BT_FUSE_SEL? Read OCOTP and SRC_SBMR1/2, read-only.
+3. What is the stock HP NAND layout? Read the ROM FCB/DBBT and the bootstream positions, read-only, using standard i.MX structures, without disassembling HP code. Is there a Linux-style BBT? Which ECC/OOB scheme does HP use?
+4. Does an HP firmware update rewrite the NAND boot area (FCB/bootstreams)? This decides whether a NAND-resident Pr1sme menu survives HP updates.
+5. Which touch controller and revision does each unit have (GT5688 vs others), and what is the panel glass / ILI9322 variant?
+6. Is UART1 exposed on test pads?
+7. Does the SNVS RTC keep time with the battery in but the device "off", and through coma?
+8. Is mainline DRM mxsfb usable for 8-bit serial RGB, or is a patch needed? This can be tested on hardware only.
+9. Does U-Boot SDP or `bmode usb` (software entry to SDP) work reliably on our units? This would remove the case-opening step after first install.
+10. What are real power draw and idle drain with our payload, and does PF1550 power-off / ON-key wake work?
+
+## Recommended safe first test (human-run, gated per ADR-0007)
+
+**Goal:** prove that our own unsigned code runs on our G2 from **RAM only**, and read the facts above, with **zero NAND, PMIC-voltage or fuse writes**.
+
+1. **Preparation, no hardware.** Build mainline U-Boot (or zephray's `mx6ull_prime` rebased) with:
+   - the public G2 DCD;
+   - `CONFIG_CMD_NAND=n`, `CONFIG_CMD_FUSE=n`, `CONFIG_ENV_IS_NOWHERE`, PMIC voltage writes disabled;
+   - bootdelay > 0 and a USB gadget console (or UART1 if pads are found).
+
+   Boot it in QEMU `mcimx6ul-evk` first, as far as QEMU allows.
+2. Take a photo of the board and identify the BOOT_MODE1 pad from the zephray photo. A human opens the case.
+3. Battery charged, USB connected, short BOOT_MODE1 to GND, press RESET. Check `lsusb` shows `15a2:0080`. A udev rule avoids sudo.
+4. Run `uuu` (or snagboot or imx_usb_loader) with `SDP: boot -f u-boot.imx`. Only the ROM's DCD and the RAM load happen.
+5. In U-Boot, run **read-only** commands only:
+   - `hab_status`;
+   - `md` of OCOTP shadow regs (SEC_CONFIG, BOOT_CFG), SRC_SBMR1/2 and the CPU ID;
+   - `i2c probe` on I2C1/I2C2 (read-only), expecting 0x08 and 0x14;
+   - read PF1550 ID and charger status registers;
+   - read the KPP status;
+   - optionally light the backlight via PWM7 only.
+
+   Log everything.
+6. Press RESET with nothing else touched. Confirm **HP OS boots normally** and the HP data is intact.
+7. **Second session** (separately approved): boot a minimal kernel with initramfs from RAM.
+   - The DTB has **`&gpmi` disabled**: no NAND access at all, which removes the BBT-write hazard.
+   - Bring up the display via ILI9322 + LCDIF, plus keypad, touch, `g_serial`, and an idle auto power-off.
+
+   Reading the NAND boot area comes in a later session, with a reviewed read-only driver configuration.
+
+This satisfies ADR-0013 step 1 (read-only probe). It answers open questions 1, 2, 5, 9 (partly) and 10. It writes nothing persistent, and HP OS is untouched.
+
+## Licences of things we would reuse
+
+| Component | Licence | OK under GPL-3.0-or-later project? |
+|---|---|---|
+| zephray/uboot `mx6ull_prime` board + DCD | GPL-2.0+ | Yes (U-Boot is a separate program anyway) |
+| zephray Prime DTS / mxsfb patch (Linux) | GPL-2.0-only | Yes as a separate kernel/DTB (aggregation). It can't be relicensed GPL-3; keep it in the kernel tree. |
+| prinux uuu scripts | Public domain | Yes |
+| NXP uuu | BSD-3-Clause | Yes |
+| imx_usb_loader | LGPL-2.1 | Yes (as a separate tool) |
+| snagboot | GPL-2.0 | Yes (as a separate tool) |
+| NXP mfgtools initramfs used by prinux | NXP BSP terms | Avoid redistributing. Build our own. |
+| QEMU + upstream LCDIF model | GPL-2.0-or-later | Yes |
+| Lefony QEMU models / U-Boot patches | GPL-2.0-or-later | Licence-compatible, **but** review provenance (Lefony also does HP-firmware analysis). Prefer reimplementation from datasheets. |
+| Lefony core, docs, battery constants | CC-BY-NC-SA-4.0, some HP-derived | **No** (ADR-0001, ADR-0003) |
+| PrimeG2Pkg | GPLv2 (EDK2 parts BSD-2-Clause-Patent) | Reference only |

@@ -183,6 +183,11 @@ real G2 is a manual, human-run, explicitly gated step**, never done by automatio
 - Some hardware-specific bugs (real NAND timing, power rails, panel quirks) only surface on device;
   those are batched into deliberate, logged hardware sessions.
 
+**Update (2026-12).** QEMU master now models the i.MX6UL display controller (LCDIF), so a
+framebuffer can be tested in emulation; the keypad, touch, PMIC, ADC and NAND are still not
+modelled, and the boot ROM (SDP) cannot be emulated. First contact with a stock G2 needs SDP,
+which means opening the case ([HARDWARE.md](HARDWARE.md) §1).
+
 ---
 
 ## ADR-0008 — License: GPL-3.0-or-later
