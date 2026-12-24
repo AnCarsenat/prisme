@@ -53,6 +53,16 @@ fn an_error_in_the_program_names_its_file_and_line() {
 }
 
 #[test]
+fn a_program_function_reads_the_lists_and_matrices() {
+    let src = "import prisme\n\n@export\ndef total(k):\n    return sum(prisme.lists['L%d' % k]) + prisme.matrices['M1'][1][0]\n";
+    let mut p = programs(&[("data.py", src)]);
+    let mut sys = System::default();
+    sys.lists[2] = vec![1.0, 2.5];
+    sys.matrices[1] = prisme_ui::data::Matrix::from_rows(&[&[0.0], &[10.0]]);
+    assert_eq!(p.call(&find(&p, "total"), &[2.0], &mut sys, None), Ok(13.5));
+}
+
+#[test]
 fn exam_mode_runs_nothing() {
     let mut p = programs(&[("geo.py", "@export\ndef two():\n    return 2\n")]);
     let mut sys = System { exam: true, ..System::default() };

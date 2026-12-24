@@ -30,6 +30,9 @@ The values are shared by every app, like the Home variables A..Z:
   `trace`, `rowDim`, `colDim` of a matrix, and items `L2(3)`, cells `M1(1,2)`, anywhere in an
   expression (`det(M1)/sum(L2)`). Anything else that names a list or a matrix says what works.
 - **Vars** in Calc and the CAS lists the matrices and lists that hold something.
+- **Python** reads them too, and stores them: `prisme.lists["L1"]` is a list of numbers,
+  `prisme.matrices["M1"]` a list of rows ([PYTHON.md](PYTHON.md)); so do programs called from
+  Calc and the CAS.
 - **Exam mode** treats them like the Home variables: an exam that hides or erases files, or
   blocks Calc, hides them (and gives them back at the end) or erases them.
 

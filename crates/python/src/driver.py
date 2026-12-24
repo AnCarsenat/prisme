@@ -53,6 +53,74 @@ class _Vars:
         return list(_ask("names"))
 
 
+def _num(x):
+    # repr of a finite real, for a list or a matrix.
+    t = type(x).__name__
+    if t == "complex":
+        raise ValueError("%r is not a real number" % (x,))
+    if t == "str":
+        raise TypeError("%r is not a number" % (x,))
+    f = float(x)
+    if f - f != 0:
+        # nan and inf: inf - inf is nan, and nan is not 0.
+        raise ValueError("%r is not a finite number" % (x,))
+    return repr(f)
+
+
+class _Data:
+    # The lists L0-L9 (kind "L") or the matrices M0-M9 ("M"), shared with the Matrices app:
+    # prisme.lists["L1"] = [1, 2, 3], prisme.matrices["M1"] = [[1, 2], [3, 4]].
+    def __init__(self, kind):
+        self._k = kind
+
+    def _name(self, name):
+        if not (isinstance(name, str) and len(name) == 2 and name[0] == self._k and name[1] in "0123456789"):
+            what = "matrices" if self._k == "M" else "lists"
+            raise ValueError("%s: %s are %s0 to %s9" % (name, what, self._k, self._k))
+        return name
+
+    def _verb(self, v):
+        return self._k.lower() + v
+
+    def __getitem__(self, name):
+        v = _ask(self._verb("get"), self._name(name))
+        if not v:
+            raise KeyError(name)
+        if self._k == "L":
+            return [float(t) for t in v.split(",")]
+        return [[float(t) for t in r.split(",")] for r in v.split(";")]
+
+    def __setitem__(self, name, value):
+        self._name(name)
+        if self._k == "L":
+            text = ",".join([_num(x) for x in value])
+        else:
+            rows = [[_num(x) for x in r] for r in value]
+            if rows and (not rows[0] or any(len(r) != len(rows[0]) for r in rows)):
+                raise ValueError("%s: the rows must all have the same length, not 0" % name)
+            text = ";".join([",".join(r) for r in rows])
+        _ask(self._verb("set"), name + " " + text)
+
+    def __delitem__(self, name):
+        _ask(self._verb("del"), self._name(name))
+
+    def __contains__(self, name):
+        return name in self.keys()
+
+    def __iter__(self):
+        return iter(self.keys())
+
+    def __len__(self):
+        return len(self.keys())
+
+    def __repr__(self):
+        return repr({n: self[n] for n in self.keys()})
+
+    def keys(self):
+        v = _ask(self._verb("names"))
+        return v.split(",") if v else []
+
+
 # Drawing is kept here and sent a frame at a time (show), so a frame costs one request.
 _ops = []
 _COLORS = {
@@ -159,12 +227,14 @@ class _Prisme:
     # The prisme module. An instance, since MicroPython cannot create module objects.
     __name__ = "prisme"
     __all__ = [
-        "cas", "calc", "vars", "angle", "WIDTH", "HEIGHT", "clear", "pixel", "line", "rect",
+        "cas", "calc", "vars", "lists", "matrices", "angle", "WIDTH", "HEIGHT", "clear", "pixel", "line", "rect",
         "circle", "text", "show", "key", "wait_key", "is_down", "touch", "monotonic", "sleep",
         "export",
         "menu", "form", "message",
     ]
     vars = _Vars()
+    lists = _Data("L")
+    matrices = _Data("M")
     export = staticmethod(_export)
     # The drawing area, in pixels: the screen below the top bar.
     WIDTH = 320
