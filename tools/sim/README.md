@@ -27,6 +27,11 @@ home screen, Alpha + letter jumps to the app starting with it.
 | `+ - * / ^` `=` `<` `>` | operators, relations | | `(` / `[` / `)` `]` | ( ) / [ ] (Shift+bracket) / step over |
 | left mouse / wheel | finger / pinch (zoom) | | Ctrl+S C T L G | SIN COS TAN LN LOG |
 | | | | Ctrl+P Q N E X A | x^y, x², +/−, EEX, x t θ n, a b/c |
+| | | | Ctrl+1 … Ctrl+6 | soft key 1 … 6 (sends Shift, Menu, digit) |
+
+The soft keys can also be clicked, or pressed the G2 way: **Tab, F8** (Shift+Menu) numbers them,
+then a digit 1–6 presses one ([APPS.md](../../docs/APPS.md#soft-keys-from-the-keyboard-shiftmenu)).
+On layouts where the digits need Shift (AZERTY), Ctrl+1…6 may not reach them: use Tab, F8, digit.
 
 ## Known differences from the real G2
 

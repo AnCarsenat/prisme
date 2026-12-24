@@ -1,7 +1,7 @@
 # Writing a Pr1sme app in Rust
 
 An app is a Rust type that implements one trait, `App`. The launcher hosts it: it draws the top
-bar, the help line and the six soft keys, keeps the global keys (On, Apps, Home, CAS, Shift+Home),
+bar, the help line and the six soft keys, keeps the global keys (On, Apps, Home, CAS, Shift+Home; Shift+Menu presses your soft keys from the keyboard, calling `softkey` as a tap does),
 and hands the app every other key and touch. The `prisme-sdk` crate (`crates/sdk`) gathers what an
 app needs behind one import and adds the pieces every app would write again: drawing in the
 theme, a list, and a test harness.

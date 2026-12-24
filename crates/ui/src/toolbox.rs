@@ -508,7 +508,7 @@ impl Toolbox {
     }
 
     /// Soft keys: the tabs, and OK.
-    fn softkeys(&self) -> [&'static str; 6] {
+    pub fn softkeys(&self) -> [&'static str; 6] {
         let mut k = ["", "", "", "", "", "OK"];
         for (i, (name, _)) in self.tabs.iter().enumerate().take(5) {
             k[i] = name;
