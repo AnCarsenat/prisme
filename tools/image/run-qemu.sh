@@ -10,7 +10,9 @@
 # QEMU (11.1+) models the i.MX6UL LCDIF, so Linux has a framebuffer; a USB keyboard and a USB
 # tablet (touch) are plugged in. The smoke test waits for pr1sme's "started" line, checks the
 # screen shows the launcher and reacts to a key (screenshots through the QEMU monitor), runs
-# MicroPython from the serial shell (and has it read a file in the home folder), kills pr1sme
+# MicroPython from the serial shell (and has it read a file in the home folder), runs scripts
+# the way the apps do (pr1sme --python: a script's file is on the apps' disk; with an exam store
+# present, neither the driver nor a script going round it can read it: Landlock), kills pr1sme
 # and waits for init to start it again. PRISME_SMOKE_TIMEOUT (seconds, default 180) bounds
 # each wait; PRISME_SCREENSHOT=file.png keeps a screenshot of the launcher.
 set -euo pipefail
@@ -120,6 +122,24 @@ send "test -f /home/user/programs/hello.py && echo HOME-OK"
 wait_for "^HOME-OK"
 send "micropython -c \"print('FILE-OK', len(open('/home/user/programs/hello.py').read().splitlines()))\""
 wait_for "^FILE-OK 3"
+# Python with the apps' files (crates/python/src/sandbox.rs), confined by the kernel.
+grep -q "python: scripts confined to /var/lib/pr1sme/home/user (Landlock" "$LOG" \
+    || fail "pr1sme did not confine Python with Landlock"
+send "pr1sme --python \"open('programs/smoke.py', 'w').write('# SMOKE' + '-W')\" > /dev/null; grep -q SMOKE-W /var/lib/pr1sme/home/user/programs/smoke.py && echo PY-WRITE-OK"
+wait_for "^PY-WRITE-OK"
+send "pr1sme --python \"print(open('notes.txt').read().split()[0], 'PY-READ-OK')\""
+wait_for "^Welcome PY-READ-OK"
+# An exam with Hide: the store exists beside the home folder.
+send "mkdir -p /var/lib/pr1sme/var/exam-hidden && echo SECRET-\$((40+2)) > /var/lib/pr1sme/var/exam-hidden/s.txt && echo STORE-MADE"
+wait_for "^STORE-MADE"
+send "pr1sme --python \"print(open('/var/exam-hidden/s.txt').read())\" 2>&1 | grep -q 'Errno 13' && echo DRIVER-BLOCKED"
+wait_for "^DRIVER-BLOCKED"
+send "pr1sme --python \"import sys; sys.modules.pop('io', None); import io; print(io.open('/var/lib/pr1sme/var/exam-hidden/s.txt').read())\" 2>&1 | grep -q 'Errno 13' && echo KERNEL-BLOCKED"
+wait_for "^KERNEL-BLOCKED"
+send "rm -rf /var/lib/pr1sme/var/exam-hidden; echo STORE-GONE"
+wait_for "^STORE-GONE"
+[ "$(grep -c SECRET-42 "$LOG" || true)" = 0 ] || fail "a script read the exam store"
+echo "run-qemu: Python shares the apps' files and cannot read the exam store"
 send "killall pr1sme; echo KILLED"
 wait_for "^KILLED"
 wait_for "pr1sme: started" 2

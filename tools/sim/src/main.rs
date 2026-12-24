@@ -8,7 +8,11 @@
 //! The calculator code runs on its own thread and gets events through a channel, so the window
 //! never drops input while a screen is being drawn.
 //!
-//! `cargo run -p prisme-sim` (options: `-- --dark`, `-- --scale 1|2|3|4`).
+//! `cargo run -p prisme-sim` (options: `-- --dark`, `-- --scale 1|2|3|4`, `-- --mem`).
+//!
+//! Files are kept on disk, in `$XDG_DATA_HOME/pr1sme-sim` (default `~/.local/share/pr1sme-sim`),
+//! as on the calculator: the apps and Python scripts share them, and they survive a restart.
+//! `--mem` keeps them in memory instead (lost at exit; scripts then see no files).
 
 mod keymap;
 
@@ -273,17 +277,51 @@ impl ApplicationHandler<ToWindow> for Ui {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: prisme-sim [--dark] [--scale 1|2|3|4]");
+    eprintln!("usage: prisme-sim [--dark] [--scale 1|2|3|4] [--mem]");
     std::process::exit(2)
+}
+
+/// The folder the simulator keeps its files in.
+fn data_dir() -> Option<std::path::PathBuf> {
+    let base = match std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        Some(d) => d.into(),
+        None => std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/share"),
+    };
+    Some(base.join("pr1sme-sim"))
+}
+
+/// The apps' files: on disk as on the calculator (scripts share them), or in memory (`--mem`).
+fn files(mem: bool) -> prisme_fs::SharedFs {
+    if mem {
+        return prisme_fs::shared();
+    }
+    let Some(dir) = data_dir() else {
+        eprintln!("no HOME: files in memory");
+        return prisme_fs::shared();
+    };
+    match prisme_fs::DiskFs::open_seeded(&dir) {
+        Ok(d) => {
+            eprintln!("files in {}", dir.display());
+            let files = prisme_python::process::Files::under(d.root(), &[prisme_launcher::EXAM_STORE]);
+            prisme_python::process::set_files(Some(files));
+            Rc::new(std::cell::RefCell::new(d))
+        }
+        Err(e) => {
+            eprintln!("cannot use {} ({e}): files in memory", dir.display());
+            prisme_fs::shared()
+        }
+    }
 }
 
 fn main() {
     let mut scale = 2;
     let mut theme = prisme_launcher::LIGHT;
+    let mut mem = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--dark" => theme = prisme_launcher::DARK,
+            "--mem" => mem = true,
             "--scale" => match args.next().and_then(|s| s.parse().ok()) {
                 Some(s @ 1..=4) => scale = s,
                 _ => usage(),
@@ -310,7 +348,7 @@ fn main() {
         backlight: 255,
         start: Instant::now(),
     };
-    let calc = std::thread::spawn(move || prisme_launcher::run(&mut sim, theme));
+    let calc = std::thread::spawn(move || prisme_launcher::run_with_fs(&mut sim, theme, files(mem)));
 
     let mut ui = Ui {
         scale,

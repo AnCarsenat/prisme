@@ -22,9 +22,12 @@ cargo build --release -p prisme-device --target armv7-unknown-linux-musleabihf
 
 ```text
 pr1sme [--dark] [--root DIR | --mem]
+pr1sme [--root DIR] --python CODE
 ```
 
 - `--dark`: dark theme.
+- `--python CODE`: run one script as the Python app would (in `/home/user`, confined), print
+  its output and exit (1 on an error), without the screen; for system tests.
 - Files: the apps see `/home/user/...`, `/tmp`, `/etc/hostname` (Shell, Files, Program, Python
   programs in `/home/user/programs`). On disk they live under a root folder, `--root` or
   `$PRISME_ROOT`, default **`/var/lib/pr1sme`**: the app path `/home/user/notes.txt` is the file
@@ -39,12 +42,31 @@ pr1sme [--dark] [--root DIR | --mem]
 - SIGTERM or SIGINT: the main loop ends, the console is put back in text mode, exit 0.
 - Exit 1 if the framebuffer cannot be opened, 2 on a bad argument.
 - Python: the apps start `$PRISME_PYTHON`, else `micropython`, else `python3`, from `PATH`.
+  With files on disk, scripts start in `$PRISME_ROOT/home/user` and see it as `/home/user`
+  (`docs/PYTHON.md`), and nothing else: the interpreter runs under **Landlock** (granted: the
+  home folder, read-only `/usr`, `/lib`, `/bin`, `/etc`... and its own installation;
+  `$PRISME_PYTHON_PATHS`, `:`-separated, adds read-only paths that do not hold the root) and,
+  as root, with no capabilities. Without Landlock in the kernel a line is logged, and scripts
+  are refused while an exam hides files (`$PRISME_ROOT/var/exam-hidden`).
+
+### What the image needs for Python
+
+- Kernel: `CONFIG_SECURITY_LANDLOCK=y`, and `landlock` in the active LSMs (`CONFIG_LSM`
+  containing `landlock`, or `lsm=...,landlock` on the command line). Landlock ABI 1 (Linux 5.13)
+  is enough; 2+ allows renaming across folders, 3+ handles truncation. `pr1sme` logs
+  `python: scripts confined to ... (Landlock N)` when it works.
+- `/usr/bin/micropython` (static, `tools/micropython/build.sh --arm`), or `PRISME_PYTHON`.
+- Keep `PRISME_ROOT` at its default `/var/lib/pr1sme`, the writable partition's mount point
+  (the rootfs is in RAM). `--root /` works too (scripts then see their real paths), but the
+  Shell could then delete system files.
 
 ### Settings (environment)
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `PRISME_ROOT` | `/var/lib/pr1sme` | where the apps' files live (see above) |
+| `PRISME_PYTHON` | `micropython`, then `python3` | the Python interpreter |
+| `PRISME_PYTHON_PATHS` | — | extra read-only paths for the interpreter under Landlock, `:`-separated |
 | `PRISME_FB` | `/dev/fb0` | framebuffer device |
 | `PRISME_INPUT` | `/dev/input` | folder scanned for `event*` devices |
 | `PRISME_SYSFS` | `/sys` | sysfs root |

@@ -7,7 +7,12 @@ standing in for the G2 keyboard, the mouse for the finger.
 cargo run -p prisme-sim                # light theme (default)
 cargo run -p prisme-sim -- --dark      # dark theme
 cargo run -p prisme-sim -- --scale 3   # bigger window (1 to 4)
+cargo run -p prisme-sim -- --mem       # files in memory, lost at exit
 ```
+
+Files are kept in `~/.local/share/pr1sme-sim` (`$XDG_DATA_HOME/pr1sme-sim`), as on the
+calculator: `/home/user` is its `home/user`, shared by the apps and Python scripts, and kept
+between runs. Delete the folder to start again from the example files.
 
 ## Keys
 

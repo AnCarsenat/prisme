@@ -13,3 +13,8 @@ CONFIG_SUSPEND=y
 # The launcher owns the screen: no text console or logo drawn on it (the console is serial).
 # CONFIG_FRAMEBUFFER_CONSOLE is not set
 # CONFIG_LOGO is not set
+# Landlock confines the Python interpreter to the home folder (crates/python/src/sandbox.rs,
+# ADR-0016): scripts cannot reach the files an exam hides.
+CONFIG_SECURITY=y
+CONFIG_SECURITY_LANDLOCK=y
+CONFIG_LSM="landlock"

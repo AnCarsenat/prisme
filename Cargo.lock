@@ -1237,6 +1237,7 @@ dependencies = [
  "prisme-fs",
  "prisme-hal-linux",
  "prisme-launcher",
+ "prisme-python",
 ]
 
 [[package]]
@@ -1325,6 +1326,7 @@ name = "prisme-python"
 version = "0.1.0"
 dependencies = [
  "embedded-graphics",
+ "libc",
  "prisme-cas",
  "prisme-fs",
  "prisme-hal",
@@ -1373,8 +1375,10 @@ name = "prisme-sim"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "prisme-fs",
  "prisme-hal",
  "prisme-launcher",
+ "prisme-python",
  "softbuffer",
  "winit",
 ]

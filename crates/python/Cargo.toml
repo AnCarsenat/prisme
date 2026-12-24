@@ -16,6 +16,13 @@ prisme-hal = { workspace = true }
 prisme-math = { workspace = true }
 prisme-ui = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Landlock and capabilities for the interpreter (sandbox.rs).
+libc = "0.2.191"
+
+[dev-dependencies]
+prisme-fs = { workspace = true, features = ["std"] }
+
 [features]
 default = ["std"]
 # Run a real interpreter (MicroPython on the calculator, python3 on a desktop) as a child process.

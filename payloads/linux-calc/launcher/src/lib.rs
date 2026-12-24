@@ -34,9 +34,11 @@ use prisme_ui::panel::{Panel, PanelAction};
 use prisme_ui::procs::{Proc, SharedProcs, LAUNCHER_PID};
 use prisme_ui::system::ExamData;
 
-const HOME: &str = "/home/user";
-/// Where your files wait while an exam hides them.
-const EXAM_STORE: &str = "/var/exam-hidden";
+/// The home folder, the only folder Python scripts reach.
+pub const HOME: &str = "/home/user";
+/// Where your files wait while an exam hides them. Outside [`HOME`], so out of scripts' reach
+/// (`prisme_python::process::Files`, ADR-0016).
+pub const EXAM_STORE: &str = "/var/exam-hidden";
 use prisme_ui::toolbox::{Toolbox, ToolboxAction};
 use prisme_ui::topbar::{self, TopBarHit};
 use prisme_ui::{icons, softkeys, App, AppAction, System, BAR_H};

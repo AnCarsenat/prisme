@@ -233,6 +233,8 @@ fn a_running_script_stop() {
     let mut h = host(LIGHT);
     let fs = prisme_fs::shared();
     fs.borrow_mut().write("/home/user/programs/loop.py", "while True:\n    pass\n", false).unwrap();
+    // The only program, so Enter runs it (hello.py would come first, and ends at once).
+    fs.borrow_mut().remove("/home/user/programs/hello.py", false).unwrap();
     h.open_app(Box::new(prisme_python_app::PythonApp::new(prisme_python::engine(), fs)));
     tap_softkey(&mut h, 0); // run
     h.handle(key(Key::Enter)); // loop.py

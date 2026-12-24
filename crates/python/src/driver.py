@@ -10,6 +10,223 @@ import builtins
 MARK = "\x00\x01prisme\x01\x00"
 CALL = "\x00\x01prisme?\x01\x00"
 
+# Files: scripts use the apps' paths. PRISME_HOME is the disk folder that is the apps'
+# /home/user; the interpreter starts there. Paths (absolute, or relative to the current folder)
+# are mapped onto it, and anything outside /home/user is refused. This is a convenience and a
+# second line: the kernel (Landlock, sandbox.rs) is what keeps a script in its folder.
+_HOME = "/home/user"
+import os as _os
+
+try:
+    _REAL = _os.getenv("PRISME_HOME")
+except AttributeError:
+    _REAL = _os.environ.get("PRISME_HOME")
+_cwd = [_HOME]
+
+
+def _denied(p):
+    return OSError(13, "Permission denied: %s (scripts use %s)" % (p, _HOME))
+
+
+def _app(p):
+    # The app path for p: absolute, without "." or "..".
+    if not isinstance(p, str):
+        if isinstance(p, bytes):
+            p = p.decode()
+        elif hasattr(p, "__fspath__"):
+            p = p.__fspath__()
+            if isinstance(p, bytes):
+                p = p.decode()
+        else:
+            raise TypeError("expected a path, not %s" % type(p).__name__)
+    if not p.startswith("/"):
+        p = _cwd[0] + "/" + p
+    parts = []
+    for c in p.split("/"):
+        if c == "" or c == ".":
+            continue
+        if c == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(c)
+    return "/" + "/".join(parts)
+
+
+def _real(p):
+    a = _app(p)
+    if a == _HOME:
+        return _REAL
+    if a.startswith(_HOME + "/"):
+        return _REAL + a[len(_HOME):]
+    raise _denied(a)
+
+
+def _shown(e):
+    # CPython names the file in its errors: the app path, not the disk one.
+    for k in ("filename", "filename2"):
+        f = getattr(e, k, None)
+        if isinstance(f, str) and (f == _REAL or f.startswith(_REAL + "/")):
+            try:
+                setattr(e, k, _HOME + f[len(_REAL):])
+            except Exception:
+                pass
+    return e
+
+
+def _paths(f, n=1):
+    # f with its first n arguments mapped. An int is a file descriptor; with dir_fd a relative
+    # name is the descriptor's business, but may not climb out with "..".
+    def g(*a, **k):
+        a = list(a)
+        for i in range(min(n, len(a))):
+            p = a[i]
+            if isinstance(p, int):
+                continue
+            if k.get("dir_fd") is not None and isinstance(p, str) and not p.startswith("/"):
+                if ".." in p.split("/"):
+                    raise _denied(p)
+                continue
+            a[i] = _real(p)
+        try:
+            return f(*a, **k)
+        except OSError as e:
+            raise _shown(e)
+
+    return g
+
+
+def _refused(name):
+    def g(*a, **k):
+        raise OSError(1, "Operation not permitted: %s is not available to scripts" % name)
+
+    return g
+
+
+def _getcwd():
+    return _cwd[0]
+
+
+def _chdir_with(chdir):
+    def g(p):
+        a = _app(p)
+        _paths(chdir)(a)
+        _cwd[0] = a
+
+    return g
+
+
+def _listdir_with(f):
+    def g(p="."):
+        return _paths(f)(p)
+
+    return g
+
+
+class _Entry:
+    # os.scandir's entries, with the app path.
+    def __init__(self, e, top):
+        self._e = e
+        self.name = e.name
+        self.path = top.rstrip("/") + "/" + e.name if isinstance(top, str) else e.path
+
+    def __getattr__(self, n):
+        return getattr(self._e, n)
+
+    def __fspath__(self):
+        return self.path
+
+
+class _Scan:
+    def __init__(self, it, top):
+        self._it, self._top = it, top
+
+    def __iter__(self):
+        for e in self._it:
+            yield _Entry(e, self._top)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+    def close(self):
+        c = getattr(self._it, "close", None)
+        if c:
+            c()
+
+
+def _scandir_with(f):
+    def g(p="."):
+        if isinstance(p, int):
+            return f(p)
+        return _Scan(_paths(f)(p), p if isinstance(p, str) else _app(p))
+
+    return g
+
+
+# name -> how to wrap the real function.
+_OS = {
+    "getcwd": lambda f: _getcwd,
+    "chdir": _chdir_with,
+    "listdir": _listdir_with,
+    "ilistdir": _listdir_with,
+    "scandir": _scandir_with,
+    "rename": lambda f: _paths(f, 2),
+    "replace": lambda f: _paths(f, 2),
+    "symlink": lambda f: _refused("symlink"),
+    "link": lambda f: _refused("link"),
+    "mkfifo": lambda f: _refused("mkfifo"),
+    "mknod": lambda f: _refused("mknod"),
+    "chroot": lambda f: _refused("chroot"),
+    "system": lambda f: _refused("os.system"),
+    "mount": lambda f: _refused("mount"),
+    "umount": lambda f: _refused("umount"),
+    "VfsPosix": lambda f: _refused("VfsPosix"),
+}
+for _n in (
+    "stat lstat mkdir rmdir remove unlink statvfs open access chmod chown lchown utime truncate "
+    "readlink pathconf listxattr getxattr setxattr removexattr"
+).split():
+    _OS[_n] = _paths
+_IO = {"open": _paths}
+
+
+class _Module:
+    # A module with some functions replaced, for MicroPython, whose built-in modules are read-only.
+    def __init__(self, m, new):
+        self._m = m
+        for n in new:
+            setattr(self, n, new[n])
+
+    def __getattr__(self, n):
+        return getattr(self._m, n)
+
+
+def _wrap(names, table):
+    for name in names:
+        try:
+            m = __import__(name)
+        except ImportError:
+            continue
+        new = {}
+        for n in table:
+            if hasattr(m, n):
+                new[n] = table[n](getattr(m, n))
+        try:
+            for n in new:
+                setattr(m, n, new[n])
+        except (AttributeError, TypeError):
+            sys.modules[name] = _Module(m, new)
+
+
+if _REAL:
+    _REAL = _REAL.rstrip("/") or "/"
+    builtins.open = _paths(builtins.open)
+    _wrap(("os", "uos"), _OS)
+    _wrap(("io", "uio"), _IO)
+
 
 
 
@@ -420,7 +637,7 @@ def _holds(get, names):
 
 
 def _is_module(x):
-    return isinstance(x, (type(sys), _Prisme))
+    return isinstance(x, (type(sys), _Prisme, _Module))
 
 
 def _names():
@@ -435,7 +652,7 @@ def _names():
         m = _g[n]
         if _is_module(m) and not n.startswith("_"):
             print("m", n)
-            _holds(lambda k: getattr(m, k), getattr(m, "__all__", None) or dir(m))
+            _holds(lambda k: getattr(m, k), getattr(m, "__all__", None) or dir(getattr(m, "_m", m)))
     print("d")
     _holds(_g.get, [n for n in _g if n not in _preset])
 

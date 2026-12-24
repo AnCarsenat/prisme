@@ -128,10 +128,17 @@ file "$SRC_BIN" | grep -q 'ARM' || { echo "$SRC_BIN is not an ARM binary" >&2; e
 BIN=$OUT/pr1sme-bin/pr1sme
 "$TC/bin/arm-buildroot-linux-musleabihf-strip" -o "$BIN" "$SRC_BIN"
 
-# 5. Buildroot.
+# 5. Buildroot. Buildroot does not notice a changed kernel fragment by itself: rebuild the
+#    kernel when it differs from the one last built.
 echo "== Buildroot $BR_VERSION: $DEFCONFIG"
 br "$DEFCONFIG" > /dev/null
+FRAGMENT=$HERE/external/board/common/linux.fragment
+if [ -d "$OUT/build" ] && ! cmp -s "$FRAGMENT" "$OUT/linux.fragment.built"; then
+    echo "== kernel fragment changed: rebuilding the kernel"
+    br linux-dirclean
+fi
 br
+cp "$FRAGMENT" "$OUT/linux.fragment.built"
 
 # 6. Report.
 I=$OUT/images

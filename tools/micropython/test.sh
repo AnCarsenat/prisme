@@ -28,6 +28,9 @@ else
     trap 'rm -rf "$(dirname "$mpy")"' EXIT
     printf '#!/bin/sh\nexec qemu-arm %q "$@"\n' "$SRC/ports/unix/build-arm/micropython" > "$mpy"
     chmod +x "$mpy"
+    # Scripts with files run under Landlock (crates/python/src/sandbox.rs): let qemu-arm read
+    # the ARM build, and /proc, which it uses.
+    export PRISME_PYTHON_PATHS=$SRC/ports/unix/build-arm:/proc
 fi
 
 # A wrong path would quietly fall back to python3: make sure it is MicroPython.
