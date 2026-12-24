@@ -14,8 +14,11 @@
 //! - [`List`]: a numbered list that scrolls, picked with ↑↓ Enter, a digit, or a tap;
 //! - [`pressed`], [`tapped`], [`eval`]: read an event, work a number out like Calc does;
 //! - [`render`]: the app on screen as the launcher shows it;
+//! - [`Every`], [`elapsed`]: timers on the steady clock (`sys.millis`), with
+//!   [`App::next_tick`](prisme_ui::App::next_tick) to be woken in time;
 //! - [`testing::Harness`] (feature `std`): drive an app with keys and taps in a test and compare
-//!   frames with golden PNG files, without the launcher.
+//!   frames with golden PNG files, without the launcher; its clock moves only when the test says
+//!   (`advance`, `run_for`).
 //!
 //! The crates under it are re-exported whole ([`ui`], [`hal`], [`math`], [`cas`], [`fs`]) for
 //! what the prelude leaves out. See `docs/SDK.md` for a walk-through and `templates/app` for a
@@ -34,6 +37,7 @@ mod list;
 mod screen;
 #[cfg(any(feature = "std", test))]
 pub mod testing;
+mod timer;
 
 pub use embedded_graphics;
 pub use prisme_cas as cas;
@@ -44,6 +48,7 @@ pub use prisme_ui as ui;
 
 pub use list::{List, ListAction};
 pub use screen::{Screen, BOTTOM, LEFT, RIGHT, TOP};
+pub use timer::{elapsed, Every};
 
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
@@ -75,7 +80,9 @@ pub mod prelude {
         fill_rect, text, text_width, Angle, App, AppAction, System, Theme, CONTENT, DARK, HELP_H, LIGHT,
     };
 
-    pub use crate::{eval, pressed, render, tapped, List, ListAction, Screen, BOTTOM, LEFT, RIGHT, TOP};
+    pub use crate::{
+        elapsed, eval, pressed, render, tapped, Every, List, ListAction, Screen, BOTTOM, LEFT, RIGHT, TOP,
+    };
 }
 
 /// The key of a key press (`None` for releases, touches and pinches).

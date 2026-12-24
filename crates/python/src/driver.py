@@ -47,10 +47,15 @@ class _Vars:
         return len(self.keys())
 
     def __repr__(self):
-        return repr({n: self[n] for n in self.keys()})
+        return _ordered(self.keys(), self.__getitem__)
 
     def keys(self):
         return list(_ask("names"))
+
+
+def _ordered(keys, get):
+    # As repr of a dict, in the order of keys: MicroPython's dicts do not keep their order.
+    return "{" + ", ".join(["%r: %r" % (k, get(k)) for k in keys]) + "}"
 
 
 def _num(x):
@@ -114,7 +119,7 @@ class _Data:
         return len(self.keys())
 
     def __repr__(self):
-        return repr({n: self[n] for n in self.keys()})
+        return _ordered(self.keys(), self.__getitem__)
 
     def keys(self):
         v = _ask(self._verb("names"))
@@ -316,7 +321,8 @@ class _Prisme:
 
     @staticmethod
     def form(title, fields):
-        # {label: value}, the values of the defaults' types, or None for Esc.
+        # {label: value}, the values of the defaults' types, or None for Esc. A plain dict, so it
+        # compares and converts as one; MicroPython's dicts print in their own order, not the fields'.
         fields = [_field(f) for f in fields]
         if not fields:
             raise ValueError("form: no fields")
@@ -488,6 +494,9 @@ while True:
         del _ops[:]
         msg = type(e).__name__
         text = e.msg if isinstance(e, SyntaxError) and getattr(e, "msg", None) else str(e)
+        if isinstance(e, KeyError) and len(e.args) == 1:
+            # CPython shows the key's repr, MicroPython the key itself: KeyError: 'A' on both.
+            text = repr(e.args[0])
         if text:
             msg += ": " + text
         n = _line(e) if lines > 1 else None

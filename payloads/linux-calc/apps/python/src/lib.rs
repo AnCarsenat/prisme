@@ -917,7 +917,11 @@ mod tests {
         assert_eq!(a.check(tricky, &mut sys), Ok(()), "compiled, not run");
         let indent = "if True:\nprint(1)\n";
         let e = a.check(indent, &mut sys).unwrap_err();
-        assert!(e.starts_with("IndentationError: ") && e.ends_with("(line 2)"), "{e}");
+        // MicroPython reports a missing indent as a plain SyntaxError.
+        assert!(
+            (e.starts_with("IndentationError: ") || e.starts_with("SyntaxError: ")) && e.ends_with("(line 2)"),
+            "{e}"
+        );
         assert!(a.console().iter().all(|l| !l.1.contains("CHECK")), "nothing shows in the console");
     }
 }

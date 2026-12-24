@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use prisme_hal::{Battery, Clock, Event, Framebuffer, Platform, TouchPhase, HEIGHT, WIDTH};
 use winit::application::ApplicationHandler;
@@ -50,6 +50,8 @@ struct Sim {
     proxy: EventLoopProxy<ToWindow>,
     open: Arc<AtomicBool>,
     backlight: u8,
+    /// When the simulator started: [`Platform::millis`] counts from here.
+    start: Instant,
 }
 
 impl Sim {
@@ -126,6 +128,10 @@ impl Platform for Sim {
             hour: now.hour() as u8,
             minute: now.minute() as u8,
         })
+    }
+
+    fn millis(&self) -> Option<u64> {
+        Some(self.start.elapsed().as_millis() as u64)
     }
 
     fn is_open(&self) -> bool {
@@ -302,6 +308,7 @@ fn main() {
         proxy: event_loop.create_proxy(),
         open: open.clone(),
         backlight: 255,
+        start: Instant::now(),
     };
     let calc = std::thread::spawn(move || prisme_launcher::run(&mut sim, theme));
 

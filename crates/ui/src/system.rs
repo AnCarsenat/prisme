@@ -243,6 +243,10 @@ pub struct System {
     pub exam_since: Option<u32>,
     pub battery: Option<Battery>,
     pub clock: Option<Clock>,
+    /// Milliseconds on the machine's steady clock (from an arbitrary start; never goes back),
+    /// set by the launcher before every `handle`, `tick` and `draw`. `None` without one. For
+    /// animations and timers; `clock` is the time of day, to the minute.
+    pub millis: Option<u64>,
     /// The Home variables A..Z (`A:=5`), shared by Calc and Python; see [`System::var`].
     pub vars: [Option<f64>; 26],
     /// The matrices M0..M9 (the Matrices app), shared like the Home variables; see [`crate::data`].
@@ -266,6 +270,7 @@ impl Default for System {
             exam_since: None,
             battery: None,
             clock: None,
+            millis: None,
             vars: [None; 26],
             matrices: Default::default(),
             lists: Default::default(),
@@ -284,8 +289,8 @@ impl System {
     }
 
     /// Back to the default settings (angle, CAS, entry, theme, brightness, number format,
-    /// display). Exam mode, the clock, the battery, the Home variables, the matrices and the
-    /// lists are not settings and stay.
+    /// display). Exam mode, the clock, the steady clock, the battery, the Home variables, the
+    /// matrices and the lists are not settings and stay.
     pub fn reset_settings(&mut self) {
         let d = System::default();
         *self = System {
@@ -294,6 +299,7 @@ impl System {
             exam_since: self.exam_since,
             battery: self.battery,
             clock: self.clock,
+            millis: self.millis,
             vars: self.vars,
             matrices: core::mem::take(&mut self.matrices),
             lists: core::mem::take(&mut self.lists),

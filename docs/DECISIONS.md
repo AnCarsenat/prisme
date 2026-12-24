@@ -183,6 +183,11 @@ real G2 is a manual, human-run, explicitly gated step**, never done by automatio
 - Some hardware-specific bugs (real NAND timing, power rails, panel quirks) only surface on device;
   those are batched into deliberate, logged hardware sessions.
 
+**Update (2026-12).** QEMU master now models the i.MX6UL display controller (LCDIF), so a
+framebuffer can be tested in emulation; the keypad, touch, PMIC, ADC and NAND are still not
+modelled, and the boot ROM (SDP) cannot be emulated. First contact with a stock G2 needs SDP,
+which means opening the case ([HARDWARE.md](HARDWARE.md) §1).
+
 ---
 
 ## ADR-0008 — License: GPL-3.0-or-later
@@ -386,6 +391,12 @@ down with it.
 **Consequences.** No interpreter is linked into the launcher, so its licence and size stay apart;
 a separate process costs a few MB of RAM, acceptable on 256 MB. Python stays blocked in exam mode
 (ADR-0014). Cross-building MicroPython for the rootfs joins the ARM Giac build in the payload work.
+
+*Update.* Pinned to MicroPython **v1.29.0** (commit `0fd6c573`, MIT), built from its own GitHub
+repository by `tools/micropython/build.sh`: the unix port, without ffi, ssl, btree and frozen
+modules (they need other repositories or system libraries), static for ARMv7 musl with the Giac
+toolchain (about 530 KB, stripped). The Python tests pass on it, on the host and as the ARM build
+under `qemu-arm` (`tools/micropython/test.sh`); `docs/PYTHON.md` lists what differs from CPython.
 
 ## ADR-0016 — Exam settings: blocked apps, files, password, time limit
 
