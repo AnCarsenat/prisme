@@ -41,13 +41,27 @@ pub struct Function {
     pub file: String,
 }
 
-/// The functions defined at the top level of a program (`def name(...)` at the start of a
-/// line). Names starting with `_` are private.
+/// The functions a program exports: `def name(...)` at the start of a line, marked `@export`
+/// (or `@prisme.export`) just above it, as HP's EXPORT. The others stay private to the program.
 pub fn defs(file: &str, source: &str) -> Vec<Function> {
+    let mut exported = false;
     source
         .lines()
         .filter_map(|l| {
+            let t = l.trim();
+            if t.starts_with('@') {
+                // Decorators stack: @export may be anywhere among them.
+                exported |= matches!(t, "@export" | "@prisme.export");
+                return None;
+            }
+            if t.is_empty() || t.starts_with('#') {
+                return None; // blank lines and comments may sit between
+            }
+            let marked = core::mem::replace(&mut exported, false);
             let rest = l.strip_prefix("def ")?.trim_start();
+            if !marked {
+                return None;
+            }
             let name_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
             let name = &rest[..name_end];
             let params = rest[name_end..].trim_start().strip_prefix('(')?;
@@ -346,10 +360,10 @@ mod tests {
 
     #[test]
     fn top_level_defs() {
-        let src = "from math import *\ndef area(r):\n    return pi*r**2\n\ndef  vol (r, h=1) :\n    def inner(x): pass\n    return 1\ndef _hidden(): pass\nclass C:\n    def m(self): pass\n";
+        let src = "from math import *\n@export\ndef area(r):\n    return pi*r**2\n\n@export\n# the volume\n@staticmethod\ndef  vol (r, h=1) :\n    def inner(x): pass\n    return 1\n\ndef helper(x): pass\n@export\ndef _hidden(): pass\n@prisme.export\ndef two(): pass\n@export\nclass C:\n    def m(self): pass\n";
         let d = defs("geo.py", src);
         let names: Vec<String> = d.iter().map(ToString::to_string).collect();
-        assert_eq!(names, ["area(r)", "vol(r, h=1)"], "only top-level, public defs");
+        assert_eq!(names, ["area(r)", "vol(r, h=1)", "two()"], "only top-level defs marked @export, not _private");
         assert_eq!(d[0].file, "geo.py");
     }
 
@@ -423,8 +437,16 @@ mod tests {
 
     fn programs(answer: &str) -> (Programs, Rc<RefCell<Vec<String>>>) {
         let fs = prisme_fs::shared();
-        fs.borrow_mut().write("/home/user/programs/geo.py", "def area(r):\n    return 3*r*r\n", false).unwrap();
-        fs.borrow_mut().write("/home/user/programs/b.py", "def area(x): pass\ndef two(): return 2\n", false).unwrap();
+        fs.borrow_mut()
+            .write("/home/user/programs/geo.py", "@export\ndef area(r):\n    return 3*r*r\n", false)
+            .unwrap();
+        fs.borrow_mut()
+            .write(
+                "/home/user/programs/b.py",
+                "@export\ndef area(x): pass\n@export\ndef two(): return 2\n\ndef private(): return 3\n",
+                false,
+            )
+            .unwrap();
         let runs = Rc::new(RefCell::new(Vec::new()));
         let answer = Output { text: format!("hello\n{answer}\n"), error: None };
         (Programs::new(Box::new(Mock { runs: runs.clone(), answer }), fs), runs)
@@ -441,7 +463,7 @@ mod tests {
         let runs = runs.borrow();
         assert_eq!(runs[0], "restart", "a fresh session each call");
         assert_eq!(runs[1], "__name__ = 'geo'");
-        assert!(runs[2].starts_with("def area(r)"));
+        assert!(runs[2].starts_with("@export\ndef area(r)"));
         assert!(runs[3].starts_with("__r = area(2);"), "{}", runs[3]);
     }
 

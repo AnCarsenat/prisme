@@ -250,11 +250,13 @@ impl CasApp {
 
     fn evaluate(&mut self, input: String, sys: &mut System) {
         let settings = Settings { degrees: sys.angle == Angle::Deg, approx: sys.cas == CasMode::Approx };
-        // Calls to program functions first: they become numbers.
-        let (result, plot) = match self.run_programs(&input, sys) {
+        // The matrices and lists (M1, L2) become their values first, so they never reach the
+        // program lookup; then calls to program functions become numbers.
+        let data = prisme_ui::data::cas_text(&input, sys);
+        let (result, plot) = match self.run_programs(&data, sys) {
             Err(e) => (Err(e), None),
             Ok(ran) => {
-                let command = ran.as_deref().unwrap_or(&input);
+                let command = ran.as_deref().unwrap_or(&data);
                 match plot_command(command) {
                     Some(cmd) => match self.plot(&cmd) {
                         Ok(p) => (Ok(String::new()), Some(p)),
@@ -589,7 +591,9 @@ impl App for CasApp {
         // Vars (without Alpha, which types A): what was defined with := (or =>).
         let plain = if self.two_d { self.math.alpha == Alpha::Off && !self.math.shift } else { self.input.plain() };
         if matches!(ev, Event::Key { key: Key::Vars, pressed: true }) && plain {
-            let items = self.engine.variables().into_iter().map(|(n, v)| (format!("{n} = {v}"), n)).collect();
+            let mut items: Vec<(String, String)> =
+                self.engine.variables().into_iter().map(|(n, v)| (format!("{n} = {v}"), n)).collect();
+            items.extend(sys.data_set()); // the matrices and lists that hold something
             self.vars_menu = Some(Picker::new("CAS variables", items, "None yet: a:=5, f(x):=x^2, or 5=>a"));
             return AppAction::Redraw;
         }

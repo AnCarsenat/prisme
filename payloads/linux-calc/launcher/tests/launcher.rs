@@ -106,6 +106,8 @@ fn left_right_step_through_all_apps_and_wrap() {
     l.handle(key(Key::Left));
     l.handle(key(Key::Left));
     assert_eq!(l.selected(), AppId::Stats, "left from the first app wraps to the last");
+    l.handle(key(Key::Right));
+    assert_eq!(l.selected(), AppId::Cas, "and right from the last back to the first");
 }
 
 #[test]
@@ -114,11 +116,24 @@ fn up_down_stay_in_the_column_and_skip_empty_cells() {
     l.handle(key(Key::Down));
     assert_eq!(l.selected(), AppId::Editor);
     l.handle(key(Key::Down));
-    assert_eq!(l.selected(), AppId::Stats);
+    assert_eq!(l.selected(), AppId::Matrix, "the third row");
     l.handle(key(Key::Down));
     assert_eq!(l.selected(), AppId::Cas, "down past the last row wraps to the top");
     l.handle(key(Key::Up));
-    assert_eq!(l.selected(), AppId::Stats, "up from the top wraps to the lowest app in the column");
+    assert_eq!(l.selected(), AppId::Matrix, "up from the top wraps to the lowest app in the column");
+    let mut l = Launcher::new();
+    l.handle(key(Key::Right));
+    l.handle(key(Key::Down));
+    assert_eq!(l.selected(), AppId::Files);
+    l.handle(key(Key::Down));
+    assert_eq!(l.selected(), AppId::Solve, "the third row, second column");
+    let mut l = Launcher::new();
+    l.handle(key(Key::Right));
+    l.handle(key(Key::Right));
+    l.handle(key(Key::Down));
+    assert_eq!(l.selected(), AppId::Settings);
+    l.handle(key(Key::Down));
+    assert_eq!(l.selected(), AppId::Stats, "the third row, third column");
     let mut l = Launcher::new();
     for _ in 0..4 {
         l.handle(key(Key::Right));
@@ -152,8 +167,10 @@ fn tap_opens_the_cell_under_the_finger() {
     assert_eq!(l.handle(tap(10, 90)), Action::Launch(AppId::Editor));
     assert_eq!(Launcher::hit(10, 5), None, "top bar");
     assert_eq!(Launcher::hit(300, 90), Some(9), "Program");
-    assert_eq!(Launcher::hit(10, 150), Some(10), "Stats");
-    assert_eq!(Launcher::hit(100, 150), None, "empty cell");
+    assert_eq!(Launcher::hit(10, 150), Some(10), "Matrices");
+    assert_eq!(Launcher::hit(100, 150), Some(11), "Solve");
+    assert_eq!(Launcher::hit(150, 150), Some(12), "Stats");
+    assert_eq!(Launcher::hit(200, 150), None, "empty cell");
     assert_eq!(Launcher::hit(10, 220), None, "bottom line");
 }
 
@@ -679,7 +696,7 @@ fn golden_python_run_and_toolbox() {
 // ---- programs called from Calc and the CAS ----
 
 const GEO: &str =
-    "from math import pi\n\ndef area(r):\n    return pi*r**2\n\ndef hyp(a, b):\n    return (a*a + b*b) ** 0.5\n";
+    "from math import pi\n\n@export\ndef area(r):\n    return pi*r**2\n\n@export\ndef hyp(a, b):\n    return (a*a + b*b) ** 0.5\n";
 
 fn with_geo() -> Host {
     let h = host(LIGHT);
@@ -1394,7 +1411,7 @@ fn real_giac_calls_a_program_function() {
     fs.borrow_mut()
         .write(
             "/home/user/programs/geo.py",
-            "def area(r):\n    return 3*r**2\n\ndef tri_n(n):\n    return n*(n+1)//2\n",
+            "@export\ndef area(r):\n    return 3*r**2\n\n@export\ndef tri_n(n):\n    return n*(n+1)//2\n",
             false,
         )
         .unwrap();
@@ -1416,12 +1433,158 @@ fn real_giac_calls_a_program_function() {
     assert_eq!(run(&mut cas, "tri_n(x)"), Ok("x+1".into()), "the CAS function, symbolic");
 }
 
-// ---- Stats ----
+// ---- Matrices and lists ----
 
-/// Tap soft key `i` (0..6).
-fn softkey(h: &mut Host, i: u16) {
-    h.handle(tap(i * 53 + 26, 232));
+fn with_data(h: &mut Host) {
+    h.sys.matrices[1] = prisme_ui::data::Matrix::from_rows(&[&[1.0, 2.0], &[3.0, 4.0]]);
+    h.sys.lists[2] = vec![1.0, 2.5, -3.0];
 }
+
+#[test]
+fn an_exam_that_hides_files_hides_the_matrices_and_lists() {
+    use prisme_ui::system::ExamData;
+    // (what happens to the files, Calc blocked, M1 there during the exam, after it)
+    for (data, calc_blocked, during, after) in [
+        (ExamData::Keep, false, true, true),
+        (ExamData::Keep, true, false, true),
+        (ExamData::Hide, false, false, true),
+        (ExamData::Erase, false, false, false),
+    ] {
+        let mut h = host(LIGHT);
+        with_data(&mut h);
+        h.sys.exam_cfg.data = data;
+        if calc_blocked {
+            h.sys.exam_cfg.blocked |= 1 << 1; // Calc
+        }
+        h.sys.exam = true;
+        h.handle(key(Key::Down));
+        assert_eq!(!h.sys.matrices[1].is_empty(), during, "{data:?} {calc_blocked}");
+        assert_eq!(!h.sys.lists[2].is_empty(), during, "{data:?} {calc_blocked}");
+        // The Matrices app and the Vars menus see nothing hidden.
+        if !during {
+            assert!(h.sys.data_set().is_empty());
+            assert_eq!(prisme_ui::data::cas_text("M1+L2", &h.sys), "M1+L2");
+        }
+        h.sys.exam = false;
+        h.handle(key(Key::Down));
+        assert_eq!(!h.sys.matrices[1].is_empty(), after, "{data:?} {calc_blocked}");
+        assert_eq!(h.sys.lists[2].len() == 3, after, "{data:?} {calc_blocked}");
+    }
+}
+
+#[test]
+fn golden_matrices_app() {
+    let mut h = host(LIGHT);
+    with_data(&mut h);
+    h.open(AppId::Matrix);
+    assert_eq!(h.app_name(), Some("Matrices"));
+    press(&mut h, &[Key::Down]);
+    golden(&h, "matrices-catalog.png");
+    h.handle(key(Key::Enter));
+    press(&mut h, &keys_for("5"));
+    golden(&h, "matrices-typing.png");
+    h.handle(key(Key::Enter));
+    assert_eq!(h.sys.matrices[1].get(0, 0), Some(5.0));
+    // The values are shared: leaving and coming back keeps them, and Calc reads them.
+    h.handle(key(Key::Apps));
+    h.handle(key(Key::Home));
+    h.sys.entry = Entry::Algebraic;
+    h.handle(key(Key::Vars));
+    golden(&h, "matrices-calc-vars.png");
+}
+
+/// A CAS that answers with what it was given, to see what reaches Giac.
+struct Echo;
+
+impl prisme_cas::Cas for Echo {
+    fn eval(&mut self, input: &str, _: prisme_cas::Settings) -> Result<String, String> {
+        Ok(input.into())
+    }
+    fn name(&self) -> String {
+        "echo".into()
+    }
+}
+
+#[test]
+fn the_cas_reads_matrices_and_lists_by_name() {
+    let mut h = host(LIGHT);
+    with_data(&mut h);
+    h.sys.entry = Entry::Algebraic;
+    let cas = prisme_cas_app::CasApp::new(Box::new(Echo));
+    h.open_app(Box::new(cas));
+    type_line(&mut h, "M1*L2+m1");
+    h.handle(key(Key::Vars));
+    golden(&h, "matrices-cas.png");
+}
+
+#[test]
+fn calc_works_out_numbers_from_matrices_and_lists() {
+    let mut h = host(LIGHT);
+    with_data(&mut h);
+    let mut calc = prisme_calc::Calc::new();
+    h.sys.entry = Entry::Algebraic;
+    for (line, want) in [
+        ("det(M1)", Ok("-2".to_string())),
+        ("L2(2)*2+size(L2)", Ok("8".to_string())),
+        ("M1(2,1)+A", Err("Unknown name: A".to_string())),
+    ] {
+        use prisme_ui::App;
+        for k in keys_for(line) {
+            calc.handle(key(k), &mut h.sys);
+        }
+        calc.handle(key(Key::Enter), &mut h.sys);
+        assert_eq!(calc.last_result().cloned(), Some(want), "{line}");
+    }
+    use prisme_ui::App;
+    for k in keys_for("M1+1") {
+        calc.handle(key(k), &mut h.sys);
+    }
+    calc.handle(key(Key::Enter), &mut h.sys);
+    assert!(calc.last_result().unwrap().as_ref().unwrap_err().contains("is a matrix"));
+}
+
+// ---- Solve ----
+
+/// Tap soft key `i` (0..6). Shared by the Solve and Stats tests.
+fn softkey(h: &mut Host, i: u16) {
+    h.handle(tap(i * 53 + 10, 232));
+}
+
+#[test]
+fn golden_solve_stores_answers_for_calc() {
+    let mut h = host(LIGHT);
+    h.open(AppId::Solve);
+    assert_eq!(h.app_name(), Some("Solve"));
+    type_line(&mut h, "A^2+B^2=C^2");
+    golden(&h, "solve-symb.png");
+    h.handle(key(Key::Num));
+    type_line(&mut h, "3"); // A
+    h.handle(key(Key::Down));
+    type_line(&mut h, "4"); // B
+    h.handle(key(Key::Down));
+    type_line(&mut h, "1"); // C: the guess
+    softkey(&mut h, 2); // Solve
+    assert_eq!(h.sys.var("C"), Some(5.0));
+    golden(&h, "solve-num.png");
+    // Calc sees the answer.
+    h.handle(key(Key::Home));
+    type_line(&mut h, "C*2");
+    golden(&h, "solve-calc-sees-c.png");
+}
+
+#[test]
+fn golden_solve_linear_system_dark() {
+    let mut h = host(DARK);
+    h.open(AppId::Solve);
+    softkey(&mut h, 4); // linear
+    softkey(&mut h, 1); // 2×2
+    for c in ["2", "3", "8", "1", "-1", "-1"] {
+        type_line(&mut h, c);
+    }
+    golden(&h, "solve-linear-dark.png");
+}
+
+// ---- Stats ----
 
 fn stats_host(theme: Theme) -> Host {
     let mut h = host(theme);

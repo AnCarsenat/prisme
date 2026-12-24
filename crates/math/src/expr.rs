@@ -124,6 +124,8 @@ struct Parser {
     /// Display mode ([`parse_display`]): any name, any one-argument function, and `2*x` shown
     /// as `2x`. The tree is for drawing, not evaluating.
     display: bool,
+    /// Letters mode ([`parse_letters`]): any single letter is a variable.
+    letters: bool,
 }
 
 fn bx(n: Node) -> Box<Node> {
@@ -241,6 +243,7 @@ impl Parser {
                 match lower.as_str() {
                     "pi" | "e" | "ans" | "x" | "y" | "t" => Ok(Node::Name(lower)),
                     _ if self.display => Ok(Node::Name(name)),
+                    _ if self.letters && name.len() == 1 => Ok(Node::Name(name)),
                     _ => Err(Error::UnknownName(name)),
                 }
             }
@@ -260,22 +263,28 @@ impl Parser {
 
 /// Parse an algebraic expression into a tree.
 pub fn parse(src: &str) -> Result<Node, Error> {
-    parse_mode(src, false)
+    parse_mode(src, false, false)
+}
+
+/// Parse an equation side for a solver: like [`parse`], and any other single letter (`a`, `k`)
+/// is a variable too. Evaluate it with [`Node::eval_with`], which gives the letters values.
+pub fn parse_letters(src: &str) -> Result<Node, Error> {
+    parse_mode(src, false, true)
 }
 
 /// Parse for display only, e.g. a CAS answer: any name (`a`, `C_0`) and any one-argument
 /// function are accepted, and `2*x` becomes `2x`. Fails on what textbook notation cannot show
 /// (lists, several arguments); callers then show the text as is.
 pub fn parse_display(src: &str) -> Result<Node, Error> {
-    parse_mode(src, true)
+    parse_mode(src, true, false)
 }
 
-fn parse_mode(src: &str, display: bool) -> Result<Node, Error> {
+fn parse_mode(src: &str, display: bool, letters: bool) -> Result<Node, Error> {
     let toks = lex(src)?;
     if toks.is_empty() {
         return Err(Error::Syntax(0));
     }
-    let mut p = Parser { toks, pos: 0, end: src.len(), display };
+    let mut p = Parser { toks, pos: 0, end: src.len(), display, letters };
     let v = p.expr()?;
     if p.pos != p.toks.len() {
         return Err(Error::Syntax(p.at()));
@@ -286,32 +295,42 @@ fn parse_mode(src: &str, display: bool) -> Result<Node, Error> {
 impl Node {
     /// Evaluate the tree.
     pub fn eval(&self, ctx: &Ctx) -> Result<f64, Error> {
+        self.eval_with(ctx, &|_| None)
+    }
+
+    /// Evaluate the tree, asking `var` first for the value of every name (`Some`: its value;
+    /// `None`: the usual meaning, from `ctx`).
+    pub fn eval_with(&self, ctx: &Ctx, var: &dyn Fn(&str) -> Option<f64>) -> Result<f64, Error> {
         let v = match self {
             Node::Num(v, _) => *v,
-            Node::Name(n) => match n.as_str() {
-                "pi" => core::f64::consts::PI,
-                "e" => core::f64::consts::E,
-                "x" => ctx.x.ok_or_else(|| Error::UnknownName("x".into()))?,
-                "y" => ctx.y.ok_or_else(|| Error::UnknownName("y".into()))?,
-                "t" => ctx.t.ok_or_else(|| Error::UnknownName("t".into()))?,
-                v if var_index(v).is_some() => {
-                    ctx.vars[var_index(v).unwrap_or(0)].ok_or_else(|| Error::UnknownName(v.into()))?
-                }
-                _ => ctx.ans,
+            Node::Name(n) => match (var(n), n.as_str()) {
+                (Some(v), _) => v,
+                (_, "ans") => ctx.ans,
+                (_, n) => match n {
+                    "pi" => core::f64::consts::PI,
+                    "e" => core::f64::consts::E,
+                    "x" => ctx.x.ok_or_else(|| Error::UnknownName("x".into()))?,
+                    "y" => ctx.y.ok_or_else(|| Error::UnknownName("y".into()))?,
+                    "t" => ctx.t.ok_or_else(|| Error::UnknownName("t".into()))?,
+                    v if var_index(v).is_some() => {
+                        ctx.vars[var_index(v).unwrap_or(0)].ok_or_else(|| Error::UnknownName(v.into()))?
+                    }
+                    other => return Err(Error::UnknownName(other.into())),
+                },
             },
-            Node::Neg(a) => -a.eval(ctx)?,
-            Node::Add(a, b) => a.eval(ctx)? + b.eval(ctx)?,
-            Node::Sub(a, b) => a.eval(ctx)? - b.eval(ctx)?,
-            Node::Mul(a, b) | Node::Implicit(a, b) => a.eval(ctx)? * b.eval(ctx)?,
+            Node::Neg(a) => -a.eval_with(ctx, var)?,
+            Node::Add(a, b) => a.eval_with(ctx, var)? + b.eval_with(ctx, var)?,
+            Node::Sub(a, b) => a.eval_with(ctx, var)? - b.eval_with(ctx, var)?,
+            Node::Mul(a, b) | Node::Implicit(a, b) => a.eval_with(ctx, var)? * b.eval_with(ctx, var)?,
             Node::Div(a, b) => {
-                let (n, d) = (a.eval(ctx)?, b.eval(ctx)?);
+                let (n, d) = (a.eval_with(ctx, var)?, b.eval_with(ctx, var)?);
                 if d == 0.0 {
                     return Err(if n == 0.0 { Error::Domain } else { Error::Infinite });
                 }
                 n / d
             }
-            Node::Pow(a, b) => libm::pow(a.eval(ctx)?, b.eval(ctx)?),
-            Node::Call(f, a) => return apply(f, a.eval(ctx)?, ctx),
+            Node::Pow(a, b) => libm::pow(a.eval_with(ctx, var)?, b.eval_with(ctx, var)?),
+            Node::Call(f, a) => return apply(f, a.eval_with(ctx, var)?, ctx),
         };
         checked(v)
     }
@@ -418,6 +437,21 @@ mod tests {
         assert_eq!(rad("sin(1,2)"), Err(Error::Arity("sin".into())));
         assert_eq!(rad("2$3"), Err(Error::Syntax(1)));
         assert_eq!(rad(""), Err(Error::Syntax(0)));
+    }
+
+    #[test]
+    fn letters_are_variables_for_the_solver() {
+        let n = parse_letters("k*a+X").unwrap();
+        let v = |name: &str| match name {
+            "k" => Some(2.0),
+            "a" => Some(3.0),
+            "x" => Some(1.0),
+            _ => None,
+        };
+        assert_eq!(n.eval_with(&Ctx::default(), &v), Ok(7.0));
+        assert_eq!(parse_letters("2e").unwrap().eval_with(&Ctx::default(), &v), Ok(2.0 * core::f64::consts::E));
+        assert!(parse("k+1").is_err(), "plain parsing still rejects them");
+        assert!(parse_letters("ab+1").is_err(), "only single letters");
     }
 
     #[test]

@@ -1265,10 +1265,12 @@ dependencies = [
  "prisme-graph",
  "prisme-hal",
  "prisme-math",
+ "prisme-matrix",
  "prisme-program",
  "prisme-python",
  "prisme-python-app",
  "prisme-shell",
+ "prisme-solve",
  "prisme-stats",
  "prisme-sysapps",
  "prisme-ui",
@@ -1279,6 +1281,13 @@ name = "prisme-math"
 version = "0.1.0"
 dependencies = [
  "libm",
+]
+
+[[package]]
+name = "prisme-matrix"
+version = "0.1.0"
+dependencies = [
+ "prisme-sdk",
 ]
 
 [[package]]
@@ -1351,6 +1360,14 @@ dependencies = [
  "prisme-launcher",
  "softbuffer",
  "winit",
+]
+
+[[package]]
+name = "prisme-solve"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "prisme-sdk",
 ]
 
 [[package]]
