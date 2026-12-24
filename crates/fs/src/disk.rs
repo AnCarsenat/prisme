@@ -3,8 +3,9 @@
 //! App paths are mapped below the root: with root `/var/lib/pr1sme`, the app path
 //! `/home/user/programs/hello.py` is the file `/var/lib/pr1sme/home/user/programs/hello.py`.
 //! A root of `/` maps paths one to one. Paths with `.` or `..` components are refused
-//! (apps normalise them first), so nothing outside the root is reachable through a path;
-//! symbolic links inside the root are followed, as the Linux tools do.
+//! (apps normalise them first), so nothing outside the root is reachable through a path.
+//! Symbolic links are followed, as the Linux tools do, only while they stay inside the root: a
+//! link (or a folder on the way) that leads outside is refused, and left out of listings.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -18,6 +19,8 @@ use crate::{name, parent, DirEntry, Fs, FsError};
 #[derive(Clone, Debug)]
 pub struct DiskFs {
     root: PathBuf,
+    /// `root` with its links resolved, to compare where links lead.
+    canonical: PathBuf,
 }
 
 fn io(e: std::io::Error) -> FsError {
@@ -35,7 +38,8 @@ impl DiskFs {
     pub fn open(root: impl Into<PathBuf>) -> std::io::Result<Self> {
         let root = root.into();
         fs::create_dir_all(&root)?;
-        Ok(Self { root })
+        let canonical = fs::canonicalize(&root)?;
+        Ok(Self { root, canonical })
     }
 
     /// [`DiskFs::open`], then lay down the starting tree ([`crate::seed`]) if the home folder
@@ -66,9 +70,36 @@ impl DiskFs {
         Some(p)
     }
 
-    fn meta(&self, path: &str) -> Result<fs::Metadata, FsError> {
+    /// Does `real` lead inside the root, links resolved? A path that does not exist leads where
+    /// its folder does; a dangling link leads nowhere.
+    fn inside(&self, real: &Path, follow_last: bool) -> bool {
+        let at = if follow_last && fs::symlink_metadata(real).is_ok() {
+            fs::canonicalize(real)
+        } else {
+            match real.parent() {
+                Some(dir) if real != self.root => fs::canonicalize(dir),
+                _ => return true,
+            }
+        };
+        match at {
+            Ok(p) => p.starts_with(&self.canonical),
+            // A folder on the way is missing: the call fails with NotFound anyway.
+            Err(e) => e.kind() == ErrorKind::NotFound && fs::symlink_metadata(real).is_err(),
+        }
+    }
+
+    /// [`DiskFs::real`], refused if a link leads outside the root (`follow_last`: the last
+    /// part too, for calls that follow it).
+    fn checked(&self, path: &str, follow_last: bool) -> Result<PathBuf, FsError> {
         let real = self.real(path).ok_or(FsError::NotFound)?;
-        fs::metadata(real).map_err(io)
+        if !self.inside(&real, follow_last) {
+            return Err(FsError::PermissionDenied);
+        }
+        Ok(real)
+    }
+
+    fn meta(&self, path: &str) -> Result<fs::Metadata, FsError> {
+        fs::metadata(self.checked(path, true)?).map_err(io)
     }
 }
 
@@ -86,11 +117,14 @@ impl Fs for DiskFs {
         if !m.is_dir() {
             return Ok(alloc::vec![DirEntry { name: name(path).into(), dir: false, size: m.len() as usize }]);
         }
-        let real = self.real(path).ok_or(FsError::NotFound)?;
+        let real = self.checked(path, true)?;
         let mut out = Vec::new();
         for e in fs::read_dir(real).map_err(io)? {
             let e = e.map_err(io)?;
-            // Follow links, as `ls` shows a link to a folder as a folder.
+            // Follow links, as `ls` shows a link to a folder as a folder; not out of the root.
+            if !self.inside(&e.path(), true) {
+                continue;
+            }
             let Ok(m) = fs::metadata(e.path()) else { continue };
             let Ok(name) = e.file_name().into_string() else { continue };
             out.push(DirEntry { name, dir: m.is_dir(), size: if m.is_dir() { 0 } else { m.len() as usize } });
@@ -103,7 +137,7 @@ impl Fs for DiskFs {
         if self.meta(path)?.is_dir() {
             return Err(FsError::IsADirectory);
         }
-        let bytes = fs::read(self.real(path).ok_or(FsError::NotFound)?).map_err(io)?;
+        let bytes = fs::read(self.checked(path, true)?).map_err(io)?;
         Ok(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
     }
 
@@ -115,7 +149,7 @@ impl Fs for DiskFs {
         if self.is_dir(path) {
             return Err(FsError::IsADirectory);
         }
-        let real = self.real(path).ok_or(FsError::NotFound)?;
+        let real = self.checked(path, true)?;
         let mut f =
             fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(real).map_err(io)?;
         f.write_all(data.as_bytes()).map_err(io)
@@ -128,11 +162,11 @@ impl Fs for DiskFs {
         if !self.is_dir(parent(path)) {
             return Err(FsError::NotFound);
         }
-        fs::create_dir(self.real(path).ok_or(FsError::NotFound)?).map_err(io)
+        fs::create_dir(self.checked(path, false)?).map_err(io)
     }
 
     fn remove(&mut self, path: &str, recursive: bool) -> Result<(), FsError> {
-        let real = self.real(path).ok_or(FsError::NotFound)?;
+        let real = self.checked(path, false)?;
         // Not following links: removing a link removes the link, not what it points to.
         let m = fs::symlink_metadata(&real).map_err(io)?;
         if !m.is_dir() {
@@ -215,6 +249,45 @@ mod tests {
         assert_eq!(d.write("/../escape", "x", false), Err(FsError::NotFound));
         assert!(!dir.parent().unwrap().join("escape").exists());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn links_out_of_the_root_are_refused() {
+        use std::os::unix::fs::symlink;
+        let dir = temp("links");
+        let outside = temp("links-outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret"), "out").unwrap();
+        let mut d = DiskFs::open_seeded(&dir).unwrap();
+        let home = dir.join("home/user");
+        symlink(&outside, home.join("out")).unwrap();
+        symlink(outside.join("secret"), home.join("out-file")).unwrap();
+        symlink(outside.join("new"), home.join("dangling")).unwrap();
+        symlink(dir.join("etc"), home.join("etc")).unwrap();
+        symlink("notes.txt", home.join("notes-link")).unwrap();
+        // Out of the root: not followed, not listed.
+        assert_eq!(d.read("/home/user/out/secret"), Err(FsError::PermissionDenied));
+        assert_eq!(d.read("/home/user/out-file"), Err(FsError::PermissionDenied));
+        assert_eq!(d.list("/home/user/out"), Err(FsError::PermissionDenied));
+        assert!(!d.exists("/home/user/out") && !d.is_dir("/home/user/out"));
+        assert_eq!(d.write("/home/user/out-file", "x", false), Err(FsError::PermissionDenied));
+        assert_eq!(d.write("/home/user/out/new", "x", false), Err(FsError::NotFound));
+        assert_eq!(d.write("/home/user/dangling", "x", false), Err(FsError::PermissionDenied));
+        assert_eq!(d.mkdir("/home/user/out/d"), Err(FsError::NotFound));
+        assert_eq!(d.remove("/home/user/out/secret", false), Err(FsError::PermissionDenied));
+        assert!(!outside.join("new").exists() && !outside.join("d").exists());
+        assert_eq!(fs::read_to_string(outside.join("secret")).unwrap(), "out");
+        let names: Vec<_> = d.list("/home/user").unwrap().into_iter().map(|e| e.name).collect();
+        assert!(!names.iter().any(|n| n == "out" || n == "out-file" || n == "dangling"), "{names:?}");
+        // Inside the root: followed, as before.
+        assert!(names.contains(&"etc".into()) && names.contains(&"notes-link".into()));
+        assert_eq!(d.read("/home/user/etc/hostname").unwrap(), "pr1sme\n");
+        assert!(d.read("/home/user/notes-link").unwrap().starts_with("Welcome"));
+        // Removing a link removes the link only.
+        d.remove("/home/user/out", true).unwrap();
+        assert!(outside.join("secret").exists());
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(outside);
     }
 
     #[test]

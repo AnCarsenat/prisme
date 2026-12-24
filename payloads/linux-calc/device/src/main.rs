@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! pr1sme [--dark] [--root DIR | --mem]
+//! pr1sme [--root DIR] --python CODE
 //! ```
 //!
 //! Files: the apps see `/home/user/...`; on disk that is `$PRISME_ROOT/home/user/...`
@@ -19,16 +20,19 @@ struct Args {
     dark: bool,
     root: Option<PathBuf>,
     mem: bool,
+    /// Run this as a script with the apps' files, print what it printed, and exit (system tests).
+    python: Option<String>,
 }
 
 fn parse(args: impl Iterator<Item = String>, env_root: Option<String>) -> Result<Args, String> {
-    let mut a = Args { dark: false, root: env_root.map(PathBuf::from), mem: false };
+    let mut a = Args { dark: false, root: env_root.map(PathBuf::from), mem: false, python: None };
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dark" => a.dark = true,
             "--mem" => a.mem = true,
             "--root" => a.root = Some(args.next().ok_or("--root needs a folder")?.into()),
+            "--python" => a.python = Some(args.next().ok_or("--python needs code")?),
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -48,10 +52,13 @@ fn main() -> ExitCode {
             if !e.is_empty() {
                 eprintln!("pr1sme: {e}");
             }
-            eprintln!("usage: pr1sme [--dark] [--root DIR | --mem]   (see payloads/linux-calc/README.md)");
+            eprintln!("usage: pr1sme [--dark] [--root DIR | --mem] | [--root DIR] --python CODE   (see payloads/linux-calc/README.md)");
             return ExitCode::from(2);
         }
     };
+    if let Some(code) = &args.python {
+        return script(args.root.as_deref().unwrap_or(DEFAULT_ROOT.as_ref()), code);
+    }
     catch_termination();
 
     let fs: prisme_fs::SharedFs = if args.mem {
@@ -62,6 +69,7 @@ fn main() -> ExitCode {
         match prisme_fs::DiskFs::open_seeded(&root) {
             Ok(d) => {
                 log!("files under {}", root.display());
+                python_files(d.root());
                 Rc::new(RefCell::new(d))
             }
             Err(e) => {
@@ -83,6 +91,45 @@ fn main() -> ExitCode {
     prisme_launcher::run_with_fs(&mut device, theme, fs);
     log!("stopped");
     ExitCode::SUCCESS
+}
+
+/// Python scripts get the apps' files: they start in `/home/user` and reach nothing else.
+#[cfg(target_os = "linux")]
+fn python_files(root: &std::path::Path) {
+    use prisme_hal_linux::log;
+    use prisme_python::process::{set_files, Files};
+    match prisme_python::sandbox::abi() {
+        Some(v) => log!("python: scripts confined to {}/home/user (Landlock {v})", root.display()),
+        None => log!("python: no Landlock in this kernel; scripts are refused while an exam hides files"),
+    }
+    set_files(Some(Files::under(root, &[prisme_launcher::EXAM_STORE])));
+}
+
+/// `--python CODE`: one script, as the Python app runs it (in `/home/user`, confined), with no
+/// screen; `prisme` calls are refused. Exit 0 if it ended without an error.
+#[cfg(target_os = "linux")]
+fn script(root: &std::path::Path, code: &str) -> ExitCode {
+    use prisme_python::{process::Process, Host, Python};
+    struct NoHost;
+    impl Host for NoHost {
+        fn call(&mut self, verb: &str, _: &str) -> Result<String, String> {
+            Err(format!("{verb}: not available with --python"))
+        }
+    }
+    if let Err(e) = prisme_fs::DiskFs::open_seeded(root) {
+        eprintln!("pr1sme: cannot use {} ({e})", root.display());
+        return ExitCode::FAILURE;
+    }
+    python_files(root);
+    let out = Process::new().run(code, &mut NoHost);
+    print!("{}", out.text);
+    match out.error {
+        Some(e) => {
+            println!("error: {e}");
+            ExitCode::FAILURE
+        }
+        None => ExitCode::SUCCESS,
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -110,5 +157,7 @@ mod tests {
         assert!(p(&["--root"], None).is_err());
         assert!(p(&["--bogus"], None).is_err());
         assert_eq!(p(&["--help"], None).err(), Some(String::new()));
+        assert_eq!(p(&["--python", "print(1)"], None).unwrap().python.as_deref(), Some("print(1)"));
+        assert!(p(&["--python"], None).is_err());
     }
 }

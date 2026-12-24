@@ -132,6 +132,37 @@ lists["L2"] = [x - m for x in data]
 matrices["M1"] = [[1, x, x * x] for x in data]
 ```
 
+## Files
+
+Scripts use the same files as the apps (Files, Editor, Shell, Program), with the same paths:
+
+```python
+with open("/home/user/programs/data.txt", "w") as f:   # Files and the Editor show it
+    f.write("1,2,3\n")
+print(open("notes.txt").read())                        # relative to /home/user
+```
+
+- A script starts in **`/home/user`** (`os.getcwd()`); relative paths are from there, and
+  `os.chdir` moves around inside it.
+- `open`, `io.open` and the `os` functions that take paths work: `listdir`, `ilistdir`
+  (MicroPython), `stat`, `mkdir`, `rmdir`, `remove`, `rename`, `chdir`, `getcwd`, and on
+  CPython also `os.path`, `os.walk`, `os.scandir`, `glob`, `shutil`, `pathlib`.
+- **Only `/home/user`**: any other path (`/etc/hostname`, `/tmp`, a `..` that climbs out) is
+  refused with `[Errno 13]` (`OSError` on MicroPython, `PermissionError` on CPython). So are
+  symbolic and hard links, `os.system`, `mount` and `os.VfsPosix`.
+- In exam mode with *Hide*, the home folder is the exam's empty one and your own files are out
+  of reach until the exam ends; with *Erase* they are gone. When the exam blocks Python, no
+  script runs at all.
+- The simulator keeps its files in `~/.local/share/pr1sme-sim` (`--mem`: in memory, and scripts
+  then see the real folder they start in, as before).
+
+What is guaranteed: on Linux with Landlock (the calculator's kernel, and most desktop
+distributions), the kernel itself refuses a script any file outside the home folder, whatever
+the code does (a wrapped function, a module the driver missed, a program it starts). Without
+Landlock, the refusals above come from the driver only, which a determined script can go round;
+so Python is then refused whenever an exam is hiding files. The interpreter's own files
+(`/usr`, `/lib`...) stay readable, not writable.
+
 ## The screen, the keys, the clock (Python app)
 
 A script runs in the background: what it prints shows as it prints, and **On** (or the **stop**

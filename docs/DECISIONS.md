@@ -417,6 +417,17 @@ which a proctor sees (no badge). Persisting exam state across a restart comes wi
 storage work. The password stops a student leaving by accident or casually, not a determined one
 with a computer; proctors rely on the badge, not on it.
 
+*Update (Python and files).* Scripts read and write the apps' files (`docs/PYTHON.md`), so a
+script must not reach what *Hide* sets aside. Scripts reach `/home/user` only, always: the
+interpreter starts there, `driver.py` maps app paths onto the disk folder and refuses others, and
+on Linux the kernel enforces it (Landlock, applied before `exec`, inherited by anything the
+script starts: no other folder of the apps' tree, no symbolic links). The exam store
+(`/var/exam-hidden`) is outside the home folder, so out of reach. If the kernel has no Landlock,
+scripts still run while nothing is hidden, and are refused while the store exists. `DiskFs`
+refuses links that lead out of its root. Run as root (the image), the interpreter also loses
+every capability. Landlock, not a separate uid: `pr1sme` runs as root and writes the files, so a
+script user would need every file's owner and mode kept right through each copy and move.
+
 ## ADR-0017 — Prisme Sans: our own proportional bitmap font
 
 **Context.** The UI used embedded-graphics' X11 fixed fonts (6×9, 5×7): monospace, ASCII only,

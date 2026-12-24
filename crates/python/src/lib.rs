@@ -23,6 +23,8 @@ mod menus;
 #[cfg(feature = "std")]
 pub mod process;
 pub mod programs;
+#[cfg(all(feature = "std", target_os = "linux"))]
+pub mod sandbox;
 pub mod screen;
 
 pub use host::Services;

@@ -1,8 +1,10 @@
 //! A Python interpreter in a child process, driven by `driver.py` over its stdin and stdout.
 
 use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,6 +33,91 @@ fn candidates() -> Vec<String> {
     v
 }
 
+/// Where scripts' files are: the apps' `/home/user` on disk ([`prisme_fs::DiskFs`]).
+///
+/// With files set, the interpreter starts in `home`, `driver.py` maps the app paths
+/// (`/home/user/...`, relative paths) onto it and refuses any other path, and on Linux the
+/// kernel keeps the interpreter inside it (Landlock, [`crate::sandbox`]). Without, the
+/// interpreter sees the real filesystem from the launcher's folder (tests, files in memory).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Files {
+    /// The disk folder that is the apps' `/home/user`: the only one a script reads or writes.
+    pub home: PathBuf,
+    /// Folders never granted, even read-only through a system folder: the apps' whole tree.
+    pub private: Vec<PathBuf>,
+    /// Folders that hold what an exam hides. If the kernel cannot keep a script out
+    /// (no Landlock) while one of them exists, scripts are refused.
+    pub hidden: Vec<PathBuf>,
+    /// Try Landlock (default). Off only in tests of the refusal; off never opens anything up.
+    pub landlock: bool,
+}
+
+impl Files {
+    /// The files of a [`prisme_fs::DiskFs`] rooted at `root`: home `root/home/user`, the whole
+    /// tree private, and `hidden` (app paths, such as the launcher's exam store) under it.
+    pub fn under(root: &Path, hidden: &[&str]) -> Self {
+        // Absolute and without links: the driver and the kernel both compare paths.
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let below = |p: &str| root.join(p.trim_start_matches('/'));
+        Self {
+            home: below("/home/user"),
+            private: vec![root.clone()],
+            hidden: hidden.iter().map(|h| below(h)).collect(),
+            landlock: true,
+        }
+    }
+}
+
+/// The files every new [`Process`] uses ([`set_files`]).
+static FILES: Mutex<Option<Files>> = Mutex::new(None);
+
+/// Set where scripts' files are, for every interpreter started from now on (the device and the
+/// simulator call it once, with their [`prisme_fs::DiskFs`] root).
+pub fn set_files(files: Option<Files>) {
+    *FILES.lock().unwrap_or_else(|e| e.into_inner()) = files;
+}
+
+/// What to do about the OS-level confinement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confine {
+    /// The kernel keeps the script in its home folder.
+    Landlock,
+    /// No confinement available, and nothing hidden to protect: run, with the driver's checks.
+    DriverOnly,
+    /// Something is hidden for an exam and the kernel cannot protect it: do not run.
+    Refuse,
+}
+
+/// The rule: a script runs unconfined by the kernel only when nothing is hidden.
+pub fn confine(landlock_ready: bool, something_hidden: bool) -> Confine {
+    match (landlock_ready, something_hidden) {
+        (true, _) => Confine::Landlock,
+        (false, false) => Confine::DriverOnly,
+        (false, true) => Confine::Refuse,
+    }
+}
+
+/// Why scripts are refused when the kernel cannot keep them away from hidden files.
+pub const REFUSED: &str = "Python is not available during this exam: this system cannot keep scripts away from your hidden files (no Landlock)";
+
+/// The path of `program` as `exec` finds it.
+fn which(program: &str) -> Option<PathBuf> {
+    if program.contains('/') {
+        return std::fs::canonicalize(program).ok();
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(program))
+        .find(|p| p.is_file())
+        .and_then(|p| std::fs::canonicalize(p).ok())
+}
+
+/// Read-only paths added by `PRISME_PYTHON_PATHS` (`:`-separated): an interpreter installed
+/// elsewhere, such as `tools/micropython/test.sh --arm`'s ARM build.
+fn extra_paths() -> Vec<PathBuf> {
+    std::env::var_os("PRISME_PYTHON_PATHS").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default()
+}
+
 struct Running {
     child: Child,
     stdin: ChildStdin,
@@ -44,7 +131,9 @@ impl Drop for Running {
     }
 }
 
-fn spawn(program: &str) -> Option<Running> {
+/// Start `program`; with `files`, in the home folder and confined to it. `Err` carries why
+/// scripts are refused; `Ok(None)`: this program does not start.
+fn spawn(program: &str, files: Option<&Files>) -> Result<Option<Running>, String> {
     let mut cmd = Command::new(program);
     if program.contains("micropython") {
         cmd.arg("-c");
@@ -52,9 +141,48 @@ fn spawn(program: &str) -> Option<Running> {
         // Isolated (no user site, no current folder on the path), unbuffered.
         cmd.args(["-I", "-u", "-c"]);
     }
-    let mut child = cmd.arg(DRIVER).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
+    cmd.env_remove("PRISME_HOME");
+    // Kept until the child has started (it is close-on-exec).
+    #[cfg(target_os = "linux")]
+    let mut _ruleset = None;
+    if let Some(f) = files {
+        if std::fs::create_dir_all(&f.home).is_err() {
+            return Err(format!("cannot open the home folder {}", f.home.display()));
+        }
+        cmd.current_dir(&f.home).env("PRISME_HOME", &f.home);
+        #[cfg(target_os = "linux")]
+        let ready = if f.landlock {
+            let g = crate::sandbox::grants(&f.home, which(program).as_deref(), &extra_paths(), &f.private);
+            _ruleset = crate::sandbox::ruleset(&g).ok();
+            _ruleset.is_some()
+        } else {
+            false
+        };
+        #[cfg(not(target_os = "linux"))]
+        let ready = false;
+        match confine(ready, f.hidden.iter().any(|h| h.exists())) {
+            Confine::Refuse => return Err(REFUSED.into()),
+            Confine::DriverOnly => {}
+            Confine::Landlock => {
+                #[cfg(target_os = "linux")]
+                if let Some(r) = &_ruleset {
+                    use std::os::fd::AsRawFd;
+                    use std::os::unix::process::CommandExt;
+                    let (fd, root) = (r.as_raw_fd(), crate::sandbox::is_root());
+                    // SAFETY: the closure makes system calls only (no allocation, no locks).
+                    unsafe {
+                        cmd.pre_exec(move || crate::sandbox::restrict_self(fd, root));
+                    }
+                }
+            }
+        }
+    }
+    let Ok(mut child) = cmd.arg(DRIVER).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+    else {
+        return Ok(None);
+    };
+    let Some(stdin) = child.stdin.take() else { return Ok(None) };
+    let Some(stdout) = child.stdout.take() else { return Ok(None) };
     let (tx, lines) = mpsc::channel();
     thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
@@ -64,7 +192,7 @@ fn spawn(program: &str) -> Option<Running> {
             }
         }
     });
-    Some(Running { child, stdin, lines })
+    Ok(Some(Running { child, stdin, lines }))
 }
 
 /// Why a request got no reply.
@@ -88,6 +216,9 @@ pub struct Process {
     live: Option<Follow>,
     program: Option<String>,
     limit: Duration,
+    files: Option<Files>,
+    /// Why the last start was refused.
+    refused: Option<String>,
 }
 
 impl Default for Process {
@@ -99,7 +230,18 @@ impl Default for Process {
 impl Process {
     /// Nothing starts until the first run.
     pub fn new() -> Self {
-        Self { running: None, live: None, program: None, limit: TIME_LIMIT }
+        let files = FILES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Self { running: None, live: None, program: None, limit: TIME_LIMIT, files, refused: None }
+    }
+
+    /// Scripts' files in `files` instead of what [`set_files`] gave.
+    pub fn with_files(self, files: Option<Files>) -> Self {
+        Self { files, ..self }
+    }
+
+    /// Why no interpreter runs.
+    fn unavailable(&self) -> String {
+        self.refused.clone().unwrap_or_else(|| "no Python interpreter found (micropython or python3)".into())
     }
 
     /// Stop runs after `limit` instead of [`TIME_LIMIT`].
@@ -115,8 +257,16 @@ impl Process {
             Some(p) => vec![p.clone()],
             None => candidates(),
         };
+        self.refused = None;
         for p in tries {
-            if let Some(mut r) = spawn(&p) {
+            let started = match spawn(&p, self.files.as_ref()) {
+                Ok(r) => r,
+                Err(why) => {
+                    self.refused = Some(why);
+                    return false;
+                }
+            };
+            if let Some(mut r) = started {
                 // A program that is not a working Python fails the handshake.
                 if writeln!(r.stdin, "N").and_then(|_| r.stdin.flush()).is_ok()
                     && matches!(wait_reply(&mut r, Duration::from_secs(5), &mut NoCalls), Ok((_, s)) if !s.is_empty())
@@ -204,7 +354,7 @@ fn wait_reply(r: &mut Running, limit: Duration, host: &mut dyn Host) -> Result<(
 impl Python for Process {
     fn name(&mut self) -> String {
         if !self.start() {
-            return "no Python interpreter found".into();
+            return self.refused.clone().unwrap_or_else(|| "no Python interpreter found".into());
         }
         match self.request(&["N".into()], &mut NoCalls) {
             Ok((_, name)) => name,
@@ -217,10 +367,7 @@ impl Python for Process {
             return Output { text: String::new(), error: Some("a script is already running".into()) };
         }
         if !self.start() {
-            return Output {
-                text: String::new(),
-                error: Some("no Python interpreter found (micropython or python3)".into()),
-            };
+            return Output { text: String::new(), error: Some(self.unavailable()) };
         }
         let mut lines: Vec<String> = code.lines().map(|l| format!("L{l}")).collect();
         lines.push("E".into());

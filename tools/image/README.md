@@ -34,8 +34,10 @@ an external toolchain, so Giac, MicroPython, pr1sme and the rootfs share one C l
 without Giac.
 
 Kernel fragment: no modules (all drivers built in), tickless (`NO_HZ_IDLE`), initramfs, evdev,
-DRM fbdev emulation (`/dev/fb0`), suspend, and no framebuffer console (the launcher owns the
-screen; the console is the serial port).
+DRM fbdev emulation (`/dev/fb0`), suspend, Landlock (it keeps Python scripts in the home
+folder, away from what an exam hides: `docs/PYTHON.md`), and no framebuffer console (the
+launcher owns the screen; the console is the serial port). `build.sh` rebuilds the kernel when
+the fragment changed since the last build.
 
 ### Sizes (QEMU image, 2026-12-24)
 
@@ -67,7 +69,9 @@ about 30 seconds. Disk: 316 MB of sources, 3.3 GB of build output (`~/.cache/pri
   (`programs/hello.py`, `notes.txt`) owned by an unprivileged `user` (uid 1000, in the
   overlay's `/etc/passwd` and `/etc/group`; ownership and modes set by
   [`permissions.txt`](external/board/common/permissions.txt)), so moving pr1sme to
-  `PRISME_ROOT=/` or running the interpreter as that user is a small change.
+  `PRISME_ROOT=/` is a small change. Python scripts see the apps' `/home/user` (that is,
+  `/var/lib/pr1sme/home/user`) and nothing else, enforced by Landlock; the smoke test checks
+  both with `pr1sme --python CODE`.
 - Settings come from the environment; kernel command-line `NAME=value` words reach pr1sme
   through init (`run-qemu.sh` passes `PRISME_IDLE_OFF=0`). See
   [`payloads/linux-calc/README.md`](../../payloads/linux-calc/README.md).
