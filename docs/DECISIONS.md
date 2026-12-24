@@ -428,6 +428,26 @@ refuses links that lead out of its root. Run as root (the image), the interprete
 every capability. Landlock, not a separate uid: `pr1sme` runs as root and writes the files, so a
 script user would need every file's owner and mode kept right through each copy and move.
 
+*Update (failing disks).* *Hide* and *Erase* fail closed (`launcher/src/exam_files.rs`). The
+rule: **during an exam, the home folder never holds an old file, and no file is ever lost.**
+- *Hide* renames the home folder to the store: one `rename(2)`, all or nothing. Only across
+  two filesystems (`EXDEV`) is it copied (byte for byte), the copy checked (names, kinds,
+  sizes), then the original removed. If that fails part-way, whatever moved is put back and
+  **exam mode does not start**; Settings > Exam says why (and the device logs
+  `pr1sme: exam: …`). Refusing beats a second store: what stops a move (a full or failing
+  disk, a file that will not go) would stop the second one too, and a refused start is
+  visible to the proctor (no badge) where a half-hidden home is not.
+- *Erase* renames the home folder to `/var/exam-erased`, gives the exam a fresh home, then
+  deletes that folder; what will not go waits there, out of scripts' reach like the store,
+  and goes when the exam ends or Pr1sme starts. If the home folder cannot be set aside or
+  deleted in place, exam mode does not start.
+- At the end, the exam's files move into the store as `exam` (`exam-2`… if taken: an
+  earlier exam's work is never replaced), then the store becomes the home folder again. If
+  that fails, the store is kept and Settings says so; it is put back (merged entry by entry,
+  never over a file: a different file of the same name gets `name-2`) when the next exam
+  ends or starts, and when Pr1sme starts, so a restart during an exam brings the files back
+  too. A store is never deleted (it was before, when a new exam began).
+
 ## ADR-0017 — Prisme Sans: our own proportional bitmap font
 
 **Context.** The UI used embedded-graphics' X11 fixed fonts (6×9, 5×7): monospace, ASCII only,

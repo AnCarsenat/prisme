@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn discontinuities() {
         // 1/x changes sign at 0 without a root: a sign reversal, not a zero.
-        let r = solve(&|x| (x != 0.0).then(|| 1.0 / x), 1.0).unwrap();
+        let r = solve(&|x| (x != 0.0).then_some(1.0 / x), 1.0).unwrap();
         assert_eq!(r.kind, Kind::SignReversal);
         assert!(libm::fabs(r.x) < 1e-6, "{r:?}");
         // A jump.

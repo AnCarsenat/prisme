@@ -34,11 +34,8 @@ use prisme_ui::panel::{Panel, PanelAction};
 use prisme_ui::procs::{Proc, SharedProcs, LAUNCHER_PID};
 use prisme_ui::system::ExamData;
 
-/// The home folder, the only folder Python scripts reach.
-pub const HOME: &str = "/home/user";
-/// Where your files wait while an exam hides them. Outside [`HOME`], so out of scripts' reach
-/// (`prisme_python::process::Files`, ADR-0016).
-pub const EXAM_STORE: &str = "/var/exam-hidden";
+pub mod exam_files;
+pub use exam_files::{EXAM_STORE, EXAM_STORES, EXAM_TRASH, HOME};
 use prisme_ui::toolbox::{Toolbox, ToolboxAction};
 use prisme_ui::topbar::{self, TopBarHit};
 use prisme_ui::{icons, softkeys, App, AppAction, System, BAR_H};
@@ -487,6 +484,8 @@ pub struct Host {
     hidden_data: Option<HiddenData>,
     /// Published for `ps`; `kill` requests come back through it.
     procs: SharedProcs,
+    /// Lines for the device's log, taken by the run loop ([`Host::take_log`]).
+    log: Vec<alloc::string::String>,
 }
 
 /// The matrices M0..M9 and lists L0..L9 set aside by an exam.
@@ -531,9 +530,28 @@ impl Host {
             hidden_vars: None,
             hidden_data: None,
             procs: prisme_ui::procs::shared(),
+            log: Vec::new(),
         };
+        if !h.sys.exam {
+            // A restart ends exam mode (ADR-0016): files an exam kept aside come back.
+            let note = exam_files::recover(&mut *h.fs.borrow_mut());
+            h.note(note);
+        }
         h.sync();
         h
+    }
+
+    /// Show a note about exam mode and your files in Settings, and log it.
+    fn note(&mut self, note: Option<alloc::string::String>) {
+        if let Some(n) = &note {
+            self.log.push(format!("exam: {n}"));
+        }
+        self.sys.exam_note = note;
+    }
+
+    /// Log lines since the last call (exam mode and your files), for the device's log.
+    pub fn take_log(&mut self) -> Vec<alloc::string::String> {
+        core::mem::take(&mut self.log)
     }
 
     fn pid(&mut self) -> u32 {
@@ -562,9 +580,26 @@ impl Host {
         }
         self.was_exam = self.sys.exam;
         let data = self.sys.exam_cfg.data;
-        let mut fs = self.fs.borrow_mut();
-        let fs: &mut dyn prisme_fs::Fs = &mut *fs;
         if self.sys.exam {
+            // Files first: if the home folder cannot be emptied, exam mode does not start.
+            let done = {
+                let mut fs = self.fs.borrow_mut();
+                let fs: &mut dyn prisme_fs::Fs = &mut *fs;
+                match data {
+                    ExamData::Keep => Ok(None),
+                    ExamData::Hide => exam_files::hide(fs).map(|()| None),
+                    ExamData::Erase => exam_files::erase(fs),
+                }
+            };
+            let note = match done {
+                Ok(note) => note,
+                Err(why) => {
+                    (self.sys.exam, self.was_exam) = (false, false);
+                    self.note(Some(why));
+                    return;
+                }
+            };
+            self.note(note);
             self.sys.exam_since = self.sys.clock.map(|c| prisme_ui::system::minutes(&c));
             // The Home variables are data too: they go with the files, and with Calc if blocked.
             if data != ExamData::Keep || exam_blocked(AppId::Calc, &self.sys) {
@@ -574,20 +609,7 @@ impl Host {
                 let kept = (core::mem::take(&mut self.sys.matrices), core::mem::take(&mut self.sys.lists));
                 self.hidden_data = (data != ExamData::Erase).then_some(kept);
             }
-            match data {
-                ExamData::Keep => {}
-                ExamData::Hide => {
-                    let _ = fs.mkdir("/var");
-                    let _ = fs.remove(EXAM_STORE, true);
-                    let _ = prisme_fs::move_tree(fs, HOME, EXAM_STORE);
-                }
-                ExamData::Erase => {
-                    let _ = fs.remove(HOME, true);
-                }
-            }
             if data != ExamData::Keep {
-                let _ = fs.mkdir(HOME);
-                let _ = fs.mkdir(&format!("{HOME}/programs"));
                 // Apps kept from before may hold the old data.
                 self.background.clear();
             }
@@ -599,14 +621,15 @@ impl Host {
             if let Some((matrices, lists)) = self.hidden_data.take() {
                 (self.sys.matrices, self.sys.lists) = (matrices, lists);
             }
-            if data == ExamData::Hide && fs.exists(EXAM_STORE) {
+            let note = {
+                let mut fs = self.fs.borrow_mut();
+                let fs: &mut dyn prisme_fs::Fs = &mut *fs;
                 // Your files come back; what was made during the exam goes to ~/exam.
-                let _ = fs.remove("/var/exam-work", true);
-                let _ = prisme_fs::move_tree(fs, HOME, "/var/exam-work");
-                let _ = prisme_fs::move_tree(fs, EXAM_STORE, HOME);
-                let _ = fs.remove(&format!("{HOME}/exam"), true);
-                let _ = prisme_fs::move_tree(fs, "/var/exam-work", &format!("{HOME}/exam"));
-            }
+                let restored = if data == ExamData::Hide { exam_files::restore(fs).err() } else { None };
+                // And anything an earlier exam left aside.
+                restored.or_else(|| exam_files::recover(fs))
+            };
+            self.note(note);
         }
     }
 
@@ -1052,6 +1075,11 @@ pub fn run<P: Platform>(p: &mut P, theme: Theme) {
 /// The main loop with the apps' files on `fs` (the device: `prisme_fs::DiskFs`). Returns when
 /// the platform closes.
 pub fn run_with_fs<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs) {
+    run_logged(p, theme, fs, &mut |_| {})
+}
+
+/// [`run_with_fs`], giving `log` the host's log lines (exam mode and your files).
+pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs, log: &mut dyn FnMut(&str)) {
     let mut host = Host::with_fs(System { theme, ..System::default() }, fs);
     let mut dirty = true;
     let mut shown_minute = None;
@@ -1069,6 +1097,9 @@ pub fn run_with_fs<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs
         if host.tick() {
             dirty = true;
         }
+        for line in host.take_log() {
+            log(&line);
+        }
         // Redraw when the minute changes so the clock stays right.
         let minute = host.sys.clock.map(|c| (c.hour, c.minute));
         if minute != shown_minute {
@@ -1084,7 +1115,11 @@ pub fn run_with_fs<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs
         // or when the app asked for an earlier tick.
         let Some(ev) = p.next_event(Some(host.tick_wait())) else { continue };
         host.sys.millis = p.millis();
-        match host.handle(ev) {
+        let action = host.handle(ev);
+        for line in host.take_log() {
+            log(&line);
+        }
+        match action {
             HostAction::None => {}
             HostAction::Redraw => dirty = true,
             HostAction::Suspend => {

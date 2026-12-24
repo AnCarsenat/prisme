@@ -869,6 +869,21 @@ fn hidden_files_come_back_and_exam_work_is_kept_apart() {
 }
 
 #[test]
+fn golden_exam_refused_when_files_cannot_be_hidden() {
+    // A disk that refuses every change: hiding fails, so exam mode does not start, and says so.
+    let mut disk = prisme_fs::Faulty::new(prisme_fs::MemFs::seeded());
+    disk.budget = Some(0);
+    let fs: prisme_fs::SharedFs = std::rc::Rc::new(std::cell::RefCell::new(disk));
+    let mut h = Host::with_fs(System { clock: Some(CLOCK), battery: Some(BATTERY), ..System::default() }, fs);
+    h.sys.exam_cfg.data = prisme_ui::system::ExamData::Hide;
+    exam_tab(&mut h);
+    press(&mut h, &[Key::Enter, Key::Enter]);
+    assert!(!h.sys.exam, "not started");
+    assert!(h.fs().borrow().exists("/home/user/notes.txt"), "nothing lost");
+    golden(&h, "settings-exam-refused.png");
+}
+
+#[test]
 fn erase_deletes_files_when_the_exam_starts() {
     let mut h = host(LIGHT);
     h.sys.exam_cfg.data = prisme_ui::system::ExamData::Erase;
@@ -929,7 +944,7 @@ impl prisme_cas::Cas for Plotter {
         let g: fn(f64) -> Option<f64> = match f {
             "sin(x)" => |x| Some(x.sin()),
             "x^3-3*x" => |x| Some(x * x * x - 3.0 * x),
-            "1/x" => |x| (x != 0.0).then(|| 1.0 / x),
+            "1/x" => |x| (x != 0.0).then_some(1.0 / x),
             "sqrt(-1-x^2)" => |_| None,
             _ => return Err("not in the stand-in".into()),
         };

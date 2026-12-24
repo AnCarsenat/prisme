@@ -11,3 +11,5 @@ publish = false
 [features]
 # `DiskFs`: files on the real disk (the device). The simulator and tests use `MemFs`.
 std = []
+# `Faulty`: a filesystem that fails on purpose, for tests of what callers do on a failing disk.
+faults = []

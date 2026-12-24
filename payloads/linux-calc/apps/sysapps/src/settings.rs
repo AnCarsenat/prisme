@@ -140,6 +140,9 @@ impl Settings {
                 let cfg = sys.exam_cfg;
                 let pin = if cfg.has_pin() { format!("{} digits", cfg.pin_len) } else { "none".into() };
                 let mut rows = alloc::vec![Row::Act(Action::Exam, "Exam mode", on_off(sys.exam))];
+                if let Some(note) = &sys.exam_note {
+                    rows.push(Row::Warn(note.clone()));
+                }
                 if sys.exam {
                     // Locked while it runs: shown, not changeable.
                     if let Some(left) = sys.exam_left() {

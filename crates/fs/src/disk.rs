@@ -23,7 +23,13 @@ pub struct DiskFs {
     canonical: PathBuf,
 }
 
+/// `EXDEV` (Linux and the BSDs): a rename across filesystems.
+const EXDEV: i32 = 18;
+
 fn io(e: std::io::Error) -> FsError {
+    if e.raw_os_error() == Some(EXDEV) {
+        return FsError::CrossDevice;
+    }
     match e.kind() {
         ErrorKind::NotFound => FsError::NotFound,
         ErrorKind::AlreadyExists => FsError::Exists,
@@ -182,6 +188,37 @@ impl Fs for DiskFs {
         let done = if empty { fs::remove_dir(real) } else { fs::remove_dir_all(real) };
         done.map_err(io)
     }
+
+    /// One `rename(2)`: all or nothing. Links are moved as links, not followed.
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), FsError> {
+        let (src, dst) = (self.checked(from, false)?, self.checked(to, false)?);
+        fs::symlink_metadata(&src).map_err(io)?;
+        if src == self.root {
+            return Err(FsError::PermissionDenied);
+        }
+        // rename(2) silently replaces a file or an empty folder: never over something.
+        if fs::symlink_metadata(&dst).is_ok() {
+            return Err(FsError::Exists);
+        }
+        if !self.is_dir(parent(to)) {
+            return Err(FsError::NotFound);
+        }
+        fs::rename(src, dst).map_err(io)
+    }
+
+    /// Byte for byte (`read` turns invalid UTF-8 into U+FFFD).
+    fn copy_file(&mut self, from: &str, to: &str) -> Result<(), FsError> {
+        if self.meta(from)?.is_dir() {
+            return Err(FsError::IsADirectory);
+        }
+        if !self.is_dir(parent(to)) {
+            return Err(FsError::NotFound);
+        }
+        if self.is_dir(to) {
+            return Err(FsError::IsADirectory);
+        }
+        fs::copy(self.checked(from, true)?, self.checked(to, true)?).map(|_| ()).map_err(io)
+    }
 }
 
 #[cfg(test)]
@@ -300,6 +337,52 @@ mod tests {
         assert_eq!(d.read("/home/user/notes.txt").unwrap(), "mine");
         assert!(!d.exists("/home/user/programs/hello.py"), "a deleted example stays deleted");
         assert_eq!(fs::read_to_string(dir.join("etc/hostname")).unwrap(), "pr1sme\n");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rename_is_one_step_and_never_replaces() {
+        use std::os::unix::fs::symlink;
+        let dir = temp("rename");
+        let outside = temp("rename-outside");
+        fs::create_dir_all(&outside).unwrap();
+        let mut d = DiskFs::open_seeded(&dir).unwrap();
+        fs::write(dir.join("home/user/bin"), [0u8, 0xff, 1]).unwrap();
+        symlink("notes.txt", dir.join("home/user/link")).unwrap();
+        d.mkdir("/var").unwrap();
+        d.rename("/home/user", "/var/kept").unwrap();
+        assert!(!dir.join("home/user").exists());
+        assert_eq!(fs::read(dir.join("var/kept/bin")).unwrap(), [0u8, 0xff, 1], "bytes kept");
+        assert!(fs::symlink_metadata(dir.join("var/kept/link")).unwrap().file_type().is_symlink());
+        d.mkdir("/home/user").unwrap();
+        assert_eq!(d.rename("/var/kept", "/home/user"), Err(FsError::Exists), "not even an empty folder");
+        d.write("/tmp/f", "x", false).unwrap();
+        assert_eq!(d.rename("/var/kept/notes.txt", "/tmp/f"), Err(FsError::Exists));
+        assert_eq!(d.rename("/var/kept", "/no/where"), Err(FsError::NotFound));
+        assert_eq!(d.rename("/missing", "/tmp/m"), Err(FsError::NotFound));
+        assert_eq!(d.rename("/", "/tmp/root"), Err(FsError::PermissionDenied));
+        assert_eq!(d.rename("/var/kept", "/var/kept/in"), Err(FsError::Io));
+        assert_eq!(d.rename("/../x", "/tmp/x"), Err(FsError::NotFound));
+        // Not out of the root through a link.
+        symlink(&outside, dir.join("out")).unwrap();
+        assert_eq!(d.rename("/tmp/f", "/out/f"), Err(FsError::PermissionDenied));
+        assert!(!outside.join("f").exists());
+        d.remove("/home/user", false).unwrap();
+        move_tree(&mut d, "/var/kept", "/home/user").unwrap();
+        assert_eq!(fs::read(dir.join("home/user/bin")).unwrap(), [0u8, 0xff, 1]);
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn copy_file_keeps_the_bytes() {
+        let dir = temp("copy");
+        let mut d = DiskFs::open_seeded(&dir).unwrap();
+        fs::write(dir.join("tmp/bin"), [b'a', 0xff, b'b']).unwrap();
+        d.copy_file("/tmp/bin", "/home/user/bin").unwrap();
+        assert_eq!(fs::read(dir.join("home/user/bin")).unwrap(), [b'a', 0xff, b'b']);
+        assert_eq!(d.copy_file("/tmp", "/home/user/t"), Err(FsError::IsADirectory));
+        assert_eq!(d.copy_file("/tmp/bin", "/no/where"), Err(FsError::NotFound));
         let _ = fs::remove_dir_all(dir);
     }
 
