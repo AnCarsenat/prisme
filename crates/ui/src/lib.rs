@@ -25,6 +25,8 @@ pub mod panel;
 pub mod picker;
 mod prisme_sans;
 pub mod procs;
+pub mod pycomplete;
+pub mod pysyntax;
 pub mod softkeys;
 pub mod system;
 pub mod textbook;

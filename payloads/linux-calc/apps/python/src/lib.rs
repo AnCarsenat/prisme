@@ -330,6 +330,32 @@ impl PythonApp {
         self.run(code, sys);
     }
 
+    /// Check `code` for syntax errors without running it (the Program app's **check**): Python
+    /// compiles it in the session and says what it found, as a run would:
+    /// `Err("SyntaxError: invalid syntax (line 3)")`. Nothing of the program runs.
+    pub fn check(&mut self, code: &str, sys: &mut System) -> Result<(), String> {
+        if self.running {
+            return Err("a program is running".into());
+        }
+        let out = self.engine.run(&check_script(code), &mut Services { cas: &mut *self.cas, sys });
+        if let Some(e) = out.error {
+            return Err(e);
+        }
+        match out.text.lines().find_map(|l| l.strip_prefix("CHECK|")) {
+            None => Ok(()),
+            Some(found) => {
+                let mut parts = found.splitn(3, '|');
+                let (kind, line, msg) =
+                    (parts.next().unwrap_or(""), parts.next().unwrap_or("0"), parts.next().unwrap_or(""));
+                let mut e = format!("{kind}: {msg}");
+                if line != "0" {
+                    e.push_str(&format!(" (line {line})"));
+                }
+                Err(e)
+            }
+        }
+    }
+
     /// Why the last run failed: "NameError: name 'x' is not defined (line 3)".
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
@@ -684,6 +710,46 @@ impl PythonApp {
     }
 }
 
+/// `s` as a Python string literal, on one line and in ASCII: what it holds is never code.
+pub fn py_literal(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            ' '..='~' => out.push(c),
+            c if (c as u32) < 0x10000 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push_str(&format!("\\U{:08x}", c as u32)),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The script that compiles `code` and prints `CHECK|type|line|message` if it does not.
+/// Its names start with `_`, so the Toolbox does not list them.
+fn check_script(code: &str) -> String {
+    format!(
+        "try:
+    compile({}, \"<check>\", \"exec\")
+except Exception as _e:
+    import sys as _s
+    _n = getattr(_e, \"lineno\", None)
+    if _n is None and hasattr(_s, \"print_exception\"):
+        import io as _io
+        _b = _io.StringIO()
+        _s.print_exception(_e, _b)
+        for _l in _b.getvalue().split(\"\\n\"):
+            if '\"<check>\", line ' in _l:
+                _n = int(_l.split(\"line \")[1].split(\",\")[0])
+    _m = getattr(_e, \"msg\", None) or (_e.args[0] if _e.args else \"\")
+    print(\"CHECK|%s|%s|%s\" % (type(_e).__name__, _n or 0, str(_m).replace(\"\\n\", \" \")))
+",
+        py_literal(code)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -830,5 +896,28 @@ mod tests {
         let n = a.console().len();
         assert_eq!(a.console()[n - 2].1.len(), COLS);
         assert_eq!(a.console()[n - 1].1, "xxxxx");
+    }
+
+    #[test]
+    fn literals_hold_any_text() {
+        assert_eq!(py_literal("a\"b\\c\nd"), "\"a\\\"b\\\\c\\nd\"");
+        assert_eq!(py_literal("π\t"), "\"\\u03c0\\u0009\"");
+    }
+
+    /// The real interpreter compiles without running (host only: no Python under qemu-arm).
+    #[cfg(not(target_arch = "arm"))]
+    #[test]
+    fn check_finds_syntax_errors_without_running() {
+        let mut a = PythonApp::new(prisme_python::engine(), prisme_fs::shared());
+        let mut sys = System::default();
+        let bad = "x = 1\nprint(\"a # (\")\ndef f(:\n    pass\n";
+        let e = a.check(bad, &mut sys).unwrap_err();
+        assert!(e.starts_with("SyntaxError: ") && e.ends_with(" (line 3)"), "{e}");
+        let tricky = "s = \"\"\"quotes \\\" ' and \\\\ and é\"\"\"\nprint(s)\nraise SystemExit\n";
+        assert_eq!(a.check(tricky, &mut sys), Ok(()), "compiled, not run");
+        let indent = "if True:\nprint(1)\n";
+        let e = a.check(indent, &mut sys).unwrap_err();
+        assert!(e.starts_with("IndentationError: ") && e.ends_with("(line 2)"), "{e}");
+        assert!(a.console().iter().all(|l| !l.1.contains("CHECK")), "nothing shows in the console");
     }
 }

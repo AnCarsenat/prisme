@@ -93,10 +93,10 @@ fn the_editor_indents_python_and_inserts_snippets() {
     assert_eq!(p.editor().cursor(), (1, 4), "one level in after the colon");
     p.insert("return x");
     press(&mut p, &mut s, &[Key::Enter]);
-    assert_eq!(p.editor().cursor(), (2, 4), "the same level");
+    assert_eq!(p.editor().cursor(), (2, 0), "one level out after return");
     p.softkey(2, &mut s); // snip
     press(&mut p, &mut s, &[Key::D1]); // if / else
-    assert_eq!(p.editor().text(), "def f(x):\n    return x\n    if :\n        pass\n    else:\n        pass");
+    assert_eq!(p.editor().text(), "def f(x):\n    return x\nif :\n    pass\nelse:\n    pass");
 }
 
 #[test]

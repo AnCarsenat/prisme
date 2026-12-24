@@ -4,9 +4,13 @@
 //! - **Catalog**: the programs in `/home/user/programs`. Enter or **edit** opens one, **new** asks
 //!   for a name and a template to start from, **run** runs it, **delete** asks, then deletes.
 //! - Functions marked `@export` can be called from Calc and the CAS by name.
-//! - **Edit**: the Editor, for code (Enter indents as Python wants). **run** saves and runs,
-//!   **snip** inserts a construct (if/else, loops, def...), the Toolbox has the language and the
-//!   modules. Esc or **close** saves and goes back to the catalog.
+//! - **Edit**: the Editor, for code: Python in colour, completion as names are typed (→
+//!   completes), the arguments of the call the cursor is in, brackets and quotes that close
+//!   themselves, Python indentation. **run** saves and runs, **check** finds syntax errors
+//!   without running (and goes to the line), **snip** inserts a construct (if/else, loops,
+//!   def...), **undo**, and **more** (or the Menu key) has redo, find, go to line, comment, and
+//!   duplicate, move or delete the line. The Toolbox has the language and the modules. Esc or
+//!   **close** saves and goes back to the catalog.
 //! - **Run**: the Python app runs the program in a fresh session, with the screen, the keys and
 //!   `input()`; On stops it. If it fails, **fix** opens the editor on the line of the error. After
 //!   the run, the `>>>` prompt sees its variables.
@@ -58,6 +62,34 @@ pub const TEMPLATES: &[(&str, &str)] = &[
     ),
 ];
 
+/// What **more** offers in the editor: (name, action).
+pub const ACTIONS: &[(&str, Action)] = &[
+    ("Redo", Action::Redo),
+    ("Find", Action::Find),
+    ("Find next", Action::FindNext),
+    ("Go to line", Action::GoTo),
+    ("Comment / uncomment line", Action::Comment),
+    ("Duplicate line", Action::Duplicate),
+    ("Move line up", Action::Up),
+    ("Move line down", Action::Down),
+    ("Delete line", Action::Delete),
+    ("Save", Action::Save),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Redo,
+    Find,
+    FindNext,
+    GoTo,
+    Comment,
+    Duplicate,
+    Up,
+    Down,
+    Delete,
+    Save,
+}
+
 /// Constructs the **snip** soft key inserts at the cursor: (name, code).
 pub const SNIPPETS: &[(&str, &str)] = &[
     ("if / else", "if :\n    pass\nelse:\n    pass"),
@@ -82,6 +114,8 @@ enum View {
     Edit,
     /// Choosing a snippet over the editor.
     Snip(Picker),
+    /// Choosing an editing action (**more**) over the editor.
+    Actions(Picker),
     /// Running; Esc goes back to the editor, or the catalog if it was run from there.
     Run {
         from_catalog: bool,
@@ -249,6 +283,50 @@ impl Program {
         }
     }
 
+    /// Check the program for syntax errors without running it; on an error, go to its line.
+    fn check(&mut self, sys: &mut System) {
+        let code = self.editor.text();
+        match self.runner.check(&code, sys) {
+            Ok(()) => self.editor.say("No syntax errors."),
+            Err(e) => {
+                if let Some(n) = error_line(&e) {
+                    self.editor.go_to(n - 1);
+                }
+                self.editor.say(&e);
+            }
+        }
+    }
+
+    fn act(&mut self, a: Action) {
+        let e = &mut self.editor;
+        match a {
+            Action::Redo => {
+                if !e.redo() {
+                    e.say("Nothing to redo.");
+                }
+            }
+            Action::Find => e.start_find(),
+            Action::FindNext => {
+                e.find_next();
+            }
+            Action::GoTo => e.start_go_to(),
+            Action::Comment => e.toggle_comment(),
+            Action::Duplicate => e.duplicate_line(),
+            Action::Up => e.move_line(true),
+            Action::Down => e.move_line(false),
+            Action::Delete => e.delete_line(),
+            Action::Save => {
+                let saved = e.save_now();
+                e.say(if saved { "Saved." } else { "Could not save." });
+            }
+        }
+    }
+
+    fn more(&mut self) {
+        let items = ACTIONS.iter().enumerate().map(|(i, (n, _))| (String::from(*n), i.to_string())).collect();
+        self.view = View::Actions(Picker::new("Edit", items, ""));
+    }
+
     fn catalog_key(&mut self, key: Key) -> AppAction {
         let n = self.files.len();
         match key {
@@ -282,7 +360,7 @@ impl App for Program {
         match (&self.view, &self.name) {
             // A script's form names itself, as HP OS's INPUT does.
             (View::Run { .. }, _) if self.runner.form_title().is_some() => self.runner.title(sys),
-            (View::Edit | View::Snip(_), Some(n)) => format!("Program {n}"),
+            (View::Edit | View::Snip(_) | View::Actions(_), Some(n)) => format!("Program {n}"),
             (View::Run { .. }, Some(n)) => format!("Run {n}"),
             (View::Run { .. }, None) => self.runner.title(sys),
             _ => "Program Catalog".into(),
@@ -293,9 +371,10 @@ impl App for Program {
         match &self.view {
             View::Catalog => ["edit", "new", "run", "", "delete", ""],
             View::NewName(_) => ["", "", "", "", "cancel", "OK"],
-            View::NewTemplate(..) | View::Snip(_) => ["", "", "", "", "cancel", "OK"],
+            View::NewTemplate(..) | View::Snip(_) | View::Actions(_) => ["", "", "", "", "cancel", "OK"],
             View::Delete(_) => ["", "", "", "", "cancel", "delete"],
-            View::Edit => ["run", "save", "snip", "", "", "close"],
+            View::Edit if self.editor.prompting() => ["", "", "", "", "cancel", "OK"],
+            View::Edit => ["run", "check", "snip", "undo", "more", "close"],
             View::Run { .. } if self.runner.is_running() => self.runner.softkeys(sys),
             View::Run { .. } => {
                 [if self.runner.last_error().is_some() { "fix" } else { "edit" }, "again", "", "", "", "back"]
@@ -381,8 +460,26 @@ impl App for Program {
                 Picked::Redraw => AppAction::Redraw,
                 Picked::None => AppAction::None,
             },
+            View::Actions(picker) => match picker.handle(ev) {
+                Picked::Insert(i) => {
+                    self.view = View::Edit;
+                    let a = ACTIONS[i.parse::<usize>().unwrap_or(0)].1;
+                    self.act(a);
+                    AppAction::Redraw
+                }
+                Picked::Close => {
+                    self.view = View::Edit;
+                    AppAction::Redraw
+                }
+                Picked::Redraw => AppAction::Redraw,
+                Picked::None => AppAction::None,
+            },
             View::Edit => {
-                if key == Some(Key::Esc) {
+                if key == Some(Key::Menu) && !self.editor.prompting() {
+                    self.more();
+                    return AppAction::Redraw;
+                }
+                if key == Some(Key::Esc) && !self.editor.wants_esc() {
                     self.editor.save_now();
                     self.back_to_catalog();
                     return AppAction::Redraw;
@@ -435,7 +532,7 @@ impl App for Program {
                 }
                 _ => return AppAction::None,
             },
-            View::NewTemplate(..) | View::Snip(_) => match index {
+            View::NewTemplate(..) | View::Snip(_) | View::Actions(_) => match index {
                 4 => return self.handle(Event::Key { key: Key::Esc, pressed: true }, sys),
                 5 => return self.handle(Event::Key { key: Key::Enter, pressed: true }, sys),
                 _ => return AppAction::None,
@@ -453,21 +550,25 @@ impl App for Program {
                 }
                 _ => return AppAction::None,
             },
+            View::Edit if self.editor.prompting() => return self.editor.softkey(index, sys),
             View::Edit => match index {
                 0 => {
                     if let Some(n) = self.name.clone() {
                         self.run(&n, false, sys);
                     }
                 }
-                1 => {
-                    let saved = self.editor.save_now();
-                    self.editor.say(if saved { "Saved." } else { "Could not save." });
-                }
+                1 => self.check(sys),
                 2 => {
                     let items =
                         SNIPPETS.iter().enumerate().map(|(i, (n, _))| (String::from(*n), i.to_string())).collect();
                     self.view = View::Snip(Picker::new("Insert", items, ""));
                 }
+                3 => {
+                    if !self.editor.undo() {
+                        self.editor.say("Nothing to undo.");
+                    }
+                }
+                4 => self.more(),
                 5 => {
                     self.editor.save_now();
                     self.back_to_catalog();
@@ -543,7 +644,7 @@ impl App for Program {
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         match &self.view {
             View::Edit => return self.editor.draw(fb, sys),
-            View::Snip(p) => {
+            View::Snip(p) | View::Actions(p) => {
                 self.editor.draw(fb, sys);
                 return p.draw(fb, sys);
             }
