@@ -1,6 +1,8 @@
 # The apps
 
 What the built-in apps do, one section each. For writing your own, see [SDK.md](SDK.md).
+Each app keeps its data while it sits in the background (`ps` and `kill` in the Shell show
+and free them).
 
 ## Matrices (matrices M0–M9, lists L0–L9)
 
@@ -30,3 +32,75 @@ The values are shared by every app, like the Home variables A..Z:
 - **Vars** in Calc and the CAS lists the matrices and lists that hold something.
 - **Exam mode** treats them like the Home variables: an exam that hides or erases files, or
   blocks Calc, hides them (and gives them back at the end) or erases them.
+
+## Solve
+
+HP's **Solve** and **Linear Solver** apps in one (`payloads/linux-calc/apps/solve`), on two pages:
+the "linear" and "eqns" soft keys switch them.
+
+**Equations** (HP Solve)
+
+- **Symb**: equations E1 to E9 with check boxes: `X^2+Y^2=25`, `V=L*W*H`, or an expression that
+  equals 0. Enter or typing edits a line, "check" (or a tap on the box) chooses the equations to
+  solve, Backspace or "delete" empties a line, Shift+Esc clears them all.
+- **Num**: every variable of the checked equations with its value. Home variables (A, B…, but
+  not E, T, X, Y) are Calc's: what Solve stores, Calc sees, and the other way round; X, Y, T and
+  small letters (`k`, `a`) are kept by the app. Enter or typing sets a value (expressions are
+  worked out). **Solve** solves for the selected variable, starting from its value as the guess,
+  and stores the answer. The help line says what was found, in HP's words:
+  - *Zero*: a root;
+  - *Sign reversal*: the two sides cross without meeting (a pole or a jump, like 1/X at 0);
+  - *Extremum*: the closest the sides get, not equal (X²+1 at 0);
+  - *No solution found*.
+- **Systems**: with several checked equations, mark as many unknowns as equations ("unknown" or
+  a tap on the box; not needed when the equations use exactly that many variables) and Solve
+  solves them together.
+
+The angle mode applies. The method (`src/solver.rs`): damped Newton from the guess with a numeric
+derivative; as soon as two iterates have opposite signs, bisection mixed with secant steps
+finishes inside that bracket, so it cannot diverge; when Newton stalls, an outward search from
+the guess (steps growing ×1.5 up to about 10¹² times its size) looks for a sign change. Answers
+are rounded to fewer digits when that is at least as good (30, not 30.000000000000004). Systems
+use Newton with a numeric Jacobian, damped, falling back to Levenberg-Marquardt steps where the
+Jacobian is singular. Limits: one root per Solve (the guess picks which); a double root without
+a sign change (X² = 0) is found only to about half the digits; a system reports only "Zero" or
+"No solution found".
+
+**Linear system** (HP Linear Solver): 2×2 or 3×3 soft keys, "size" up to 6×6. A grid of the
+coefficients and the constants (`=` column); each cell takes an expression (`sqrt(2)`, `A+1`).
+Enter edits a cell and moves on to the next one. The solution shows under the grid as you type
+(Gaussian elimination with partial pivoting), or "No solution" / "Infinitely many solutions".
+
+## Stats
+
+HP's Statistics 1Var and 2Var apps in one. **Shift+Symb** (or the `2Var` / `1Var` soft key)
+switches the mode; each mode keeps its own data. The three view keys work as on HP OS.
+
+- **Num** — the data: ten columns, D1…D9, D0 in 1Var and C1…C9, C0 in 2Var. Type a number or an
+  expression (`2*pi`, `A+1`, worked out with the angle mode and the Home variables): Enter stores
+  it and moves down. Enter on a cell edits it, arrows move, Backspace deletes the cell, Shift+Esc
+  clears the column. Soft keys: `edit`, `ins` / `del` a row (every column, so pairs stay
+  together), `stats`, `>Data` (sort the column, clear, save as `/home/user/stats-1var.csv` or
+  `stats-2var.csv`, load any `.csv` of `/home/user`).
+- **stats** — the results, one column per analysis that is on. 1Var: n, min, Q1, median, Q3,
+  max, Σx, Σx², mean, sample and population standard deviations and variances. 2Var: n, means,
+  Σx, Σy, Σx², Σy², Σxy, sample standard deviations, sample and population covariance,
+  correlation r, R² of the fit, and the fitted equation. ↑↓ scroll, Enter or Esc closes.
+- **Symb** — five analyses. 1Var: H1…H5, a data column, an optional frequency column (whole
+  numbers ≥ 0) and a histogram or a box plot. 2Var: S1…S5, an x column, a y column and a fit:
+  linear, logarithmic, exponential (b·e^(m·x)), power, exponent (b·m^x), inverse, quadratic,
+  cubic; the fitted equation shows once there is data. Enter edits one, `on/off` includes it in
+  the results and the plot.
+- **Plot** — full screen (Menu for the soft keys): histograms and box plots, or the points and
+  the fitted curves. Enter traces (←→ along the bins, the box's five numbers or the points, ↑↓
+  between analyses); arrows pan; + and − zoom; a finger drags. The plot fits itself to the data
+  whenever the data changes; **Shift+Plot** sets the window and the histogram's bar width and
+  start by hand, `auto` fits again.
+
+Methods: Q1 and Q3 are the medians of the lower and upper halves, the median left out of both
+when the count is odd — the HP Prime's (and TI-84's) method. R² is r² of the transformed data for
+the fits made linear by a change of variable and 1 − SSres/SStot for the polynomial ones. The
+code and its tests are in `payloads/linux-calc/apps/stats/src/stats.rs`.
+
+Not yet: the logistic and trigonometric fits, outliers on box plots, and the Prime's
+Make/Size column tools.

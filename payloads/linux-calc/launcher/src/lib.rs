@@ -53,6 +53,8 @@ pub enum AppId {
     Settings,
     About,
     Matrix,
+    Solve,
+    Stats,
 }
 
 struct AppInfo {
@@ -62,7 +64,7 @@ struct AppInfo {
     icon: icons::Bitmap,
 }
 
-const APPS: [AppInfo; 11] = [
+const APPS: [AppInfo; 13] = [
     AppInfo { id: AppId::Cas, name: "CAS", about: "symbolic algebra", icon: icons::CAS },
     AppInfo { id: AppId::Calc, name: "Calc", about: "textbook, algebraic or RPN", icon: icons::CALC },
     AppInfo { id: AppId::Graph, name: "Graph", about: "functions and plots", icon: icons::GRAPH },
@@ -74,6 +76,8 @@ const APPS: [AppInfo; 11] = [
     AppInfo { id: AppId::About, name: "About", about: "Pr1sme, versions", icon: icons::ABOUT },
     AppInfo { id: AppId::Program, name: "Program", about: "write and run programs", icon: icons::PROGRAM },
     AppInfo { id: AppId::Matrix, name: "Matrices", about: "matrices M0-M9, lists L0-L9", icon: icons::MATRIX },
+    AppInfo { id: AppId::Solve, name: "Solve", about: "equations and linear systems", icon: icons::SOLVE },
+    AppInfo { id: AppId::Stats, name: "Stats", about: "1Var and 2Var statistics", icon: icons::STATS },
 ];
 
 // Layout. The grid fills the width exactly: 5 × 64 = 320.
@@ -443,6 +447,8 @@ pub fn open(id: AppId, fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> Box<dyn
         AppId::Settings => Box::new(prisme_sysapps::Settings::new(&engine, prisme_ui::build::this())),
         AppId::About => Box::new(prisme_sysapps::About::new(&engine)),
         AppId::Matrix => Box::new(prisme_matrix::Matrices::new()),
+        AppId::Solve => Box::new(prisme_solve::Solve::new()),
+        AppId::Stats => Box::new(prisme_stats::Stats::new(fs.clone())),
     }
 }
 

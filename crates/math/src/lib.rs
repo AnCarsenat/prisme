@@ -16,7 +16,7 @@ mod expr;
 mod format;
 mod rpn;
 
-pub use expr::{eval, parse, parse_display, var_index, Ctx, Node};
+pub use expr::{eval, parse, parse_display, parse_letters, var_index, Ctx, Node};
 pub use format::{format, format_as, NumFormat};
 pub use rpn::{Op, Rpn, State};
 

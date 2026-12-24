@@ -184,6 +184,38 @@ pub const MATRIX: Bitmap = &[
     "##........##",
 ];
 
+/// Solve: x marks an unknown, a question mark, an equals sign.
+pub const SOLVE: Bitmap = &[
+    "............",
+    "#...#...###.",
+    ".#.#...#...#",
+    "..#........#",
+    ".#.#......#.",
+    "#...#....#..",
+    ".........#..",
+    "............",
+    "*****....#..",
+    "............",
+    "*****.......",
+    "............",
+];
+
+/// Stats: a bar chart.
+pub const STATS: Bitmap = &[
+    "............",
+    "........##..",
+    "........##..",
+    "....##..##..",
+    "....##..##..",
+    "....##..##..",
+    "##..##..##..",
+    "##..##..##..",
+    "##..##..##..",
+    "##..##..##..",
+    "############",
+    "............",
+];
+
 /// Draw `bm` with its top-left corner at `at`.
 pub fn draw<D: DrawTarget<Color = Rgb565>>(target: &mut D, bm: Bitmap, at: Point, ink: Rgb565, accent: Rgb565) {
     let pixels = bm.iter().enumerate().flat_map(|(y, row)| {
