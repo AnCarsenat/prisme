@@ -1,0 +1,178 @@
+# Pr1sme on the HP Prime G2, milestone 1 (RAM boot over USB). Applied after
+# board/common/linux.fragment on top of imx_v6_v7_defconfig. Two aims:
+#
+# 1. SAFETY (checked by tools/g2/check.sh on the built .config, which refuses the kit
+#    otherwise): no driver that can write the NAND (no MTD at all, so no GPMI NAND and no
+#    bad-block-table writes), no fuse (OCOTP) write path, no PMIC regulator or charger
+#    driver, no CPU frequency scaling (it changes core voltages), no /dev/mem, no userspace
+#    I2C access, no SD/eMMC.
+# 2. SIZE: the generic i.MX kernel is 11 MiB; RAM loading wants it small. Only the i.MX6UL/ULL
+#    SoC and the G2's blocks are kept.
+
+# --- Safety -----------------------------------------------------------------------------
+# CONFIG_MTD is not set
+# CONFIG_MTD_NAND_GPMI_NAND is not set
+# CONFIG_MTD_RAW_NAND is not set
+# CONFIG_MTD_SPI_NOR is not set
+# CONFIG_MTD_UBI is not set
+# CONFIG_NVMEM_IMX_OCOTP is not set
+# CONFIG_NVMEM_SNVS_LPGPR is not set
+# CONFIG_MMC is not set
+# CONFIG_REGULATOR_PF1550 is not set
+# CONFIG_CHARGER_PF1550 is not set
+# CONFIG_MFD_PF1550 is not set
+# CONFIG_CPU_FREQ is not set
+# CONFIG_ARM_IMX6Q_CPUFREQ is not set
+# CONFIG_DEVMEM is not set
+# CONFIG_I2C_CHARDEV is not set
+# CONFIG_FW_LOADER_USER_HELPER is not set
+# Thermal needs the OCOTP calibration (through nvmem, off above); CPU speed is not scaled.
+# CONFIG_IMX_THERMAL is not set
+
+# --- SoC: i.MX6UL/ULL only --------------------------------------------------------------
+# CONFIG_SOC_IMX50 is not set
+# CONFIG_SOC_IMX51 is not set
+# CONFIG_SOC_IMX53 is not set
+# CONFIG_SOC_IMX6Q is not set
+# CONFIG_SOC_IMX6SL is not set
+# CONFIG_SOC_IMX6SLL is not set
+# CONFIG_SOC_IMX6SX is not set
+# CONFIG_SOC_IMX7D is not set
+# CONFIG_SOC_IMX7ULP is not set
+# CONFIG_SOC_VF610 is not set
+# CONFIG_SOC_LS1021A is not set
+CONFIG_SOC_IMX6UL=y
+# CONFIG_SMP is not set
+# CONFIG_ARM_LPAE is not set
+CONFIG_CC_OPTIMIZE_FOR_SIZE=y
+# (Buildroot sets the compression: gzip, the fastest to unpack on the G2.)
+# CONFIG_IKCONFIG is not set
+# CONFIG_DEBUG_INFO is not set
+# CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT is not set
+CONFIG_DEBUG_INFO_NONE=y
+# CONFIG_FTRACE is not set
+# CONFIG_PROFILING is not set
+# CONFIG_PERF_EVENTS is not set
+# CONFIG_KALLSYMS_ALL is not set
+
+# --- Networking: only local (Unix) sockets ----------------------------------------------
+CONFIG_NET=y
+CONFIG_UNIX=y
+# CONFIG_INET is not set
+# CONFIG_WIRELESS is not set
+# CONFIG_WLAN is not set
+# CONFIG_CFG80211 is not set
+# CONFIG_BT is not set
+# CONFIG_CAN is not set
+# CONFIG_NFC is not set
+# CONFIG_ETHERNET is not set
+# CONFIG_NETDEVICES is not set
+# CONFIG_PHYLIB is not set
+# CONFIG_NFS_FS is not set
+# CONFIG_ROOT_NFS is not set
+
+# --- Not on a calculator ----------------------------------------------------------------
+# CONFIG_SOUND is not set
+# CONFIG_SND is not set
+# CONFIG_MEDIA_SUPPORT is not set
+# CONFIG_DRM is not set
+# CONFIG_FB_MXS is not set
+# CONFIG_BACKLIGHT_CLASS_DEVICE is not set
+# CONFIG_ATA is not set
+# CONFIG_SCSI is not set
+# CONFIG_PCI is not set
+# CONFIG_USB_SUPPORT_HOST is not set
+# CONFIG_USB_EHCI_HCD is not set
+# CONFIG_USB_STORAGE is not set
+# CONFIG_HID is not set
+# CONFIG_SPI is not set
+# CONFIG_W1 is not set
+# CONFIG_HWMON is not set
+# CONFIG_IIO_ST_ACCEL_3AXIS is not set
+# CONFIG_MAGNETOMETER is not set
+# CONFIG_INPUT_JOYSTICK is not set
+# CONFIG_INPUT_MOUSE is not set
+# CONFIG_KEYBOARD_ATKBD is not set
+# CONFIG_KEYBOARD_GPIO is not set
+# CONFIG_KEYBOARD_SNVS_PWRKEY is not set
+# CONFIG_INPUT_MISC is not set
+# CONFIG_EXT2_FS is not set
+# CONFIG_EXT3_FS is not set
+# CONFIG_EXT4_FS is not set
+# CONFIG_JFFS2_FS is not set
+# CONFIG_UBIFS_FS is not set
+# CONFIG_FAT_FS is not set
+# CONFIG_VFAT_FS is not set
+# CONFIG_MSDOS_FS is not set
+# CONFIG_NLS is not set
+# CONFIG_ISO9660_FS is not set
+# CONFIG_UDF_FS is not set
+# CONFIG_FUSE_FS is not set
+# CONFIG_BLK_DEV_LOOP is not set
+# CONFIG_BLK_DEV_SD is not set
+# CONFIG_CRYPTO_DEV_FSL_CAAM is not set
+# CONFIG_CRYPTO_DEV_SAHARA is not set
+# CONFIG_CRYPTO_DEV_MXS_DCP is not set
+# CONFIG_PWM_IMX27 is not set
+# CONFIG_STAGING is not set
+# CONFIG_LEDS_CLASS is not set
+# CONFIG_MXS_DMA is not set
+# CONFIG_IMX_SDMA is not set
+# CONFIG_REGULATOR_DA9052 is not set
+# CONFIG_REGULATOR_MC13892 is not set
+# CONFIG_REGULATOR_PFUZE100 is not set
+# CONFIG_MFD_DA9052_I2C is not set
+# CONFIG_MFD_MC13XXX_I2C is not set
+# CONFIG_TOUCHSCREEN_ADS7846 is not set
+# CONFIG_TOUCHSCREEN_EGALAX is not set
+# CONFIG_TOUCHSCREEN_TSC2007 is not set
+# CONFIG_TOUCHSCREEN_STMPE is not set
+# CONFIG_TOUCHSCREEN_SX8654 is not set
+# CONFIG_TOUCHSCREEN_COLIBRI_VF50 is not set
+# CONFIG_TOUCHSCREEN_MAX11801 is not set
+# CONFIG_TOUCHSCREEN_IMX6UL_TSC is not set
+# CONFIG_TOUCHSCREEN_EDT_FT5X06 is not set
+# CONFIG_TOUCHSCREEN_TSC2004 is not set
+# CONFIG_TOUCHSCREEN_AR1021_I2C is not set
+# CONFIG_RTC_DRV_DS1307 is not set
+# CONFIG_RTC_DRV_ISL1208 is not set
+# CONFIG_RTC_DRV_PCF8523 is not set
+# CONFIG_RTC_DRV_PCF8563 is not set
+# CONFIG_RTC_DRV_M41T80 is not set
+# CONFIG_RTC_DRV_RV3029C2 is not set
+# CONFIG_RTC_DRV_MC13XXX is not set
+# CONFIG_RTC_DRV_MXC is not set
+# CONFIG_RTC_DRV_MXC_V2 is not set
+# CONFIG_RTC_DRV_DA9063 is not set
+
+# --- The G2 -----------------------------------------------------------------------------
+# Console and shell over the USB cable: the gadget serial (ttyGS0), console on it.
+CONFIG_USB_SUPPORT=y
+CONFIG_USB=y
+CONFIG_USB_CHIPIDEA=y
+CONFIG_USB_CHIPIDEA_UDC=y
+# CONFIG_USB_CHIPIDEA_HOST is not set
+CONFIG_USB_MXS_PHY=y
+CONFIG_USB_GADGET=y
+CONFIG_USB_G_SERIAL=y
+CONFIG_U_SERIAL_CONSOLE=y
+CONFIG_SERIAL_IMX=y
+CONFIG_SERIAL_IMX_CONSOLE=y
+# Keypad (i.MX KPP) and touch (Goodix GT5688 on I2C2).
+CONFIG_INPUT_EVDEV=y
+CONFIG_INPUT_KEYBOARD=y
+CONFIG_KEYBOARD_IMX=y
+CONFIG_INPUT_TOUCHSCREEN=y
+CONFIG_TOUCHSCREEN_GOODIX=y
+CONFIG_I2C=y
+CONFIG_I2C_IMX=y
+# Battery voltage on ADC1 channel 1, read through IIO (in_voltage1_raw).
+CONFIG_IIO=y
+CONFIG_VF610_ADC=y
+CONFIG_REGULATOR=y
+CONFIG_REGULATOR_FIXED_VOLTAGE=y
+# SNVS real-time clock.
+CONFIG_RTC_CLASS=y
+CONFIG_RTC_DRV_SNVS=y
+CONFIG_GPIOLIB=y
+CONFIG_GPIO_MXC=y

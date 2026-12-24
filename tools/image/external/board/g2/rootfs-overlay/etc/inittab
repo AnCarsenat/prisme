@@ -1,0 +1,18 @@
+# Pr1sme init on the HP Prime G2 (BusyBox): as board/common's, but the shell is on the USB
+# serial port (g_serial, ttyGS0: the same cable that RAM-loaded the system). No UART pads are
+# known on the G2.
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -o remount,rw /
+::sysinit:/bin/mkdir -p /dev/pts /dev/shm
+::sysinit:/bin/mount -a
+::sysinit:/bin/hostname -F /etc/hostname
+::sysinit:/etc/init.d/rcS
+
+# The calculator: one process, restarted by init if it ever exits.
+::respawn:/usr/sbin/pr1sme-session
+
+# Root shell on the USB serial port, straight in (no login): open /dev/ttyACM0 on the computer.
+ttyGS0::respawn:/sbin/getty -n -l /bin/sh -L 115200 ttyGS0 vt100
+
+::shutdown:/etc/init.d/rcK
+::shutdown:/bin/umount -a -r

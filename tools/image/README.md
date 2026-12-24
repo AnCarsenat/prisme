@@ -48,7 +48,7 @@ the fragment changed since the last build.
 | `rootfs.cpio.gz` (initramfs) | 13.0 MiB |
 | root filesystem unpacked | 26.9 MiB, of which `pr1sme` 22.4 MiB (Giac is most of it), MicroPython 0.5 MiB, BusyBox 0.9 MiB, shared libraries 0.8 MiB |
 
-The kernel is the generic i.MX one; trimming it for the G2 is future work.
+The kernel is the generic i.MX one; the G2's is trimmed to 3.6 MiB (below).
 
 ### Build time and disk
 
@@ -93,25 +93,22 @@ the home folder exists, and init restarts pr1sme after `killall`. About 20 secon
 
 ## The HP Prime G2
 
-`tools/image/build.sh g2` refuses for now: the G2 board files are **pending hardware facts**.
-See [`external/board/g2/README.md`](external/board/g2/README.md) and
-[`docs/HARDWARE.md`](../../docs/HARDWARE.md). In short:
+`tools/image/build.sh g2` builds **milestone 1, the RAM-boot kit** (untested on hardware): the
+same toolchain, BusyBox, MicroPython, pr1sme and initramfs as the QEMU image, plus
 
-- SoC i.MX6ULL, 256 MiB DDR3 at `0x80000000`. Mainline Linux has no HP Prime device tree. The
-  starting point is zephray's prinux (GPL-2.0): `zephray/linux-imx-pne`,
-  `imx6ull-14x14-prime.dts` and its `-nobbt` variant, and a display patch (ILI9322 panel,
-  LCDIF 8-bit serial RGB) that mainline DRM mxsfb probably lacks. Nothing is copied yet.
-- Same toolchain, BusyBox, MicroPython, pr1sme and initramfs as the QEMU image; the G2 image
-  only adds a device tree and a kernel fragment.
-- **Safety rules** for every G2 image (listed in
-  [`external/configs/pr1sme_g2_defconfig.pending`](external/configs/pr1sme_g2_defconfig.pending)):
-  RAM boot via initramfs only; the NAND controller (`gpmi`) disabled in the device tree (the
-  stock Prime DTS has `nand-on-flash-bbt`, which would *write* a bad-block table into a stock
-  unit's NAND); no OCOTP (fuse) writes and no U-Boot `nand`/`fuse` commands; no PMIC voltage
-  writes in early tests. `build.sh g2` is to check the DTB and kernel config for these.
-- Size: prinux's RAM-boot script loads the root filesystem at `0x86800000` with room for about
-  15 MB; ours is 13 MB compressed. The load addresses will be ours to choose, but the kernel
-  (11 MB, generic) should be trimmed.
+- **U-Boot** v2026.10 (mainline, Buildroot's hashed release) with the `mx6ull_prime` board and a
+  read-only command set ([`external/board/g2/uboot`](external/board/g2/uboot)), output
+  `u-boot-dtb.imx` (IVT + zephray's DRAM DCD, for the ROM's USB download mode);
+- **Linux 6.18** with a G2 device tree and kernel fragment
+  ([`external/board/g2/linux`](external/board/g2/linux)): 3.6 MiB, gzip;
+- `rootfs.cpio.uboot`: the initramfs wrapped with its size and CRC32 for U-Boot's `bootz`.
+
+It then assembles `~/.cache/prisme/image/out-g2/kit` (those files, U-Boot's DTB and both
+`.config`s, `tools/g2/ramboot/ramboot.uu`, `KIT-INFO`, `SHA256SUMS`) and runs
+[`tools/g2/check.sh`](../g2/check.sh) on it; a kit that fails is deleted. The safety rules
+(no NAND, fuse or PMIC write path), what works and the provenance of the board files:
+[`external/board/g2/README.md`](external/board/g2/README.md). The human procedure:
+[`docs/GUIDE.md`](../../docs/GUIDE.md#first-test-on-a-g2-ram-boot-nothing-written).
 
 ## For CI (advice, not wired in)
 

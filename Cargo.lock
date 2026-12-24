@@ -1245,6 +1245,10 @@ name = "prisme-fs"
 version = "0.1.0"
 
 [[package]]
+name = "prisme-g2-check"
+version = "0.1.0"
+
+[[package]]
 name = "prisme-graph"
 version = "0.1.0"
 dependencies = [

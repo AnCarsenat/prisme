@@ -1,0 +1,641 @@
+//! Safety check of the HP Prime G2 RAM-boot kit (`tools/g2/ramboot`, milestone 1).
+//!
+//! The kit loads U-Boot, Linux, a device tree and an initramfs into the calculator's RAM over
+//! USB. Nothing may be written to the calculator: not the NAND (HP's bootloader, HP OS and its
+//! data), not the fuses (OCOTP: irreversible), not the PMIC's voltages. This crate reads the
+//! **built files** — not the sources, not comments — and refuses the kit when any of them could
+//! write there. `tools/image/build.sh g2` deletes a kit that fails; `ramboot.sh` will not run
+//! one. The rules, by file:
+//!
+//! | File | Rules |
+//! |---|---|
+//! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node; Linux: the OCOTP (fuse) node disabled |
+//! | `linux.config` | no modules, no MTD at all, no OCOTP nvmem, no MMC, no PF1550 drivers, no cpufreq, no `/dev/mem`, no I2C or SPI userspace access; an initramfs and the USB serial gadget |
+//! | `u-boot.config` | the `mx6ull_prime` board; environment in RAM only; the read-only command set (`PRISME_READONLY`); no NAND, MTD, UBI, MMC, SPI flash, fuse, DFU, fastboot, SDP, mass-storage, bmode, saveenv, PMIC, regulator or GPIO commands |
+//! | `u-boot-dtb.imx` | an i.MX IVT without plugin; its DCD (run by the ROM) writes only the clock, pin and DRAM controllers |
+//! | `ramboot.uu` | only `SDP: boot -nojump`, `SDP: write -addr` and `SDP: jump -ivt` lines (no `FB:`, `ucmd`, flash, NAND, fuse, burn, erase…); every write inside DRAM, below U-Boot's relocation area, overlapping neither U-Boot nor another write, at the address U-Boot's environment boots from |
+//! | `zImage`, `rootfs.cpio.uboot` | a zImage within the size budget; a U-Boot ramdisk image whose CRC32 matches |
+
+pub mod fdt;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+/// What a check found: one line per rule passed, one line per failure.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// Rules that passed.
+    pub passed: Vec<String>,
+    /// Rules that failed: the kit must not be used.
+    pub failures: Vec<String>,
+}
+
+impl Report {
+    fn ok(&mut self, s: impl Into<String>) {
+        self.passed.push(s.into());
+    }
+    fn fail(&mut self, s: impl Into<String>) {
+        self.failures.push(s.into());
+    }
+    fn merge(&mut self, other: Report) {
+        self.passed.extend(other.passed);
+        self.failures.extend(other.failures);
+    }
+    /// True when nothing failed.
+    pub fn is_ok(&self) -> bool {
+        self.failures.is_empty()
+    }
+}
+
+/// G2 DRAM: 256 MiB at 0x8000_0000.
+pub const DRAM_START: u32 = 0x8000_0000;
+/// End of DRAM (exclusive).
+pub const DRAM_END: u64 = 0x9000_0000;
+/// U-Boot relocates itself, its heap (16 MiB) and stack to the top of DRAM: loads must end
+/// below this address.
+pub const RELOC_LIMIT: u64 = 0x8E00_0000;
+/// Size budget of the kernel image.
+pub const ZIMAGE_MAX: usize = 6 * 1024 * 1024;
+
+/// Which device tree is being checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dtb {
+    /// The kernel's.
+    Linux,
+    /// U-Boot's own (built into `u-boot-dtb.imx`).
+    UBoot,
+}
+
+fn any_contains(list: &[String], needles: &[&str]) -> bool {
+    list.iter().any(|c| needles.iter().any(|n| c.contains(n)))
+}
+
+/// Check a device tree blob.
+pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
+    let mut r = Report::default();
+    let tag = match which {
+        Dtb::Linux => "Linux DTB",
+        Dtb::UBoot => "U-Boot DTB",
+    };
+    let root = match fdt::parse(blob) {
+        Ok(n) => n,
+        Err(e) => {
+            r.fail(format!("{tag}: {e}"));
+            return r;
+        }
+    };
+    let mut nand_nodes = 0;
+    let mut ocotp_seen = false;
+    root.walk(&mut |path, node, enabled| {
+        let compat = node.strings("compatible");
+        let is_nand = any_contains(&compat, &["gpmi-nand", "nand-controller"])
+            || node.name.starts_with("nand-controller")
+            || node.name.starts_with("gpmi");
+        if is_nand {
+            nand_nodes += 1;
+            if enabled {
+                r.fail(format!("{tag}: NAND controller {path} is enabled (must be status = \"disabled\")"));
+            } else {
+                r.ok(format!("{tag}: NAND controller {path} disabled"));
+            }
+        }
+        if enabled && node.prop("nand-on-flash-bbt").is_some() {
+            r.fail(format!("{tag}: {path} has nand-on-flash-bbt (Linux would write a bad-block table)"));
+        }
+        if enabled && any_contains(&compat, &["usdhc", "esdhc", "-mmc", "sdhci"]) {
+            r.fail(format!("{tag}: SD/eMMC controller {path} is enabled"));
+        }
+        if enabled && any_contains(&compat, &["qspi", "spi-nor", "jedec,spi-nor", "ecspi-nor"]) {
+            r.fail(format!("{tag}: flash controller {path} is enabled"));
+        }
+        if enabled && any_contains(&compat, &["pf1550", "pfuze"]) {
+            r.fail(format!("{tag}: PMIC node {path} ({}) is enabled", compat.join(", ")));
+        }
+        if which == Dtb::Linux && any_contains(&compat, &["ocotp"]) {
+            ocotp_seen = true;
+            if enabled {
+                r.fail(format!("{tag}: fuse controller (OCOTP) {path} is enabled"));
+            } else {
+                r.ok(format!("{tag}: fuse controller (OCOTP) {path} disabled"));
+            }
+        }
+    });
+    if nand_nodes == 0 {
+        r.fail(format!("{tag}: no NAND controller node found: is this the i.MX6ULL G2 device tree?"));
+    }
+    if which == Dtb::Linux && !ocotp_seen {
+        r.fail(format!("{tag}: no OCOTP node found: is this the i.MX6ULL G2 device tree?"));
+    }
+    if r.is_ok() {
+        r.ok(format!("{tag}: no enabled NAND, flash, SD/eMMC or PMIC node, no nand-on-flash-bbt"));
+    }
+    r
+}
+
+/// Parse a Kconfig `.config`: symbol → value, for the lines `CONFIG_X=value` only.
+pub fn parse_config(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("CONFIG_"))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn on(cfg: &BTreeMap<String, String>, sym: &str) -> bool {
+    matches!(cfg.get(sym).map(String::as_str), Some("y") | Some("m"))
+}
+
+/// A symbol matches a pattern: exact, or `PREFIX*`.
+fn matches_pat(sym: &str, pat: &str) -> bool {
+    match pat.strip_suffix('*') {
+        Some(prefix) => sym.starts_with(prefix),
+        None => sym == pat,
+    }
+}
+
+fn check_config(
+    r: &mut Report,
+    tag: &str,
+    cfg: &BTreeMap<String, String>,
+    forbidden: &[(&str, &str)],
+    required: &[(&str, &str)],
+) {
+    for (pat, why) in forbidden {
+        let hits: Vec<&String> = cfg.keys().filter(|k| matches_pat(k, pat) && on(cfg, k)).collect();
+        if hits.is_empty() {
+            r.ok(format!("{tag}: CONFIG_{pat} off ({why})"));
+        } else {
+            for h in hits {
+                r.fail(format!("{tag}: CONFIG_{h}={} is forbidden ({why})", cfg[h]));
+            }
+        }
+    }
+    for (sym, why) in required {
+        if cfg.get(*sym).map(String::as_str) == Some("y") {
+            r.ok(format!("{tag}: CONFIG_{sym}=y ({why})"));
+        } else {
+            r.fail(format!("{tag}: CONFIG_{sym}=y is required ({why})"));
+        }
+    }
+}
+
+/// Kernel options that could write the NAND, the fuses or the PMIC, or expose such a path.
+pub const KERNEL_FORBIDDEN: &[(&str, &str)] = &[
+    ("MODULES", "no loadable module can add a driver"),
+    ("MTD", "no MTD: no NAND driver, no bad-block-table writes"),
+    ("MTD_*", "no MTD driver of any kind"),
+    ("NVMEM_IMX_OCOTP", "no fuse access"),
+    ("NVMEM_SNVS_LPGPR", "no SNVS general-purpose register writes"),
+    ("MMC", "no SD/eMMC"),
+    ("MFD_PF1550", "no PMIC driver"),
+    ("REGULATOR_PF1550", "no PMIC voltage control"),
+    ("CHARGER_PF1550", "no charger register writes"),
+    ("REGULATOR_PFUZE100", "no PMIC voltage control"),
+    ("CPU_FREQ", "cpufreq changes core voltages"),
+    ("DEVMEM", "no /dev/mem: userspace cannot poke the fuse controller"),
+    ("I2C_CHARDEV", "no userspace I2C: nothing can write the PMIC"),
+    ("SPI_SPIDEV", "no userspace SPI"),
+];
+
+/// Kernel options the RAM boot needs.
+pub const KERNEL_REQUIRED: &[(&str, &str)] = &[
+    ("BLK_DEV_INITRD", "the root filesystem is an initramfs in RAM"),
+    ("USB_G_SERIAL", "the console over the USB cable"),
+];
+
+/// Check the kernel `.config`.
+pub fn check_kernel_config(text: &str) -> Report {
+    let mut r = Report::default();
+    let cfg = parse_config(text);
+    if cfg.get("ARM").map(String::as_str) != Some("y") || !cfg.contains_key("SOC_IMX6UL") {
+        r.fail("linux.config: not an i.MX6UL/ULL ARM kernel configuration".to_string());
+    }
+    check_config(&mut r, "linux.config", &cfg, KERNEL_FORBIDDEN, KERNEL_REQUIRED);
+    r
+}
+
+/// U-Boot options (and command families) that write storage, fuses, the PMIC or the
+/// environment, or that would let a host flash the calculator.
+pub const UBOOT_FORBIDDEN: &[(&str, &str)] = &[
+    ("CMD_NAND*", "NAND commands"),
+    ("NAND*", "NAND drivers"),
+    ("MTD*", "MTD drivers"),
+    ("CMD_MTD*", "MTD commands"),
+    ("CMD_UBI*", "UBI commands"),
+    ("CMD_SF*", "SPI flash commands"),
+    ("SPI_FLASH*", "SPI flash drivers"),
+    ("CMD_MMC*", "SD/eMMC commands"),
+    ("MMC", "SD/eMMC drivers"),
+    ("DM_MMC", "SD/eMMC drivers"),
+    ("CMD_FUSE*", "fuse commands (OCOTP writes are irreversible)"),
+    ("CMD_BMODE", "boot-mode override writes"),
+    ("CMD_DFU", "DFU"),
+    ("DFU*", "DFU"),
+    ("CMD_FASTBOOT", "fastboot"),
+    ("FASTBOOT*", "fastboot"),
+    ("USB_FUNCTION_FASTBOOT", "fastboot"),
+    ("USB_FUNCTION_SDP", "U-Boot SDP downloads"),
+    ("CMD_USB_SDP", "U-Boot SDP downloads"),
+    ("USB_FUNCTION_MASS_STORAGE", "USB mass storage"),
+    ("CMD_USB_MASS_STORAGE", "USB mass storage"),
+    ("USB_FUNCTION_THOR", "Thor downloads"),
+    ("CMD_SAVEENV", "saving the environment"),
+    ("CMD_ERASEENV", "erasing the environment"),
+    ("ENV_IS_IN_*", "the environment must live in RAM only"),
+    ("CMD_PMIC", "PMIC commands"),
+    ("CMD_REGULATOR", "regulator commands"),
+    ("CMD_GPIO", "GPIO writes"),
+    ("CMD_GPT", "partition-table writes"),
+    ("CMD_EEPROM", "EEPROM writes"),
+    ("CMD_SPI", "raw SPI transfers"),
+    ("CMD_EXT4_WRITE", "filesystem writes"),
+    ("FAT_WRITE", "filesystem writes"),
+];
+
+/// U-Boot options the RAM boot needs.
+pub const UBOOT_REQUIRED: &[(&str, &str)] = &[
+    ("TARGET_MX6ULL_PRIME", "the HP Prime G2 board"),
+    ("ENV_IS_NOWHERE", "the environment lives in RAM only"),
+    ("PRISME_READONLY", "mw, mm, nm, cp and i2c write commands compiled out"),
+    ("CMD_BOOTZ", "boots the zImage from RAM"),
+];
+
+/// Check U-Boot's `.config`.
+pub fn check_uboot_config(text: &str) -> Report {
+    let mut r = Report::default();
+    let cfg = parse_config(text);
+    check_config(&mut r, "u-boot.config", &cfg, UBOOT_FORBIDDEN, UBOOT_REQUIRED);
+    r
+}
+
+fn le32(b: &[u8], at: usize) -> Option<u32> {
+    b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+fn be32(b: &[u8], at: usize) -> Option<u32> {
+    b.get(at..at + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+fn be16(b: &[u8], at: usize) -> Option<u16> {
+    b.get(at..at + 2).map(|s| u16::from_be_bytes([s[0], s[1]]))
+}
+
+/// What the ROM loads: U-Boot's place in RAM, from its i.MX image header (IVT + boot data).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImxImage {
+    /// Address of the first byte of the file once loaded.
+    pub start: u32,
+    /// Bytes the ROM copies.
+    pub length: u32,
+    /// Entry point.
+    pub entry: u32,
+}
+
+/// Registers the DCD may write: CCM (clock gates), IOMUXC (DDR pads), MMDC (DRAM controller).
+pub const DCD_ALLOWED: &[(u32, u32, &str)] =
+    &[(0x020C_4000, 0x020C_8000, "CCM"), (0x020E_0000, 0x020E_4000, "IOMUXC"), (0x021B_0000, 0x021B_4000, "MMDC")];
+
+/// Check `u-boot-dtb.imx`: the IVT, no plugin, and every DCD write.
+pub fn check_imx(img: &[u8]) -> (Report, Option<ImxImage>) {
+    let mut r = Report::default();
+    let tag = "u-boot-dtb.imx";
+    // IVT: tag 0xD1, length 0x0020 (big-endian), version 0x40..0x43.
+    if img.len() < 0x20 || img[0] != 0xD1 || be16(img, 1) != Some(0x20) || !(0x40..=0x43).contains(&img[3]) {
+        r.fail(format!("{tag}: no i.MX IVT at offset 0"));
+        return (r, None);
+    }
+    let entry = le32(img, 4).unwrap_or(0);
+    let dcd = le32(img, 12).unwrap_or(0);
+    let boot_data = le32(img, 16).unwrap_or(0);
+    let self_addr = le32(img, 20).unwrap_or(0);
+    let off = |ptr: u32| ptr.checked_sub(self_addr).map(|o| o as usize);
+    let Some(bd) = off(boot_data) else {
+        r.fail(format!("{tag}: boot data pointer before the IVT"));
+        return (r, None);
+    };
+    let (Some(start), Some(length), Some(plugin)) = (le32(img, bd), le32(img, bd + 4), le32(img, bd + 8)) else {
+        r.fail(format!("{tag}: boot data truncated"));
+        return (r, None);
+    };
+    if plugin != 0 {
+        r.fail(format!("{tag}: plugin image (code run by the ROM before DRAM): refused"));
+    } else {
+        r.ok(format!("{tag}: IVT, no plugin; loads {length:#x} bytes at {start:#x}, entry {entry:#x}"));
+    }
+    let image = ImxImage { start, length, entry };
+    if u64::from(start) < u64::from(DRAM_START) || u64::from(start) + u64::from(length) > RELOC_LIMIT {
+        r.fail(format!("{tag}: loads outside DRAM below {RELOC_LIMIT:#x}"));
+    }
+    if dcd == 0 {
+        r.fail(format!("{tag}: no DCD: the DRAM would not be set up"));
+        return (r, Some(image));
+    }
+    let Some(d) = off(dcd) else {
+        r.fail(format!("{tag}: DCD pointer before the IVT"));
+        return (r, Some(image));
+    };
+    if img.get(d) != Some(&0xD2) {
+        r.fail(format!("{tag}: no DCD header at {dcd:#x}"));
+        return (r, Some(image));
+    }
+    let dlen = be16(img, d + 1).unwrap_or(0) as usize;
+    let end = d + dlen;
+    if dlen < 4 || end > img.len() {
+        r.fail(format!("{tag}: DCD length {dlen} out of range"));
+        return (r, Some(image));
+    }
+    let mut p = d + 4;
+    let mut writes = 0;
+    let mut bad = 0;
+    while p < end {
+        let ctag = img[p];
+        let clen = be16(img, p + 1).unwrap_or(0) as usize;
+        if clen < 4 || p + clen > end {
+            r.fail(format!("{tag}: DCD command at +{:#x} has a bad length", p - d));
+            return (r, Some(image));
+        }
+        match ctag {
+            0xCC => {
+                let mut q = p + 4;
+                while q + 8 <= p + clen {
+                    let addr = be32(img, q).unwrap_or(0);
+                    writes += 1;
+                    if !DCD_ALLOWED.iter().any(|&(lo, hi, _)| (lo..hi).contains(&addr)) {
+                        bad += 1;
+                        r.fail(format!("{tag}: DCD writes {addr:#010x}, outside CCM/IOMUXC/MMDC"));
+                    }
+                    q += 8;
+                }
+            }
+            0xCF | 0xC0 => {} // check (poll a register) and NOP: no write
+            t => {
+                bad += 1;
+                r.fail(format!("{tag}: DCD command {t:#04x} refused (only write, check and NOP)"));
+            }
+        }
+        p += clen;
+    }
+    if bad == 0 {
+        r.ok(format!("{tag}: DCD makes {writes} register writes, all in CCM, IOMUXC or MMDC"));
+    }
+    (r, Some(image))
+}
+
+/// CRC-32 (IEEE 802.3), as in U-Boot's image headers.
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// Check `rootfs.cpio.uboot`: a legacy U-Boot image of type ramdisk, for ARM, whose data CRC
+/// matches (bootz checks it again on the calculator).
+pub fn check_ramdisk(img: &[u8]) -> Report {
+    let mut r = Report::default();
+    let tag = "rootfs.cpio.uboot";
+    if img.len() < 64 || be32(img, 0) != Some(0x2705_1956) {
+        r.fail(format!("{tag}: not a U-Boot image"));
+        return r;
+    }
+    let size = be32(img, 12).unwrap_or(0) as usize;
+    let dcrc = be32(img, 24).unwrap_or(0);
+    let (arch, kind) = (img[29], img[30]);
+    if arch != 2 || kind != 3 {
+        r.fail(format!("{tag}: arch {arch}, type {kind}: expected ARM (2) ramdisk (3)"));
+    }
+    if 64 + size != img.len() {
+        r.fail(format!("{tag}: header says {size} bytes of data, file has {}", img.len() - 64));
+        return r;
+    }
+    if crc32(&img[64..]) != dcrc {
+        r.fail(format!("{tag}: data CRC32 does not match the header"));
+    } else {
+        r.ok(format!("{tag}: ARM ramdisk, {size} bytes, CRC32 {dcrc:#010x} matches"));
+    }
+    r
+}
+
+/// Check `zImage`: the ARM zImage magic, and the size budget.
+pub fn check_zimage(img: &[u8]) -> Report {
+    let mut r = Report::default();
+    if le32(img, 0x24) != Some(0x016F_2818) {
+        r.fail("zImage: no ARM zImage magic at 0x24".to_string());
+    } else if img.len() > ZIMAGE_MAX {
+        r.fail(format!("zImage: {} bytes, over the {ZIMAGE_MAX}-byte budget", img.len()));
+    } else {
+        r.ok(format!("zImage: {} bytes (budget {ZIMAGE_MAX})", img.len()));
+    }
+    r
+}
+
+/// One `SDP:` command of the uuu script.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sdp {
+    /// `SDP: boot -f FILE -nojump`: the ROM runs the DCD and loads FILE; no jump yet.
+    Boot(String),
+    /// `SDP: write -f FILE -addr ADDR`: FILE copied into RAM at ADDR.
+    Write(String, u32),
+    /// `SDP: jump -f FILE -ivt`: start the image loaded by `boot`.
+    Jump(String),
+}
+
+/// Words that never belong in a RAM-only script (on a non-comment line, any case).
+pub const UUU_FORBIDDEN_WORDS: &[&str] = &[
+    "fb:",
+    "fbk:",
+    "fastboot",
+    "ucmd",
+    "acmd",
+    "flash",
+    "nand",
+    "fuse",
+    "otp",
+    "burn",
+    "erase",
+    "mmc",
+    "emmc",
+    "mtd",
+    "ubi",
+    "kobs",
+    "qspi",
+    "spinor",
+    "nor:",
+    "bmode",
+    "sdpu:",
+    "sdpv:",
+    "sdps:",
+    "_flash",
+    "-scanterm",
+    "-dcdaddr",
+];
+
+/// Parse and check a uuu script: only RAM loads and the jump.
+pub fn parse_uuu(text: &str) -> (Report, Vec<Sdp>) {
+    let mut r = Report::default();
+    let mut cmds = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let n = i + 1;
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if let Some(w) = UUU_FORBIDDEN_WORDS.iter().find(|w| lower.contains(*w)) {
+            r.fail(format!("ramboot.uu line {n}: \"{line}\": forbidden word {w:?}"));
+            continue;
+        }
+        if lower.starts_with("uuu_version ") {
+            continue;
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let parsed = match words.as_slice() {
+            ["SDP:", "boot", "-f", f, "-nojump"] => Some(Sdp::Boot(f.to_string())),
+            ["SDP:", "write", "-f", f, "-addr", a] => parse_addr(a).map(|a| Sdp::Write(f.to_string(), a)),
+            ["SDP:", "jump", "-f", f, "-ivt"] => Some(Sdp::Jump(f.to_string())),
+            _ => None,
+        };
+        match parsed {
+            Some(c) => cmds.push(c),
+            None => r.fail(format!(
+                "ramboot.uu line {n}: \"{line}\": not one of the allowed RAM-only commands \
+                 (SDP: boot -f F -nojump | SDP: write -f F -addr A | SDP: jump -f F -ivt)"
+            )),
+        }
+    }
+    let boots: Vec<&String> = cmds.iter().filter_map(|c| if let Sdp::Boot(f) = c { Some(f) } else { None }).collect();
+    let jumps: Vec<&String> = cmds.iter().filter_map(|c| if let Sdp::Jump(f) = c { Some(f) } else { None }).collect();
+    if boots.len() != 1 || jumps.len() != 1 || boots[0] != jumps[0] {
+        r.fail("ramboot.uu: needs exactly one SDP: boot and one SDP: jump, of the same file".to_string());
+    } else if !matches!(cmds.first(), Some(Sdp::Boot(_))) || !matches!(cmds.last(), Some(Sdp::Jump(_))) {
+        r.fail("ramboot.uu: must start with SDP: boot and end with SDP: jump".to_string());
+    } else {
+        r.ok(format!("ramboot.uu: {} commands, all RAM loads (SDP boot, write, jump)", cmds.len()));
+    }
+    (r, cmds)
+}
+
+fn parse_addr(s: &str) -> Option<u32> {
+    let h = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?;
+    u32::from_str_radix(h, 16).ok()
+}
+
+/// Read `name=0x...` from U-Boot's built-in environment (a NUL-separated text in the image).
+pub fn uboot_env_addr(img: &[u8], name: &str) -> Option<u32> {
+    let key = format!("{name}=");
+    img.split(|&b| b == 0).find_map(|s| {
+        let s = std::str::from_utf8(s).ok()?;
+        parse_addr(s.strip_prefix(&key)?.trim())
+    })
+}
+
+/// The U-Boot environment variable a loaded file must sit at.
+fn env_var_for(file: &str) -> Option<&'static str> {
+    if file.ends_with("zImage") {
+        Some("kernel_addr_r")
+    } else if file.ends_with(".dtb") {
+        Some("fdt_addr_r")
+    } else if file.ends_with(".uboot") {
+        Some("ramdisk_addr_r")
+    } else {
+        None
+    }
+}
+
+/// Check the RAM layout: every write inside DRAM, below the relocation area, no overlap with
+/// U-Boot or with another write, at the address U-Boot's environment uses.
+pub fn check_layout(cmds: &[Sdp], sizes: &BTreeMap<String, u64>, uboot: Option<ImxImage>, uboot_img: &[u8]) -> Report {
+    let mut r = Report::default();
+    let mut regions: Vec<(u64, u64, String)> = Vec::new();
+    if let Some(u) = uboot {
+        regions.push((u64::from(u.start), u64::from(u.start) + u64::from(u.length), "U-Boot".into()));
+    }
+    for c in cmds {
+        let Sdp::Write(f, a) = c else { continue };
+        let Some(&size) = sizes.get(f) else {
+            r.fail(format!("ramboot.uu: {f} is not in the kit"));
+            continue;
+        };
+        let (lo, hi) = (u64::from(*a), u64::from(*a) + size);
+        if lo < u64::from(DRAM_START) || hi > RELOC_LIMIT {
+            r.fail(format!("ramboot.uu: {f} at {lo:#x}..{hi:#x} is outside DRAM below {RELOC_LIMIT:#x}"));
+        }
+        for (plo, phi, pn) in &regions {
+            if lo < *phi && *plo < hi {
+                r.fail(format!("ramboot.uu: {f} at {lo:#x}..{hi:#x} overlaps {pn} at {plo:#x}..{phi:#x}"));
+            }
+        }
+        match env_var_for(f) {
+            Some(var) => match uboot_env_addr(uboot_img, var) {
+                Some(e) if e == *a => r.ok(format!("ramboot.uu: {f} at {a:#x} = U-Boot's {var}")),
+                Some(e) => r.fail(format!("ramboot.uu: {f} at {a:#x} but U-Boot's {var} is {e:#x}")),
+                None => r.fail(format!("ramboot.uu: U-Boot's environment has no {var}")),
+            },
+            None => r.fail(format!("ramboot.uu: {f}: unknown kind of file")),
+        }
+        regions.push((lo, hi, f.clone()));
+    }
+    if r.is_ok() {
+        r.ok(format!("ramboot.uu: {} loads in DRAM, no overlap, below {RELOC_LIMIT:#x}", regions.len()));
+    }
+    r
+}
+
+/// The files of a kit.
+pub const KIT_FILES: &[&str] = &[
+    "u-boot-dtb.imx",
+    "u-boot.dtb",
+    "u-boot.config",
+    "zImage",
+    "imx6ull-hp-prime-g2.dtb",
+    "linux.config",
+    "rootfs.cpio.uboot",
+    "ramboot.uu",
+];
+
+/// Check a whole kit directory.
+pub fn check_kit(dir: &Path) -> Report {
+    let mut r = Report::default();
+    let mut data: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for f in KIT_FILES {
+        match fs::read(dir.join(f)) {
+            Ok(b) => {
+                data.insert((*f).to_string(), b);
+            }
+            Err(e) => r.fail(format!("{f}: cannot read: {e}")),
+        }
+    }
+    if !r.is_ok() {
+        return r;
+    }
+    let text = |f: &str| String::from_utf8_lossy(&data[f]).into_owned();
+    r.merge(check_dtb(&data["imx6ull-hp-prime-g2.dtb"], Dtb::Linux));
+    r.merge(check_dtb(&data["u-boot.dtb"], Dtb::UBoot));
+    r.merge(check_kernel_config(&text("linux.config")));
+    r.merge(check_uboot_config(&text("u-boot.config")));
+    let (imx, uboot) = check_imx(&data["u-boot-dtb.imx"]);
+    r.merge(imx);
+    r.merge(check_zimage(&data["zImage"]));
+    r.merge(check_ramdisk(&data["rootfs.cpio.uboot"]));
+    let (uuu, cmds) = parse_uuu(&text("ramboot.uu"));
+    r.merge(uuu);
+    for c in &cmds {
+        let f = match c {
+            Sdp::Boot(f) | Sdp::Jump(f) | Sdp::Write(f, _) => f,
+        };
+        if !KIT_FILES.contains(&f.as_str()) || f.ends_with(".config") || f == "ramboot.uu" {
+            r.fail(format!("ramboot.uu: loads {f}, which is not a kit image"));
+        }
+    }
+    if let Some(Sdp::Boot(f)) = cmds.first() {
+        if f != "u-boot-dtb.imx" {
+            r.fail(format!("ramboot.uu: boots {f}, expected u-boot-dtb.imx"));
+        }
+    }
+    let sizes = data.iter().map(|(k, v)| (k.clone(), v.len() as u64)).collect();
+    r.merge(check_layout(&cmds, &sizes, uboot, &data["u-boot-dtb.imx"]));
+    r
+}

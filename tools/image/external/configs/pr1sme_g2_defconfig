@@ -1,0 +1,83 @@
+# Pr1sme Linux payload for the HP Prime G2 (i.MX6ULL, 256 MiB DDR3 at 0x80000000), milestone 1:
+# a RAM boot over USB (tools/g2/ramboot), nothing written to the calculator. Built by
+# tools/image/build.sh g2, which then runs tools/g2/check.sh on the result and refuses to make the
+# kit if a safety rule is broken. Same toolchain, BusyBox, MicroPython, pr1sme and initramfs as
+# pr1sme_qemu_defconfig; differs in the kernel (G2 device tree, board/g2/linux/linux.fragment),
+# U-Boot (board/g2/uboot: the mx6ull_prime board, RAM boot only) and the console (USB serial).
+#
+# SAFETY RULES (binding; tools/g2/check.sh enforces them on the built files, not this comment):
+#   1. RAM boot only: the root filesystem is an initramfs; nothing is written to the calculator.
+#   2. The NAND controller is disabled in the device tree (&gpmi { status = "disabled"; }) and the
+#      kernel has no MTD at all (so no CONFIG_MTD_NAND_GPMI_NAND, no bad-block-table writes).
+#   3. No fuse (OCOTP) writes: CONFIG_NVMEM_IMX_OCOTP is not set, and U-Boot has CONFIG_CMD_FUSE=n,
+#      CONFIG_CMD_NAND=n, no MMC/SF/MTD/UBI/DFU/fastboot/SDP/bmode, its environment in RAM only.
+#   4. No PF1550 voltage writes: no PMIC regulator or charger driver, the PMIC node disabled, no
+#      cpufreq; U-Boot's commands that write memory or I2C devices are compiled out.
+
+# CPU
+BR2_arm=y
+BR2_cortex_a7=y
+BR2_ARM_EABIHF=y
+BR2_ARM_FPU_NEON_VFPV4=y
+
+# Toolchain: the project's Bootlin armv7-eabihf musl toolchain (GCC 15.3, musl 1.2.6,
+# headers 5.10), the one tools/giac/build-arm.sh downloads and Giac is built with.
+BR2_TOOLCHAIN_EXTERNAL=y
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
+BR2_TOOLCHAIN_EXTERNAL_PREINSTALLED=y
+BR2_TOOLCHAIN_EXTERNAL_PATH="$(PRISME_TC)"
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="arm-buildroot-linux-musleabihf"
+BR2_TOOLCHAIN_EXTERNAL_GCC_15=y
+BR2_TOOLCHAIN_EXTERNAL_HEADERS_5_10=y
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM_MUSL=y
+BR2_TOOLCHAIN_EXTERNAL_CXX=y
+BR2_TOOLCHAIN_EXTERNAL_OPENMP=y
+
+BR2_JLEVEL=4
+BR2_OPTIMIZE_S=y
+
+# System: BusyBox init, devtmpfs, no getty (board/common/rootfs-overlay/etc/inittab starts
+# pr1sme and a serial shell; board/g2/rootfs-overlay puts the shell on the USB serial port).
+BR2_TARGET_GENERIC_HOSTNAME="pr1sme-g2"
+BR2_TARGET_GENERIC_ISSUE="Pr1sme"
+BR2_INIT_BUSYBOX=y
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS=y
+# BR2_TARGET_GENERIC_GETTY is not set
+BR2_SYSTEM_DHCP=""
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_PRISME_PATH)/board/common/rootfs-overlay $(BR2_EXTERNAL_PRISME_PATH)/board/g2/rootfs-overlay"
+BR2_ROOTFS_DEVICE_TABLE="system/device_table.txt $(BR2_EXTERNAL_PRISME_PATH)/board/common/permissions.txt"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_PRISME_PATH)/board/common/post-build.sh"
+
+# Kernel: the 6.18 long-term series as pinned (and hashed) by this Buildroot release.
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_LATEST_6_18=y
+BR2_LINUX_KERNEL_USE_DEFCONFIG=y
+BR2_LINUX_KERNEL_DEFCONFIG="imx_v6_v7"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux.fragment $(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/linux.fragment"
+BR2_LINUX_KERNEL_ZIMAGE=y
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+BR2_LINUX_KERNEL_CUSTOM_DTS_PATH="$(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/imx6ull-hp-prime-g2.dts"
+
+# Userspace: BusyBox (default). MicroPython (ADR-0015) is not Buildroot's package but the
+# pinned, tested static build of tools/micropython/build.sh --arm, installed by post-build.sh,
+# so the device runs exactly the interpreter Pr1sme's Python tests pass on.
+
+# Bootloader: mainline U-Boot (this Buildroot's pinned and hashed release) with the G2 board and
+# the read-only command set, board/g2/uboot/*.patch. Output: u-boot-dtb.imx (IVT + DCD for the ROM).
+BR2_TARGET_UBOOT=y
+BR2_TARGET_UBOOT_BUILD_SYSTEM_KCONFIG=y
+BR2_TARGET_UBOOT_LATEST_VERSION=y
+BR2_TARGET_UBOOT_PATCH="$(BR2_EXTERNAL_PRISME_PATH)/board/g2/uboot"
+BR2_TARGET_UBOOT_USE_DEFCONFIG=y
+BR2_TARGET_UBOOT_BOARD_DEFCONFIG="mx6ull_prime"
+BR2_TARGET_UBOOT_NEEDS_DTC=y
+BR2_TARGET_UBOOT_NEEDS_OPENSSL=y
+# BR2_TARGET_UBOOT_FORMAT_BIN is not set
+BR2_TARGET_UBOOT_FORMAT_DTB_IMX=y
+
+# Root filesystem: an initramfs only, also wrapped for U-Boot (rootfs.cpio.uboot: its size and
+# CRC32, checked by bootz before Linux starts).
+BR2_TARGET_ROOTFS_CPIO=y
+BR2_TARGET_ROOTFS_CPIO_GZIP=y
+BR2_TARGET_ROOTFS_CPIO_UIMAGE=y
+# BR2_TARGET_ROOTFS_TAR is not set

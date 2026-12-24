@@ -1,0 +1,248 @@
+//! The G2 kit check must refuse every way of writing to the calculator. Fixtures:
+//! `tests/fixtures` (device trees as `.dts` with their `dtc`-compiled `.dtb`, `.config`
+//! excerpts, uuu scripts), and the repository's own kit sources.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use prisme_g2_check::*;
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+}
+fn read(name: &str) -> Vec<u8> {
+    fs::read(fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+fn text(name: &str) -> String {
+    String::from_utf8(read(name)).unwrap()
+}
+fn repo(path: &str) -> String {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(path);
+    fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+fn refused(r: &Report, needle: &str) {
+    assert!(!r.is_ok(), "expected a refusal mentioning {needle:?}, got {r:#?}");
+    assert!(r.failures.iter().any(|f| f.contains(needle)), "no failure mentions {needle:?}: {:#?}", r.failures);
+}
+
+#[test]
+fn a_device_tree_with_the_nand_disabled_passes() {
+    for which in [Dtb::Linux, Dtb::UBoot] {
+        let r = check_dtb(&read("dtb-good.dtb"), which);
+        assert!(r.is_ok(), "{r:#?}");
+    }
+}
+
+#[test]
+fn an_enabled_nand_controller_is_refused() {
+    refused(
+        &check_dtb(&read("dtb-gpmi-okay.dtb"), Dtb::Linux),
+        "NAND controller /soc/nand-controller@1806000 is enabled",
+    );
+    // No status property means enabled (devicetree specification §2.3.4).
+    refused(&check_dtb(&read("dtb-gpmi-no-status.dtb"), Dtb::UBoot), "is enabled");
+}
+
+#[test]
+fn nand_on_flash_bbt_is_refused() {
+    refused(&check_dtb(&read("dtb-bbt.dtb"), Dtb::Linux), "nand-on-flash-bbt");
+}
+
+#[test]
+fn an_enabled_pmic_or_fuse_node_is_refused() {
+    refused(&check_dtb(&read("dtb-pmic-okay.dtb"), Dtb::Linux), "PMIC node");
+    refused(&check_dtb(&read("dtb-ocotp-okay.dtb"), Dtb::Linux), "fuse controller (OCOTP)");
+}
+
+#[test]
+fn a_disabled_parent_disables_its_children() {
+    assert!(check_dtb(&read("dtb-parent-disabled.dtb"), Dtb::Linux).is_ok());
+}
+
+#[test]
+fn a_tree_without_a_nand_node_or_garbage_is_refused() {
+    refused(&check_dtb(b"not a device tree", Dtb::Linux), "not a valid device tree blob");
+    let mut blob = read("dtb-good.dtb");
+    blob.truncate(blob.len() / 2);
+    assert!(!check_dtb(&blob, Dtb::Linux).is_ok());
+}
+
+#[test]
+fn kernel_configs() {
+    assert!(check_kernel_config(&text("kernel-good.config")).is_ok());
+    let r = check_kernel_config(&text("kernel-gpmi-nand.config"));
+    refused(&r, "CONFIG_MTD=y");
+    refused(&r, "CONFIG_MTD_NAND_GPMI_NAND=y");
+    refused(&check_kernel_config(&text("kernel-ocotp.config")), "CONFIG_NVMEM_IMX_OCOTP=y");
+    refused(&check_kernel_config(&text("kernel-no-initrd.config")), "CONFIG_BLK_DEV_INITRD=y is required");
+    refused(&check_kernel_config("CONFIG_X86=y\n"), "not an i.MX6UL/ULL ARM kernel");
+}
+
+#[test]
+fn uboot_configs() {
+    assert!(check_uboot_config(&text("uboot-good.config")).is_ok());
+    refused(&check_uboot_config(&text("uboot-cmd-nand.config")), "CONFIG_CMD_NAND=y is forbidden");
+    refused(&check_uboot_config(&text("uboot-cmd-fuse.config")), "CONFIG_CMD_FUSE=y is forbidden");
+    let r = check_uboot_config(&text("uboot-env-in-nand.config"));
+    refused(&r, "CONFIG_ENV_IS_IN_NAND=y is forbidden");
+    refused(&r, "CONFIG_ENV_IS_NOWHERE=y is required");
+    refused(&check_uboot_config(&text("uboot-not-readonly.config")), "CONFIG_PRISME_READONLY=y is required");
+    refused(&check_uboot_config(&text("uboot-fastboot.config")), "CONFIG_USB_FUNCTION_FASTBOOT=y");
+}
+
+#[test]
+fn uuu_scripts_that_write_the_calculator_are_refused() {
+    for (f, word) in [
+        ("ramboot-nand.uu", "forbidden word"),
+        ("ramboot-fuse.uu", "forbidden word"),
+        ("ramboot-fb-flash.uu", "forbidden word"),
+        ("ramboot-unknown.uu", "not one of the allowed RAM-only commands"),
+    ] {
+        let (r, _) = parse_uuu(&text(f));
+        refused(&r, word);
+    }
+    let (r, _) = parse_uuu("SDP: write -f zImage -addr 0x80800000\n");
+    refused(&r, "exactly one SDP: boot");
+}
+
+/// A fake but well-formed kit: an i.MX image whose DCD writes `dcd_addr`, U-Boot's
+/// environment, a zImage, a ramdisk image, the fixture DTB and configs, the given script.
+fn kit(name: &str, dcd_addr: u32, uuu: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("prisme-g2-check-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let self_addr = 0x877f_f400u32;
+    let mut imx = Vec::new();
+    imx.extend([0xD1, 0x00, 0x20, 0x40]);
+    for w in [0x8780_0000, 0, self_addr + 0x2C, self_addr + 0x20, self_addr, 0, 0] {
+        imx.extend(u32::to_le_bytes(w));
+    }
+    for w in [0x877f_f000u32, 0x1000, 0] {
+        imx.extend(u32::to_le_bytes(w));
+    }
+    imx.extend([0xD2, 0x00, 0x10, 0x40, 0xCC, 0x00, 0x0C, 0x04]); // DCD header, one write
+    imx.extend(u32::to_be_bytes(0x021B_0000));
+    imx.extend(u32::to_be_bytes(0x1));
+    // the address of the write, patched below (0x2C + 4 + 4 = offset of the address)
+    imx[0x2C + 8..0x2C + 12].copy_from_slice(&dcd_addr.to_be_bytes());
+    imx.extend(b"\0kernel_addr_r=0x80800000\0fdt_addr_r=0x83000000\0ramdisk_addr_r=0x88000000\0");
+    let mut zimage = vec![0u8; 0x40];
+    zimage[0x24..0x28].copy_from_slice(&0x016F_2818u32.to_le_bytes());
+    let data = b"070701 cpio initramfs, fake".to_vec();
+    let mut rd = vec![0u8; 64];
+    rd[0..4].copy_from_slice(&0x2705_1956u32.to_be_bytes());
+    rd[12..16].copy_from_slice(&(data.len() as u32).to_be_bytes());
+    rd[24..28].copy_from_slice(&crc32(&data).to_be_bytes());
+    rd[29] = 2;
+    rd[30] = 3;
+    rd.extend(&data);
+    let files: BTreeMap<&str, Vec<u8>> = BTreeMap::from([
+        ("u-boot-dtb.imx", imx),
+        ("u-boot.dtb", read("dtb-good.dtb")),
+        ("u-boot.config", read("uboot-good.config")),
+        ("zImage", zimage),
+        ("imx6ull-hp-prime-g2.dtb", read("dtb-good.dtb")),
+        ("linux.config", read("kernel-good.config")),
+        ("rootfs.cpio.uboot", rd),
+        ("ramboot.uu", uuu.as_bytes().to_vec()),
+    ]);
+    for (f, b) in files {
+        fs::write(dir.join(f), b).unwrap();
+    }
+    dir
+}
+
+fn real_script() -> String {
+    repo("tools/g2/ramboot/ramboot.uu")
+}
+
+#[test]
+fn a_good_kit_passes() {
+    let dir = kit("good", 0x021B_0000, &real_script());
+    let r = check_kit(&dir);
+    assert!(r.is_ok(), "{r:#?}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_dcd_writing_the_fuse_controller_is_refused() {
+    let dir = kit("dcd", 0x021B_C000, &real_script());
+    refused(&check_kit(&dir), "DCD writes 0x021bc000");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn bad_layouts_are_refused() {
+    for (f, needle) in [
+        ("ramboot-overlap.uu", "overlaps"),
+        ("ramboot-wrong-addr.uu", "but U-Boot's fdt_addr_r is 0x83000000"),
+        ("ramboot-reloc.uu", "outside DRAM below"),
+    ] {
+        let dir = kit(f, 0x021B_0000, &text(f));
+        refused(&check_kit(&dir), needle);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_corrupt_ramdisk_or_a_missing_file_is_refused() {
+    let dir = kit("crc", 0x021B_0000, &real_script());
+    let p = dir.join("rootfs.cpio.uboot");
+    let mut rd = fs::read(&p).unwrap();
+    *rd.last_mut().unwrap() ^= 1;
+    fs::write(&p, rd).unwrap();
+    refused(&check_kit(&dir), "CRC32 does not match");
+    fs::remove_file(dir.join("linux.config")).unwrap();
+    refused(&check_kit(&dir), "linux.config: cannot read");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_oversized_kernel_is_refused() {
+    let mut z = vec![0u8; ZIMAGE_MAX + 1];
+    z[0x24..0x28].copy_from_slice(&0x016F_2818u32.to_le_bytes());
+    refused(&check_zimage(&z), "budget");
+}
+
+/// The repository's own sources agree with the rules: the shipped script, U-Boot's
+/// environment and defconfig (in the board patch), the kernel fragments.
+#[test]
+fn the_repository_kit_sources_follow_the_rules() {
+    let (r, cmds) = parse_uuu(&real_script());
+    assert!(r.is_ok(), "{r:#?}");
+    let patch =
+        repo("tools/image/external/board/g2/uboot/0001-board-hp-add-mx6ull_prime-the-HP-Prime-G2-RAM-boot-o.patch");
+    let added: String = patch.lines().filter_map(|l| l.strip_prefix('+')).map(|l| format!("{l}\n")).collect();
+    let mut env = Vec::new();
+    env.extend(added.replace('\n', "\0").bytes());
+    for c in &cmds {
+        if let Sdp::Write(f, a) = c {
+            let var = if f == "zImage" {
+                "kernel_addr_r"
+            } else if f.ends_with(".dtb") {
+                "fdt_addr_r"
+            } else {
+                "ramdisk_addr_r"
+            };
+            assert_eq!(uboot_env_addr(&env, var), Some(*a), "{f} vs {var}");
+        }
+    }
+    // The defconfig in the patch: every rule that a defconfig can show.
+    let r = check_uboot_config(&added);
+    assert!(r.is_ok(), "{r:#?}");
+    // The kernel fragments switch every forbidden option off and the needed ones on.
+    let frags = repo("tools/image/external/board/common/linux.fragment")
+        + &repo("tools/image/external/board/g2/linux/linux.fragment");
+    let cfg = parse_config(&frags);
+    for (pat, _) in KERNEL_FORBIDDEN {
+        let pat = pat.trim_end_matches('*');
+        assert!(!cfg.iter().any(|(k, v)| k.starts_with(pat) && (v == "y" || v == "m")), "a fragment turns {pat} on");
+    }
+    for sym in ["MTD", "NVMEM_IMX_OCOTP", "CPU_FREQ", "DEVMEM", "I2C_CHARDEV", "MMC", "MODULES"] {
+        assert!(frags.contains(&format!("# CONFIG_{sym} is not set")), "the fragments do not turn {sym} off");
+    }
+    for (sym, _) in KERNEL_REQUIRED {
+        assert_eq!(cfg.get(*sym).map(String::as_str), Some("y"), "{sym}");
+    }
+}

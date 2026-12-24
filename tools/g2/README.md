@@ -1,0 +1,18 @@
+# tools/g2 — the HP Prime G2 RAM-boot kit (milestone 1)
+
+**Untested on hardware.** Everything for the first test on a real G2, prepared and checked on a
+computer: boot Pr1sme from the calculator's RAM over USB, write nothing to it. The human
+procedure, risks and what to report: [`docs/GUIDE.md`](../../docs/GUIDE.md#first-test-on-a-g2-ram-boot-nothing-written).
+
+| | |
+|---|---|
+| `check.sh KIT` | the safety check: SHA256SUMS, then `prisme-g2-check` (below), then a `dtc` second opinion on the NAND node |
+| `check/` | `prisme-g2-check`, the rules on the built files: device trees (FDT parsed directly), kernel and U-Boot `.config`, the ROM's DCD, the uuu script and the RAM layout. Its tests (`cargo test -p prisme-g2-check`, run by the gauntlet) prove it refuses an enabled NAND controller, `nand-on-flash-bbt`, an enabled PMIC or fuse node, `CONFIG_MTD`/`CONFIG_NVMEM_IMX_OCOTP`, U-Boot `CMD_NAND`/`CMD_FUSE`/fastboot/env in NAND, `nand`/`fuse`/`FB: flash`/unknown uuu lines, a DCD writing the fuse controller, overlapping or misplaced loads |
+| `ramboot/ramboot.uu` | the uuu script: `SDP: boot`, three `SDP: write` to RAM, `SDP: jump`. Nothing else is accepted by the check |
+| `ramboot/ramboot.sh` | for the human: check, plan, exactly one `15a2:0080` device, typed `RAM BOOT`, uuu, then the console. `--dry-run` stops before touching USB. Never run by automation (AGENTS.md) |
+| `ramboot/console.py` | the USB serial console with a log file (stdlib Python) |
+| `ramboot/build-uuu.sh` | NXP uuu `uuu_1.5.243` (commit pinned, BSD-3-Clause) and its tinyxml2 (zlib), built into `~/.cache/prisme/uuu` |
+
+This kit lives outside `tools/flash` and `tools/recovery` on purpose: it flashes nothing.
+A future dual-boot installer, which would write the NAND boot area, belongs there and needs the
+decision that follows this test (ADR-0001, ADR-0013).

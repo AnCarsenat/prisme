@@ -1,0 +1,168 @@
+From c9a2103ed83a1ac50dc9ecd59d24c056e57b47e7 Mon Sep 17 00:00:00 2001
+From: Pr1sme <noreply@invalid>
+Date: Thu, 24 Dec 2026 11:59:58 +0100
+Subject: [PATCH 2/2] cmd: add PRISME_READONLY, leaving out the commands that
+ write
+
+mm, nm, mw and cp, and i2c mm, mw, nm and write, are left out so that a
+typo at the prompt of the HP Prime G2 RAM boot cannot program a fuse
+controller register or a PMIC voltage. md, cmp and the i2c reads stay.
+---
+ cmd/Kconfig |  8 ++++++++
+ cmd/i2c.c   | 12 ++++++++----
+ cmd/mem.c   | 16 ++++++++++++----
+ 3 files changed, 28 insertions(+), 8 deletions(-)
+
+diff --git a/cmd/Kconfig b/cmd/Kconfig
+index ff90a870..013fa259 100644
+--- a/cmd/Kconfig
++++ b/cmd/Kconfig
+@@ -962,6 +962,14 @@ config CMD_MEMSIZE
+ 	  Get RAM via command for use in scripts. Print or assign decimal value
+ 	  in MiB to environment variable.
+ 
++config PRISME_READONLY
++	bool "Leave out the commands that write memory or I2C devices"
++	help
++	  Pr1sme (HP Prime G2 RAM boot): build without mm, nm, mw and cp, and
++	  without the i2c mm, mw, nm and write subcommands, so a typo at the
++	  prompt cannot program a fuse controller register or a PMIC voltage.
++	  md, cmp, i2c md, i2c probe and i2c read stay.
++
+ config CMD_MEMORY
+ 	bool "md, mm, nm, mw, cp, cmp, base, loop"
+ 	default y
+diff --git a/cmd/i2c.c b/cmd/i2c.c
+index e021067e..306444f3 100644
+--- a/cmd/i2c.c
++++ b/cmd/i2c.c
+@@ -295,7 +295,7 @@ static int do_i2c_read(struct cmd_tbl *cmdtp, int flag, int argc,
+ 	return 0;
+ }
+ 
+-static int do_i2c_write(struct cmd_tbl *cmdtp, int flag, int argc,
++static int __maybe_unused do_i2c_write(struct cmd_tbl *cmdtp, int flag, int argc,
+ 			char *const argv[])
+ {
+ 	uint	chip;
+@@ -585,7 +585,7 @@ static int do_i2c_md(struct cmd_tbl *cmdtp, int flag, int argc,
+  * Syntax:
+  *	i2c mw {i2c_chip} {addr}{.0, .1, .2} {data} [{count}]
+  */
+-static int do_i2c_mw(struct cmd_tbl *cmdtp, int flag, int argc,
++static int __maybe_unused do_i2c_mw(struct cmd_tbl *cmdtp, int flag, int argc,
+ 		     char *const argv[])
+ {
+ 	uint	chip;
+@@ -1837,7 +1837,7 @@ static int do_i2c_bus_speed(struct cmd_tbl *cmdtp, int flag, int argc,
+  * Returns zero on success, CMD_RET_USAGE in case of misuse and negative
+  * on error.
+  */
+-static int do_i2c_mm(struct cmd_tbl *cmdtp, int flag, int argc,
++static int __maybe_unused do_i2c_mm(struct cmd_tbl *cmdtp, int flag, int argc,
+ 		     char *const argv[])
+ {
+ 	return mod_i2c_mem (cmdtp, 1, flag, argc, argv);
+@@ -1853,7 +1853,7 @@ static int do_i2c_mm(struct cmd_tbl *cmdtp, int flag, int argc,
+  * Returns zero on success, CMD_RET_USAGE in case of misuse and negative
+  * on error.
+  */
+-static int do_i2c_nm(struct cmd_tbl *cmdtp, int flag, int argc,
++static int __maybe_unused do_i2c_nm(struct cmd_tbl *cmdtp, int flag, int argc,
+ 		     char *const argv[])
+ {
+ 	return mod_i2c_mem (cmdtp, 0, flag, argc, argv);
+@@ -1899,12 +1899,16 @@ static struct cmd_tbl cmd_i2c_sub[] = {
+ #endif  /* CONFIG_I2C_EDID */
+ 	U_BOOT_CMD_MKENT(loop, 3, 1, do_i2c_loop, "", ""),
+ 	U_BOOT_CMD_MKENT(md, 3, 1, do_i2c_md, "", ""),
++#if !IS_ENABLED(CONFIG_PRISME_READONLY)
+ 	U_BOOT_CMD_MKENT(mm, 2, 1, do_i2c_mm, "", ""),
+ 	U_BOOT_CMD_MKENT(mw, 3, 1, do_i2c_mw, "", ""),
+ 	U_BOOT_CMD_MKENT(nm, 2, 1, do_i2c_nm, "", ""),
++#endif
+ 	U_BOOT_CMD_MKENT(probe, 0, 1, do_i2c_probe, "", ""),
+ 	U_BOOT_CMD_MKENT(read, 5, 1, do_i2c_read, "", ""),
++#if !IS_ENABLED(CONFIG_PRISME_READONLY)
+ 	U_BOOT_CMD_MKENT(write, 6, 0, do_i2c_write, "", ""),
++#endif
+ #if CONFIG_IS_ENABLED(DM_I2C)
+ 	U_BOOT_CMD_MKENT(flags, 2, 1, do_i2c_flags, "", ""),
+ 	U_BOOT_CMD_MKENT(olen, 2, 1, do_i2c_olen, "", ""),
+diff --git a/cmd/mem.c b/cmd/mem.c
+index 68eb6989..a4ba9afe 100644
+--- a/cmd/mem.c
++++ b/cmd/mem.c
+@@ -114,19 +114,19 @@ static int do_mem_md(struct cmd_tbl *cmdtp, int flag, int argc,
+ 	return (rc);
+ }
+ 
+-static int do_mem_mm(struct cmd_tbl *cmdtp, int flag, int argc,
++static int __maybe_unused do_mem_mm(struct cmd_tbl *cmdtp, int flag, int argc,
+ 		     char *const argv[])
+ {
+ 	return mod_mem (cmdtp, 1, flag, argc, argv);
+ }
+ 
+-static int do_mem_nm(struct cmd_tbl *cmdtp, int flag, int argc,
++static int __maybe_unused do_mem_nm(struct cmd_tbl *cmdtp, int flag, int argc,
+ 		     char *const argv[])
+ {
+ 	return mod_mem (cmdtp, 0, flag, argc, argv);
+ }
+ 
+-static int do_mem_mw(struct cmd_tbl *cmdtp, int flag, int argc,
++static int __maybe_unused do_mem_mw(struct cmd_tbl *cmdtp, int flag, int argc,
+ 		     char *const argv[])
+ {
+ 	ulong writeval;  /* 64-bit if MEM_SUPPORT_64BIT_DATA */
+@@ -307,7 +307,7 @@ static int do_mem_cmp(struct cmd_tbl *cmdtp, int flag, int argc,
+ 	return rcode;
+ }
+ 
+-static int do_mem_cp(struct cmd_tbl *cmdtp, int flag, int argc,
++static int __maybe_unused do_mem_cp(struct cmd_tbl *cmdtp, int flag, int argc,
+ 		     char *const argv[])
+ {
+ 	ulong	addr, dest, count;
+@@ -1318,29 +1318,37 @@ U_BOOT_CMD(
+ 	"[.b, .w, .l" HELP_Q "] address [# of objects]"
+ );
+ 
++#if !IS_ENABLED(CONFIG_PRISME_READONLY)
+ U_BOOT_CMD(
+ 	mm,	2,	1,	do_mem_mm,
+ 	"memory modify (auto-incrementing address)",
+ 	"[.b, .w, .l" HELP_Q "] address"
+ );
++#endif
+ 
++#if !IS_ENABLED(CONFIG_PRISME_READONLY)
+ U_BOOT_CMD(
+ 	nm,	2,	1,	do_mem_nm,
+ 	"memory modify (constant address)",
+ 	"[.b, .w, .l" HELP_Q "] address"
+ );
++#endif
+ 
++#if !IS_ENABLED(CONFIG_PRISME_READONLY)
+ U_BOOT_CMD(
+ 	mw,	4,	1,	do_mem_mw,
+ 	"memory write (fill)",
+ 	"[.b, .w, .l" HELP_Q "] address value [count]"
+ );
++#endif
+ 
++#if !IS_ENABLED(CONFIG_PRISME_READONLY)
+ U_BOOT_CMD(
+ 	cp,	4,	1,	do_mem_cp,
+ 	"memory copy",
+ 	"[.b, .w, .l" HELP_Q "] source target count"
+ );
++#endif
+ 
+ U_BOOT_CMD(
+ 	cmp,	4,	1,	do_mem_cmp,
+-- 
+2.98.0
+
