@@ -201,8 +201,8 @@ fn specimen() {
         " !\"#$%&'()*+,-./0123456789:;<=>?@",
         "ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`",
         "abcdefghijklmnopqrstuvwxyz{|}~",
-        "πθ√≤≥≠×÷²³°±∞→·— éèêëàâçùûôîï ÉÀÇ",
-        "αβγδελμσφω ΔΣΩ  Σk²  Δx  ω=2πf",
+        "πθ√≤≥≠×÷²³°±∞·— →←↑↓…≈∫∂□ éèêëàâçùûôîï ÉÀÇ",
+        "αβγδεηκλμνρστφχψω ΓΔΛΠΣΩ  Σk²  Δx  ω=2πf",
         "Il1| O0o 5S 2Z 8B rn m gqpyj ij fl ff",
         "sin(30)+cos(x)^2 = 1.9142  f(x)=3x²-2",
         "Number format: Fixed 2. Angle: Radians",
@@ -212,7 +212,12 @@ fn specimen() {
         prisme_ui::font::draw(&mut fb, l, 4, y, ink);
         y += 13;
     }
-    for l in ["0123456789 +-*/=()[] .,^!? xyzn", "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ πθ"] {
+    for l in [
+        "0123456789 +-*/=()[] .,^!? xyzn",
+        "abcdefghijklmnopqrstuvwxyz",
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ πθ",
+        "\"#$%&'`:;<>@\\_{|}~ ·×÷°±∞√≤≥≠≈∂… αβγδεηκλμνρστφχψω ΓΔΛΠΣΩ",
+    ] {
         prisme_ui::font::draw_small(&mut fb, l, 4, y, ink);
         y += 9;
     }

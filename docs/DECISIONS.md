@@ -426,6 +426,16 @@ source; `crates/ui/src/prisme_sans.rs`, generated), GPL-3.0-or-later like the re
 **Consequences.** One font to maintain, ours to extend (more scripts, sizes). Every width is
 measured (`font::width`, `fit`, `wrap`); no screen assumes a character width any more.
 
+**Revision (font review).** Digits stay tabular (all 5 px), so number columns in Stats, Matrices
+and the solvers line up when right-aligned. Accents are two-pixel marks over a blank row, so é è
+ê, à â and î ï no longer look alike (î and ï were the same glyph); the dot of i sits over its
+stem; ≤ ≥ rest on the baseline; → has a real head, with ← ↑ ↓ beside it. Added … (Solve cuts
+long text with it; it showed `?`), ≈ ∫ ∂ □ and the Greek letters physics uses (η κ ν ρ τ χ ψ,
+Γ Λ Π). The small face now has every glyph of the normal one except accented letters, ² ³ and
+arrows, since an exponent may hold anything typed. A character without a glyph draws a dotted
+box instead of `?`, and a test scans every string literal in the tree so a new character
+cannot ship without its glyph.
+
 ## Open questions (not yet decided)
 
 - Exact RAM size and NAND OOB layout per G2 revision (affects slot sizing; needs hardware).
