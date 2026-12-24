@@ -47,7 +47,9 @@ pr1sme [--root DIR] --python CODE
   home folder, read-only `/usr`, `/lib`, `/bin`, `/etc`... and its own installation;
   `$PRISME_PYTHON_PATHS`, `:`-separated, adds read-only paths that do not hold the root) and,
   as root, with no capabilities. Without Landlock in the kernel a line is logged, and scripts
-  are refused while an exam hides files (`$PRISME_ROOT/var/exam-hidden`).
+  are refused while an exam keeps files aside (`$PRISME_ROOT/var/exam-hidden`, and
+  `var/exam-erased` while erased files wait to be deleted). Exam-mode trouble with the files
+  (an exam that could not start, files kept aside) is logged as `pr1sme: exam: …`.
 
 ### What the image needs for Python
 

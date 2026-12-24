@@ -241,6 +241,9 @@ pub struct System {
     pub exam_cfg: ExamConfig,
     /// When exam mode started ([`minutes`]), for the time limit.
     pub exam_since: Option<u32>,
+    /// What went wrong with your files when exam mode last started or ended (set by the
+    /// launcher, shown in Settings > Exam): the exam refused to start, or files are kept aside.
+    pub exam_note: Option<alloc::string::String>,
     pub battery: Option<Battery>,
     pub clock: Option<Clock>,
     /// Milliseconds on the machine's steady clock (from an arbitrary start; never goes back),
@@ -268,6 +271,7 @@ impl Default for System {
             exam: false,
             exam_cfg: ExamConfig::default(),
             exam_since: None,
+            exam_note: None,
             battery: None,
             clock: None,
             millis: None,
@@ -289,7 +293,7 @@ impl System {
     }
 
     /// Back to the default settings (angle, CAS, entry, theme, brightness, number format,
-    /// display). Exam mode, the clock, the steady clock, the battery, the Home variables, the
+    /// display). Exam mode (and its note), the clock, the steady clock, the battery, the Home variables, the
     /// matrices and the lists are not settings and stay.
     pub fn reset_settings(&mut self) {
         let d = System::default();
@@ -297,6 +301,7 @@ impl System {
             exam: self.exam,
             exam_cfg: self.exam_cfg,
             exam_since: self.exam_since,
+            exam_note: self.exam_note.take(),
             battery: self.battery,
             clock: self.clock,
             millis: self.millis,

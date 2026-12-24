@@ -151,8 +151,9 @@ print(open("notes.txt").read())                        # relative to /home/user
   refused with `[Errno 13]` (`OSError` on MicroPython, `PermissionError` on CPython). So are
   symbolic and hard links, `os.system`, `mount` and `os.VfsPosix`.
 - In exam mode with *Hide*, the home folder is the exam's empty one and your own files are out
-  of reach until the exam ends; with *Erase* they are gone. When the exam blocks Python, no
-  script runs at all.
+  of reach until the exam ends; with *Erase* they are gone. If they cannot be set aside or
+  erased (a failing disk), exam mode does not start: a script never sees them during an exam.
+  When the exam blocks Python, no script runs at all.
 - The simulator keeps its files in `~/.local/share/pr1sme-sim` (`--mem`: in memory, and scripts
   then see the real folder they start in, as before).
 

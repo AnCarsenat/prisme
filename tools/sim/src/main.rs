@@ -302,7 +302,7 @@ fn files(mem: bool) -> prisme_fs::SharedFs {
     match prisme_fs::DiskFs::open_seeded(&dir) {
         Ok(d) => {
             eprintln!("files in {}", dir.display());
-            let files = prisme_python::process::Files::under(d.root(), &[prisme_launcher::EXAM_STORE]);
+            let files = prisme_python::process::Files::under(d.root(), &prisme_launcher::EXAM_STORES);
             prisme_python::process::set_files(Some(files));
             Rc::new(std::cell::RefCell::new(d))
         }
@@ -348,7 +348,9 @@ fn main() {
         backlight: 255,
         start: Instant::now(),
     };
-    let calc = std::thread::spawn(move || prisme_launcher::run_with_fs(&mut sim, theme, files(mem)));
+    let calc = std::thread::spawn(move || {
+        prisme_launcher::run_logged(&mut sim, theme, files(mem), &mut |line| eprintln!("{line}"))
+    });
 
     let mut ui = Ui {
         scale,

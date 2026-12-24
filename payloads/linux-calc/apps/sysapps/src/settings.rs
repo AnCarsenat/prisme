@@ -140,6 +140,9 @@ impl Settings {
                 let cfg = sys.exam_cfg;
                 let pin = if cfg.has_pin() { format!("{} digits", cfg.pin_len) } else { "none".into() };
                 let mut rows = alloc::vec![Row::Act(Action::Exam, "Exam mode", on_off(sys.exam))];
+                if let Some(note) = &sys.exam_note {
+                    rows.push(Row::Warn(note.clone()));
+                }
                 if sys.exam {
                     // Locked while it runs: shown, not changeable.
                     if let Some(left) = sys.exam_left() {
@@ -164,6 +167,30 @@ impl Settings {
                 rows
             }
         }
+    }
+
+    /// The rows on screen with their y: scrolled so the selected field is in view, and only
+    /// the rows that fit above the help line (a long warning must not push rows under it).
+    fn visible(&self, sys: &System) -> Vec<(i32, Row, Option<usize>)> {
+        let bottom = CONTENT.top_left.y + CONTENT.size.height as i32 - prisme_ui::HELP_H;
+        let rows = self.layout(sys);
+        let sel_bottom =
+            rows.iter().filter(|(_, r)| matches!(r, Row::Act(..))).nth(self.sel).map_or(0, |(y, _)| y + ROW_H);
+        let shift = (sel_bottom - bottom).max(0);
+        let mut n = 0;
+        rows.into_iter()
+            .map(|(y, r)| {
+                let i = matches!(r, Row::Act(..)).then(|| {
+                    n += 1;
+                    n - 1
+                });
+                (y - shift, r, i)
+            })
+            .filter(|(y, r, _)| {
+                let h = if matches!(r, Row::Note(_) | Row::Warn(_)) { prisme_ui::font::LROW } else { ROW_H };
+                *y >= ROWS_TOP && y + h <= bottom
+            })
+            .collect()
     }
 
     /// Each row with its top y; notes wrap to the screen width (so they take more than one line).
@@ -341,12 +368,7 @@ impl Settings {
         let (a, _) = self.pick.expect("a list is open");
         let n = Self::options(a, sys).map_or(0, |o| o.0.len()) as i32;
         let h = n * prisme_ui::font::ROW + 2;
-        let row_y = self
-            .layout(sys)
-            .iter()
-            .filter(|(_, r)| matches!(r, Row::Act(..)))
-            .nth(self.sel)
-            .map_or(ROWS_TOP, |(y, _)| *y);
+        let row_y = self.visible(sys).iter().find(|(_, _, i)| *i == Some(self.sel)).map_or(ROWS_TOP, |(y, _, _)| *y);
         let below = row_y + ROW_H - 2;
         let bottom = CONTENT.top_left.y + CONTENT.size.height as i32 - prisme_ui::HELP_H;
         if below + h <= bottom {
@@ -481,7 +503,7 @@ impl App for Settings {
             },
             Event::Touch { x, y, phase: TouchPhase::Up } => {
                 let y = y as i32;
-                let hit = self.layout(sys).into_iter().find_map(|(ry, r)| match r {
+                let hit = self.visible(sys).into_iter().find_map(|(ry, r, _)| match r {
                     Row::Act(a, ..) if (ry - 2..ry - 2 + ROW_H).contains(&y) => Some(a),
                     _ => None,
                 });
@@ -518,15 +540,13 @@ impl App for Settings {
         let _ = fb.clear(t.paper);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
         // Rows as an HP OS input form: "Label:" right-aligned, the value in a field.
-        let mut act_index = 0;
         let field_x = LABEL_RIGHT + 6;
         let label_st = MonoTextStyle::new(LABEL, t.muted);
-        for (y, r) in self.layout(sys).iter() {
+        for (y, r, i) in self.visible(sys).iter() {
             let y = *y;
             match r {
                 Row::Act(a, label, value) => {
-                    let on = act_index == self.sel;
-                    act_index += 1;
+                    let on = *i == Some(self.sel);
                     let l = format!("{label}:");
                     text(fb, &l, Point::new(LABEL_RIGHT - text_width(&l, label_st), y + 1), label_st);
                     let field = Rectangle::new(
