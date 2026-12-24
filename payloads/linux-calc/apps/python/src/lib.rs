@@ -549,6 +549,18 @@ impl App for PythonApp {
         self.running
     }
 
+    fn cancel_shift(&mut self, sys: &mut System) {
+        match (self.running, self.wait) {
+            // input()'s line: its own Shift only; nothing reaches the script.
+            (true, Some(Wait::Line)) => self.input.shift = false,
+            // A script reading keys saw the Shift that was pressed; leave it be.
+            (true, _) => {}
+            _ => {
+                let _ = self.handle(Event::Key { key: Key::Shift, pressed: true }, sys);
+            }
+        }
+    }
+
     fn interrupt(&mut self, _: &mut System) -> bool {
         self.stop();
         true

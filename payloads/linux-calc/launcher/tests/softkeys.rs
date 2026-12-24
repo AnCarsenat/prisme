@@ -247,3 +247,41 @@ fn a_running_script_stop() {
     h.handle(key(Key::Enter));
     assert!(!h.busy(), "stopped");
 }
+
+#[test]
+fn the_toolbox_arms_on_its_current_tab() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::Home)); // Calc
+    press(&mut h, &[Key::Toolbox, Key::Toolbox]); // open, then the second tab
+    press(&mut h, &[Key::Shift, Key::Menu]);
+    assert_eq!(h.softkeys_armed(), Some(1), "armed on the tab shown");
+}
+
+/// A script waiting at input(): Shift+Menu, then Esc, leaves its line unshifted.
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn input_is_not_left_shifted() {
+    let mut h = host(LIGHT);
+    let fs = prisme_fs::shared();
+    let code = "import prisme\nprisme.vars['A'] = float(input('n? '))\n";
+    fs.borrow_mut().write("/home/user/programs/ask.py", code, false).unwrap();
+    h.open_app(Box::new(prisme_python_app::PythonApp::new(prisme_python::engine(), fs)));
+    tap_softkey(&mut h, 0); // run
+    h.handle(key(Key::Enter)); // ask.py (first file, before hello.py)
+    let wait = |h: &mut Host, done: &dyn Fn(&Host) -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done(h) {
+            assert!(std::time::Instant::now() < end, "timed out");
+            h.tick();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    wait(&mut h, &|h| h.busy());
+    for _ in 0..50 {
+        h.tick(); // let it reach input()
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    press(&mut h, &[Key::Shift, Key::Menu, Key::Esc, Key::D2, Key::Enter]);
+    wait(&mut h, &|h| !h.busy());
+    assert_eq!(h.sys.var("A"), Some(2.0), "2 was typed, not Shift+2");
+}

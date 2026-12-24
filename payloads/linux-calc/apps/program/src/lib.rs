@@ -633,6 +633,14 @@ impl App for Program {
         self.runner.tick(sys)
     }
 
+    fn cancel_shift(&mut self, sys: &mut System) {
+        if matches!(self.view, View::Run { .. }) {
+            self.runner.cancel_shift(sys);
+        } else {
+            let _ = self.handle(Event::Key { key: Key::Shift, pressed: true }, sys);
+        }
+    }
+
     fn busy(&self) -> bool {
         self.runner.busy()
     }
