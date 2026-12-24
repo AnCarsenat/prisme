@@ -1,0 +1,20 @@
+# Pr1sme Linux payload for the HP Prime G2 (i.MX6ULL, 256 MiB DDR3 at 0x80000000)
+# — PENDING HARDWARE FACTS.
+#
+# Not a usable defconfig yet (hence the .pending suffix: Buildroot does not list it, and
+# tools/image/build.sh g2 refuses). It becomes pr1sme_g2_defconfig once the facts in
+# board/g2/README.md are confirmed on real units. Expected to differ from pr1sme_qemu_defconfig
+# only in:
+#   BR2_LINUX_KERNEL_CUSTOM_DTS_PATH=...     a G2 device tree, board/g2/*.dts (TBD; mainline has none)
+#   BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES   + board/g2/linux.fragment (panel, keypad, touch, PMIC)
+#
+# SAFETY RULES (binding for any G2 image; the build must check them, not just this comment):
+#   1. RAM boot only: the root filesystem is an initramfs; nothing is written to the calculator.
+#   2. The NAND controller is disabled in the device tree: &gpmi { status = "disabled"; }.
+#      The stock Prime DTS has nand-on-flash-bbt, which makes Linux WRITE a bad-block table into
+#      a stock unit's NAND (HP's flash). Also: CONFIG_MTD_NAND_GPMI_NAND is not set.
+#   3. No OCOTP (fuse) writes: CONFIG_NVMEM_IMX_OCOTP is not set (or read-only), and any U-Boot
+#      used to RAM-load it has CONFIG_CMD_FUSE=n and CONFIG_CMD_NAND=n.
+#   4. No PF1550 regulator voltage writes in early tests.
+# build.sh g2 must grep the compiled DTB (dtc -I dtb) for an enabled gpmi node and the kernel
+# .config for the symbols above, and refuse to produce an image that breaks them.
