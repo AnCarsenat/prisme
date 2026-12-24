@@ -1,0 +1,17 @@
+[package]
+name = "prisme-stats"
+description = "Pr1sme Statistics app: 1Var and 2Var data, summary statistics, fits, histogram, box and scatter plots"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+libm = "0.2"
+prisme-sdk = { workspace = true }
+
+[dev-dependencies]
+# The test harness.
+prisme-sdk = { workspace = true, features = ["std"] }

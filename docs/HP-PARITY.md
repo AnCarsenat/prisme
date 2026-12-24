@@ -27,6 +27,7 @@ does not start under Wine 11 (it calls WinRT DNS-SD discovery, which Wine does n
 | 13 | Tap the right of the title bar: **Quick Settings** (angle, calendar) | taps change angle / CAS directly, panel | kept ours: one tap instead of two |
 | 14 | **Matrix** and **List** catalogs and editors (M0–M9, L0–L9): sizes in the catalog, a grid that grows as you type, Go → / Go ↓, shared with the CAS | none | done (Matrices app; no Shift+4/7 shortcut, Shift+4 types `<`) |
 | 15 | **Solve** app: E1..E9 with check boxes; Num view of the variables, Solve from the value as guess, answers named Zero / Sign Reversal / Extremum; **Linear Solver** grid | none | done (one Solve app, two pages; see `docs/APPS.md`) |
+| 16 | **Statistics 1Var / 2Var**: Num grid of columns typed like HP (Enter stores and moves down), H1–H5 / S1–S5 analyses in Symb, histogram, box and scatter plots with fits, Stats results | no statistics app | done (one Stats app, both modes) |
 
 ## Pr1sme does it better: keep
 

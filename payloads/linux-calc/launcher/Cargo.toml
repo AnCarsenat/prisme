@@ -23,6 +23,7 @@ prisme-python = { workspace = true, features = ["std"] }
 prisme-program = { workspace = true }
 prisme-python-app = { workspace = true }
 prisme-shell = { workspace = true }
+prisme-stats = { workspace = true }
 prisme-sysapps = { workspace = true }
 prisme-solve = { workspace = true }
 prisme-ui = { workspace = true }

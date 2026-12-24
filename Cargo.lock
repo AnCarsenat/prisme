@@ -1271,6 +1271,7 @@ dependencies = [
  "prisme-python-app",
  "prisme-shell",
  "prisme-solve",
+ "prisme-stats",
  "prisme-sysapps",
  "prisme-ui",
 ]
@@ -1363,6 +1364,14 @@ dependencies = [
 
 [[package]]
 name = "prisme-solve"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "prisme-sdk",
+]
+
+[[package]]
+name = "prisme-stats"
 version = "0.1.0"
 dependencies = [
  "libm",
