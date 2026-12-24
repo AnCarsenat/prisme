@@ -45,8 +45,12 @@ pub const LROW: i32 = CH + 1;
 
 type Table = &'static [(char, u8, u8, &'static [u8])];
 
+/// Drawn for a character without a glyph: a dotted box, which no text is mistaken for (a `?`
+/// would read as part of the text).
+const MISSING: char = '\u{fffd}';
+
 fn glyph_in(g: Table, c: char) -> (u8, u8, &'static [u8]) {
-    let i = g.binary_search_by_key(&c, |e| e.0).or_else(|_| g.binary_search_by_key(&'?', |e| e.0));
+    let i = g.binary_search_by_key(&c, |e| e.0).or_else(|_| g.binary_search_by_key(&MISSING, |e| e.0));
     let (_, top, w, rows) = g[i.unwrap_or(0)];
     (top, w, rows)
 }
@@ -60,8 +64,17 @@ pub const SMALL_CH: i32 = 7;
 pub const SMALL_BASELINE: i32 = 5;
 
 fn small_glyph(c: char) -> (u8, u8, &'static [u8]) {
-    // Not every character has a small form: borrow the normal one's width as a box then.
     glyph_in(crate::prisme_sans::SMALL_GLYPHS, c)
+}
+
+/// Whether Prisme Sans draws `c` (otherwise it shows a dotted box).
+pub fn has_glyph(c: char) -> bool {
+    c != MISSING && crate::prisme_sans::GLYPHS.binary_search_by_key(&c, |e| e.0).is_ok()
+}
+
+/// Whether Prisme Sans Small draws `c`.
+pub fn has_small_glyph(c: char) -> bool {
+    c != MISSING && crate::prisme_sans::SMALL_GLYPHS.binary_search_by_key(&c, |e| e.0).is_ok()
 }
 
 /// Where the next character after `s` starts, in the small face.
@@ -196,10 +209,11 @@ mod tests {
         for c in "0123456789".chars() {
             assert_eq!(glyph(c).1, 5, "digits share one width: {c}");
         }
-        for c in ('!'..='~').filter(|c| *c != '?').chain("πθ√≤≥≠×÷²°±∞→éèàçù αβγδελμσφωΔΣΩ".chars())
+        for c in (' '..='~').chain("πθ√≤≥≠×÷²³°±∞→←↑↓…≈∫∂·— éèêëàâçùûôîïÉÀÇ αβγδεηκλμνρστφχψωΓΔΛΠΣΩ".chars())
         {
-            assert_ne!(glyph(c).2, glyph('?').2, "{c} has its own glyph");
+            assert!(has_glyph(c), "{c} has its own glyph");
         }
+        assert!(!has_glyph('\u{2603}') && glyph('\u{2603}') == glyph(MISSING), "a missing glyph shows the box");
     }
 
     #[test]
@@ -209,15 +223,26 @@ mod tests {
         for (c, top, _, rows) in g {
             assert!(*top as usize + rows.len() <= SMALL_CH as usize, "{c} fits");
         }
-        for c in "0123456789+-*/()=.xyznkabcπ".chars() {
-            assert_ne!(small_glyph(c).2, small_glyph('?').2, "{c}");
+        // An exponent may hold anything typed: every glyph of the normal face has a small form,
+        // except letters with accents, ² ³ (already raised), arrows, ∫ and the placeholder box.
+        for (c, ..) in crate::prisme_sans::GLYPHS {
+            if *c != MISSING && !"éèêëàâçùûôîïÉÀÇ²³→←↑↓∫□—".contains(*c) {
+                assert!(has_small_glyph(*c), "{c} has a small form");
+            }
         }
-        assert_ne!(small_glyph('0'), small_glyph('O'));
+        for pair in ["0O", "xχ", "x×", "wω", "aα", "uμ", "vν", "pρ", "oσ", "8B", "5S", "2Z", "1l", "*x"] {
+            let mut cs = pair.chars();
+            let (a, b) = (cs.next().unwrap(), cs.next().unwrap());
+            assert_ne!(small_glyph(a), small_glyph(b), "small {pair}");
+        }
     }
 
     #[test]
     fn confusables_differ() {
-        for pair in ["0O", "1l", "lI", "I|", "1I", "5S", "2Z", "8B", "x×", "wω", "uμ", "vγ", "Bβ", "aα"] {
+        for pair in [
+            "0O", "1l", "lI", "I|", "1I", "5S", "2Z", "8B", "x×", "wω", "uμ", "vγ", "Bβ", "aα", "îï", "éè", "êë", "pρ",
+            "vν", "kκ", "xχ", "tτ", "nη", "πΠ", "AΛ", "ΓF", "□0", "…:",
+        ] {
             let mut cs = pair.chars();
             let (a, b) = (cs.next().unwrap(), cs.next().unwrap());
             assert_ne!(glyph(a), glyph(b), "{pair}");
