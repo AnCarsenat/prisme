@@ -136,6 +136,12 @@ pub trait App {
         false
     }
 
+    /// A global Shift combination (Shift+Home, Shift+Menu...) was used by the host: forget the
+    /// Shift the app saw first. By default a second Shift cancels it, as the keyboard would.
+    fn cancel_shift(&mut self, sys: &mut System) {
+        self.handle(Event::Key { key: prisme_hal::Key::Shift, pressed: true }, sys);
+    }
+
     /// The app's own Toolbox, when it depends on what the app is doing (Python: the modules
     /// imported). `None`: the usual one.
     fn toolbox(&mut self, _sys: &System) -> Option<toolbox::Toolbox> {

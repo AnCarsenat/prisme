@@ -405,6 +405,11 @@ impl Toolbox {
         self.menu(self.depth()).get(*self.path.last()?)
     }
 
+    /// The tab shown (0-based), which is also its soft key.
+    pub fn tab(&self) -> usize {
+        self.tab
+    }
+
     fn set_tab(&mut self, t: usize) {
         self.tab = t % self.tabs.len();
         self.path = alloc::vec![0];
