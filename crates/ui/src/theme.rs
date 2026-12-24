@@ -23,6 +23,10 @@ pub struct Theme {
     pub sel_ink: Rgb565,
     /// The one accent colour (logo ray, warnings).
     pub accent: Rgb565,
+    /// Code: strings and numbers (keywords use `accent`, comments `muted`).
+    pub code_str: Rgb565,
+    /// Code: built-in functions and the names `def` and `class` define.
+    pub code_name: Rgb565,
 }
 
 pub const LIGHT: Theme = Theme {
@@ -33,6 +37,8 @@ pub const LIGHT: Theme = Theme {
     sel: rgb(0x141414),
     sel_ink: rgb(0xF4F2EC),
     accent: rgb(0xE8483C),
+    code_str: rgb(0x3E7A4E),
+    code_name: rgb(0x2F5A8C),
 };
 
 pub const DARK: Theme = Theme {
@@ -43,6 +49,8 @@ pub const DARK: Theme = Theme {
     sel: rgb(0xECEAE4),
     sel_ink: rgb(0x111111),
     accent: rgb(0xFF5A4E),
+    code_str: rgb(0x8DBE96),
+    code_name: rgb(0x8EB2DC),
 };
 
 impl Default for Theme {

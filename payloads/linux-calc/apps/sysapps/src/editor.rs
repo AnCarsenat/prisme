@@ -6,8 +6,11 @@
 //! line ends, Shift+↑↓ a page. Soft keys: open, save, save as, new, close. Leaving or opening
 //! another file with unsaved changes asks first. Touch: tap to place the cursor, drag to scroll.
 //!
-//! For code ([`Editor::for_code`], the Program app): Enter keeps the line's indentation, one level
-//! more after a `:`.
+//! For code ([`Editor::for_code`], the Program app; `editor/code.rs`): Python is coloured, names
+//! complete as they are typed, a hint shows a call's arguments, brackets and quotes close
+//! themselves, Enter keeps the indentation (one level more after a `:`, one less after
+//! `return`), Backspace in the indentation removes a level; undo and redo, find, go to line,
+//! comment, duplicate and move lines.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -22,6 +25,9 @@ use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{draw_line, modifier_key, typed_text, Alpha, Input, TextInput};
 use prisme_ui::{fill_rect, text, text_width, App, AppAction, System, CONTENT, WIDTH_I};
+
+mod code;
+use code::{Popup, Snap};
 
 const HOME: &str = "/home/user";
 const TOP: i32 = CONTENT.top_left.y;
@@ -40,9 +46,16 @@ enum After {
 
 enum Mode {
     Edit,
-    Open { files: Vec<String>, sel: usize },
+    Open {
+        files: Vec<String>,
+        sel: usize,
+    },
     SaveAs(TextInput),
     Discard(After),
+    /// Typing what to find (code mode).
+    Find(TextInput),
+    /// Typing a line number (code mode).
+    GoTo(TextInput),
 }
 
 pub struct Editor {
@@ -63,6 +76,16 @@ pub struct Editor {
     code: bool,
     /// A line shown in the accent colour (where an error is), until the next key.
     marked: Option<usize>,
+    /// Before each change, for undo; and what undo took back, for redo.
+    undo: Vec<Snap>,
+    redo: Vec<Snap>,
+    /// The last change was typing on this line: more typing joins the same undo step.
+    typing_on: Option<usize>,
+    /// Completion and the call hint (code mode).
+    popup: Popup,
+    /// What was last found, and where it is shown (row, col, chars) until the next key.
+    find: String,
+    found: Option<(usize, usize, usize)>,
 }
 
 /// Every file under `dir`, as paths relative to it.
@@ -96,6 +119,12 @@ impl Editor {
             drag: None,
             code: false,
             marked: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing_on: None,
+            popup: Popup::default(),
+            find: String::new(),
+            found: None,
         }
     }
 
@@ -172,6 +201,9 @@ impl Editor {
                 self.top = 0;
                 self.left = 0;
                 self.dirty = false;
+                self.undo.clear();
+                self.redo.clear();
+                self.typing_on = None;
             }
             Err(e) => self.message = Some(format!("{path}: {e}")),
         }
@@ -226,11 +258,9 @@ impl Editor {
         let before: String = self.lines[self.row].chars().take(self.col).collect();
         self.newline_plain();
         if self.code {
-            // The same indentation, one level more after a ':' (def, if, for...).
-            let mut n = before.chars().take_while(|c| *c == ' ').count();
-            if before.trim_end().ends_with(':') {
-                n += 4;
-            }
+            // The same indentation, one level more after a ':' (def, if, for...), one less
+            // after return, pass, break...
+            let n = Editor::indent_after(&before);
             self.insert_str(&" ".repeat(n));
         }
     }
@@ -321,10 +351,25 @@ impl Editor {
         if modifier_key(key, &mut self.alpha, &mut self.shift) {
             return AppAction::Redraw;
         }
+        if self.code {
+            if let Some(a) = self.popup_key(key) {
+                return a;
+            }
+        }
         let shift = core::mem::replace(&mut self.shift, false);
         match key {
-            Key::Enter => self.newline(),
-            Key::Backspace => self.backspace(shift),
+            Key::Enter => {
+                self.checkpoint(false);
+                self.newline();
+            }
+            Key::Backspace => {
+                self.checkpoint(true);
+                if self.code && !shift {
+                    self.code_backspace();
+                } else {
+                    self.backspace(shift);
+                }
+            }
             Key::Left if shift => self.col = 0,
             Key::Right if shift => self.col = self.line_len(),
             Key::Up if shift => self.row = self.row.saturating_sub(ROWS),
@@ -351,13 +396,29 @@ impl Editor {
             _ => {
                 self.shift = shift;
                 match typed_text(key, &mut self.alpha, &mut self.shift) {
-                    Some(t) => self.insert_str(&t),
+                    Some(t) => {
+                        // A space or a bracket ends the undo step a word makes.
+                        self.checkpoint(t.chars().all(|c| c.is_alphanumeric() || c == '_'));
+                        if self.code {
+                            self.type_code(&t);
+                        } else {
+                            self.insert_str(&t);
+                        }
+                        self.col = self.col.min(self.line_len());
+                        self.keep_visible();
+                        self.update_popup(true);
+                        return AppAction::Redraw;
+                    }
                     None => return AppAction::None,
                 }
             }
         }
+        if !matches!(key, Key::Backspace) {
+            self.typing_on = None;
+        }
         self.col = self.col.min(self.line_len());
         self.keep_visible();
+        self.update_popup(matches!(key, Key::Backspace));
         AppAction::Redraw
     }
 }
@@ -372,6 +433,7 @@ impl App for Editor {
             Mode::Edit => ["open", "save", "save as", "new", "", "close"],
             Mode::Open { .. } => ["", "", "", "", "cancel", "open"],
             Mode::SaveAs(_) => ["", "", "", "", "cancel", "save"],
+            Mode::Find(_) | Mode::GoTo(_) => ["", "", "", "", "cancel", "OK"],
             Mode::Discard(_) => ["", "", "", "save", "keep", "discard"],
         }
     }
@@ -380,6 +442,7 @@ impl App for Editor {
         if let Event::Key { pressed: true, .. } = ev {
             self.message = None;
             self.marked = None;
+            self.found = None;
         }
         match (&mut self.mode, ev) {
             (Mode::Edit, Event::Key { key, pressed: true }) => self.key_edit(key),
@@ -402,6 +465,10 @@ impl App for Editor {
                     AppAction::Redraw
                 }
                 TouchPhase::Up => {
+                    if let Some(a) = self.popup_tap(x as i32, y as i32) {
+                        self.drag = None;
+                        return a;
+                    }
                     let was_drag = self.drag.take().is_some_and(|ly| ly != y);
                     let row = (y as i32 - TEXT_TOP) / LINE_H;
                     if was_drag || row < 0 {
@@ -410,6 +477,8 @@ impl App for Editor {
                     self.row = (self.top + row as usize).min(self.lines.len() - 1);
                     let col = ((x as i32 - self.gutter() - 2 + CHAR_W / 2) / CHAR_W).max(0) as usize;
                     self.col = (self.left + col).min(self.line_len());
+                    self.typing_on = None;
+                    self.update_popup(false);
                     AppAction::Redraw
                 }
             },
@@ -461,6 +530,7 @@ impl App for Editor {
                     Input::Unhandled(_) => AppAction::None,
                 }
             }
+            (Mode::Find(_) | Mode::GoTo(_), Event::Key { key, pressed: true }) => self.prompt_key(key),
             (Mode::Discard(a), Event::Key { key, pressed: true }) => {
                 let a = *a;
                 match key {
@@ -501,11 +571,13 @@ impl App for Editor {
             }
             (Mode::Edit, 3) => self.guarded(After::New),
             (Mode::Edit, 5) => self.guarded(After::Exit),
-            (Mode::Open { .. } | Mode::SaveAs(_), 4) => {
+            (Mode::Open { .. } | Mode::SaveAs(_) | Mode::Find(_) | Mode::GoTo(_), 4) => {
                 self.mode = Mode::Edit;
                 AppAction::Redraw
             }
-            (Mode::Open { .. } | Mode::SaveAs(_), 5) => self.handle(Event::Key { key: Key::Enter, pressed: true }, sys),
+            (Mode::Open { .. } | Mode::SaveAs(_) | Mode::Find(_) | Mode::GoTo(_), 5) => {
+                self.handle(Event::Key { key: Key::Enter, pressed: true }, sys)
+            }
             (Mode::Discard(a), 3) => {
                 let a = *a;
                 self.mode = Mode::Edit;
@@ -525,13 +597,22 @@ impl App for Editor {
         if !matches!(self.mode, Mode::Edit) {
             return None;
         }
+        if !text.is_empty() {
+            self.checkpoint(false);
+        }
         if text.contains('\n') {
             self.insert_block(text);
             self.keep_visible();
         } else if !text.is_empty() {
-            self.insert_str(text);
+            if self.code {
+                self.type_code(text);
+            } else {
+                self.insert_str(text);
+            }
             self.keep_visible();
         }
+        // A name or a dot from the Toolbox may pop the list up too.
+        self.update_popup(!text.contains('\n'));
         Some(AppAction::Redraw)
     }
 
@@ -583,6 +664,8 @@ impl App for Editor {
                 .draw(fb);
         let ink = MonoTextStyle::new(prisme_ui::font::CODE, t.ink);
         let cols = ((WIDTH_I - gutter - 4) / CHAR_W) as usize;
+        // Where the first line shown starts: inside a triple-quoted string or not.
+        let mut state = if self.code { self.state_at(self.top) } else { Default::default() };
         for (k, l) in self.lines.iter().enumerate().skip(self.top).take(ROWS) {
             let y = TEXT_TOP + (k - self.top) as i32 * LINE_H;
             if self.marked == Some(k) {
@@ -595,9 +678,18 @@ impl App for Editor {
             let n = format!("{}", k + 1);
             let num = if self.marked == Some(k) { MonoTextStyle::new(LABEL, t.accent) } else { small };
             text(fb, &n, Point::new(gutter - 6 - text_width(&n, small), y), num);
-            let shown: String = l.chars().skip(self.left).take(cols).collect();
-            text(fb, &shown, Point::new(gutter + 2, y), ink);
-            if k == self.row && matches!(self.mode, Mode::Edit | Mode::Discard(_)) {
+            if let Some((_, fc, n)) = self.found.filter(|f| f.0 == k && f.1 >= self.left) {
+                let x = gutter + 2 + (fc - self.left) as i32 * CHAR_W;
+                let r = Rectangle::new(Point::new(x, y - 1), Size::new((n as i32 * CHAR_W) as u32, LINE_H as u32));
+                fill_rect(fb, r, t.hair);
+            }
+            if self.code {
+                state = self.draw_code_line(fb, l, state, Point::new(gutter + 2, y), cols, sys);
+            } else {
+                let shown: String = l.chars().skip(self.left).take(cols).collect();
+                text(fb, &shown, Point::new(gutter + 2, y), ink);
+            }
+            if k == self.row && matches!(self.mode, Mode::Edit | Mode::Discard(_) | Mode::Find(_) | Mode::GoTo(_)) {
                 let cx = gutter + 2 + (self.col.saturating_sub(self.left)) as i32 * CHAR_W;
                 fill_rect(
                     fb,
@@ -607,9 +699,23 @@ impl App for Editor {
             }
         }
 
+        if self.code && matches!(self.mode, Mode::Edit) {
+            self.draw_popup(fb, sys);
+        }
+
         // Bottom: a prompt, a question or a message.
         let y = TOP + CONTENT.size.height as i32 - prisme_ui::font::ROW - 4;
         match &self.mode {
+            Mode::Find(inp) | Mode::GoTo(inp) => {
+                fill_rect(
+                    fb,
+                    Rectangle::new(Point::new(0, y - 2), Size::new(WIDTH_I as u32, prisme_ui::font::ROW as u32 + 4)),
+                    t.paper,
+                );
+                let _ = Line::new(Point::new(0, y - 3), Point::new(WIDTH_I - 1, y - 3)).into_styled(hair).draw(fb);
+                let prefix = if matches!(self.mode, Mode::Find(_)) { "Find:" } else { "Go to line:" };
+                draw_line(fb, inp, prefix, y, sys);
+            }
             Mode::SaveAs(inp) => {
                 fill_rect(
                     fb,

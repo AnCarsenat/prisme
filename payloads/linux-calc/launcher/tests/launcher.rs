@@ -1385,6 +1385,82 @@ fn golden_program_write_run_fix() {
     golden(&h, "program-fix.png");
 }
 
+const DEMO: &str = "\"\"\"Bouncing ball: arrows steer,
+Enter ends.\"\"\"
+from prisme import *
+import random as rnd
+
+@export
+def speed(v, k=2):
+    # faster at the edges
+    return v * k + 0.5
+
+x, y = WIDTH // 2, 40
+while True:
+    clear()
+    circle(x, y, 8, \"red\", fill=True)
+    text('x = %d' % x, 4, 4)
+    if wait_key() == \"enter\":
+        break
+";
+
+/// The Program app's editor on DEMO, the cursor on the last line's end.
+fn program_on_demo(theme: Theme) -> Host {
+    let mut h = host(theme);
+    let fs = h.fs();
+    fs.borrow_mut().write("/home/user/programs/ball.py", DEMO, false).unwrap();
+    let runner = prisme_python_app::PythonApp::new(Box::new(PyLike), fs.clone());
+    h.open_app(Box::new(prisme_program::Program::new(fs, runner)));
+    h.handle(key(Key::Enter)); // ball.py
+    press(&mut h, &[Key::Shift, Key::Down, Key::Shift, Key::Down, Key::Shift, Key::Right]);
+    h
+}
+
+#[test]
+fn golden_program_code_colours() {
+    golden(&program_on_demo(LIGHT), "program-code-light.png");
+    golden(&program_on_demo(DARK), "program-code-dark.png");
+}
+
+#[test]
+fn golden_program_completion_and_call_hint() {
+    let mut h = program_on_demo(LIGHT);
+    h.handle(key(Key::Enter));
+    press(&mut h, &keys_for("re"));
+    golden(&h, "program-complete.png");
+    h.handle(key(Key::Right)); // rect()
+    press(&mut h, &keys_for("x, "));
+    golden(&h, "program-call-hint.png");
+    h.handle(key(Key::Menu));
+    golden(&h, "program-more.png");
+}
+
+/// check finds a syntax error with the real interpreter and goes to its line, without running.
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn program_check_goes_to_the_syntax_error() {
+    use prisme_ui::App;
+    let fs = prisme_fs::shared();
+    let bad = "print(\"start\")\nfor i in range(3)\n    print(i)\n";
+    fs.borrow_mut().write("/home/user/programs/bad.py", bad, false).unwrap();
+    let runner = prisme_python_app::PythonApp::new(prisme_python::engine(), fs.clone());
+    let mut p = prisme_program::Program::new(fs, runner);
+    let mut sys = System::default();
+    p.handle(key(Key::Enter), &mut sys); // bad.py
+    assert_eq!(p.softkeys(&sys)[1], "check");
+    p.softkey(1, &mut sys);
+    assert_eq!(p.editor().cursor(), (1, 0), "on line 2");
+    let m = p.editor().message().unwrap();
+    assert!(m.starts_with("SyntaxError: ") && m.ends_with("(line 2)"), "{m}");
+    assert!(p.runner().console().iter().all(|l| !l.1.contains("start")), "nothing ran");
+    // Fixed: no error.
+    p.handle(key(Key::Shift), &mut sys);
+    p.handle(key(Key::Right), &mut sys);
+    p.insert(":");
+    p.softkey(1, &mut sys);
+    assert_eq!(p.editor().message(), Some("No syntax errors."));
+}
+
 /// A program's function in the CAS, with the real Giac and the real interpreter.
 #[cfg(all(feature = "giac", not(target_arch = "arm")))]
 #[test]

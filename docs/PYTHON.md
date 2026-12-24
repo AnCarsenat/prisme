@@ -9,8 +9,8 @@ The easy way to write programs, as HP OS's Program Catalog:
 
 1. **new**, type a name (letters are on, as for any name), Enter, then pick what to start from:
    Empty, Function, Ask and answer, Table of values, CAS, Drawing, Game (keys).
-2. Write it. Enter keeps the indentation, one level more after a `:`. **snip** inserts `if/else`,
-   loops, `def`, `try`, `input`...; the Toolbox has the language, the maths and the modules.
+2. Write it. **snip** inserts `if/else`, loops, `def`, `try`, `input`...; the Toolbox has the
+   language, the maths and the modules. The editor helps as an IDE does (below).
 3. **run** saves and runs it in a fresh session, with the screen, the keys and `input()`. On
    stops it.
 4. If it fails, **fix** opens the editor on the line of the error, marked. After a run, the
@@ -18,6 +18,29 @@ The easy way to write programs, as HP OS's Program Catalog:
 
 Esc or **close** saves and goes back to the catalog, which also lists programs made in the Shell
 or the Editor. Programs are blocked in exam mode whenever Python is.
+
+### Writing code
+
+- **Colours**: keywords and `@export` in the accent colour, strings and numbers in green, built-in
+  functions and the names `def` and `class` define in blue, comments grey. Calm in the light and
+  the dark theme alike.
+- **Completion**: after two letters, the names that match pop up under the line (above it near the
+  bottom of the screen): keywords, built-ins, the `math` names, what the program defines
+  (functions with their arguments, variables, imports) and, after `prisme.`, `math.`, `random.`
+  or `time.` (or the name you imported one as), what that module has. ↑↓ choose, → completes
+  (a function gets its brackets, the cursor between them), Esc hides the list for that word.
+- **Arguments**: inside a call's brackets a slim box over the line shows the function's
+  arguments, the one being typed in the accent colour: `circle(x, y, r, color='black', fill=False)`.
+- **Typing**: brackets and quotes close themselves, and typing the closing one steps over it.
+  Enter keeps the indentation, one level more after a `:`, one less after `return`, `pass`,
+  `break`, `continue` or `raise`. Backspace in the indentation removes a level (4 spaces), and
+  between an empty pair both halves.
+- **check** compiles the program without running it: a syntax error is reported with its line,
+  and the editor goes there.
+- **undo** takes back the last change (a word typed is one step; 100 steps are kept). **more**,
+  or the Menu key, has redo, find (case does not count; Enter on the same text finds the next
+  one), find next, go to line, comment or uncomment the line, duplicate it, move it up or down,
+  delete it, and save.
 
 ### Calling a program from Calc and the CAS
 
