@@ -612,6 +612,13 @@ impl Host {
         self.app.as_ref().is_some_and(|a| a.busy())
     }
 
+    /// How long to wait for an event before the next [`Host::tick`] (milliseconds): see
+    /// [`prisme_ui::tick_wait`] and [`App::next_tick`].
+    pub fn tick_wait(&self) -> u32 {
+        let next = self.app.as_ref().and_then(|a| a.next_tick(&self.sys));
+        prisme_ui::tick_wait(self.busy(), next)
+    }
+
     /// Carry out `kill` requests, drop what exam mode blocks, publish the process list.
     fn sync(&mut self) {
         self.exam_transitions();
@@ -917,6 +924,7 @@ pub fn run<P: Platform>(p: &mut P, theme: Theme) {
             backlight = Some(want);
         }
         host.sys.clock = p.clock();
+        host.sys.millis = p.millis();
         host.sys.battery = p.battery();
         if host.tick() {
             dirty = true;
@@ -932,8 +940,10 @@ pub fn run<P: Platform>(p: &mut P, theme: Theme) {
             shown_minute = minute;
             dirty = false;
         }
-        // Wake up at least every second to keep the clock current; often while a script runs.
-        let Some(ev) = p.next_event(Some(if host.busy() { 15 } else { 1000 })) else { continue };
+        // Wake up at least every second to keep the clock current; often while a script runs,
+        // or when the app asked for an earlier tick.
+        let Some(ev) = p.next_event(Some(host.tick_wait())) else { continue };
+        host.sys.millis = p.millis();
         match host.handle(ev) {
             HostAction::None => {}
             HostAction::Redraw => dirty = true,
