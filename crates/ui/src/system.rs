@@ -224,7 +224,7 @@ pub fn minutes(c: &Clock) -> u32 {
 }
 
 /// Shared state, owned by the launcher and lent to apps.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct System {
     pub theme: Theme,
     pub angle: Angle,
@@ -245,6 +245,10 @@ pub struct System {
     pub clock: Option<Clock>,
     /// The Home variables A..Z (`A:=5`), shared by Calc and Python; see [`System::var`].
     pub vars: [Option<f64>; 26],
+    /// The matrices M0..M9 (the Matrices app), shared like the Home variables; see [`crate::data`].
+    pub matrices: [crate::data::Matrix; crate::data::COUNT],
+    /// The lists L0..L9.
+    pub lists: [alloc::vec::Vec<f64>; crate::data::COUNT],
 }
 
 impl Default for System {
@@ -263,6 +267,8 @@ impl Default for System {
             battery: None,
             clock: None,
             vars: [None; 26],
+            matrices: Default::default(),
+            lists: Default::default(),
         }
     }
 }
@@ -278,7 +284,8 @@ impl System {
     }
 
     /// Back to the default settings (angle, CAS, entry, theme, brightness, number format,
-    /// display). Exam mode, the clock, the battery and the Home variables are not settings and stay.
+    /// display). Exam mode, the clock, the battery, the Home variables, the matrices and the
+    /// lists are not settings and stay.
     pub fn reset_settings(&mut self) {
         let d = System::default();
         *self = System {
@@ -288,6 +295,8 @@ impl System {
             battery: self.battery,
             clock: self.clock,
             vars: self.vars,
+            matrices: core::mem::take(&mut self.matrices),
+            lists: core::mem::take(&mut self.lists),
             ..d
         };
     }

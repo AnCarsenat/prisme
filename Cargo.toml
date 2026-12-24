@@ -11,6 +11,7 @@ members = [
     "payloads/linux-calc/apps/calc",
     "payloads/linux-calc/apps/cas",
     "payloads/linux-calc/apps/graph",
+    "payloads/linux-calc/apps/matrix",
     "payloads/linux-calc/apps/program",
     "payloads/linux-calc/apps/python",
     "payloads/linux-calc/apps/shell",
@@ -44,6 +45,7 @@ prisme-ui = { path = "crates/ui" }
 prisme-calc = { path = "payloads/linux-calc/apps/calc" }
 prisme-cas-app = { path = "payloads/linux-calc/apps/cas" }
 prisme-graph = { path = "payloads/linux-calc/apps/graph" }
+prisme-matrix = { path = "payloads/linux-calc/apps/matrix" }
 prisme-shell = { path = "payloads/linux-calc/apps/shell" }
 prisme-sysapps = { path = "payloads/linux-calc/apps/sysapps" }
 prisme-solve = { path = "payloads/linux-calc/apps/solve" }

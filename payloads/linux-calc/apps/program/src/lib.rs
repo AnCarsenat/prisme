@@ -3,6 +3,7 @@
 //!
 //! - **Catalog**: the programs in `/home/user/programs`. Enter or **edit** opens one, **new** asks
 //!   for a name and a template to start from, **run** runs it, **delete** asks, then deletes.
+//! - Functions marked `@export` can be called from Calc and the CAS by name.
 //! - **Edit**: the Editor, for code (Enter indents as Python wants). **run** saves and runs,
 //!   **snip** inserts a construct (if/else, loops, def...), the Toolbox has the language and the
 //!   modules. Esc or **close** saves and goes back to the catalog.
@@ -34,7 +35,10 @@ use prisme_ui::{fill_rect, text, text_width, App, AppAction, System, CONTENT, WI
 /// What a new program starts from: (name, code).
 pub const TEMPLATES: &[(&str, &str)] = &[
     ("Empty", ""),
-    ("Function", "def f(x):\n    return x**2 + 1\n\n\nfor x in range(5):\n    print(x, f(x))\n"),
+    (
+        "Function",
+        "# @export: Calc and the CAS can call f.\n@export\ndef f(x):\n    return x**2 + 1\n\n\nif __name__ == \"__main__\":\n    for x in range(5):\n        print(x, f(x))\n",
+    ),
     ("Ask and answer", "n = int(input(\"n? \"))\nprint(n, \"squared is\", n**2)\n"),
     (
         "Table of values",
@@ -60,6 +64,7 @@ pub const SNIPPETS: &[(&str, &str)] = &[
     ("for in range", "for i in range():\n    pass"),
     ("while", "while :\n    pass"),
     ("def", "def name():\n    return"),
+    ("exported def (Calc, CAS)", "@export\ndef name(x):\n    return x"),
     ("try / except", "try:\n    pass\nexcept Exception as e:\n    print(e)"),
     ("input", "x = float(input(\"x? \"))"),
     ("print with values", "print(\"x =\", x)"),

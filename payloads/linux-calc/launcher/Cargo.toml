@@ -15,6 +15,7 @@ prisme-calc = { workspace = true }
 prisme-cas = { workspace = true }
 prisme-cas-app = { workspace = true }
 prisme-graph = { workspace = true }
+prisme-matrix = { workspace = true }
 prisme-fs = { workspace = true }
 prisme-hal = { workspace = true }
 # The real interpreter (a child process) on the calculator and the desktop.

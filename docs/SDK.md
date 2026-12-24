@@ -121,6 +121,8 @@ Keep it dense: small text, thin lines, no boxes around everything. Look at the b
   are the same ones the built-in apps use.
 - `eval(sys, "2*pi+A")` works a number out as Calc does, with the angle mode and the Home
   variables. `sys.number(x)` formats it as the Number Format setting says.
+- `sys.matrices` and `sys.lists` are M0..M9 and L0..L9 (the Matrices app); `prisme_sdk::ui::data`
+  has their helpers.
 - `sys.var("A")` and `sys.vars` are the Home variables; `sys.clock` the time and date (minutes);
   `sys.angle`, `sys.theme`, `sys.exam` the settings.
 - The CAS: `prisme_sdk::cas::engine()` gives a `Box<dyn Cas>`; `cas.eval("factor(x^2-1)", settings)`.

@@ -37,24 +37,24 @@ fn event(r: &mut Rng) -> Event {
 #[test]
 fn random_input_never_panics() {
     let d = System::default();
-    let rpn = System { entry: Entry::Rpn, ..d };
-    let rpn_plus = System { entry: Entry::RpnPlus, ..d };
-    let alg = System { entry: Entry::Algebraic, ..d };
-    let exam = System { exam: true, ..d };
+    let rpn = System { entry: Entry::Rpn, ..d.clone() };
+    let rpn_plus = System { entry: Entry::RpnPlus, ..d.clone() };
+    let alg = System { entry: Entry::Algebraic, ..d.clone() };
+    let exam = System { exam: true, ..d.clone() };
     let runs = [
-        (1u64, Key::D1, d),
-        (2, Key::D2, d),
-        (3, Key::D3, d),
-        (4, Key::D5, d),
-        (5, Key::D6, d),
-        (6, Key::D7, d),
-        (7, Key::D8, d),
-        (8, Key::D9, d),
-        (9, Key::Apps, d),
+        (1u64, Key::D1, d.clone()),
+        (2, Key::D2, d.clone()),
+        (3, Key::D3, d.clone()),
+        (4, Key::D5, d.clone()),
+        (5, Key::D6, d.clone()),
+        (6, Key::D7, d.clone()),
+        (7, Key::D8, d.clone()),
+        (8, Key::D9, d.clone()),
+        (9, Key::Apps, d.clone()),
         (10, Key::D2, rpn),
         (11, Key::D2, rpn_plus),
-        (12, Key::D1, alg),
-        (13, Key::D2, alg),
+        (12, Key::D1, alg.clone()),
+        (13, Key::D2, alg.clone()),
         (14, Key::D8, exam),
     ];
     for (seed, open, sys) in runs {

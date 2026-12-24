@@ -19,7 +19,7 @@ fn find(p: &Programs, name: &str) -> Function {
 
 #[test]
 fn a_program_function_gives_a_number() {
-    let src = "def area(r):\n    return pi*r**2\n\ndef fact(n):\n    p = 1\n    for i in range(1, n+1):\n        p *= i\n    return p\n\nif __name__ == '__main__':\n    print(input('r? '))\n";
+    let src = "@export\ndef area(r):\n    return pi*r**2\n\n@export\ndef fact(n):\n    p = 1\n    for i in range(1, n+1):\n        p *= i\n    return p\n\nif __name__ == '__main__':\n    print(input('r? '))\n";
     let mut p = programs(&[("geo.py", src)]);
     let mut sys = System::default();
     let area = find(&p, "area");
@@ -31,7 +31,7 @@ fn a_program_function_gives_a_number() {
 
 #[test]
 fn what_is_not_a_number_is_an_error() {
-    let src = "def name():\n    return 'Pr1sme'\n\ndef nothing(x):\n    pass\n\ndef bad(x):\n    return 1/x\n";
+    let src = "@export\ndef name():\n    return 'Pr1sme'\n\n@export\ndef nothing(x):\n    pass\n\n@export\ndef bad(x):\n    return 1/x\n";
     let mut p = programs(&[("t.py", src)]);
     let mut sys = System::default();
     assert_eq!(p.call(&find(&p, "name"), &[], &mut sys, None), Err("name returned str, not a number".into()));
@@ -47,14 +47,26 @@ fn what_is_not_a_number_is_an_error() {
 
 #[test]
 fn an_error_in_the_program_names_its_file_and_line() {
-    let mut p = programs(&[("oops.py", "def f(x):\n    return x\n\nprint(undefined)\n")]);
+    let mut p = programs(&[("oops.py", "@export\ndef f(x):\n    return x\n\nprint(undefined)\n")]);
     let e = p.call(&find(&p, "f"), &[1.0], &mut System::default(), None).unwrap_err();
-    assert_eq!(e, "oops.py: NameError: name 'undefined' is not defined (line 4)");
+    assert_eq!(e, "oops.py: NameError: name 'undefined' is not defined (line 5)");
 }
 
 #[test]
 fn exam_mode_runs_nothing() {
-    let mut p = programs(&[("geo.py", "def two():\n    return 2\n")]);
+    let mut p = programs(&[("geo.py", "@export\ndef two():\n    return 2\n")]);
     let mut sys = System { exam: true, ..System::default() };
     assert_eq!(p.call(&find(&p, "two"), &[], &mut sys, None), Err(EXAM.into()));
+}
+
+/// Only functions marked @export are callable; the mark changes nothing when the program runs.
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn only_exported_functions_are_offered() {
+    let src = "@export\ndef area(r):\n    return helper(r) * 2\n\ndef helper(x):\n    return x + 1\n";
+    let mut p = programs(&[("geo.py", src)]);
+    let names: Vec<String> = p.functions().iter().map(|f| f.name.clone()).collect();
+    assert_eq!(names, ["area"], "helper stays private to the program");
+    let area = p.functions().remove(0);
+    assert_eq!(p.call(&area, &[2.0], &mut System::default(), None), Ok(6.0));
 }

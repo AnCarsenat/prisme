@@ -93,6 +93,15 @@ def _input(prompt=""):
 
 builtins.input = _input
 
+
+def _export(f):
+    # @export marks a function that Calc and the CAS may call (as HP's EXPORT); it changes
+    # nothing in the program itself.
+    return f
+
+
+builtins.export = _export
+
 try:
     from time import monotonic as _monotonic
 except ImportError:
@@ -152,9 +161,11 @@ class _Prisme:
     __all__ = [
         "cas", "calc", "vars", "angle", "WIDTH", "HEIGHT", "clear", "pixel", "line", "rect",
         "circle", "text", "show", "key", "wait_key", "is_down", "touch", "monotonic", "sleep",
+        "export",
         "menu", "form", "message",
     ]
     vars = _Vars()
+    export = staticmethod(_export)
     # The drawing area, in pixels: the screen below the top bar.
     WIDTH = 320
     HEIGHT = 226
