@@ -140,6 +140,8 @@ const PRISME: &[Entry] = &[
     ("cas", Some("expr, approx=False")),
     ("calc", Some("expr")),
     ("vars", None),
+    ("lists", None),
+    ("matrices", None),
     ("angle", Some("")),
     ("WIDTH", None),
     ("HEIGHT", None),
@@ -429,6 +431,22 @@ pub fn is_builtin(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prisme_lists_everything_the_module_has() {
+        // The Python side's own list, so the two cannot drift apart.
+        let driver = include_str!("../../python/src/driver.py");
+        let all = driver.split("__all__ = [").nth(1).and_then(|s| s.split(']').next()).unwrap();
+        let names: alloc::vec::Vec<&str> =
+            all.split(',').map(|n| n.trim().trim_matches('"')).filter(|n| !n.is_empty()).collect();
+        assert!(names.len() > 20, "{names:?}");
+        for n in &names {
+            assert!(super::PRISME.iter().any(|e| e.0 == *n), "{n} is in prisme.__all__ but not in PRISME");
+        }
+        for e in super::PRISME {
+            assert!(names.contains(&e.0), "{} is in PRISME but not in prisme.__all__", e.0);
+        }
+    }
+
     use super::*;
     use alloc::vec;
 
