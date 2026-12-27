@@ -177,6 +177,12 @@ flashing is a deliberately gated, human-run step (it carries brick risk and may 
 recovery path). Read [`AGENTS.md`](AGENTS.md) for the workflow and
 [`docs/SECURITY.md`](docs/SECURITY.md) before touching anything in `boot/` or `tools/`.
 
+## Support
+
+Pr1sme is built in the open, in free time. If it is useful to you, or you would like to see it on
+more calculators sooner, you can support the work on Ko-fi: <https://ko-fi.com/ancar>. Sponsoring
+pays for test hardware (G2 units to validate installs on more board revisions) and time.
+
 ## License
 
 GPL-3.0-or-later. Prisme links Giac (GPL-3.0), so the combined work is GPL-3.0. Reused components
