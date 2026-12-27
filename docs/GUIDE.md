@@ -129,20 +129,42 @@ terminal on the computer, over the same USB cable.
 
 ### Steps
 
+**The easy way: PrimeLink.** [PrimeLink](https://github.com/AnCarsenat/PrimeLink) walks you through
+these steps: `primelink pr1sme check` checks this computer read-only (the kit and its safety check,
+uuu, USB access, disk), `primelink pr1sme ramboot` guides the opening, Serial Download mode, the
+RAM boot (it runs this repository's `ramboot.sh`), the console and the report; `--dry-run` walks it
+with a simulated calculator. The steps below are what it does, by hand.
+
 1. **Build the kit** on a Linux computer (about an hour the first time, all in
    `~/.cache/prisme`, no sudo): `tools/image/build.sh g2`. It ends with
    `G2 kit check passed`; a kit that fails its check is deleted.
-2. **Let your user reach the chip's ROM without root**: create
-   `/etc/udev/rules.d/70-imx-sdp.rules` (needs sudo once, your decision) containing
-   `SUBSYSTEM=="usb", ATTR{idVendor}=="15a2", ATTR{idProduct}=="0080", MODE="0660", TAG+="uaccess"`,
-   then `sudo udevadm control --reload`. The USB console (`/dev/ttyACM0`) needs your user in the
-   `uucp` group (Arch) or `dialout` (Debian, Ubuntu).
+2. **Let your user reach the chip's ROM and the USB console without root**: create
+   `/etc/udev/rules.d/71-pr1sme-g2.rules` (needs sudo once, your decision; the same rule as
+   PrimeLink's, `primelink pr1sme udev-rule` prints it) containing these two lines:
+
+   ```
+   SUBSYSTEM=="usb", ATTR{idVendor}=="15a2", ATTR{idProduct}=="0080", MODE="0660", TAG+="uaccess"
+   SUBSYSTEM=="tty", ATTRS{idVendor}=="0525", ATTRS{idProduct}=="a4a7", MODE="0660", TAG+="uaccess"
+   ```
+
+   then `sudo udevadm control --reload && sudo udevadm trigger` and replug. The first line is the
+   i.MX boot ROM in Serial Download mode, the second the USB serial console of U-Boot and
+   Pr1sme's Linux (`/dev/ttyACM0`); both only set permissions for the logged-in user.
 3. **Check what will happen, without a calculator**: `tools/g2/ramboot/ramboot.sh --dry-run`.
-4. **Open the calculator** (battery ≥ 50 %, switched off). Find the **BOOT_MODE1** pad: zephray
-   marked it on this photo: <https://www.zephray.me/api/media/1565879188956-sdp-mode.jpg>
-   (source: zephray's prinux, see `docs/HARDWARE.md` §1). The **RESET** button is on the back.
-5. **Enter Serial Download mode**: connect the USB cable to the computer, short BOOT_MODE1 to
-   ground, press and release RESET, then remove the short. `lsusb` must show
+4. **Open the calculator** (battery ≥ 50 %, switched off). Find the **BOOT_MODE1** pads: zephray
+   marked them on this photo: <https://www.zephray.me/uploads/blog/2019/1565879188956-sdp-mode.jpg>
+   (source: zephray's post <https://www.zephray.me/post/hp_prime_g2_linux/>, see
+   `docs/HARDWARE.md` §1). On that photo, with the board held so that the USB connector
+   (**J1201**) is at the top:
+   - the two pads are near the top edge, slightly left of centre, straight above the main chip
+     (**U501**), just left of a small vertical black component and the labels **Q605**/**D802**;
+   - **RESET** is the button **SW501**, at the bottom centre;
+   - the board is marked **EA656MB-6-03 03D** and dated **2018.02.05** (left edge). **If yours
+     carries another marking, stop**: it may be another revision, with the pads elsewhere. Report
+     it (a photo helps) instead of guessing.
+5. **Enter Serial Download mode**: connect the USB cable to the computer. As zephray does, with
+   the calculator **on**, short the BOOT_MODE1 pads, press and release RESET, then remove the
+   short. `lsusb` must show
    `15a2:0080` (often named "SE Blank 6ULL"). If not, try again; nothing has happened yet.
 6. **Run the kit**: `tools/g2/ramboot/ramboot.sh`. It checks the kit again, shows the plan,
    finds exactly one `15a2:0080` device, and asks you to type `RAM BOOT`. uuu then sends the four
@@ -153,8 +175,20 @@ terminal on the computer, over the same USB cable.
    Enter for a root shell. Try: `uname -a`, `dmesg | tail -50`, `cat /proc/cpuinfo`,
    `ls /dev/input`, `cat /sys/bus/iio/devices/iio:device0/in_voltage1_raw`,
    `micropython -c "print(2**100)"`, `pr1sme --python "print(1+1)"`.
-8. **Return to HP OS**: unplug, make sure nothing shorts the pad, press RESET. HP OS starts as
-   before; your data is untouched (Linux and U-Boot have no NAND driver: it was never accessed).
+8. **Return to HP OS**: make sure nothing shorts the pad, then press RESET (unplugging first is
+   fine). HP OS starts as before; your data is untouched (Linux and U-Boot have no NAND driver: it
+   was never accessed). Pr1sme ran from RAM: its files are gone after the restart.
+
+   From Pr1sme itself, **Settings > System > Restart to HP OS** does the same in software, once
+   the screen works (not yet in milestone 1): it asks first (Enter or OK restarts, Esc cancels),
+   then Pr1sme closes and the chip is reset through its watchdog. From the console the same
+   restart is `reboot`. **Remove any short on the BOOT_MODE1 pad first**, or the calculator
+   restarts into USB loading mode (`15a2:0080`, dark screen) instead of HP OS; press RESET
+   without the short to leave it. Not offered during Pr1sme's exam mode: leave the exam first
+   (Settings > Exam, with its password). Untested on hardware: whether a watchdog reset after a
+   USB boot really starts HP OS, or the ROM keeps the USB mode it was started in, is an open
+   question (`docs/HARDWARE.md`, open questions). Optional: try `reboot` in the console and report what
+   happened (HP OS, or `15a2:0080` in `lsusb`).
 
 ### What to report
 
@@ -167,6 +201,8 @@ folder (`g2-ramboot-*.log`: the whole console), and in particular:
   the touch controller) and the PF1550 registers;
 - the Linux part: `dmesg`, whether the keypad (`imx-keypad`) and touch (`Goodix`) appeared;
 - the unit: serial number's first characters and date code from the back label, HP OS version.
+- if you tried `reboot` in the console (step 8): did HP OS start, or did `15a2:0080` come back?
+- the board marking (step 4), if it is not EA656MB-6-03 03D.
 
 If anything goes wrong (no `15a2:0080`, uuu errors, no console), press RESET without the short:
 HP OS starts. Report what you saw.
