@@ -11,6 +11,16 @@ if [ ! -e "${PRISME_FB:-/dev/fb0}" ]; then
     exec sleep 2147483647
 fi
 echo "pr1sme-session: starting /usr/bin/pr1sme"
-/usr/bin/pr1sme
-echo "pr1sme-session: pr1sme exited with status $?; restarting"
+status=0
+/usr/bin/pr1sme || status=$?
+# 10: the user chose Settings > System > Restart to HP OS and confirmed (pr1sme has synced its
+# files). Restart the chip: the i.MX watchdog's restart handler (imx2_wdt) resets it, and the
+# boot ROM starts the calculator's own system from its NAND as after RESET. Only this status
+# reboots; keep it in step with EXIT_RESTART_HP_OS in payloads/linux-calc/device/src/main.rs.
+if [ "$status" -eq 10 ]; then
+    echo "pr1sme-session: restart to HP OS requested; rebooting"
+    sync
+    exec reboot -f
+fi
+echo "pr1sme-session: pr1sme exited with status $status; restarting"
 sleep 1

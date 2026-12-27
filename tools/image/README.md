@@ -35,8 +35,10 @@ without Giac.
 
 Kernel fragment: no modules (all drivers built in), tickless (`NO_HZ_IDLE`), initramfs, evdev,
 DRM fbdev emulation (`/dev/fb0`), suspend, Landlock (it keeps Python scripts in the home
-folder, away from what an exam hides: `docs/PYTHON.md`), and no framebuffer console (the
-launcher owns the screen; the console is the serial port). `build.sh` rebuilds the kernel when
+folder, away from what an exam hides: `docs/PYTHON.md`), no framebuffer console (the
+launcher owns the screen; the console is the serial port), and the i.MX watchdog driver for its
+restart handler only (`reboot`: Settings > Restart to HP OS; nothing starts the watchdog, and
+one left running before Linux is fed forever, so it never resets the calculator by itself). `build.sh` rebuilds the kernel when
 the fragment changed since the last build.
 
 ### Sizes (QEMU image, 2026-12-24)
@@ -62,8 +64,8 @@ about 30 seconds. Disk: 316 MB of sources, 3.3 GB of build output (`~/.cache/pri
 - `/init` (Buildroot) mounts devtmpfs, then BusyBox init reads
   [`/etc/inittab`](external/board/common/rootfs-overlay/etc/inittab): mounts, `rcS`, then
   `/usr/sbin/pr1sme-session` with `respawn` (it runs `/usr/bin/pr1sme` and pauses a second if
-  it exits, so init restarts it without a tight loop), and a root shell on the serial console
-  (press Enter).
+  it exits, so init restarts it without a tight loop; exit status 10, Settings > Restart to HP
+  OS, makes it `sync; reboot -f` instead), and a root shell on the serial console (press Enter).
 - pr1sme keeps the apps' files under `/var/lib/pr1sme` (its default `PRISME_ROOT`, in RAM: the
   initramfs) and seeds its home folder there on start. The rootfs also has a real `/home/user`
   (`programs/hello.py`, `notes.txt`) owned by an unprivileged `user` (uid 1000, in the
@@ -89,7 +91,9 @@ about 30 seconds. Disk: 316 MB of sources, 3.3 GB of build output (`~/.cache/pri
 
 `run-qemu.sh --smoke` checks: pr1sme starts (its `started` log line), the screen shows the
 launcher and changes after a key press (screenshots through the QEMU monitor), MicroPython runs,
-the home folder exists, and init restarts pr1sme after `killall`. About 20 seconds.
+the home folder exists, init restarts pr1sme after `killall`, and Settings > System > Restart to
+HP OS, typed on the emulated keyboard, reboots the machine (pr1sme exits 10, the session script
+reboots, the emulated watchdog resets the chip, QEMU boots the image again). About a minute.
 
 ## The HP Prime G2
 

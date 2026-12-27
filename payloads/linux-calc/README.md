@@ -40,7 +40,20 @@ pr1sme [--root DIR] --python CODE
 - Logs go to stderr, one line each, prefixed `pr1sme:`: the display mode, each input device and
   what it was taken for, backlight and battery sources, failures.
 - SIGTERM or SIGINT: the main loop ends, the console is put back in text mode, exit 0.
-- Exit 1 if the framebuffer cannot be opened, 2 on a bad argument.
+- Exit codes:
+
+  | Status | Meaning | What `/usr/sbin/pr1sme-session` does |
+  |---|---|---|
+  | 0 | stopped (SIGTERM, SIGINT) | starts it again after a second |
+  | 1 | the framebuffer could not be opened (or a `--python` script failed) | starts it again after a second |
+  | 2 | bad argument | starts it again after a second |
+  | **10** | **restart to HP OS**: the user chose Settings > System > Restart to HP OS and confirmed; the console is back in text mode and the files are synced (`sync(2)`) | `sync; reboot -f` |
+
+  `pr1sme` never reboots by itself (nor do its tests); only the session script acts on 10
+  (`EXIT_RESTART_HP_OS` in `device/src/main.rs`, a test keeps the two in step). The reboot goes
+  through the i.MX watchdog's restart handler (`CONFIG_IMX2_WDT`, `wdog1`): the chip resets and
+  its boot ROM starts HP OS from the NAND, unless the BOOT_MODE1 pad is still shorted (then the
+  ROM's USB loading mode). The launcher refuses the restart during exam mode.
 - Python: the apps start `$PRISME_PYTHON`, else `micropython`, else `python3`, from `PATH`.
   With files on disk, scripts start in `$PRISME_ROOT/home/user` and see it as `/home/user`
   (`docs/PYTHON.md`), and nothing else: the interpreter runs under **Landlock** (granted: the

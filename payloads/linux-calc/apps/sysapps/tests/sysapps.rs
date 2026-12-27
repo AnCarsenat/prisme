@@ -55,6 +55,35 @@ fn reset_asks_first_and_keeps_exam_mode() {
 }
 
 #[test]
+fn restart_to_hp_os_asks_and_is_refused_during_an_exam() {
+    let enter = Event::Key { key: Key::Enter, pressed: true };
+    let esc = Event::Key { key: Key::Esc, pressed: true };
+    let (mut app, mut s) = (settings(), System::default());
+    press(&mut app, &mut s, &[Key::D3, Key::Down]); // System: Restart to HP OS
+    assert_eq!(app.handle(enter, &mut s), AppAction::Redraw, "asks first");
+    assert_eq!(app.handle(esc, &mut s), AppAction::Redraw, "Esc: no");
+    assert_eq!(app.handle(enter, &mut s), AppAction::Redraw);
+    assert_eq!(app.softkey(4, &mut s), AppAction::Redraw, "cancel: no");
+    app.handle(enter, &mut s);
+    assert_eq!(app.handle(enter, &mut s), AppAction::RestartToHpOs, "Enter: yes");
+    app.handle(enter, &mut s);
+    assert_eq!(app.softkey(5, &mut s), AppAction::RestartToHpOs, "OK: yes");
+
+    // Exam mode started while the question was open: refused.
+    app.handle(enter, &mut s);
+    s.exam = true;
+    assert_eq!(app.handle(enter, &mut s), AppAction::Redraw);
+
+    // During an exam the row is not a choice at all.
+    let (mut app, mut s) = (settings(), System { exam: true, ..System::default() });
+    press(&mut app, &mut s, &[Key::D3]);
+    for k in [Key::Down, Key::Enter, Key::Enter, Key::Down, Key::Enter, Key::Enter] {
+        assert_ne!(app.handle(Event::Key { key: k, pressed: true }, &mut s), AppAction::RestartToHpOs);
+    }
+    assert!(s.exam);
+}
+
+#[test]
 fn exam_mode_asks_on_the_way_in_and_out() {
     let (mut app, mut s) = (settings(), System::default());
     press(&mut app, &mut s, &[Key::D4, Key::Enter]);

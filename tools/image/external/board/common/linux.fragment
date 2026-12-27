@@ -18,3 +18,15 @@ CONFIG_SUSPEND=y
 CONFIG_SECURITY=y
 CONFIG_SECURITY_LANDLOCK=y
 CONFIG_LSM="landlock"
+# Restart (Settings > System > Restart to HP OS: pr1sme exits 10, pr1sme-session runs
+# `reboot -f`): the i.MX watchdog driver registers the chip's restart handler. It never starts
+# the watchdog on its own and nothing in the image opens /dev/watchdog, so the calculator never
+# resets by itself. If something before Linux left the watchdog running, Linux feeds it until
+# userspace opens it, which never happens (OPEN_TIMEOUT=0: no limit). tools/g2/check.sh checks
+# these on the G2's built .config.
+CONFIG_WATCHDOG=y
+CONFIG_IMX2_WDT=y
+CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y
+CONFIG_WATCHDOG_OPEN_TIMEOUT=0
+# CONFIG_WATCHDOG_NOWAYOUT is not set
+# CONFIG_SOFT_WATCHDOG is not set

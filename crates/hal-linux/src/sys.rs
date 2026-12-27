@@ -201,6 +201,12 @@ pub fn terminated() -> bool {
     TERMINATED.load(Ordering::SeqCst)
 }
 
+/// Write every file's pending data to its disk (`sync(2)`), before the calculator restarts.
+pub fn sync_files() {
+    // SAFETY: `sync` takes no arguments and cannot fail.
+    unsafe { libc::sync() };
+}
+
 /// Local time from the system clock and the time zone (`TZ`, else `/etc/localtime`).
 pub fn local_time() -> Option<Clock> {
     // SAFETY: `time(NULL)` only returns a value.

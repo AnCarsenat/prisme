@@ -27,6 +27,9 @@
  *  - The display (LCDIF + ILI9322, 8-bit serial RGB) is disabled: mainline DRM mxsfb has
  *    no serial-RGB mode (zephray patched the old fbdev driver). Milestone 1 proves the
  *    boot through the USB serial console instead.
+ *  - The watchdog (wdog1) is enabled only for its restart handler (Settings > Restart to
+ *    HP OS). Linux never starts it, and without fsl,ext-reset-output the reset stays inside
+ *    the chip (the WDOG_B pad's wiring on the G2 is unknown).
  */
 
 /dts-v1/;
@@ -180,6 +183,17 @@
 /* Display: OFF in milestone 1 (no serial-RGB mode in mainline DRM mxsfb). */
 &lcdif {
 	status = "disabled";
+};
+
+/*
+ * Restart: Linux resets the chip through wdog1 (imx2_wdt's restart handler); the boot ROM
+ * then starts again, from HP's NAND unless the boot mode says otherwise. Internal reset only:
+ * no fsl,ext-reset-output, no WDOG_B pin multiplexing. The driver does not start the watchdog
+ * (CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED feeds it if something else did). wdog2 and wdog3 stay
+ * disabled (imx6ul.dtsi).
+ */
+&wdog1 {
+	status = "okay";
 };
 
 /* Fuses: no Linux consumer (CONFIG_NVMEM_IMX_OCOTP is off too). */

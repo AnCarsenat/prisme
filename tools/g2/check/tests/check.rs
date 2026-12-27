@@ -69,6 +69,38 @@ fn a_tree_without_a_nand_node_or_garbage_is_refused() {
 }
 
 #[test]
+fn the_watchdog_must_reset_the_chip_itself() {
+    refused(&check_dtb(&read("dtb-wdog-off.dtb"), Dtb::Linux), "no enabled i.MX watchdog");
+    refused(&check_dtb(&read("dtb-wdog-ext-reset.dtb"), Dtb::Linux), "fsl,ext-reset-output");
+    // U-Boot has no watchdog driver: its tree is not asked for one.
+    assert!(check_dtb(&read("dtb-wdog-off.dtb"), Dtb::UBoot).is_ok());
+}
+
+#[test]
+fn nothing_may_let_a_running_watchdog_reset_the_calculator() {
+    let good = text("kernel-good.config");
+    let swap = |from: &str, to: &str| {
+        assert!(good.contains(from), "{from}");
+        check_kernel_config(&good.replace(from, to))
+    };
+    refused(
+        &swap("CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y", "# CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED is not set"),
+        "CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y is required",
+    );
+    refused(&swap("CONFIG_WATCHDOG_OPEN_TIMEOUT=0", "CONFIG_WATCHDOG_OPEN_TIMEOUT=120"), "OPEN_TIMEOUT=120");
+    refused(
+        &swap("# CONFIG_WATCHDOG_NOWAYOUT is not set", "CONFIG_WATCHDOG_NOWAYOUT=y"),
+        "CONFIG_WATCHDOG_NOWAYOUT=y is forbidden",
+    );
+    refused(&swap("CONFIG_IMX2_WDT=y", "# CONFIG_IMX2_WDT is not set"), "CONFIG_IMX2_WDT=y is required");
+    // U-Boot must not start it before Linux.
+    let uboot = text("uboot-good.config");
+    for sym in ["WDT", "IMX_WATCHDOG", "WATCHDOG_AUTOSTART", "HW_WATCHDOG"] {
+        refused(&check_uboot_config(&format!("{uboot}CONFIG_{sym}=y\n")), &format!("CONFIG_{sym}=y is forbidden"));
+    }
+}
+
+#[test]
 fn kernel_configs() {
     assert!(check_kernel_config(&text("kernel-good.config")).is_ok());
     let r = check_kernel_config(&text("kernel-gpmi-nand.config"));
@@ -305,4 +337,10 @@ fn the_repository_kit_sources_follow_the_rules() {
     for (sym, _) in KERNEL_REQUIRED {
         assert_eq!(cfg.get(*sym).map(String::as_str), Some("y"), "{sym}");
     }
+    assert!(frags.contains("CONFIG_WATCHDOG_OPEN_TIMEOUT=0\n"), "the fragments pin the open timeout to 0");
+    assert!(frags.contains("# CONFIG_WATCHDOG_NOWAYOUT is not set"), "the fragments turn NOWAYOUT off");
+    // The G2 tree enables wdog1 and never routes its reset to the WDOG_B pad.
+    let dts = repo("tools/image/external/board/g2/linux/imx6ull-hp-prime-g2.dts");
+    assert!(dts.contains("&wdog1 {\n\tstatus = \"okay\";"), "wdog1 enabled in the G2 tree");
+    assert!(!dts.lines().any(|l| l.trim_start().starts_with("fsl,ext-reset-output")), "no ext-reset-output");
 }

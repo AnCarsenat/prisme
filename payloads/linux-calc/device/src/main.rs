@@ -1,6 +1,8 @@
 //! `pr1sme`: the program the G2 image starts (`/usr/bin/pr1sme`). It opens the Linux backend
 //! (`prisme-hal-linux`: framebuffer, evdev, sysfs), puts the apps' files on disk, and runs the
-//! launcher until SIGTERM or SIGINT. See `payloads/linux-calc/README.md`.
+//! launcher until SIGTERM or SIGINT, or until the user asks to restart into HP OS (Settings >
+//! System): then it syncs the files and exits with [`EXIT_RESTART_HP_OS`], which the session
+//! script (`/usr/sbin/pr1sme-session`) turns into a reboot. See `payloads/linux-calc/README.md`.
 //!
 //! ```text
 //! pr1sme [--dark] [--root DIR | --mem]
@@ -15,6 +17,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const DEFAULT_ROOT: &str = "/var/lib/pr1sme";
+
+/// Exit status meaning "restart the calculator into HP OS" (Settings > System > Restart to HP
+/// OS). `pr1sme` never reboots by itself: `/usr/sbin/pr1sme-session` (tools/image) runs
+/// `sync; reboot -f` when it sees this status. Keep both in step.
+pub const EXIT_RESTART_HP_OS: u8 = 10;
 
 struct Args {
     dark: bool,
@@ -42,7 +49,7 @@ fn parse(args: impl Iterator<Item = String>, env_root: Option<String>) -> Result
 
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
-    use prisme_hal_linux::{catch_termination, log, Config, Device};
+    use prisme_hal_linux::{catch_termination, log, sync_files, Config, Device};
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -88,9 +95,20 @@ fn main() -> ExitCode {
     };
     let theme = if args.dark { prisme_launcher::DARK } else { prisme_launcher::LIGHT };
     log!("started");
-    prisme_launcher::run_logged(&mut device, theme, fs, &mut |line| log!("{line}"));
-    log!("stopped");
-    ExitCode::SUCCESS
+    let ended = prisme_launcher::run_logged(&mut device, theme, fs, &mut |line| log!("{line}"));
+    // The console goes back to text mode before the session script takes over.
+    drop(device);
+    match ended {
+        prisme_launcher::Ended::Closed => {
+            log!("stopped");
+            ExitCode::SUCCESS
+        }
+        prisme_launcher::Ended::RestartToHpOs => {
+            sync_files();
+            log!("restart to HP OS: files synced, exit {EXIT_RESTART_HP_OS}");
+            ExitCode::from(EXIT_RESTART_HP_OS)
+        }
+    }
 }
 
 /// Python scripts get the apps' files: they start in `/home/user` and reach nothing else.
@@ -159,5 +177,18 @@ mod tests {
         assert_eq!(p(&["--help"], None).err(), Some(String::new()));
         assert_eq!(p(&["--python", "print(1)"], None).unwrap().python.as_deref(), Some("print(1)"));
         assert!(p(&["--python"], None).is_err());
+    }
+
+    #[test]
+    fn restart_code_is_the_one_the_session_script_reboots_on() {
+        // tools/image/.../usr/sbin/pr1sme-session must test the same number; a bad argument (2)
+        // or a failure (1) must never reboot the calculator.
+        let script =
+            include_str!("../../../../tools/image/external/board/common/rootfs-overlay/usr/sbin/pr1sme-session");
+        assert!(
+            script.contains(&format!("\"$status\" -eq {EXIT_RESTART_HP_OS}")),
+            "pr1sme-session reboots on {EXIT_RESTART_HP_OS}"
+        );
+        assert!(![0, 1, 2].contains(&EXIT_RESTART_HP_OS));
     }
 }

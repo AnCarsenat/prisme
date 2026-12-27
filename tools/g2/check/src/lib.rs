@@ -9,9 +9,19 @@
 //!
 //! | File | Rules |
 //! |---|---|
-//! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node; Linux: the OCOTP (fuse) node disabled |
-//! | `linux.config` | no modules, no MTD at all, no OCOTP nvmem, no MMC, no PF1550 drivers, no cpufreq, no `/dev/mem`, no I2C or SPI userspace access; an initramfs and the USB serial gadget |
-//! | `u-boot.config` | the `mx6ull_prime` board; environment in RAM only; the read-only command set (`PRISME_READONLY`); no NAND, MTD, UBI, MMC, SPI flash, fuse, DFU, fastboot, SDP, mass-storage, bmode, saveenv, PMIC, regulator or GPIO commands |
+//! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node; Linux: the OCOTP (fuse) node disabled; a watchdog (`fsl,imx21-wdt`) enabled for the restart, none with `fsl,ext-reset-output` |
+//! | `linux.config` | no modules, no MTD at all, no OCOTP nvmem, no MMC, no PF1550 drivers, no cpufreq, no `/dev/mem`, no I2C or SPI userspace access; an initramfs and the USB serial gadget; the i.MX watchdog driver (restart), a watchdog left running before Linux fed until userspace takes it, forever (`WATCHDOG_OPEN_TIMEOUT=0`), no `WATCHDOG_NOWAYOUT` |
+//! | `u-boot.config` | the `mx6ull_prime` board; environment in RAM only; the read-only command set (`PRISME_READONLY`); no NAND, MTD, UBI, MMC, SPI flash, fuse, DFU, fastboot, SDP, mass-storage, bmode, saveenv, PMIC, regulator or GPIO commands; no watchdog driver (nothing starts the watchdog before Linux) |
+//!
+//! **The watchdog.** "Restart to HP OS" (Settings) reboots through the i.MX watchdog's restart
+//! handler (`imx2_wdt`): it resets the chip and the boot ROM starts again. The watchdog must
+//! never reset the calculator by itself while Pr1sme runs. Nothing starts it: U-Boot has no
+//! watchdog driver, Linux's driver only arms it to restart, and nothing in the image opens
+//! `/dev/watchdog`. If something before Linux did leave it running (a fuse, the ROM), Linux
+//! feeds it (`WATCHDOG_HANDLE_BOOT_ENABLED`) for as long as nobody opens it
+//! (`WATCHDOG_OPEN_TIMEOUT=0`), so it never bites. `fsl,ext-reset-output` is refused: it makes
+//! the reset go out on the WDOG_B pad, whose wiring on the G2 is unknown, instead of resetting
+//! the chip.
 //! | `u-boot-dtb.imx` | an i.MX IVT without plugin; its DCD (run by the ROM) writes only the clock, pin and DRAM controllers; no help text of a command `PRISME_READONLY` compiles out |
 //! | `ramboot.uu` | only `SDP: boot -nojump`, `SDP: write -addr` and `SDP: jump -ivt` lines (no `FB:`, `ucmd`, flash, NAND, fuse, burn, erase…); every write inside DRAM, below U-Boot's relocation area, overlapping neither U-Boot nor another write, at the address U-Boot's environment boots from |
 //! | `zImage`, `rootfs.cpio.uboot` | a zImage within the size budget; a U-Boot ramdisk image whose CRC32 matches |
@@ -87,6 +97,7 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
     };
     let mut nand_nodes = 0;
     let mut ocotp_seen = false;
+    let mut wdog_enabled = 0;
     root.walk(&mut |path, node, enabled| {
         let compat = node.strings("compatible");
         let is_nand = any_contains(&compat, &["gpmi-nand", "nand-controller"])
@@ -112,6 +123,17 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
         if enabled && any_contains(&compat, &["pf1550", "pfuze"]) {
             r.fail(format!("{tag}: PMIC node {path} ({}) is enabled", compat.join(", ")));
         }
+        if which == Dtb::Linux && enabled && any_contains(&compat, &["fsl,imx21-wdt"]) {
+            if node.prop("fsl,ext-reset-output").is_some() {
+                r.fail(format!(
+                    "{tag}: watchdog {path} has fsl,ext-reset-output (the reset would go to the WDOG_B pad, \
+                     unknown on the G2, not to the chip)"
+                ));
+            } else {
+                wdog_enabled += 1;
+                r.ok(format!("{tag}: watchdog {path} enabled, resets the chip itself (restart)"));
+            }
+        }
         if which == Dtb::Linux && any_contains(&compat, &["ocotp"]) {
             ocotp_seen = true;
             if enabled {
@@ -123,6 +145,9 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
     });
     if nand_nodes == 0 {
         r.fail(format!("{tag}: no NAND controller node found: is this the i.MX6ULL G2 device tree?"));
+    }
+    if which == Dtb::Linux && wdog_enabled == 0 {
+        r.fail(format!("{tag}: no enabled i.MX watchdog (fsl,imx21-wdt): Linux could not restart into HP OS"));
     }
     if which == Dtb::Linux && !ocotp_seen {
         r.fail(format!("{tag}: no OCOTP node found: is this the i.MX6ULL G2 device tree?"));
@@ -213,12 +238,16 @@ pub const KERNEL_FORBIDDEN: &[(&str, &str)] = &[
     ("DEVMEM", "no /dev/mem: userspace cannot poke the fuse controller"),
     ("I2C_CHARDEV", "no userspace I2C: nothing can write the PMIC"),
     ("SPI_SPIDEV", "no userspace SPI"),
+    ("WATCHDOG_NOWAYOUT", "a watchdog once opened could never be stopped"),
+    ("SOFT_WATCHDOG", "no software watchdog that could reboot by itself"),
 ];
 
 /// Kernel options the RAM boot needs.
 pub const KERNEL_REQUIRED: &[(&str, &str)] = &[
     ("BLK_DEV_INITRD", "the root filesystem is an initramfs in RAM"),
     ("USB_G_SERIAL", "the console over the USB cable"),
+    ("IMX2_WDT", "the i.MX watchdog's restart handler: Restart to HP OS"),
+    ("WATCHDOG_HANDLE_BOOT_ENABLED", "a watchdog left running before Linux is fed, never bites"),
 ];
 
 /// Check the kernel `.config`.
@@ -229,6 +258,16 @@ pub fn check_kernel_config(text: &str) -> Report {
         r.fail("linux.config: not an i.MX6UL/ULL ARM kernel configuration".to_string());
     }
     check_config(&mut r, "linux.config", &cfg, KERNEL_FORBIDDEN, KERNEL_REQUIRED);
+    // Not a y/n option: 0 means fed until userspace opens it, however long that takes.
+    match cfg.get("WATCHDOG_OPEN_TIMEOUT").map(String::as_str) {
+        Some("0") | None => {
+            r.ok("linux.config: CONFIG_WATCHDOG_OPEN_TIMEOUT=0 (Linux feeds a running watchdog forever)")
+        }
+        Some(v) => r.fail(format!(
+            "linux.config: CONFIG_WATCHDOG_OPEN_TIMEOUT={v}: Linux would stop feeding a running watchdog after {v} s \
+             and it would reset the calculator (must be 0)"
+        )),
+    }
     r
 }
 
@@ -268,6 +307,12 @@ pub const UBOOT_FORBIDDEN: &[(&str, &str)] = &[
     ("CMD_SPI", "raw SPI transfers"),
     ("CMD_EXT4_WRITE", "filesystem writes"),
     ("FAT_WRITE", "filesystem writes"),
+    ("WATCHDOG", "no watchdog started before Linux"),
+    ("WATCHDOG_AUTOSTART", "no watchdog started before Linux"),
+    ("HW_WATCHDOG", "no watchdog started before Linux"),
+    ("IMX_WATCHDOG", "no watchdog started before Linux"),
+    ("WDT", "no watchdog started before Linux"),
+    ("WDT_*", "no watchdog driver"),
 ];
 
 /// U-Boot options the RAM boot needs.

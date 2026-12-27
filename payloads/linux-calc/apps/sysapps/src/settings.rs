@@ -1,12 +1,18 @@
 //! Settings, in four tabs: **Calc** (angle, CAS results, entry), **Display** (theme,
-//! brightness), **System** (date, time, battery, engine, build; reset settings) and **Exam**
+//! brightness), **System** (date, time, battery, engine, build; reset settings, restart to HP
+//! OS) and **Exam**
 //! (exam mode: which apps it blocks, what happens to your files, a password to leave early, a
 //! time limit; and whether this build is an official release). The exam settings are locked
 //! while exam mode runs.
 //!
 //! Keys: ←→ or 1–4 change tab, ↑↓ choose a setting, Enter changes it, + and − set brightness,
 //! Esc leaves. Touch: tap a tab, tap a setting (brightness: left half darker, right half
-//! brighter). Reset and exam mode ask first.
+//! brighter). Reset, restart and exam mode ask first.
+//!
+//! **Restart to HP OS** closes Pr1sme and restarts the calculator into HP's own system
+//! ([`AppAction::RestartToHpOs`]). Not during an exam: the row then says to leave exam mode
+//! first (through its password), so hidden files are brought back the normal way and the
+//! password cannot be skipped from the menu.
 
 use alloc::format;
 use alloc::string::String;
@@ -30,6 +36,11 @@ const TABS: [&str; 4] = ["Calc", "Display", "System", "Exam"];
 const PAGES: [&str; 4] = [">Page 1/4", ">Page 2/4", ">Page 3/4", ">Page 4/4"];
 /// Right edge of the labels; fields start after it.
 const LABEL_RIGHT: i32 = 128;
+const RESTART_LABEL: &str = "Restart to HP OS";
+/// The restart question: Pr1sme runs from RAM, and a BOOT_MODE1 short left in place would
+/// bring the ROM's USB loading mode back instead of HP OS (docs/GUIDE.md).
+const RESTART_QUESTION: &str = "Restart into HP OS? Pr1sme closes; unsaved work is lost. Remove any short on the \
+     BOOT_MODE1 pad first, or the calculator restarts into USB loading mode.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -42,6 +53,7 @@ enum Action {
     Theme,
     Brightness,
     Reset,
+    RestartHpOs,
     Exam,
     ExamData,
     ExamPin,
@@ -53,6 +65,7 @@ enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ask {
     Reset,
+    RestartHpOs,
     EnterExam,
     LeaveExam,
     /// Typing a new password (digits).
@@ -130,6 +143,11 @@ impl Settings {
                 Row::Info("CAS engine", self.cas_engine.clone()),
                 Row::Info("Build", self.build.describe()),
                 Row::Act(Action::Reset, "Reset settings", "Reset".into()),
+                if sys.exam {
+                    Row::Info(RESTART_LABEL, "leave exam mode first".into())
+                } else {
+                    Row::Act(Action::RestartHpOs, RESTART_LABEL, "Restart".into())
+                },
             ],
             _ => {
                 let verdict = if self.build.is_official() {
@@ -316,6 +334,8 @@ impl Settings {
                     if up { (sys.brightness + 10).min(100) } else { sys.brightness.saturating_sub(10).max(10) };
             }
             Action::Reset => self.ask = Some(Ask::Reset),
+            Action::RestartHpOs if !sys.exam => self.ask = Some(Ask::RestartHpOs),
+            Action::RestartHpOs => {}
             Action::Exam => {
                 self.pin.clear();
                 self.ask = Some(match (sys.exam, sys.exam_cfg.has_pin()) {
@@ -335,9 +355,13 @@ impl Settings {
         }
     }
 
-    fn confirm(&mut self, sys: &mut System) {
+    /// The question was answered OK.
+    fn confirm(&mut self, sys: &mut System) -> AppAction {
         match self.ask.take() {
             Some(Ask::Reset) => sys.reset_settings(),
+            // Exam mode may have started since the question (a script, a timer): ask again later.
+            Some(Ask::RestartHpOs) if sys.exam => self.message = Some("Leave exam mode first."),
+            Some(Ask::RestartHpOs) => return AppAction::RestartToHpOs,
             Some(Ask::EnterExam) => sys.exam = true,
             Some(Ask::LeaveExam) => sys.exam = false,
             Some(Ask::SetPin) => {
@@ -353,6 +377,7 @@ impl Settings {
             }
             None => {}
         }
+        AppAction::Redraw
     }
 
     fn set_tab(&mut self, t: usize) {
@@ -434,6 +459,7 @@ impl App for Settings {
             Action::Theme => "Light or dark paper",
             Action::Brightness => "+ and -, or tap the left or right half",
             Action::Reset => "Angle, CAS, entry, theme, brightness to defaults",
+            Action::RestartHpOs => "Close Pr1sme and start HP's own system",
             Action::Exam if sys.exam => "Leave exam mode (password if set)",
             Action::Exam => "Start exam mode with the settings below",
             Action::ExamData => "What happens to /home/user during the exam",
@@ -447,7 +473,7 @@ impl App for Settings {
         if let Some(ask) = self.ask {
             let typing = matches!(ask, Ask::SetPin | Ask::LeavePin);
             match ev {
-                Event::Key { key: Key::Enter, pressed: true } => self.confirm(sys),
+                Event::Key { key: Key::Enter, pressed: true } => return self.confirm(sys),
                 Event::Key { key: Key::Esc, pressed: true } => self.ask = None,
                 Event::Key { key: Key::Backspace, pressed: true } if typing => {
                     self.pin.pop();
@@ -522,7 +548,7 @@ impl App for Settings {
         }
         match (self.ask.is_some(), index) {
             (true, 4) => self.ask = None,
-            (true, 5) => self.confirm(sys),
+            (true, 5) => return self.confirm(sys),
             (false, 0) => {
                 if let Some(a) = self.actions(sys).get(self.sel).copied() {
                     self.act(a, sys, true);
@@ -618,6 +644,7 @@ impl App for Settings {
         let stars: String = self.pin.chars().map(|_| '*').collect();
         let line = match self.ask {
             Some(Ask::Reset) => Some(String::from("Reset all settings to their defaults?")),
+            Some(Ask::RestartHpOs) => Some(String::from(RESTART_QUESTION)),
             Some(Ask::EnterExam) => Some(String::from(match sys.exam_cfg.data {
                 ExamData::Erase => "Enter exam mode? Your files will be ERASED.",
                 ExamData::Hide => "Enter exam mode? Your files are hidden until it ends.",
@@ -629,10 +656,16 @@ impl App for Settings {
             None => self.message.map(String::from),
         };
         if let Some(q) = line {
-            let y = TOP + CONTENT.size.height as i32 - ROW_H;
-            fill_rect(fb, Rectangle::new(Point::new(0, y - 3), Size::new(WIDTH_I as u32, ROW_H as u32 + 3)), t.paper);
+            // One line at the bottom; a long question wraps and its strip grows upwards.
+            let lines = prisme_ui::font::wrap(&q, WIDTH_I - 20);
+            let extra = (lines.len().max(1) as i32 - 1) * prisme_ui::font::LROW;
+            let y = TOP + CONTENT.size.height as i32 - ROW_H - extra;
+            let h = ROW_H + 3 + extra;
+            fill_rect(fb, Rectangle::new(Point::new(0, y - 3), Size::new(WIDTH_I as u32, h as u32)), t.paper);
             let _ = Line::new(Point::new(0, y - 3), Point::new(WIDTH_I - 1, y - 3)).into_styled(hair).draw(fb);
-            text(fb, &q, Point::new(10, y), MonoTextStyle::new(LABEL, t.accent));
+            for (k, l) in lines.iter().enumerate() {
+                text(fb, l, Point::new(10, y + k as i32 * prisme_ui::font::LROW), MonoTextStyle::new(LABEL, t.accent));
+            }
         }
     }
 }
