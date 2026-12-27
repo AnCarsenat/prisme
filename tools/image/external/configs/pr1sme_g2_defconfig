@@ -49,6 +49,8 @@ BR2_SYSTEM_DHCP=""
 # BR2_PACKAGE_IFUPDOWN_SCRIPTS is not set
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_PRISME_PATH)/board/common/rootfs-overlay $(BR2_EXTERNAL_PRISME_PATH)/board/g2/rootfs-overlay"
 BR2_ROOTFS_DEVICE_TABLE="system/device_table.txt $(BR2_EXTERNAL_PRISME_PATH)/board/common/permissions.txt"
+# `reboot -s` (package/pr1sme-reboot-usb): restart into the boot ROM's USB loading mode.
+BR2_PACKAGE_PR1SME_REBOOT_USB=y
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_PRISME_PATH)/board/common/post-build.sh"
 
 # Kernel: the 6.18 long-term series as pinned (and hashed) by this Buildroot release.
@@ -56,12 +58,13 @@ BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_LATEST_6_18=y
 BR2_LINUX_KERNEL_USE_DEFCONFIG=y
 BR2_LINUX_KERNEL_DEFCONFIG="imx_v6_v7"
+# Pr1sme's kernel patches (board/common/linux/patches: pr1sme-reboot-usb, `reboot -s`) and the
+# display's (board/g2/linux/patches: DRM mxsfb 8-bit serial RGB, the G2 panel driver).
+BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/patches"
 BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux.fragment $(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/linux.fragment"
 BR2_LINUX_KERNEL_ZIMAGE=y
 BR2_LINUX_KERNEL_DTS_SUPPORT=y
 BR2_LINUX_KERNEL_CUSTOM_DTS_PATH="$(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/imx6ull-hp-prime-g2.dts"
-# The display (milestone 2): DRM mxsfb's 8-bit serial RGB bus and the G2 panel driver.
-BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/patches"
 
 # Userspace: BusyBox (default). MicroPython (ADR-0015) is not Buildroot's package but the
 # pinned, tested static build of tools/micropython/build.sh --arm, installed by post-build.sh,

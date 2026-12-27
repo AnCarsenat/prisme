@@ -163,8 +163,9 @@ the same time; ratio = cell volts ÷ (raw × 3.3 / 4095). Put it on the kernel c
 8. Is mainline DRM mxsfb usable for 8-bit serial RGB, or is a patch needed? *A patch is needed (the code has no such mode); Pr1sme's port (milestone 2) waits for the next RAM boot: colours, orientation, timings, and whether PF1550 LDO1 is on without Linux touching the PMIC.*
 9. Does U-Boot SDP or `bmode usb` (software entry to SDP) work reliably on our units? This would remove the case-opening step after first install.
 10. What are real power draw and idle drain with our payload, and does PF1550 power-off / ON-key wake work?
-11. After a RAM boot over SDP, does a watchdog reset (Linux `reboot`, Pr1sme's Settings > System > Restart to HP OS) start HP OS from NAND, or does the ROM keep the Serial Download boot mode latched when RESET was pressed with the short (SRC_SBMR2 BMOD) and come back as `15a2:0080`? Is the RESET button POR_B? Read-only to find out: `reboot` from the console, with the short removed.
-12. Battery: is the ADC-to-cell line straight (more calibration points than the one in §0), and what reference does ADC1 really use?
+11. After a RAM boot over SDP, does a watchdog reset (Linux `reboot`, Pr1sme's Settings > System > Restart to HP OS) start HP OS from NAND, or does the ROM keep the Serial Download boot mode latched when RESET was pressed with the short (SRC_SBMR2 BMOD) and come back as `15a2:0080`? Is the RESET button POR_B? Read-only to find out: `reboot -h` from the console, with the short removed.
+12. Does `reboot -s` (Pr1sme's `pr1sme-reboot-usb`: `SRC_GPR9 = 0x20`, `SRC_GPR10` bit 28, `SRC_SCR` warm-reset enable, then the WDOG1 software reset) bring the ROM back as `15a2:0080` without the short? With `warm_reset=0` (a cold reset, Linux's default `SRC_SCR`) too? (§1, route (b), "reported unreliable after a watchdog reset".)
+13. Battery: is the ADC-to-cell line straight (more calibration points than the one in §0), and what reference does ADC1 really use?
 
 ## Recommended safe first test (human-run, gated per ADR-0007)
 

@@ -60,7 +60,8 @@ The values are shared by every app, like the Home variables A..Z:
 
 Shift+Home, as on HP OS. Four pages (←→ or 1–4, or the **Page** soft key): **Calc** (angle,
 CAS results, entry, number format, textbook display), **Display** (theme, brightness),
-**System** (date, time, battery, CAS engine, build; reset settings, restart to HP OS) and
+**System** (date, time, battery, CAS engine, build; reset settings, restart to HP OS, USB
+loading mode) and
 **Exam** (exam mode and its settings). ↑↓ choose a field, Enter (or **Edit**) changes it.
 
 **Restart to HP OS** (System) closes Pr1sme and restarts the calculator into HP's own system.
@@ -72,6 +73,13 @@ cannot be chosen: leaving early goes through Settings > Exam and its password, w
 hidden files back; HP OS has its own exam mode. How it works: `pr1sme` exits with status 10 and
 the image's session script reboots (`payloads/linux-calc/README.md`); in the simulator it
 prints a line and closes.
+
+**USB loading mode** (System; help line *Restart into USB loading mode (for a new kit)*) closes
+Pr1sme and restarts the chip into its boot ROM's USB loading mode, so the next RAM boot needs no
+short on BOOT_MODE1 (`docs/GUIDE.md`, step 9). It asks first: *Restart into USB loading mode?
+Pr1sme closes; the calculator waits for a computer (screen dark) until you run the RAM boot
+again or press RESET.* The same keys and the same exam rule as Restart to HP OS. How it works:
+`pr1sme` exits with status 11 and the session script runs `reboot -s`.
 
 ## Solve
 

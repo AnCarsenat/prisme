@@ -44,7 +44,7 @@ enum ToCalc {
 enum ToWindow {
     Frame,
     Sleep,
-    /// The calculator stopped (Settings > Restart to HP OS): close the window.
+    /// The calculator stopped (Settings > Restart to HP OS or into USB loading mode): close the window.
     Quit,
 }
 
@@ -358,9 +358,15 @@ fn main() {
     let quit = event_loop.create_proxy();
     let calc = std::thread::spawn(move || {
         let ended = prisme_launcher::run_logged(&mut sim, theme, files(mem), &mut |line| eprintln!("{line}"));
-        if ended == prisme_launcher::Ended::RestartToHpOs {
-            // There is no HP OS here: say what the calculator would do, and close like Pr1sme.
-            eprintln!("Simulator: this would restart the calculator into HP OS. Closing the simulator.");
+        // There is no HP OS or boot ROM here: say what the calculator would do, and close like
+        // Pr1sme.
+        let what = match ended {
+            prisme_launcher::Ended::RestartToHpOs => Some("restart the calculator into HP OS"),
+            prisme_launcher::Ended::RestartToUsbLoading => Some("restart the calculator into USB loading mode"),
+            prisme_launcher::Ended::Closed => None,
+        };
+        if let Some(what) = what {
+            eprintln!("Simulator: this would {what}. Closing the simulator.");
             let _ = quit.send_event(ToWindow::Quit);
         }
     });

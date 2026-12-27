@@ -37,8 +37,14 @@ Kernel fragment: no modules (all drivers built in), tickless (`NO_HZ_IDLE`), ini
 DRM fbdev emulation (`/dev/fb0`), suspend, Landlock (it keeps Python scripts in the home
 folder, away from what an exam hides: `docs/PYTHON.md`), no framebuffer console (the
 launcher owns the screen; the console is the serial port), and the i.MX watchdog driver for its
-restart handler only (`reboot`: Settings > Restart to HP OS; nothing starts the watchdog, and
-one left running before Linux is fed forever, so it never resets the calculator by itself). `build.sh` rebuilds the kernel when
+restart handler only (`reboot -h`: Settings > Restart to HP OS; nothing starts the watchdog, and
+one left running before Linux is fed forever, so it never resets the calculator by itself).
+`board/common/linux/patches` adds `pr1sme-reboot-usb`, the restart into the boot ROM's USB
+loading mode (`reboot -s`, plain `reboot`: Settings > USB loading mode): on the restart command
+`usb` only, it sets the SRC boot-mode override (`SRC_GPR9 = 0x20`, `SRC_GPR10` bit 28, as U-Boot's
+`bmode usb`) and `SRC_SCR`'s warm-reset enable; any other restart clears the override. The
+`reboot` command is Pr1sme's (`package/pr1sme-reboot-usb`, in place of BusyBox's link):
+`-s` (default), `-h`, `--help`, anything else refused. `build.sh` rebuilds the kernel when
 the fragment changed since the last build.
 
 ### Sizes (QEMU image, 2026-12-24)
@@ -65,7 +71,7 @@ about 30 seconds. Disk: 316 MB of sources, 3.3 GB of build output (`~/.cache/pri
   [`/etc/inittab`](external/board/common/rootfs-overlay/etc/inittab): mounts, `rcS`, then
   `/usr/sbin/pr1sme-session` with `respawn` (it runs `/usr/bin/pr1sme` and pauses a second if
   it exits, so init restarts it without a tight loop; exit status 10, Settings > Restart to HP
-  OS, makes it `sync; reboot -f` instead), and a root shell on the serial console (press Enter).
+  OS, makes it `reboot -h` instead, 11, Settings > USB loading mode, `reboot -s`), and a root shell on the serial console (press Enter).
 - pr1sme keeps the apps' files under `/var/lib/pr1sme` (its default `PRISME_ROOT`, in RAM: the
   initramfs) and seeds its home folder there on start. The rootfs also has a real `/home/user`
   (`programs/hello.py`, `notes.txt`) owned by an unprivileged `user` (uid 1000, in the

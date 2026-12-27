@@ -35,6 +35,8 @@ BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS=y
 BR2_SYSTEM_DHCP=""
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_PRISME_PATH)/board/common/rootfs-overlay"
 BR2_ROOTFS_DEVICE_TABLE="system/device_table.txt $(BR2_EXTERNAL_PRISME_PATH)/board/common/permissions.txt"
+# `reboot -s` (package/pr1sme-reboot-usb): restart into the boot ROM's USB loading mode.
+BR2_PACKAGE_PR1SME_REBOOT_USB=y
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_PRISME_PATH)/board/common/post-build.sh"
 
 # Kernel: the 6.18 long-term series as pinned (and hashed) by this Buildroot release.
@@ -42,10 +44,11 @@ BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_LATEST_6_18=y
 BR2_LINUX_KERNEL_USE_DEFCONFIG=y
 BR2_LINUX_KERNEL_DEFCONFIG="imx_v6_v7"
+# Pr1sme's kernel patches (board/common/linux/patches: pr1sme-reboot-usb, `reboot -s`), and the
+# G2's display patches (board/g2/linux/patches): QEMU's LCDIF then proves the patched mxsfb still
+# drives an ordinary parallel panel (the EVK's), which the smoke test checks.
+BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/patches"
 BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux.fragment"
-# The G2's kernel patches too (board/g2/linux/patches): QEMU's LCDIF then proves the patched
-# mxsfb still drives an ordinary parallel panel (the EVK's), which the smoke test checks.
-BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/patches"
 BR2_LINUX_KERNEL_ZIMAGE=y
 BR2_LINUX_KERNEL_DTS_SUPPORT=y
 BR2_LINUX_KERNEL_INTREE_DTS_NAME="nxp/imx/imx6ul-14x14-evk"

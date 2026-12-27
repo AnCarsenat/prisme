@@ -30,3 +30,14 @@ CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y
 CONFIG_WATCHDOG_OPEN_TIMEOUT=0
 # CONFIG_WATCHDOG_NOWAYOUT is not set
 # CONFIG_SOFT_WATCHDOG is not set
+# Restart into USB loading mode (Settings > System: pr1sme exits 11, pr1sme-session runs
+# `reboot -s`): board/common/linux/patches/0001 adds pr1sme-reboot-usb, which on that restart
+# command only sets the SRC boot-mode override (SRC_GPR9 = 0x20, SRC_GPR10 bit 28, as U-Boot's
+# `bmode usb`) and SRC_SCR's warm-reset enable; the watchdog above then resets the chip into
+# the boot ROM's Serial Download mode. No restart may write a register a device tree names
+# (syscon-reboot, the reboot-mode drivers), and the SRC is no syscon. Checked by tools/g2/check.sh.
+CONFIG_PR1SME_REBOOT_USB=y
+# CONFIG_POWER_RESET_SYSCON is not set
+# CONFIG_SYSCON_REBOOT_MODE is not set
+# CONFIG_NVMEM_REBOOT_MODE is not set
+# CONFIG_REBOOT_MODE is not set

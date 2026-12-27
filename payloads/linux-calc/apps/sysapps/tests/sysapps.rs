@@ -84,6 +84,36 @@ fn restart_to_hp_os_asks_and_is_refused_during_an_exam() {
 }
 
 #[test]
+fn restart_into_usb_loading_mode_asks_and_is_refused_during_an_exam() {
+    let enter = Event::Key { key: Key::Enter, pressed: true };
+    let esc = Event::Key { key: Key::Esc, pressed: true };
+    let (mut app, mut s) = (settings(), System::default());
+    press(&mut app, &mut s, &[Key::D3, Key::Down, Key::Down]); // System: USB loading mode
+    assert_eq!(app.handle(enter, &mut s), AppAction::Redraw, "asks first");
+    assert_eq!(app.handle(esc, &mut s), AppAction::Redraw, "Esc: no");
+    assert_eq!(app.handle(enter, &mut s), AppAction::Redraw);
+    assert_eq!(app.softkey(4, &mut s), AppAction::Redraw, "cancel: no");
+    app.handle(enter, &mut s);
+    assert_eq!(app.handle(enter, &mut s), AppAction::RestartToUsbLoading, "Enter: yes");
+    app.handle(enter, &mut s);
+    assert_eq!(app.softkey(5, &mut s), AppAction::RestartToUsbLoading, "OK: yes");
+
+    // Exam mode started while the question was open: refused.
+    app.handle(enter, &mut s);
+    s.exam = true;
+    assert_eq!(app.handle(enter, &mut s), AppAction::Redraw);
+
+    // During an exam neither restart row is a choice.
+    let (mut app, mut s) = (settings(), System { exam: true, ..System::default() });
+    press(&mut app, &mut s, &[Key::D3]);
+    for k in [Key::Down, Key::Down, Key::Enter, Key::Enter, Key::Down, Key::Enter, Key::Enter] {
+        let a = app.handle(Event::Key { key: k, pressed: true }, &mut s);
+        assert!(!matches!(a, AppAction::RestartToUsbLoading | AppAction::RestartToHpOs));
+    }
+    assert!(s.exam);
+}
+
+#[test]
 fn exam_mode_asks_on_the_way_in_and_out() {
     let (mut app, mut s) = (settings(), System::default());
     press(&mut app, &mut s, &[Key::D4, Key::Enter]);

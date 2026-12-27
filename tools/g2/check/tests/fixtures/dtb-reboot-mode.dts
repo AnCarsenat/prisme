@@ -1,0 +1,47 @@
+// Test fixture for tools/g2/check (prisme-g2-check): dtb-reboot-mode
+/dts-v1/;
+/ {
+	model = "fixture";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	reset-controller@20d8000 {
+		compatible = "fsl,imx6ul-src", "fsl,imx51-src";
+		reg = <0x020d8000 0x4000>;
+	};
+	reboot-mode {
+		compatible = "syscon-reboot-mode";
+		offset = <0x40>;
+		mode-usb = <0x20>;
+	};
+	reboot {
+		compatible = "syscon-reboot";
+		offset = <0x0>;
+		value = <0x1>;
+	};
+	watchdog@20bc000 {
+		compatible = "fsl,imx6ul-wdt", "fsl,imx21-wdt";
+		status = "okay";
+	};
+	soc {
+		
+		nand-controller@1806000 {
+			compatible = "fsl,imx6q-gpmi-nand";
+			status = "disabled";
+		};
+		efuse@21bc000 {
+			compatible = "fsl,imx6ull-ocotp", "syscon";
+			status = "disabled";
+		};
+		i2c@21a0000 {
+			compatible = "fsl,imx6ul-i2c", "fsl,imx21-i2c";
+			pmic@8 {
+				compatible = "nxp,pf1550";
+				status = "disabled";
+			};
+		};
+		keypad@20b8000 {
+			compatible = "fsl,imx6ul-kpp", "fsl,imx21-kpp";
+			
+		};
+	};
+};

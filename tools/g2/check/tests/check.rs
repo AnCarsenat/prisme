@@ -111,6 +111,78 @@ fn nothing_may_let_a_running_watchdog_reset_the_calculator() {
     }
 }
 
+/// `reboot -s` writes only the SRC's boot-mode override: the SRC where the driver expects it,
+/// no generic register map over it, no restart writes named by the device tree.
+#[test]
+fn reboot_usb_writes_only_the_src_boot_mode_override() {
+    refused(&check_dtb(&read("dtb-src-syscon.dtb"), Dtb::Linux), "is a syscon");
+    refused(&check_dtb(&read("dtb-src-moved.dtb"), Dtb::Linux), "is not at 0x020d8000");
+    refused(&check_dtb(&read("dtb-src-missing.dtb"), Dtb::Linux), "0 SRC nodes");
+    refused(&check_dtb(&read("dtb-src-twice.dtb"), Dtb::Linux), "2 SRC nodes");
+    let r = check_dtb(&read("dtb-reboot-mode.dtb"), Dtb::Linux);
+    refused(&r, "/reboot-mode (syscon-reboot-mode) writes a register");
+    refused(&r, "/reboot (syscon-reboot) writes a register");
+    // U-Boot's tree is not asked for an SRC (U-Boot has no bmode: CMD_BMODE is refused).
+    assert!(check_dtb(&read("dtb-src-missing.dtb"), Dtb::UBoot).is_ok());
+    refused(&check_uboot_config(&(text("uboot-good.config") + "CONFIG_CMD_BMODE=y\n")), "CONFIG_CMD_BMODE=y");
+
+    let good = text("kernel-good.config");
+    let swap = |from: &str, to: &str| {
+        assert!(good.contains(from), "{from}");
+        check_kernel_config(&good.replace(from, to))
+    };
+    refused(
+        &swap("CONFIG_PR1SME_REBOOT_USB=y", "# CONFIG_PR1SME_REBOOT_USB is not set"),
+        "CONFIG_PR1SME_REBOOT_USB=y is required",
+    );
+    refused(
+        &swap("# CONFIG_POWER_RESET_SYSCON is not set", "CONFIG_POWER_RESET_SYSCON=y"),
+        "CONFIG_POWER_RESET_SYSCON=y is forbidden",
+    );
+    refused(&swap("# CONFIG_REBOOT_MODE is not set", "CONFIG_REBOOT_MODE=y"), "CONFIG_REBOOT_MODE=y is forbidden");
+    for sym in ["SYSCON_REBOOT_MODE", "NVMEM_REBOOT_MODE"] {
+        refused(&check_kernel_config(&format!("{good}CONFIG_{sym}=y\n")), &format!("CONFIG_{sym}=y is forbidden"));
+    }
+}
+
+/// The driver's patch: exactly the four writes, with U-Boot's `bmode usb` values.
+#[test]
+fn the_reboot_usb_driver_writes_exactly_the_boot_mode_override() {
+    let patch = repo("tools/image/external/board/common/linux/patches/0001-power-reset-add-pr1sme-reboot-usb.patch");
+    let r = check_reboot_usb_patch(&patch);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(patch.contains(from), "{from}");
+        check_reboot_usb_patch(&patch.replacen(from, to, 1))
+    };
+    // Another boot config (0x10 is the 6Q's `usb`, QSPI on the 6UL).
+    refused(&swap("0x00000020\t/* U-Boot", "0x00000010\t/* U-Boot"), "BOOT_CFG_SERIAL_DOWNLOADER must be 0x00000020");
+    refused(&swap("#define SRC_GPR9\t\t\t0x40", "#define SRC_GPR9\t\t\t0x48"), "SRC_GPR9 must be 0x40");
+    refused(&swap("#define SRC_BASE\t\t\t0x020d8000", "#define SRC_BASE\t\t\t0x021bc000"), "SRC_BASE");
+    // A write to another register, or through another primitive.
+    refused(
+        &swap(
+            "+\t\twritel(BOOT_CFG_SERIAL_DOWNLOADER, src + SRC_GPR9);",
+            "+\t\twritel(BOOT_CFG_SERIAL_DOWNLOADER, src + 0x10);",
+        ),
+        "unexpected register write",
+    );
+    refused(
+        &swap(
+            "+\t\twritel(BOOT_CFG_SERIAL_DOWNLOADER, src + SRC_GPR9);",
+            "+\t\twritel_relaxed(BOOT_CFG_SERIAL_DOWNLOADER, src + SRC_GPR9);",
+        ),
+        "writel_relaxed",
+    );
+    let extra =
+        patch.replacen("+\treturn NOTIFY_DONE;\n+}", "+\twritel(0, src + SRC_GPR9);\n+\treturn NOTIFY_DONE;\n+}", 1);
+    assert_ne!(extra, patch);
+    refused(&check_reboot_usb_patch(&extra), "unexpected register write `writel(0, src + SRC_GPR9);`");
+    refused(&swap("res.start != SRC_BASE", "res.start == 0"), "another address");
+    refused(&swap(r#"!strcmp(cmd, "usb")"#, "cmd"), "restart command");
+    refused(&check_reboot_usb_patch("+int x;\n"), "no register write");
+}
+
 #[test]
 fn kernel_configs() {
     assert!(check_kernel_config(&text("kernel-good.config")).is_ok());
@@ -354,4 +426,12 @@ fn the_repository_kit_sources_follow_the_rules() {
     let dts = repo("tools/image/external/board/g2/linux/imx6ull-hp-prime-g2.dts");
     assert!(dts.contains("&wdog1 {\n\tstatus = \"okay\";"), "wdog1 enabled in the G2 tree");
     assert!(!dts.lines().any(|l| l.trim_start().starts_with("fsl,ext-reset-output")), "no ext-reset-output");
+    // `reboot -s`: the fragments build the driver and switch the device-tree-driven restart
+    // writers off; the G2 tree adds none and leaves the SRC as the SoC file has it.
+    for sym in ["POWER_RESET_SYSCON", "SYSCON_REBOOT_MODE", "NVMEM_REBOOT_MODE", "REBOOT_MODE"] {
+        assert!(frags.contains(&format!("# CONFIG_{sym} is not set")), "the fragments do not turn {sym} off");
+    }
+    for bad in ["syscon-reboot", "reboot-mode", "&src"] {
+        assert!(!dts.contains(bad), "the G2 tree has {bad}");
+    }
 }
