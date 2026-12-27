@@ -13,11 +13,16 @@
 # MicroPython from the serial shell (and has it read a file in the home folder), runs scripts
 # the way the apps do (pr1sme --python: a script's file is on the apps' disk; with an exam store
 # present, neither the driver nor a script going round it can read it: Landlock), kills pr1sme
-# and waits for init to start it again. Last, it chooses Settings > System > Restart to HP OS
+# and waits for init to start it again. Then it chooses Settings > System > Restart to HP OS
 # with the keyboard (Shift+Home, 3, Down, Enter, Enter): pr1sme exits 10, pr1sme-session
 # reboots, the i.MX watchdog resets the emulated chip and QEMU boots the image again (a
-# fresh initramfs: a file left in /tmp is gone). PRISME_SMOKE_TIMEOUT (seconds, default 180) bounds
-# each wait; PRISME_SCREENSHOT=file.png keeps a screenshot of the launcher.
+# fresh initramfs: a file left in /tmp is gone). Then Settings > System > USB loading mode
+# (pr1sme exits 11, `reboot -s`): the kernel logs SRC_GPR9 = 0x20 and SRC_GPR10 bit 28 read back
+# before the reset, and the image boots again (QEMU has no boot ROM to enter Serial Download
+# mode). Last, the console's reboot: --help, refused options, `reboot` (= -s) and `reboot -h`
+# both restart the machine, only the first through the override. PRISME_SMOKE_TIMEOUT
+# (seconds, default 180) bounds each wait; PRISME_SCREENSHOT=file.png keeps a screenshot of the
+# launcher.
 set -euo pipefail
 CACHE=${PRISME_CACHE:-$HOME/.cache/prisme}
 I=${PRISME_IMAGE_DIR:-$CACHE/image/out-qemu/images}
@@ -166,6 +171,61 @@ send "test -e /tmp/restart-marker || echo FRESH-\$((40+2))"
 wait_for "^FRESH-42"
 echo "run-qemu: Settings > Restart to HP OS rebooted the machine (watchdog reset, fresh boot)"
 grep -a -E "restart to HP OS|reboot: Restarting" "$LOG" | tr -d '\r' | sed 's/^/  /'
+
+# Restart into USB loading mode, through the real UI (Shift+Home, 3, Down, Down, Enter, Enter):
+# pr1sme exits 11, pr1sme-session runs `reboot -s`, the kernel's pr1sme-reboot-usb sets the SRC
+# boot-mode override (its line shows the registers read back) and the watchdog resets the chip.
+# QEMU has no boot ROM: it boots the image again, which proves the normal restart still works.
+send ""
+sleep 1
+send "dmesg | grep -q 'pr1sme-reboot-usb: restart command .usb. (reboot -s) enters' && echo USB-DRIVER-OK"
+wait_for "^USB-DRIVER-OK"
+send "echo before > /tmp/restart-marker; echo MARKED2"
+wait_for "^MARKED2"
+for k in tab home 3 down down ret; do monitor "sendkey $k"; done
+sleep 1
+grep -q "restart into USB loading mode requested" "$LOG" && fail "the USB loading restart did not ask first"
+monitor "sendkey ret"
+wait_for "pr1sme: restart into USB loading mode: files synced, exit 11"
+wait_for "pr1sme-session: restart into USB loading mode requested; rebooting"
+wait_for "pr1sme-reboot-usb: restarting into USB loading mode (SRC_GPR9=0x00000020 SRC_GPR10=0x1"
+grep -a "pr1sme-reboot-usb: restarting" "$LOG" | grep -q "SRC_SCR=0x[0-9a-f]*[13579bdf])" ||
+    fail "SRC_SCR warm_rst_enable (bit 0) not set before the reset"
+wait_for "pr1sme: started" 4
+send ""
+sleep 1
+send "test -e /tmp/restart-marker || echo FRESH2-\$((40+2))"
+wait_for "^FRESH2-42"
+echo "run-qemu: Settings > USB loading mode set SRC_GPR9/GPR10 and restarted the machine (fresh boot)"
+grep -a -E "USB loading mode|pr1sme-reboot-usb" "$LOG" | tr -d '\r' | sed 's/^/  /'
+
+# The console's reboot (Pr1sme's /sbin/reboot): -s (the default) USB loading mode, -h HP OS,
+# --help; anything else refused without restarting.
+send ""
+sleep 1
+send "reboot --help | head -n 1"
+wait_for "^Usage: reboot .-s | -h | --help."
+send "reboot -x; echo RC1=\$?"
+wait_for "^RC1=2"
+send "reboot -s -h; echo RC2=\$?"
+wait_for "^RC2=2"
+send "reboot usb; echo RC3=\$?"
+wait_for "^RC3=2"
+send "reboot -f; echo RC4=\$?"
+wait_for "^RC4=2"
+echo "run-qemu: reboot --help works; -x, -s -h, usb and -f are refused"
+send "reboot"
+wait_for "^reboot: restarting into USB loading mode"
+wait_for "pr1sme-reboot-usb: restarting into USB loading mode (SRC_GPR9=0x00000020" 2
+wait_for "pr1sme: started" 5
+echo "run-qemu: reboot (no option = -s) restarted through the USB loading mode"
+send ""
+sleep 1
+send "reboot -h"
+wait_for "^reboot: restarting to HP OS"
+wait_for "pr1sme: started" 6
+[ "$(grep -c "pr1sme-reboot-usb: restarting" "$LOG" || true)" = 2 ] || fail "reboot -h set the USB loading mode"
+echo "run-qemu: reboot -h restarted the machine without the boot-mode override"
 echo "----- console (tail) -----"
 tr -d '\r' < "$LOG" | tail -n 25
 echo "--------------------------"
