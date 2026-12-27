@@ -2,6 +2,10 @@
 /dts-v1/;
 / {
 	model = "fixture";
+	watchdog@20bc000 {
+		compatible = "fsl,imx6ul-wdt", "fsl,imx21-wdt";
+		status = "okay";
+	};
 	soc {
 		
 		nand-controller@1806000 {

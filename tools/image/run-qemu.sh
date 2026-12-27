@@ -13,7 +13,10 @@
 # MicroPython from the serial shell (and has it read a file in the home folder), runs scripts
 # the way the apps do (pr1sme --python: a script's file is on the apps' disk; with an exam store
 # present, neither the driver nor a script going round it can read it: Landlock), kills pr1sme
-# and waits for init to start it again. PRISME_SMOKE_TIMEOUT (seconds, default 180) bounds
+# and waits for init to start it again. Last, it chooses Settings > System > Restart to HP OS
+# with the keyboard (Shift+Home, 3, Down, Enter, Enter): pr1sme exits 10, pr1sme-session
+# reboots, the i.MX watchdog resets the emulated chip and QEMU boots the image again (a
+# fresh initramfs: a file left in /tmp is gone). PRISME_SMOKE_TIMEOUT (seconds, default 180) bounds
 # each wait; PRISME_SCREENSHOT=file.png keeps a screenshot of the launcher.
 set -euo pipefail
 CACHE=${PRISME_CACHE:-$HOME/.cache/prisme}
@@ -146,6 +149,23 @@ wait_for "pr1sme: started" 2
 echo "run-qemu: init restarted pr1sme"
 send "uname -sr; echo SMOKE-\$((6*7))"
 wait_for "^SMOKE-42"
+
+# Restart to HP OS, through the real UI: the PC keyboard's Tab is Shift (Shift+Home: Settings).
+send "echo before > /tmp/restart-marker; echo MARKED"
+wait_for "^MARKED"
+for k in tab home 3 down ret; do monitor "sendkey $k"; done
+sleep 1
+grep -q "restart to HP OS requested" "$LOG" && fail "the restart did not ask first"
+monitor "sendkey ret"
+wait_for "pr1sme: restart to HP OS: files synced, exit 10"
+wait_for "pr1sme-session: restart to HP OS requested; rebooting"
+wait_for "pr1sme: started" 3
+send ""   # the serial shell of the new boot (askfirst)
+sleep 1
+send "test -e /tmp/restart-marker || echo FRESH-\$((40+2))"
+wait_for "^FRESH-42"
+echo "run-qemu: Settings > Restart to HP OS rebooted the machine (watchdog reset, fresh boot)"
+grep -a -E "restart to HP OS|reboot: Restarting" "$LOG" | tr -d '\r' | sed 's/^/  /'
 echo "----- console (tail) -----"
 tr -d '\r' < "$LOG" | tail -n 25
 echo "--------------------------"
