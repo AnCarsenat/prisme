@@ -207,6 +207,23 @@ fn check_config(
 
 /// Kernel options that could write the NAND, the fuses or the PMIC, or expose such a path.
 pub const KERNEL_FORBIDDEN: &[(&str, &str)] = &[
+    ("USB_ZERO", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_AUDIO", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_ETH", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_G_NCM", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_GADGETFS", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_FUNCTIONFS", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_MASS_STORAGE", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_GADGET_TARGET", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_MIDI_GADGET", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_G_PRINTER", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_CDC_COMPOSITE", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_G_ACM_MS", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_G_MULTI", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_G_HID", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_G_DBGP", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_G_WEBCAM", "a second built-in USB gadget would take the port instead of the serial console"),
+    ("USB_RAW_GADGET", "a second built-in USB gadget would take the port instead of the serial console"),
     ("MODULES", "no loadable module can add a driver"),
     ("MTD", "no MTD: no NAND driver, no bad-block-table writes"),
     ("MTD_*", "no MTD driver of any kind"),

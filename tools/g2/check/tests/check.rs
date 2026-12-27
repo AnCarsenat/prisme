@@ -109,6 +109,9 @@ fn kernel_configs() {
     refused(&check_kernel_config(&text("kernel-ocotp.config")), "CONFIG_NVMEM_IMX_OCOTP=y");
     refused(&check_kernel_config(&text("kernel-no-initrd.config")), "CONFIG_BLK_DEV_INITRD=y is required");
     refused(&check_kernel_config("CONFIG_X86=y\n"), "not an i.MX6UL/ULL ARM kernel");
+    // The first real G2 boot: Gadget Zero built in beside the serial console took the port.
+    let zero = text("kernel-good.config") + "CONFIG_USB_ZERO=y\n";
+    refused(&check_kernel_config(&zero), "CONFIG_USB_ZERO=y");
 }
 
 #[test]

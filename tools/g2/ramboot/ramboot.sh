@@ -98,11 +98,35 @@ read -r answer
 LOG="$PWD/g2-ramboot-$(date +%Y%m%d-%H%M%S).log"
 echo "== 6. uuu ramboot.uu"
 { echo "== ramboot $(date -u +%FT%TZ)"; cat "$KIT/KIT-INFO"; } >> "$LOG"
-if ! (cd "$KIT" && "$UUU" ramboot.uu) 2>&1 | tee -a "$LOG"; then
-    echo "ramboot: uuu failed (log: $LOG). Only RAM was loaded: unplug, remove the short and" >&2
-    echo "press RESET: HP OS starts as before." >&2
+# uuu does not always return after the final jump (it keeps waiting for the ROM device that
+# just left). U-Boot showing its console (0525:a4a7) is the proof the jump worked: then stop
+# uuu and open the console at once, before U-Boot's countdown ends.
+console_up() {
+    local d
+    for d in /sys/bus/usb/devices/*; do
+        [ "$(cat "$d/idVendor" 2>/dev/null)" = 0525 ] && [ "$(cat "$d/idProduct" 2>/dev/null)" = a4a7 ] && return 0
+    done
+    return 1
+}
+(cd "$KIT" && exec "$UUU" ramboot.uu) > >(tee -a "$LOG") 2>&1 &
+UUU_PID=$!
+up=no
+for _ in $(seq 1 240); do                     # up to 120 s
+    if console_up; then up=yes; break; fi
+    kill -0 "$UUU_PID" 2>/dev/null || break   # uuu ended on its own
+    sleep 0.5
+done
+if [ $up = no ] && ! kill -0 "$UUU_PID" 2>/dev/null; then
+    # uuu ended: success if the console comes up within a few seconds.
+    for _ in $(seq 1 20); do console_up && { up=yes; break; }; sleep 0.5; done
+fi
+kill "$UUU_PID" 2>/dev/null; wait "$UUU_PID" 2>/dev/null
+if [ $up = no ]; then
+    echo "ramboot: U-Boot's USB console did not appear (log: $LOG). Only RAM was loaded: unplug," >&2
+    echo "remove the short and press RESET: HP OS starts as before." >&2
     exit 1
 fi
+echo "ramboot: U-Boot is up (USB console 0525:a4a7)." | tee -a "$LOG"
 
 # 7. The console.
 echo "== 7. USB console (Ctrl-] quits). Log: $LOG"
