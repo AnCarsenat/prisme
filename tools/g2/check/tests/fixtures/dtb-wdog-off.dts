@@ -2,6 +2,12 @@
 /dts-v1/;
 / {
 	model = "fixture";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	reset-controller@20d8000 {
+		compatible = "fsl,imx6ul-src", "fsl,imx51-src";
+		reg = <0x020d8000 0x4000>;
+	};
 	watchdog@20bc000 {
 		compatible = "fsl,imx6ul-wdt", "fsl,imx21-wdt";
 		status = "disabled";

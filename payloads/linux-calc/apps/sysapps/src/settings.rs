@@ -1,6 +1,6 @@
 //! Settings, in four tabs: **Calc** (angle, CAS results, entry), **Display** (theme,
 //! brightness), **System** (date, time, battery, engine, build; reset settings, restart to HP
-//! OS) and **Exam**
+//! OS, restart into USB loading mode) and **Exam**
 //! (exam mode: which apps it blocks, what happens to your files, a password to leave early, a
 //! time limit; and whether this build is an official release). The exam settings are locked
 //! while exam mode runs.
@@ -13,6 +13,10 @@
 //! ([`AppAction::RestartToHpOs`]). Not during an exam: the row then says to leave exam mode
 //! first (through its password), so hidden files are brought back the normal way and the
 //! password cannot be skipped from the menu.
+//!
+//! **USB loading mode** (Restart into USB loading mode, for a new kit) closes Pr1sme and resets
+//! the chip into the boot ROM's Serial Download mode ([`AppAction::RestartToUsbLoading`]), so
+//! the next RAM boot needs no short on BOOT_MODE1. The same exam rule as the restart to HP OS.
 
 use alloc::format;
 use alloc::string::String;
@@ -41,6 +45,10 @@ const RESTART_LABEL: &str = "Restart to HP OS";
 /// bring the ROM's USB loading mode back instead of HP OS (docs/GUIDE.md).
 const RESTART_QUESTION: &str = "Restart into HP OS? Pr1sme closes; unsaved work is lost. Remove any short on the \
      BOOT_MODE1 pad first, or the calculator restarts into USB loading mode.";
+const USB_LABEL: &str = "USB loading mode";
+/// The question before restarting into the boot ROM's USB loading mode (Serial Download).
+const USB_QUESTION: &str = "Restart into USB loading mode? Pr1sme closes; the calculator waits for a computer \
+     (screen dark) until you run the RAM boot again or press RESET.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -54,6 +62,7 @@ enum Action {
     Brightness,
     Reset,
     RestartHpOs,
+    RestartUsb,
     Exam,
     ExamData,
     ExamPin,
@@ -66,6 +75,7 @@ enum Action {
 enum Ask {
     Reset,
     RestartHpOs,
+    RestartUsb,
     EnterExam,
     LeaveExam,
     /// Typing a new password (digits).
@@ -147,6 +157,11 @@ impl Settings {
                     Row::Info(RESTART_LABEL, "leave exam mode first".into())
                 } else {
                     Row::Act(Action::RestartHpOs, RESTART_LABEL, "Restart".into())
+                },
+                if sys.exam {
+                    Row::Info(USB_LABEL, "leave exam mode first".into())
+                } else {
+                    Row::Act(Action::RestartUsb, USB_LABEL, "Restart".into())
                 },
             ],
             _ => {
@@ -336,6 +351,8 @@ impl Settings {
             Action::Reset => self.ask = Some(Ask::Reset),
             Action::RestartHpOs if !sys.exam => self.ask = Some(Ask::RestartHpOs),
             Action::RestartHpOs => {}
+            Action::RestartUsb if !sys.exam => self.ask = Some(Ask::RestartUsb),
+            Action::RestartUsb => {}
             Action::Exam => {
                 self.pin.clear();
                 self.ask = Some(match (sys.exam, sys.exam_cfg.has_pin()) {
@@ -362,6 +379,8 @@ impl Settings {
             // Exam mode may have started since the question (a script, a timer): ask again later.
             Some(Ask::RestartHpOs) if sys.exam => self.message = Some("Leave exam mode first."),
             Some(Ask::RestartHpOs) => return AppAction::RestartToHpOs,
+            Some(Ask::RestartUsb) if sys.exam => self.message = Some("Leave exam mode first."),
+            Some(Ask::RestartUsb) => return AppAction::RestartToUsbLoading,
             Some(Ask::EnterExam) => sys.exam = true,
             Some(Ask::LeaveExam) => sys.exam = false,
             Some(Ask::SetPin) => {
@@ -460,6 +479,7 @@ impl App for Settings {
             Action::Brightness => "+ and -, or tap the left or right half",
             Action::Reset => "Angle, CAS, entry, theme, brightness to defaults",
             Action::RestartHpOs => "Close Pr1sme and start HP's own system",
+            Action::RestartUsb => "Restart into USB loading mode (for a new kit)",
             Action::Exam if sys.exam => "Leave exam mode (password if set)",
             Action::Exam => "Start exam mode with the settings below",
             Action::ExamData => "What happens to /home/user during the exam",
@@ -645,6 +665,7 @@ impl App for Settings {
         let line = match self.ask {
             Some(Ask::Reset) => Some(String::from("Reset all settings to their defaults?")),
             Some(Ask::RestartHpOs) => Some(String::from(RESTART_QUESTION)),
+            Some(Ask::RestartUsb) => Some(String::from(USB_QUESTION)),
             Some(Ask::EnterExam) => Some(String::from(match sys.exam_cfg.data {
                 ExamData::Erase => "Enter exam mode? Your files will be ERASED.",
                 ExamData::Hide => "Enter exam mode? Your files are hidden until it ends.",

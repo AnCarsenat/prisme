@@ -181,14 +181,31 @@ with a simulated calculator. The steps below are what it does, by hand.
 
    From Pr1sme itself, **Settings > System > Restart to HP OS** does the same in software, once
    the screen works (not yet in milestone 1): it asks first (Enter or OK restarts, Esc cancels),
-   then Pr1sme closes and the chip is reset through its watchdog. From the console the same
-   restart is `reboot`. **Remove any short on the BOOT_MODE1 pad first**, or the calculator
+   then Pr1sme closes and the chip is reset through its watchdog. From the console (or the Shell
+   app) the same restart is **`reboot -h`** (plain `reboot` is `reboot -s`, step 9). **Remove any short on the BOOT_MODE1 pad first**, or the calculator
    restarts into USB loading mode (`15a2:0080`, dark screen) instead of HP OS; press RESET
    without the short to leave it. Not offered during Pr1sme's exam mode: leave the exam first
    (Settings > Exam, with its password). Untested on hardware: whether a watchdog reset after a
    USB boot really starts HP OS, or the ROM keeps the USB mode it was started in, is an open
-   question (`docs/HARDWARE.md`, open questions). Optional: try `reboot` in the console and report what
-   happened (HP OS, or `15a2:0080` in `lsusb`).
+   question (`docs/HARDWARE.md`, open questions). Optional: try `reboot -h` in the console and
+   report what happened (HP OS, or `15a2:0080` in `lsusb`).
+9. **Next versions, no short**: in the console or the Shell app, run **`reboot`** (the same as
+   `reboot -s`), then run the RAM boot again (step 6: `ramboot.sh` waits for `15a2:0080`) — no
+   short, no opening. From Pr1sme's screen it is **Settings > System > USB loading mode**
+   ("Restart into USB loading mode, for a new kit"): it asks first, then Pr1sme closes and the
+   calculator waits for a computer, screen dark, until you run the RAM boot again or press RESET.
+   `reboot -h` goes back to HP OS instead. **After a power-off or HP OS, the short is needed
+   again** (the setting lives in the chip's reset controller until the power goes, never in its
+   storage). `reboot --help` lists the options; any other option is refused. Not offered by
+   Pr1sme's screen during an exam (like Restart to HP OS).
+
+   How it works: Linux (the `pr1sme-reboot-usb` driver) sets the chip's boot-mode override, as
+   U-Boot's `bmode usb` does (`SRC_GPR9 = 0x20`, `SRC_GPR10` bit 28, and `SRC_SCR` bit 0 so the
+   reset is a warm one), then resets it through the watchdog. Nothing is written to the NAND,
+   the fuses or the PMIC; the kit's check refuses any other write (`tools/g2/check`).
+   **Untested on hardware** — please report what happened (below). If the dark screen does not
+   show `15a2:0080` in `lsusb` within a few seconds, press RESET: with the short it gives USB
+   loading mode as before, without it HP OS.
 
 ### What to report
 
@@ -201,7 +218,13 @@ folder (`g2-ramboot-*.log`: the whole console), and in particular:
   the touch controller) and the PF1550 registers;
 - the Linux part: `dmesg`, whether the keypad (`imx-keypad`) and touch (`Goodix`) appeared;
 - the unit: serial number's first characters and date code from the back label, HP OS version.
-- if you tried `reboot` in the console (step 8): did HP OS start, or did `15a2:0080` come back?
+- if you tried `reboot -h` in the console (step 8): did HP OS start, or did `15a2:0080` come back?
+- if you tried `reboot` / `reboot -s` (step 9): did `15a2:0080` come back without the short (and
+  did the next `ramboot.sh` load)? Or did the calculator start HP OS, or stay dark without
+  `15a2:0080`? The console's last lines (`pr1sme-reboot-usb: restarting into USB loading mode
+  (SRC_GPR9=…)`) help. If it failed, also try once more after
+  `echo 0 > /sys/module/pr1sme_reboot_usb/parameters/warm_reset` (a cold reset instead of a
+  warm one) and report both.
 - the board marking (step 4), if it is not EA656MB-6-03 03D.
 
 If anything goes wrong (no `15a2:0080`, uuu errors, no console), press RESET without the short:
