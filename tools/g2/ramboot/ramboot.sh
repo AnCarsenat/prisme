@@ -62,8 +62,8 @@ cat <<EOF
     - prints the read-only diagnostics: hab_status, fuse shadow registers (read), boot mode,
       I2C probe, PMIC id and charger status (read), keypad registers (read);
     - after 5 s (press a key to stop at its prompt instead) boots Linux from RAM.
-  Linux then gives a root shell on the same USB cable. The screen stays dark (no display driver
-  yet: milestone 1). Nothing is written to the NAND, the fuses or the PMIC.
+  Linux then gives a root shell on the same USB cable, and the Pr1sme launcher appears on the
+  screen. Nothing is written to the NAND, the fuses or the PMIC.
   To go back to HP OS: unplug, remove the short, press RESET (or power off).
   The console log is written to: $PWD/g2-ramboot-$(date +%Y%m%d)-*.log
 EOF
