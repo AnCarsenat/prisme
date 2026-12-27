@@ -1,10 +1,11 @@
-# HP Prime G2 board support — milestone 1 (RAM boot), untested on hardware
+# HP Prime G2 board support — milestone 1 (RAM boot, works on one unit) and 2 (display, untested)
 
 `tools/image/build.sh g2` builds everything the first device test needs and assembles the kit
 for [`tools/g2/ramboot`](../../../../g2/ramboot) (human procedure:
 [`docs/GUIDE.md`](../../../../../docs/GUIDE.md#first-test-on-a-g2-ram-boot-nothing-written)).
-**Nothing here has run on a G2 yet.** The facts behind it are desk research
-([`docs/HARDWARE.md`](../../../../../docs/HARDWARE.md)); the test is what confirms them.
+Milestone 1 booted on a real G2 on 2026-12-27 (console, keypad, touch, battery ADC:
+[`docs/HARDWARE.md`](../../../../../docs/HARDWARE.md) §0). The display (milestone 2) has not run
+on a G2 yet.
 
 | Here | What |
 |---|---|
@@ -12,7 +13,9 @@ for [`tools/g2/ramboot`](../../../../g2/ramboot) (human procedure:
 | `uboot/0002-…patch` | `CONFIG_PRISME_READONLY`: U-Boot without `mw`, `mm`, `nm`, `cp`, `i2c mw/mm/nm/write`, nor their help text |
 | `linux/imx6ull-hp-prime-g2.dts` | Linux 6.18 device tree |
 | `linux/linux.fragment` | the G2 kernel options (safety, size, G2 drivers), after `board/common/linux.fragment` |
+| `linux/patches/` | Linux patches: DRM `mxsfb` 8-bit serial RGB, the `panel-hp-prime-g2` driver ([README](linux/patches/README.md)); applied to the QEMU kernel too |
 | `rootfs-overlay/etc/inittab` | the root shell on the USB serial port (`ttyGS0`) |
+| `rootfs-overlay/etc/default/pr1sme` | pr1sme's G2 settings (battery ratio 1.378), read by `pr1sme-session` |
 
 ## Safety rules (enforced on the built files by `tools/g2/check.sh`, not by these comments)
 
@@ -35,8 +38,12 @@ for [`tools/g2/ramboot`](../../../../g2/ramboot) (human procedure:
    left running before Linux (a fuse, the ROM) is fed by the kernel
    (`CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y`, `CONFIG_WATCHDOG_OPEN_TIMEOUT=0`: forever), and
    `CONFIG_WATCHDOG_NOWAYOUT` is off.
+7. **The panel is configured, never programmed.** `panel-hp-prime-g2` writes a fixed list of
+   ILI9322 registers and refuses the rest, so never its OTP registers; the SPI bus carries the
+   panel alone (no `spidev`, no other device; checked on the DTB), and mainline's ILI9322
+   driver, which may write any register, is refused in the kernel.
 
-## What milestone 1 has and lacks
+## What milestones 1 and 2 have and lack
 
 | Block | State |
 |---|---|
@@ -44,11 +51,13 @@ for [`tools/g2/ramboot`](../../../../g2/ramboot) (human procedure:
 | Console | USB serial: U-Boot's CDC ACM, then Linux `g_serial` (`ttyGS0`); UART1 too (no known pads) |
 | Keypad (i.MX KPP, 50 keys) | `imx-keypad` with Pr1sme's codes (`crates/hal-linux/src/keymap.rs`). Which key sits at each matrix position is read from zephray's comments (the alpha legends); confirm with `evtest` / `hexdump /dev/input/event*` |
 | Touch | Goodix `gt5688` on I2C2 0x14 (other lots may carry another controller) |
-| Battery voltage | ADC1 channel 1 through IIO (reference assumed 3.3 V) |
+| Battery voltage | ADC1 channel 1 through IIO (reference assumed 3.3 V); divider ratio 1.378, calibrated on one unit (`rootfs-overlay/etc/default/pr1sme`, `docs/HARDWARE.md` §0) |
 | RTC | SNVS |
-| Display (LCDIF + ILI9322, 8-bit serial RGB) | **off**: mainline DRM mxsfb has no serial-RGB mode; zephray patched the old fbdev driver (commit "prime: modify mxsfb to support serial rgb mode"). Port in milestone 2. pr1sme waits (no `/dev/fb0`) |
+| Display (LCDIF + ILI9322, 8-bit serial RGB) | **milestone 2, untested on hardware**: DRM `mxsfb` with the serial-RGB patch, `panel-hp-prime-g2` on a bit-banged, write-only SPI bus (`spi-gpio`), `/dev/fb0` 320×240 XRGB8888. The panel's 3.3 V (PF1550 LDO1) is assumed on: Linux does not touch the PMIC |
 | On key, charger (PF1550) | **off** (see rule 4); milestone 2, after review |
-| Backlight (PWM7), LED, suspend, cpufreq | off |
+| Backlight (PWM7) | `pwm-backlight`, 200 Hz, enable GPIO2_IO21, 256 levels, half at boot; switched with the panel |
+| LED, suspend, cpufreq | off |
+| Network | none (no IP in the kernel; the ifupdown scripts are left out of the image) |
 
 Sizes (2026-12-24 build): `zImage` 3.6 MiB, gzip (the generic i.MX kernel: 11 MiB), DTB
 25 KiB, `u-boot-dtb.imx` 207 KiB, `rootfs.cpio.uboot` 13.3 MiB.
@@ -62,6 +71,8 @@ Sizes (2026-12-24 build): `zImage` 3.6 MiB, gzip (the generic i.MX kernel: 11 Mi
 | U-Boot board file, header, Kconfig | written for Pr1sme from mainline `board/nxp/mx6ullevk` (Freescale, GPL-2.0+) | GPL-2.0+ |
 | Pin data (U-Boot and Linux device trees), keypad positions, I2C addresses, interrupt lines | zephray/linux-imx-pne, branch `imx_4.14.98_2.0.0_ga`, commit `371433a62906e13328dd50818e5206cec6b33ce3`, `arch/arm/boot/dts/imx6ull-14x14-prime-nobbt.dts` (sha256 `c470f904…b4d4`) | GPL-2.0-only (the Linux DTS keeps that SPDX header; it is a separate file built into the separate DTB, ADR-0008 aggregation) |
 | Read-only commands patch (`0002`) | written for Pr1sme | GPL-2.0+ |
+| Linux patches (`linux/patches`: serial RGB in DRM `mxsfb`, `panel-hp-prime-g2`) | adapted from zephray/linux-imx-pne (commits `e066c6db…` and `371433a6…`), details in [linux/patches/README.md](linux/patches/README.md) | GPL-2.0-or-later |
+| Display, backlight and SPI wiring in the Linux DTS | zephray's `imx6ull-14x14-prime-nobbt.dts` (as above) | GPL-2.0-only |
 
 Nothing from HP's firmware (ADR-0003); nothing from Lefony OS. The U-Boot patches are in
 `git format-patch` form, applied by Buildroot (`BR2_TARGET_UBOOT_PATCH`); to refresh them,

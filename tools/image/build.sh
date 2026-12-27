@@ -127,11 +127,12 @@ BIN=$OUT/pr1sme-bin/pr1sme
 "$TC/bin/arm-buildroot-linux-musleabihf-strip" -o "$BIN" "$SRC_BIN"
 
 # 5. Buildroot. Buildroot does not notice a changed kernel fragment or patch by itself: rebuild
-#    the kernel when they differ from the ones last built.
+#    the kernel when they differ from the ones last built (both images take the G2's patches).
 echo "== Buildroot $BR_VERSION: $DEFCONFIG"
 br "$DEFCONFIG" > /dev/null
 FRAGMENT=$OUT/linux.fragment.current
-cat "$HERE/external/board/common/linux.fragment" "$HERE"/external/board/common/linux/patches/*.patch > "$FRAGMENT"
+cat "$HERE/external/board/common/linux.fragment" "$HERE"/external/board/common/linux/patches/*.patch \
+    "$HERE"/external/board/g2/linux/patches/*.patch > "$FRAGMENT"
 if [ "$TARGET" = g2 ]; then
     cat "$HERE/external/board/g2/linux/linux.fragment" \
         "$HERE/external/board/g2/linux/imx6ull-hp-prime-g2.dts" >> "$FRAGMENT"

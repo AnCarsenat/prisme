@@ -42,6 +42,19 @@ expect "U-Boot with CMD_NAND: refused" 1 "CONFIG_CMD_NAND=y is forbidden" -- "$R
 mk kcfg; echo "CONFIG_MTD_NAND_GPMI_NAND=y" >> "$T/kcfg/linux.config"; reseal kcfg
 expect "kernel with GPMI NAND: refused" 1 "CONFIG_MTD_NAND_GPMI_NAND=y is forbidden" -- "$RB" --dry-run --kit "$T/kcfg"
 
+mk panel; echo "CONFIG_DRM_PANEL_ILITEK_IL9322=y" >> "$T/panel/linux.config"; reseal panel
+expect "kernel with mainline's ILI9322 driver: refused" 1 "CONFIG_DRM_PANEL_ILITEK_IL9322=y is forbidden" -- "$RB" --dry-run --kit "$T/panel"
+
+# console.py: a bare LF is shown as CR LF, a CR LF stays as it is, across chunk boundaries.
+expect "console.py: lone LF shown as CR LF" 0 "ok" -- python3 -B -c "
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('console', '$ROOT/tools/g2/ramboot/console.py')
+c = importlib.util.module_from_spec(spec); spec.loader.exec_module(c)
+a, p = c.crlf(b'one\ntwo\r\nthree\r', 0x0D)
+b, p = c.crlf(b'\nfour\n', p)
+assert a + b == b'one\r\ntwo\r\nthree\r\nfour\r\n', a + b
+print('ok')"
+
 if command -v dtc >/dev/null; then
     mk dtb
     dtc -q -I dtb -O dts "$KIT/imx6ull-hp-prime-g2.dtb" |

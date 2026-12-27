@@ -5,7 +5,8 @@
     console.py --log FILE [--id 0525:a4a7]
 
 Waits for a USB serial port (CDC ACM) with that vendor:product id, opens it, and connects it to
-this terminal; everything the calculator prints also goes to FILE. When the port disappears
+this terminal (a bare line feed is shown as CR LF); everything the calculator prints also goes
+to FILE, as received. When the port disappears
 (U-Boot hands over to Linux, which brings up its own USB serial port), it waits for the next one
 and carries on. Ctrl-] quits.
 
@@ -44,6 +45,18 @@ def find_port(ids):
                 return "/dev/" + name
             break
     return None
+
+
+def crlf(data, prev):
+    """Lone LF -> CR LF for the terminal (the early kernel console sends bare LF, which a raw
+    terminal shows as a staircase). `prev` is the last byte of the previous chunk."""
+    out = bytearray()
+    for b in data:
+        if b == 0x0A and prev != 0x0D:
+            out.append(0x0D)
+        out.append(b)
+        prev = b
+    return bytes(out), prev
 
 
 def raw_port(fd):
@@ -92,6 +105,7 @@ def main():
                 time.sleep(1)
                 continue
             note(f"connected to {port}, log: {a.log}")
+            prev = 0x0D
             try:
                 while True:
                     r, _, _ = select.select([stdin, fd], [], [], 1.0)
@@ -99,7 +113,8 @@ def main():
                         data = os.read(fd, 4096)
                         if not data:
                             raise OSError("port closed")
-                        os.write(sys.stdout.fileno(), data)
+                        shown, prev = crlf(data, prev)
+                        os.write(sys.stdout.fileno(), shown)
                         log.write(data)
                     if stdin in r:
                         data = os.read(stdin, 64)

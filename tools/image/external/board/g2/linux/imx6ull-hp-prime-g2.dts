@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * HP Prime G2 calculator (i.MX6ULL, 256 MiB DDR3): Pr1sme device tree for mainline Linux
- * 6.18, milestone 1 (RAM boot over USB, nothing written to the calculator).
+ * 6.18, milestones 1 and 2 (RAM boot over USB, nothing written to the calculator; the
+ * display).
  *
  * Adapted from zephray's imx6ull-14x14-prime-nobbt.dts, GPL-2.0-only,
  * Copyright (C) 2016 Freescale Semiconductor, Inc., and zephray:
@@ -10,7 +11,9 @@
  *   arch/arm/boot/dts/imx6ull-14x14-prime-nobbt.dts
  *   (sha256 c470f90401b58c2337284c60af212ca18bb06aa3fcea26a39adc1df6616eb4d4).
  * Taken from it: pin multiplexing and pad settings, the I2C addresses, the touch and PMIC
- * interrupt lines, the keypad matrix positions. Changed: the key codes (Pr1sme's
+ * interrupt lines, the keypad matrix positions, the display and backlight wiring (LCDIF
+ * pads, bit-banged SPI on GPIO4_IO21-23, panel reset GPIO3_IO04, PWM7, backlight enable
+ * GPIO2_IO21, the 18 MHz timings). Changed: the key codes (Pr1sme's
  * G2_KEYPAD contract, crates/hal-linux/src/keymap.rs), the touch compatible (the units
  * seen so far carry a GT5688), and everything that could write to the calculator, below.
  * Provenance: tools/image/external/board/g2/README.md. Nothing here comes from HP's
@@ -24,9 +27,11 @@
  *    described, so Linux can never change a PMIC voltage. The On key (KEY_POWER from the
  *    PF1550 on-key) therefore waits for milestone 2.
  *  - No OCOTP (fuse) consumer, no cpufreq operating points (they change core voltages).
- *  - The display (LCDIF + ILI9322, 8-bit serial RGB) is disabled: mainline DRM mxsfb has
- *    no serial-RGB mode (zephray patched the old fbdev driver). Milestone 1 proves the
- *    boot through the USB serial console instead.
+ *  - The display (milestone 2): LCDIF in 8-bit serial RGB (board/g2/linux/patches/0001)
+ *    and the ILI9322 through panel-hp-prime-g2 (patches/0002), which only writes a fixed
+ *    list of panel registers, never its OTP ones. The SPI bus is bit-banged, write-only
+ *    (no MISO) and carries the panel alone (checked). The panel's 3.3 V (PF1550 LDO1) is
+ *    described as a fixed, uncontrolled regulator: Linux cannot switch or change it.
  *  - The watchdog (wdog1) is enabled only for its restart handler (Settings > Restart to
  *    HP OS). Linux never starts it, and without fsl,ext-reset-output the reset stays inside
  *    the chip (the WDOG_B pad's wiring on the G2 is unknown).
@@ -34,6 +39,7 @@
 
 /dts-v1/;
 
+#include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include "nxp/imx/imx6ull.dtsi"
@@ -57,6 +63,71 @@
 		regulator-name = "vref-adc";
 		regulator-min-microvolt = <3300000>;
 		regulator-max-microvolt = <3300000>;
+	};
+
+	/*
+	 * The panel's 3.3 V: PF1550 LDO1 (zephray: regulator-boot-on, always-on). Described
+	 * as fixed and always on, with no control: Linux never touches the PMIC. If the PMIC
+	 * left LDO1 off, the panel stays dark (docs/GUIDE.md says what to report).
+	 */
+	reg_lcd_3v3: regulator-lcd-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "lcd-3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+
+	/*
+	 * PWM7 (pad CSI_VSYNC) at 200 Hz, enable on GPIO2_IO21 ("LCD BL BAT EN"). 256 linear
+	 * levels for Pr1sme's brightness setting; half on at boot. The panel driver turns it
+	 * on and off with the panel.
+	 */
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_backlight>;
+		pwms = <&pwm7 0 5000000 0>;
+		enable-gpios = <&gpio2 21 GPIO_ACTIVE_HIGH>;
+		brightness-levels = <0 255>;
+		num-interpolated-steps = <255>;
+		default-brightness-level = <128>;
+	};
+
+	/*
+	 * The panel's configuration bus: 3-wire SPI, bit-banged, mode 3, 100 kHz, no MISO
+	 * (nothing is read back). SCK GPIO4_IO21, CS GPIO4_IO22, MOSI GPIO4_IO23. The panel is
+	 * its only device (tools/g2/check refuses any other).
+	 */
+	spi-panel {
+		compatible = "spi-gpio";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_spi_panel>;
+		sck-gpios = <&gpio4 21 GPIO_ACTIVE_HIGH>;
+		mosi-gpios = <&gpio4 23 GPIO_ACTIVE_HIGH>;
+		cs-gpios = <&gpio4 22 GPIO_ACTIVE_LOW>;
+		num-chipselects = <1>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		panel@0 {
+			compatible = "hp,prime-g2-panel";
+			reg = <0>;
+			spi-max-frequency = <100000>;
+			spi-cpol;
+			spi-cpha;
+			pinctrl-names = "default";
+			pinctrl-0 = <&pinctrl_panel>;
+			reset-gpios = <&gpio3 4 GPIO_ACTIVE_LOW>;
+			power-supply = <&reg_lcd_3v3>;
+			backlight = <&backlight>;
+
+			port {
+				panel_in: endpoint {
+					remote-endpoint = <&display_out>;
+				};
+			};
+		};
 	};
 };
 
@@ -180,9 +251,28 @@
 	status = "okay";
 };
 
-/* Display: OFF in milestone 1 (no serial-RGB mode in mainline DRM mxsfb). */
+/*
+ * Display: LCDIF, 8 data lines, 8-bit serial RGB to the ILI9322 (the bus format comes from
+ * the panel). The pixel clock from the video PLL, so that 18 MHz is exact.
+ */
 &lcdif {
-	status = "disabled";
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_lcdif_dat &pinctrl_lcdif_ctrl>;
+	assigned-clocks = <&clks IMX6UL_CLK_LCDIF_PRE_SEL>;
+	assigned-clock-parents = <&clks IMX6UL_CLK_PLL5_VIDEO_DIV>;
+	status = "okay";
+
+	port {
+		display_out: endpoint {
+			remote-endpoint = <&panel_in>;
+		};
+	};
+};
+
+&pwm7 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_pwm7>;
+	status = "okay";
 };
 
 /*
@@ -228,6 +318,12 @@
 		>;
 	};
 
+	pinctrl_backlight: backlightgrp {
+		fsl,pins = <
+			MX6UL_PAD_SD1_DATA3__GPIO2_IO21		0x17059	/* backlight enable */
+		>;
+	};
+
 	pinctrl_i2c1: i2c1grp {
 		fsl,pins = <
 			MX6UL_PAD_UART4_TX_DATA__I2C1_SCL	0x4001b8b0
@@ -259,6 +355,48 @@
 			MX6UL_PAD_ENET2_TX_DATA0__KPP_COL05	0x110b0
 			MX6UL_PAD_ENET2_TX_EN__KPP_COL06	0x110b0
 			MX6UL_PAD_ENET2_RX_ER__KPP_COL07	0x110b0
+		>;
+	};
+
+	pinctrl_lcdif_ctrl: lcdifctrlgrp {
+		fsl,pins = <
+			MX6UL_PAD_LCD_CLK__LCDIF_CLK		0x79
+			MX6UL_PAD_LCD_ENABLE__LCDIF_ENABLE	0x79
+			MX6UL_PAD_LCD_HSYNC__LCDIF_HSYNC	0x79
+			MX6UL_PAD_LCD_VSYNC__LCDIF_VSYNC	0x79
+		>;
+	};
+
+	pinctrl_lcdif_dat: lcdifdatgrp {
+		fsl,pins = <
+			MX6UL_PAD_LCD_DATA00__LCDIF_DATA00	0x79
+			MX6UL_PAD_LCD_DATA01__LCDIF_DATA01	0x79
+			MX6UL_PAD_LCD_DATA02__LCDIF_DATA02	0x79
+			MX6UL_PAD_LCD_DATA03__LCDIF_DATA03	0x79
+			MX6UL_PAD_LCD_DATA04__LCDIF_DATA04	0x79
+			MX6UL_PAD_LCD_DATA05__LCDIF_DATA05	0x79
+			MX6UL_PAD_LCD_DATA06__LCDIF_DATA06	0x79
+			MX6UL_PAD_LCD_DATA07__LCDIF_DATA07	0x79
+		>;
+	};
+
+	pinctrl_panel: panelgrp {
+		fsl,pins = <
+			MX6UL_PAD_LCD_RESET__GPIO3_IO04		0x17059	/* panel reset */
+		>;
+	};
+
+	pinctrl_pwm7: pwm7grp {
+		fsl,pins = <
+			MX6UL_PAD_CSI_VSYNC__PWM7_OUT		0x110b0
+		>;
+	};
+
+	pinctrl_spi_panel: spipanelgrp {
+		fsl,pins = <
+			MX6UL_PAD_CSI_DATA00__GPIO4_IO21	0x70a1	/* SCK */
+			MX6UL_PAD_CSI_DATA01__GPIO4_IO22	0x70a1	/* CS */
+			MX6UL_PAD_CSI_DATA02__GPIO4_IO23	0x70a1	/* MOSI */
 		>;
 	};
 

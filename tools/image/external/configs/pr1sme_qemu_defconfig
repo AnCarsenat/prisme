@@ -44,8 +44,10 @@ BR2_LINUX_KERNEL=y
 BR2_LINUX_KERNEL_LATEST_6_18=y
 BR2_LINUX_KERNEL_USE_DEFCONFIG=y
 BR2_LINUX_KERNEL_DEFCONFIG="imx_v6_v7"
-# Pr1sme's kernel patches (board/common/linux/patches: pr1sme-reboot-usb, `reboot -s`).
-BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux/patches"
+# Pr1sme's kernel patches (board/common/linux/patches: pr1sme-reboot-usb, `reboot -s`), and the
+# G2's display patches (board/g2/linux/patches): QEMU's LCDIF then proves the patched mxsfb still
+# drives an ordinary parallel panel (the EVK's), which the smoke test checks.
+BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/patches"
 BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux.fragment"
 BR2_LINUX_KERNEL_ZIMAGE=y
 BR2_LINUX_KERNEL_DTS_SUPPORT=y

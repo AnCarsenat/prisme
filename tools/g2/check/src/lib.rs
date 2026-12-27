@@ -9,8 +9,8 @@
 //!
 //! | File | Rules |
 //! |---|---|
-//! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node; Linux: the OCOTP (fuse) node disabled; a watchdog (`fsl,imx21-wdt`) enabled for the restart, none with `fsl,ext-reset-output`; exactly one SRC (`fsl,imx6ul-src`), at `0x020d8000`, not a `syscon`; no `syscon-reboot` or `*reboot-mode` node |
-//! | `linux.config` | no modules, no MTD at all, no OCOTP nvmem, no MMC, no PF1550 drivers, no cpufreq, no `/dev/mem`, no I2C or SPI userspace access; an initramfs and the USB serial gadget; the i.MX watchdog driver (restart), a watchdog left running before Linux fed until userspace takes it, forever (`WATCHDOG_OPEN_TIMEOUT=0`), no `WATCHDOG_NOWAYOUT`; `pr1sme-reboot-usb` (`reboot -s`), no `syscon-reboot` and no reboot-mode framework |
+//! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node; Linux: the OCOTP (fuse) node disabled; on an SPI bus, only the G2 panel (`hp,prime-g2-panel`); a watchdog (`fsl,imx21-wdt`) enabled for the restart, none with `fsl,ext-reset-output`; exactly one SRC (`fsl,imx6ul-src`), at `0x020d8000`, not a `syscon`; no `syscon-reboot` or `*reboot-mode` node |
+//! | `linux.config` | no modules, no MTD at all, no OCOTP nvmem, no MMC, no PF1550 drivers, no cpufreq, no `/dev/mem`, no I2C or SPI userspace access, not mainline's ILI9322 panel driver; an initramfs and the USB serial gadget; the i.MX watchdog driver (restart), a watchdog left running before Linux fed until userspace takes it, forever (`WATCHDOG_OPEN_TIMEOUT=0`), no `WATCHDOG_NOWAYOUT`; `pr1sme-reboot-usb` (`reboot -s`), no `syscon-reboot` and no reboot-mode framework |
 //! | `u-boot.config` | the `mx6ull_prime` board; environment in RAM only; the read-only command set (`PRISME_READONLY`); no NAND, MTD, UBI, MMC, SPI flash, fuse, DFU, fastboot, SDP, mass-storage, bmode, saveenv, PMIC, regulator or GPIO commands; no watchdog driver (nothing starts the watchdog before Linux) |
 //!
 //! **The watchdog.** "Restart to HP OS" (Settings) reboots through the i.MX watchdog's restart
@@ -94,6 +94,10 @@ fn any_contains(list: &[String], needles: &[&str]) -> bool {
     list.iter().any(|c| needles.iter().any(|n| c.contains(n)))
 }
 
+/// The G2 panel's compatible (panel-hp-prime-g2: a fixed list of register writes, never the
+/// ILI9322's OTP registers). The only device allowed on an SPI bus.
+pub const G2_PANEL: &str = "hp,prime-g2-panel";
+
 /// Check a device tree blob.
 pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
     let mut r = Report::default();
@@ -136,6 +140,22 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
         }
         if enabled && any_contains(&compat, &["pf1550", "pfuze"]) {
             r.fail(format!("{tag}: PMIC node {path} ({}) is enabled", compat.join(", ")));
+        }
+        // An SPI bus carries the G2 panel alone: no spidev, no other device, nothing that
+        // could reach a flash or the panel's OTP through another driver.
+        if which == Dtb::Linux && enabled && compat.iter().any(|c| c.contains("spi")) {
+            for c in node.children.iter().filter(|c| c.own_status_okay() && c.prop("compatible").is_some()) {
+                let cc = c.strings("compatible");
+                if cc.iter().any(|x| x == G2_PANEL) {
+                    r.ok(format!("{tag}: {path}/{}: the G2 panel ({G2_PANEL}), write-only driver", c.name));
+                } else {
+                    r.fail(format!(
+                        "{tag}: SPI device {path}/{} ({}) is enabled: only {G2_PANEL} may sit on an SPI bus",
+                        c.name,
+                        cc.join(", ")
+                    ));
+                }
+            }
         }
         if which == Dtb::Linux && enabled && any_contains(&compat, &["fsl,imx21-wdt"]) {
             if node.prop("fsl,ext-reset-output").is_some() {
@@ -279,6 +299,10 @@ pub const KERNEL_FORBIDDEN: &[(&str, &str)] = &[
     ("DEVMEM", "no /dev/mem: userspace cannot poke the fuse controller"),
     ("I2C_CHARDEV", "no userspace I2C: nothing can write the PMIC"),
     ("SPI_SPIDEV", "no userspace SPI"),
+    (
+        "DRM_PANEL_ILITEK_IL9322",
+        "mainline's ILI9322 driver may write any panel register up to its OTP ones; the G2 uses panel-hp-prime-g2",
+    ),
     ("WATCHDOG_NOWAYOUT", "a watchdog once opened could never be stopped"),
     ("SOFT_WATCHDOG", "no software watchdog that could reboot by itself"),
     ("POWER_RESET_SYSCON", "no restart writing a register the device tree names (syscon-reboot)"),

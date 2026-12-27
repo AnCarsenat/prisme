@@ -103,7 +103,7 @@ pr1sme [--root DIR] --python CODE
 | `PRISME_TOUCH` | — | touch calibration: comma list of `swap-xy`, `invert-x`, `invert-y` |
 | `PRISME_BATTERY` | — | `off`: no battery readout |
 | `PRISME_BATTERY_ADC` | first `/sys/bus/iio/devices/iio:device*/in_voltage1_raw` | IIO raw voltage file of the battery |
-| `PRISME_BATTERY_RATIO` | `2` | cell voltage ÷ ADC voltage (the board's divider): **provisional** |
+| `PRISME_BATTERY_RATIO` | `2` | cell voltage ÷ ADC voltage (the board's divider): **provisional**; the G2 image sets `1.378` (`/etc/default/pr1sme`, calibrated on one unit: `docs/HARDWARE.md` §0) |
 | `PRISME_BATTERY_CURVE` | `3300:0,3500:5,3600:10,3700:30,3750:45,3800:55,3850:65,3900:72,4000:84,4100:94,4200:100` | cell `mV:%` points, linear between: **provisional**, generic Li-ion |
 | `PRISME_OFF` | `blank` | what the On key's "off" does: `blank` (backlight off, wait for a key or touch) or `mem` (suspend to RAM via `/sys/power/state`, blanking if refused) |
 | `PRISME_IDLE_OFF` | `15` | minutes without input (on or blanked) before `PRISME_IDLE_OFF_CMD` runs; `0`: never |

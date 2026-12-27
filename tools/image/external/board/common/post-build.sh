@@ -24,3 +24,9 @@ if [ -L "$TARGET_DIR/sbin/reboot" ] || ! grep -q '/usr/sbin/reboot-usb' "$TARGET
     echo "post-build: /sbin/reboot is not Pr1sme's wrapper (BR2_PACKAGE_PR1SME_REBOOT_USB)" >&2
     exit 1
 fi
+# An image without the ifupdown scripts (the G2: no network in its kernel) loses the copies an
+# earlier incremental build installed, so "Starting network: FAIL" goes away there too.
+if [ -n "${BR2_CONFIG:-}" ] && ! grep -q '^BR2_PACKAGE_IFUPDOWN_SCRIPTS=y' "$BR2_CONFIG"; then
+    rm -f "$TARGET_DIR/etc/init.d/S40network" "$TARGET_DIR/etc/network/nfs_check" \
+        "$TARGET_DIR/etc/network/if-pre-up.d/wait_iface"
+fi

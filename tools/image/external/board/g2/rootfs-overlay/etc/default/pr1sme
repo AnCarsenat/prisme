@@ -1,0 +1,7 @@
+# Pr1sme settings for the HP Prime G2, read by /usr/sbin/pr1sme-session before it starts pr1sme.
+# A NAME=value word on the kernel command line (U-Boot's bootargs) wins over these defaults.
+
+# Battery: cell voltage / ADC1 channel 1 voltage. Calibrated on one G2 (2026-12-27):
+# in_voltage1_raw 3738 at a 3.3 V / 4095 scale (3.012 V) for 4.15 V on a multimeter: 1.378.
+# docs/HARDWARE.md has the calibration; to redo it, read in_voltage1_raw and the cell voltage.
+export PRISME_BATTERY_RATIO="${PRISME_BATTERY_RATIO:-1.378}"

@@ -1,4 +1,4 @@
-# Pr1sme on the HP Prime G2, milestone 1 (RAM boot over USB). Applied after
+# Pr1sme on the HP Prime G2, milestones 1 and 2 (RAM boot over USB; the display). Applied after
 # board/common/linux.fragment on top of imx_v6_v7_defconfig. Two aims:
 #
 # 1. SAFETY (checked by tools/g2/check.sh on the built .config, which refuses the kit
@@ -75,9 +75,6 @@ CONFIG_UNIX=y
 # CONFIG_SOUND is not set
 # CONFIG_SND is not set
 # CONFIG_MEDIA_SUPPORT is not set
-# CONFIG_DRM is not set
-# CONFIG_FB_MXS is not set
-# CONFIG_BACKLIGHT_CLASS_DEVICE is not set
 # CONFIG_ATA is not set
 # CONFIG_SCSI is not set
 # CONFIG_PCI is not set
@@ -85,7 +82,6 @@ CONFIG_UNIX=y
 # CONFIG_USB_EHCI_HCD is not set
 # CONFIG_USB_STORAGE is not set
 # CONFIG_HID is not set
-# CONFIG_SPI is not set
 # CONFIG_W1 is not set
 # CONFIG_HWMON is not set
 # CONFIG_IIO_ST_ACCEL_3AXIS is not set
@@ -113,7 +109,6 @@ CONFIG_UNIX=y
 # CONFIG_CRYPTO_DEV_FSL_CAAM is not set
 # CONFIG_CRYPTO_DEV_SAHARA is not set
 # CONFIG_CRYPTO_DEV_MXS_DCP is not set
-# CONFIG_PWM_IMX27 is not set
 # CONFIG_STAGING is not set
 # CONFIG_LEDS_CLASS is not set
 # CONFIG_MXS_DMA is not set
@@ -196,3 +191,45 @@ CONFIG_RTC_CLASS=y
 CONFIG_RTC_DRV_SNVS=y
 CONFIG_GPIOLIB=y
 CONFIG_GPIO_MXC=y
+
+# --- Display (milestone 2) ----------------------------------------------------------------
+# LCDIF (DRM mxsfb, with board/g2/linux/patches/0001: 8-bit serial RGB) and the ILI9322 panel
+# (patches/0002: panel-hp-prime-g2, write-only, a fixed register list without the panel's OTP
+# registers) on a bit-banged SPI bus; DRM fbdev emulation gives /dev/fb0, 320x240 XRGB8888.
+# Backlight: pwm-backlight on PWM7. Everything else DRM, SPI and panel is off.
+CONFIG_DRM=y
+CONFIG_DRM_MXSFB=y
+CONFIG_DRM_PANEL_HP_PRIME_G2=y
+# CONFIG_DRM_PANEL_ILITEK_IL9322 is not set
+CONFIG_SPI=y
+CONFIG_SPI_GPIO=y
+# CONFIG_SPI_SPIDEV is not set
+# CONFIG_SPI_IMX is not set
+# CONFIG_SPI_FSL_QUADSPI is not set
+# CONFIG_SPI_FSL_DSPI is not set
+# CONFIG_SPI_FSL_LPSPI is not set
+CONFIG_PWM=y
+CONFIG_PWM_IMX27=y
+CONFIG_BACKLIGHT_CLASS_DEVICE=y
+CONFIG_BACKLIGHT_PWM=y
+# CONFIG_FB_MXS is not set
+# CONFIG_DRM_IMX is not set
+# CONFIG_DRM_IMX_LCDIF is not set
+# CONFIG_DRM_ETNAVIV is not set
+# CONFIG_DRM_MSM is not set
+# CONFIG_DRM_PANEL_LVDS is not set
+# CONFIG_DRM_PANEL_SIMPLE is not set
+# CONFIG_DRM_PANEL_EDP is not set
+# CONFIG_DRM_PANEL_SEIKO_43WVF1G is not set
+# CONFIG_DRM_DISPLAY_CONNECTOR is not set
+# CONFIG_DRM_I2C_NXP_TDA998X is not set
+# CONFIG_DRM_LVDS_CODEC is not set
+# CONFIG_DRM_SII902X is not set
+# CONFIG_DRM_TI_TFP410 is not set
+# CONFIG_DRM_DW_HDMI is not set
+# CONFIG_DRM_IMX8MP_DW_HDMI_BRIDGE is not set
+# CONFIG_DRM_IMX8MP_HDMI_PVI is not set
+# CONFIG_DRM_PANEL_SAMSUNG_S6E63M0 is not set
+# CONFIG_DRM_PANEL_ORIENTATION_QUIRKS is not set
+# CONFIG_BACKLIGHT_GPIO is not set
+# CONFIG_LCD_CLASS_DEVICE is not set

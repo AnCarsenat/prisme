@@ -29,6 +29,13 @@
 				status = "disabled";
 			};
 		};
+		spi-panel {
+			compatible = "spi-gpio";
+			panel@0 {
+				compatible = "hp,prime-g2-panel";
+				reg = <0>;
+			};
+		};
 		keypad@20b8000 {
 			compatible = "fsl,imx6ul-kpp", "fsl,imx21-kpp";
 			

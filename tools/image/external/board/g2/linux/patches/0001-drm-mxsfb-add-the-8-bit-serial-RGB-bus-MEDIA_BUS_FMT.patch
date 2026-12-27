@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pr1sme <pr1sme@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 18:23:32 +0100
+Subject: [PATCH 1/2] drm/mxsfb: add the 8-bit serial RGB bus
+ (MEDIA_BUS_FMT_RGB888_3X8)
+
+The HP Prime G2 calculator's ILI9322 panel takes 8-bit serial RGB: three
+8-bit transfers (R, G, B) per pixel, one per dot clock. The LCDIF does it
+with an 8-bit bus and 8-bit words, the input bytes swapped and byte
+packaging 0x7, every horizontal count in dot clocks.
+
+The display mode stays in pixels at the pixel clock (as ingenic-drm does
+for this bus): the clock and the horizontal values are multiplied by three
+when programmed. Only XRGB8888 framebuffers are accepted on this bus. The
+parallel buses are unchanged (a factor of one).
+
+The register settings are those of Wenting Zhang (zephray)'s serial RGB
+mode for the fbdev mxsfb driver (GPL-2.0-or-later), linux-imx-pne branch
+imx_4.14.98_2.0.0_ga, commit e066c6dbc9a3f4b281f82d4b8f94397d6412129f
+("prime: modify mxsfb to support serial rgb mode").
+
+Pr1sme patch for Linux 6.18, not submitted upstream; untested on hardware.
+---
+ drivers/gpu/drm/mxsfb/mxsfb_kms.c  | 66 ++++++++++++++++++++++++++----
+ drivers/gpu/drm/mxsfb/mxsfb_regs.h |  2 +
+ 2 files changed, 59 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/gpu/drm/mxsfb/mxsfb_kms.c b/drivers/gpu/drm/mxsfb/mxsfb_kms.c
+index 7ed2516..aab9560 100644
+--- a/drivers/gpu/drm/mxsfb/mxsfb_kms.c
++++ b/drivers/gpu/drm/mxsfb/mxsfb_kms.c
+@@ -44,6 +44,23 @@ static u32 set_hsync_pulse_width(struct mxsfb_drm_private *mxsfb, u32 val)
+ 		mxsfb->devdata->hs_wdth_shift;
+ }
+ 
++/*
++ * 8-bit serial RGB (MEDIA_BUS_FMT_RGB888_3X8): every pixel goes out as three
++ * 8-bit transfers, R, G and B, one per dot clock. The display mode stays in
++ * pixels (clock = pixel clock); the controller counts in dot clocks, so every
++ * horizontal value and the clock are multiplied by three. Used by the HP Prime
++ * G2's ILI9322 panel.
++ *
++ * The register settings (8-bit bus and words, input byte swap, byte packaging
++ * 0x7, horizontal counts in dot clocks) are those of Wenting Zhang (zephray)'s
++ * serial RGB mode for the fbdev mxsfb driver, GPL-2.0-or-later: linux-imx-pne
++ * commit e066c6dbc9a3 ("prime: modify mxsfb to support serial rgb mode").
++ */
++static unsigned int mxsfb_dots_per_pixel(const u32 bus_format)
++{
++	return bus_format == MEDIA_BUS_FMT_RGB888_3X8 ? 3 : 1;
++}
++
+ /*
+  * Setup the MXSFB registers for decoding the pixels out of the framebuffer and
+  * outputting them on the bus.
+@@ -79,6 +96,16 @@ static void mxsfb_set_formats(struct mxsfb_drm_private *mxsfb,
+ 	}
+ 
+ 	switch (bus_format) {
++	case MEDIA_BUS_FMT_RGB888_3X8:
++		/*
++		 * 8-bit serial RGB, from XRGB8888 only (atomic_check): bytes
++		 * swapped on input, 8-bit words of the 3 valid bytes of each
++		 * pixel word (byte packaging 0x7), an 8-bit bus.
++		 */
++		ctrl &= ~CTRL_WORD_LENGTH_MASK;
++		ctrl |= CTRL_WORD_LENGTH_8 | CTRL_INPUT_SWIZZLE_BIG_ENDIAN |
++			CTRL_BUS_WIDTH_8;
++		break;
+ 	case MEDIA_BUS_FMT_RGB565_1X16:
+ 		ctrl |= CTRL_BUS_WIDTH_16;
+ 		break;
+@@ -97,13 +124,15 @@ static void mxsfb_set_formats(struct mxsfb_drm_private *mxsfb,
+ 	writel(ctrl, mxsfb->base + LCDC_CTRL);
+ }
+ 
+-static void mxsfb_set_mode(struct mxsfb_drm_private *mxsfb, u32 bus_flags)
++static void mxsfb_set_mode(struct mxsfb_drm_private *mxsfb, u32 bus_flags,
++			   const u32 bus_format)
+ {
+ 	struct drm_display_mode *m = &mxsfb->crtc.state->adjusted_mode;
++	const unsigned int dots = mxsfb_dots_per_pixel(bus_format);
+ 	u32 vdctrl0, vsync_pulse_len, hsync_pulse_len;
+ 
+ 	writel(TRANSFER_COUNT_SET_VCOUNT(m->crtc_vdisplay) |
+-	       TRANSFER_COUNT_SET_HCOUNT(m->crtc_hdisplay),
++	       TRANSFER_COUNT_SET_HCOUNT(m->crtc_hdisplay * dots),
+ 	       mxsfb->base + mxsfb->devdata->transfer_count);
+ 
+ 	vsync_pulse_len = m->crtc_vsync_end - m->crtc_vsync_start;
+@@ -134,16 +163,16 @@ static void mxsfb_set_mode(struct mxsfb_drm_private *mxsfb, u32 bus_flags)
+ 	writel(m->crtc_vtotal, mxsfb->base + LCDC_VDCTRL1);
+ 
+ 	/* Line length in units of clocks or pixels. */
+-	hsync_pulse_len = m->crtc_hsync_end - m->crtc_hsync_start;
++	hsync_pulse_len = (m->crtc_hsync_end - m->crtc_hsync_start) * dots;
+ 	writel(set_hsync_pulse_width(mxsfb, hsync_pulse_len) |
+-	       VDCTRL2_SET_HSYNC_PERIOD(m->crtc_htotal),
++	       VDCTRL2_SET_HSYNC_PERIOD(m->crtc_htotal * dots),
+ 	       mxsfb->base + LCDC_VDCTRL2);
+ 
+-	writel(SET_HOR_WAIT_CNT(m->crtc_htotal - m->crtc_hsync_start) |
++	writel(SET_HOR_WAIT_CNT((m->crtc_htotal - m->crtc_hsync_start) * dots) |
+ 	       SET_VERT_WAIT_CNT(m->crtc_vtotal - m->crtc_vsync_start),
+ 	       mxsfb->base + LCDC_VDCTRL3);
+ 
+-	writel(SET_DOTCLK_H_VALID_DATA_CNT(m->hdisplay),
++	writel(SET_DOTCLK_H_VALID_DATA_CNT(m->hdisplay * dots),
+ 	       mxsfb->base + LCDC_VDCTRL4);
+ 
+ }
+@@ -303,25 +332,44 @@ static void mxsfb_crtc_mode_set_nofb(struct mxsfb_drm_private *mxsfb,
+ 
+ 	mxsfb_set_formats(mxsfb, bus_format);
+ 
+-	clk_set_rate(mxsfb->clk, m->crtc_clock * 1000);
++	clk_set_rate(mxsfb->clk,
++		     m->crtc_clock * 1000 * mxsfb_dots_per_pixel(bus_format));
+ 
+-	mxsfb_set_mode(mxsfb, bus_flags);
++	mxsfb_set_mode(mxsfb, bus_flags, bus_format);
+ }
+ 
+ static int mxsfb_crtc_atomic_check(struct drm_crtc *crtc,
+ 				   struct drm_atomic_state *state)
+ {
++	struct mxsfb_drm_private *mxsfb = to_mxsfb_drm_private(crtc->dev);
+ 	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state,
+ 									  crtc);
+ 	bool has_primary = crtc_state->plane_mask &
+ 			   drm_plane_mask(crtc->primary);
++	struct drm_bridge_state *bridge_state;
++	struct drm_plane_state *plane_state;
++	int ret;
+ 
+ 	/* The primary plane has to be enabled when the CRTC is active. */
+ 	if (crtc_state->active && !has_primary)
+ 		return -EINVAL;
+ 
+ 	/* TODO: Is this needed ? */
+-	return drm_atomic_add_affected_planes(state, crtc);
++	ret = drm_atomic_add_affected_planes(state, crtc);
++	if (ret || !crtc_state->active || !mxsfb->bridge)
++		return ret;
++
++	/* 8-bit serial RGB is only wired for XRGB8888 framebuffers. */
++	bridge_state = drm_atomic_get_new_bridge_state(state, mxsfb->bridge);
++	if (!bridge_state ||
++	    bridge_state->input_bus_cfg.format != MEDIA_BUS_FMT_RGB888_3X8)
++		return 0;
++	plane_state = drm_atomic_get_new_plane_state(state, crtc->primary);
++	if (plane_state && plane_state->fb &&
++	    plane_state->fb->format->format != DRM_FORMAT_XRGB8888)
++		return -EINVAL;
++
++	return 0;
+ }
+ 
+ static void mxsfb_crtc_atomic_flush(struct drm_crtc *crtc,
+diff --git a/drivers/gpu/drm/mxsfb/mxsfb_regs.h b/drivers/gpu/drm/mxsfb/mxsfb_regs.h
+index cf813a1..b2c6d68 100644
+--- a/drivers/gpu/drm/mxsfb/mxsfb_regs.h
++++ b/drivers/gpu/drm/mxsfb/mxsfb_regs.h
+@@ -41,6 +41,7 @@
+ #define CTRL_VSYNC_MODE			BIT(18)
+ #define CTRL_DOTCLK_MODE		BIT(17)
+ #define CTRL_DATA_SELECT		BIT(16)
++#define CTRL_INPUT_SWIZZLE_BIG_ENDIAN	(1 << 14)
+ #define CTRL_BUS_WIDTH_16		(0 << 10)
+ #define CTRL_BUS_WIDTH_8		(1 << 10)
+ #define CTRL_BUS_WIDTH_18		(2 << 10)
+@@ -50,6 +51,7 @@
+ #define CTRL_WORD_LENGTH_8		(1 << 8)
+ #define CTRL_WORD_LENGTH_18		(2 << 8)
+ #define CTRL_WORD_LENGTH_24		(3 << 8)
++#define CTRL_WORD_LENGTH_MASK		(0x3 << 8)
+ #define CTRL_MASTER			BIT(5)
+ #define CTRL_DF16			BIT(3)
+ #define CTRL_DF18			BIT(2)
