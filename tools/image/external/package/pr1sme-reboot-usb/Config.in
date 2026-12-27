@@ -1,0 +1,9 @@
+config BR2_PACKAGE_PR1SME_REBOOT_USB
+	bool "pr1sme-reboot-usb"
+	depends on BR2_PACKAGE_BUSYBOX
+	help
+	  Pr1sme's reboot: `reboot` or `reboot -s` restarts the i.MX6UL/ULL
+	  into the boot ROM's USB loading mode (/usr/sbin/reboot-usb:
+	  reboot(2) RESTART2 "usb", handled by the kernel's pr1sme-reboot-usb
+	  driver); `reboot -h` restarts to HP OS (BusyBox's reboot -f).
+	  Installs /usr/sbin/reboot-usb and /sbin/reboot.

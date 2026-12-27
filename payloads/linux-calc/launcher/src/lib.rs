@@ -488,8 +488,9 @@ pub struct Host {
     procs: SharedProcs,
     /// Lines for the device's log, taken by the run loop ([`Host::take_log`]).
     log: Vec<alloc::string::String>,
-    /// An app asked to restart into HP OS and the host agreed ([`Host::restart_requested`]).
-    restart: bool,
+    /// An app asked to restart (into HP OS or into USB loading mode) and the host agreed
+    /// ([`Host::restart_requested`], [`Host::restart`]).
+    restart: Option<Ended>,
     /// The platform can start a real shell: the Shell app is then a terminal, outside exams.
     terminal: Option<prisme_hal::PtySpawn>,
 }
@@ -512,6 +513,9 @@ pub enum HostAction {
     /// Close Pr1sme and restart the calculator into HP OS: the run loop returns
     /// [`Ended::RestartToHpOs`].
     RestartToHpOs,
+    /// Close Pr1sme and restart the chip into the boot ROM's USB loading mode: the run loop
+    /// returns [`Ended::RestartToUsbLoading`].
+    RestartToUsbLoading,
 }
 
 /// Why the main loop ([`run`], [`run_with_fs`], [`run_logged`]) returned.
@@ -523,6 +527,10 @@ pub enum Ended {
     /// the calculator (the device program exits with its restart code, the session script
     /// reboots); the launcher itself never reboots anything.
     RestartToHpOs,
+    /// The user chose Settings > System > USB loading mode and confirmed. The device program
+    /// exits with its own code, and the session script runs `reboot -s`: the chip restarts into
+    /// the boot ROM's Serial Download mode (USB `15a2:0080`), ready for the next RAM boot.
+    RestartToUsbLoading,
 }
 
 impl Host {
@@ -551,7 +559,7 @@ impl Host {
             hidden_data: None,
             procs: prisme_ui::procs::shared(),
             log: Vec::new(),
-            restart: false,
+            restart: None,
             terminal: None,
         };
         if !h.sys.exam {
@@ -593,8 +601,14 @@ impl Host {
         dropped
     }
 
-    /// The user asked to restart into HP OS (and it was allowed): the run loop stops.
+    /// The user asked to restart (into HP OS or into USB loading mode) and it was allowed: the
+    /// run loop stops.
     pub fn restart_requested(&self) -> bool {
+        self.restart.is_some()
+    }
+
+    /// Which restart the user asked for and the host allowed, if any.
+    pub fn restart(&self) -> Option<Ended> {
         self.restart
     }
 
@@ -957,9 +971,19 @@ impl Host {
                 HostAction::Redraw
             }
             AppAction::RestartToHpOs => {
-                self.restart = true;
+                self.restart = Some(Ended::RestartToHpOs);
                 self.log.push("restart to HP OS requested".into());
                 HostAction::RestartToHpOs
+            }
+            // The same rule: no software restart during an exam.
+            AppAction::RestartToUsbLoading if self.sys.exam => {
+                self.log.push("restart into USB loading mode refused: exam mode is on".into());
+                HostAction::Redraw
+            }
+            AppAction::RestartToUsbLoading => {
+                self.restart = Some(Ended::RestartToUsbLoading);
+                self.log.push("restart into USB loading mode requested".into());
+                HostAction::RestartToUsbLoading
             }
         }
     }
@@ -1159,13 +1183,13 @@ fn toolbox_for(app: &mut dyn App, sys: &System) -> Toolbox {
 }
 
 /// The main loop, on an in-memory filesystem. Returns when the platform closes or the user
-/// asks to restart into HP OS ([`Ended`]).
+/// asks to restart ([`Ended`]: into HP OS or into USB loading mode).
 pub fn run<P: Platform>(p: &mut P, theme: Theme) -> Ended {
     run_with_fs(p, theme, prisme_fs::shared())
 }
 
 /// The main loop with the apps' files on `fs` (the device: `prisme_fs::DiskFs`). Returns when
-/// the platform closes or the user asks to restart into HP OS ([`Ended`]).
+/// the platform closes or the user asks to restart ([`Ended`]).
 pub fn run_with_fs<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs) -> Ended {
     run_logged(p, theme, fs, &mut |_| {})
 }
@@ -1193,8 +1217,8 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
         for line in host.take_log() {
             log(&line);
         }
-        if host.restart_requested() {
-            return Ended::RestartToHpOs; // asked from a tick (a timer)
+        if let Some(ended) = host.restart() {
+            return ended; // asked from a tick (a timer)
         }
         // Redraw when the minute changes so the clock stays right.
         let minute = host.sys.clock.map(|c| (c.hour, c.minute));
@@ -1225,6 +1249,7 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
                 dirty = true;
             }
             HostAction::RestartToHpOs => return Ended::RestartToHpOs,
+            HostAction::RestartToUsbLoading => return Ended::RestartToUsbLoading,
         }
     }
     Ended::Closed

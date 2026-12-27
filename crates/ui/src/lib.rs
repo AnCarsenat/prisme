@@ -71,6 +71,12 @@ pub enum AppAction {
     /// `pr1sme` syncs the files and exits with its restart code, and the session script
     /// reboots (`payloads/linux-calc/README.md`); nothing on the host machine reboots.
     RestartToHpOs,
+    /// Close Pr1sme and restart the chip into the boot ROM's USB loading mode (Serial
+    /// Download, USB `15a2:0080`), so the next RAM boot needs no short on BOOT_MODE1 (Settings,
+    /// System page, after the user confirmed). Refused during exam mode, like
+    /// [`AppAction::RestartToHpOs`]; the same path: `pr1sme` exits with its own code and the
+    /// session script runs `reboot -s`.
+    RestartToUsbLoading,
 }
 
 /// A full-screen app hosted by the launcher. The host draws the top bar and the soft-key menu and

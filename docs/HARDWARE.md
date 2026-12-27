@@ -137,7 +137,8 @@ Date: 2026-12-24. Read-only desk research. No software was downloaded or install
 8. Is mainline DRM mxsfb usable for 8-bit serial RGB, or is a patch needed? This can be tested on hardware only.
 9. Does U-Boot SDP or `bmode usb` (software entry to SDP) work reliably on our units? This would remove the case-opening step after first install.
 10. What are real power draw and idle drain with our payload, and does PF1550 power-off / ON-key wake work?
-11. After a RAM boot over SDP, does a watchdog reset (Linux `reboot`, Pr1sme's Settings > System > Restart to HP OS) start HP OS from NAND, or does the ROM keep the Serial Download boot mode latched when RESET was pressed with the short (SRC_SBMR2 BMOD) and come back as `15a2:0080`? Is the RESET button POR_B? Read-only to find out: `reboot` from the console, with the short removed.
+11. After a RAM boot over SDP, does a watchdog reset (Linux `reboot`, Pr1sme's Settings > System > Restart to HP OS) start HP OS from NAND, or does the ROM keep the Serial Download boot mode latched when RESET was pressed with the short (SRC_SBMR2 BMOD) and come back as `15a2:0080`? Is the RESET button POR_B? Read-only to find out: `reboot -h` from the console, with the short removed.
+12. Does `reboot -s` (Pr1sme's `pr1sme-reboot-usb`: `SRC_GPR9 = 0x20`, `SRC_GPR10` bit 28, `SRC_SCR` warm-reset enable, then the WDOG1 software reset) bring the ROM back as `15a2:0080` without the short? With `warm_reset=0` (a cold reset, Linux's default `SRC_SCR`) too? (§1, route (b), "reported unreliable after a watchdog reset".)
 
 ## Recommended safe first test (human-run, gated per ADR-0007)
 

@@ -1,0 +1,173 @@
+From: Pr1sme <noreply@pr1sme.invalid>
+Subject: [PATCH] power: reset: add pr1sme-reboot-usb (i.MX6UL/ULL `reboot usb`)
+
+`reboot usb` (reboot(2) LINUX_REBOOT_CMD_RESTART2, "usb") sets the System Reset
+Controller's boot-mode override so the boot ROM enters Serial Download mode
+(USB 15a2:0080) after the watchdog reset: SRC_GPR9 = 0x20, SRC_GPR10 |= BIT(28)
+(U-Boot's `bmode usb` on MX6UL/MX6ULL), and SRC_SCR warm_rst_enable so that the
+reset is warm and keeps them. Any other restart clears GPR10 bit 28 if set.
+Nothing else is written: no storage, fuse or PMIC.
+
+Pr1sme (HP Prime G2): tools/image/external/board/common/linux/patches/. Its
+userspace `reboot -s` (and plain `reboot`) issues the "usb" restart command.
+Values: U-Boot v2026.10 arch/arm/mach-imx/mx6/soc.c soc_boot_modes[] and
+arch/arm/mach-imx/init.c boot_mode_apply() (GPL-2.0+).
+
+---
+diff -urN a/drivers/power/reset/Kconfig b/drivers/power/reset/Kconfig
+--- a/drivers/power/reset/Kconfig
++++ b/drivers/power/reset/Kconfig
+@@ -339,6 +339,16 @@
+ 	  then the bootloader can read it and take different
+ 	  action according to the mode.
+ 
++config PR1SME_REBOOT_USB
++	bool "i.MX6UL/ULL: reboot usb restarts into the boot ROM's USB loading mode (Pr1sme)"
++	depends on OF && (SOC_IMX6UL || COMPILE_TEST)
++	help
++	  On a restart with the command "usb" (reboot(2) RESTART2), set the
++	  System Reset Controller's boot-mode override (SRC_GPR9 = 0x20,
++	  SRC_GPR10 bit 28, as U-Boot's `bmode usb`) so that the boot ROM
++	  enters Serial Download mode after the reset. Any other restart
++	  clears the override. Also sets SRC_SCR warm_rst_enable on "usb".
++
+ config POWER_MLXBF
+ 	tristate "Mellanox BlueField power handling driver"
+ 	depends on (GPIO_MLXBF2 || GPIO_MLXBF3) && ACPI
+diff -urN a/drivers/power/reset/Makefile b/drivers/power/reset/Makefile
+--- a/drivers/power/reset/Makefile
++++ b/drivers/power/reset/Makefile
+@@ -40,3 +40,4 @@
+ obj-$(CONFIG_POWER_RESET_SC27XX) += sc27xx-poweroff.o
+ obj-$(CONFIG_NVMEM_REBOOT_MODE) += nvmem-reboot-mode.o
+ obj-$(CONFIG_POWER_MLXBF) += pwr-mlxbf.o
++obj-$(CONFIG_PR1SME_REBOOT_USB) += pr1sme-reboot-usb.o
+diff -urN a/drivers/power/reset/pr1sme-reboot-usb.c b/drivers/power/reset/pr1sme-reboot-usb.c
+--- a/drivers/power/reset/pr1sme-reboot-usb.c
++++ b/drivers/power/reset/pr1sme-reboot-usb.c
+@@ -0,0 +1,125 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * pr1sme-reboot-usb: `reboot usb` on the i.MX6UL/ULL restarts the chip into the boot ROM's
++ * Serial Download mode (USB 15a2:0080), so a computer can load a new system into RAM without
++ * the BOOT_MODE1 strap. Written for Pr1sme (HP Prime G2); nothing is written to any storage,
++ * fuse or PMIC: only the System Reset Controller's boot-mode override, which the boot ROM
++ * reads after a reset that is not a power-on reset.
++ *
++ * On a restart with the command "usb" (reboot(2) LINUX_REBOOT_CMD_RESTART2, "usb"), and
++ * only then, it writes:
++ *   SRC_GPR9  (0x020d8040) = 0x00000020   boot config: the ROM's serial downloader
++ *   SRC_GPR10 (0x020d8044) |= BIT(28)     use GPR9 instead of the boot pins/fuses
++ *   SRC_SCR   (0x020d8000) |= BIT(0)      warm_rst_enable (its reset value): the watchdog
++ *                                         reset that follows is a warm reset, which keeps
++ *                                         GPR9/GPR10 (Linux's imx_src_init() clears this bit;
++ *                                         the warm_reset=0 parameter leaves it cleared)
++ * On any other restart it clears GPR10 bit 28 if it is set (and writes nothing otherwise),
++ * so "Restart to HP OS" after a USB-loading restart boots from the pins again.
++ * The reset itself is the usual restart handler (imx2_wdt: WDOG1 software reset).
++ *
++ * Values from U-Boot v2026.10 (GPL-2.0+), the `bmode usb` command:
++ *   arch/arm/mach-imx/mx6/soc.c, soc_boot_modes[]: on CONFIG_MX6UL/CONFIG_MX6ULL,
++ *     {"usb", MAKE_CFGVAL(0x20, 0x00, 0x00, 0x00)} ("reserved value should start rom usb");
++ *     "After reset, if GPR10[28] is 1, ROM will use GPR9[25:0] instead of SBMR1"
++ *   arch/arm/mach-imx/init.c, boot_mode_apply(): writel(cfg_val, &psrc->gpr9);
++ *     gpr10 |= IMX6_SRC_GPR10_BMODE (bit 28)
++ * The SRC registers' persistence over a warm reset: the i.MX6 reference manuals (SRC
++ * chapter), and barebox's arch/arm/dts/imx6qdl.dtsi reboot-mode on SRC_GPR{9,10}.
++ *
++ * Copyright (C) 2026 The Pr1sme authors
++ */
++
++#include <linux/bits.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/moduleparam.h>
++#include <linux/notifier.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/printk.h>
++#include <linux/reboot.h>
++#include <linux/string.h>
++
++#define SRC_BASE			0x020d8000	/* i.MX6UL/ULL System Reset Controller */
++#define SRC_SCR				0x00
++#define SRC_SCR_WARM_RESET_ENABLE	BIT(0)
++#define SRC_GPR9			0x40
++#define SRC_GPR10			0x44
++#define SRC_GPR10_BMODE			BIT(28)
++#define BOOT_CFG_SERIAL_DOWNLOADER	0x00000020	/* U-Boot `bmode usb`, MX6UL/MX6ULL */
++
++static void __iomem *src;
++
++/* Make the watchdog reset a warm reset (the default; 0 keeps Linux's cold-reset choice). */
++static bool warm_reset = true;
++module_param(warm_reset, bool, 0644);
++MODULE_PARM_DESC(warm_reset, "reboot usb: set SRC_SCR warm_rst_enable first (default 1)");
++
++static int pr1sme_reboot_usb_notify(struct notifier_block *nb, unsigned long action, void *data)
++{
++	const char *cmd = data;
++	u32 v;
++
++	if (action != SYS_RESTART)
++		return NOTIFY_DONE;
++
++	if (cmd && !strcmp(cmd, "usb")) {
++		writel(BOOT_CFG_SERIAL_DOWNLOADER, src + SRC_GPR9);
++		v = readl(src + SRC_GPR10);
++		writel(v | SRC_GPR10_BMODE, src + SRC_GPR10);
++		if (warm_reset) {
++			v = readl(src + SRC_SCR);
++			writel(v | SRC_SCR_WARM_RESET_ENABLE, src + SRC_SCR);
++		}
++		pr_emerg("pr1sme-reboot-usb: restarting into USB loading mode (SRC_GPR9=%#010x SRC_GPR10=%#010x SRC_SCR=%#010x)\n",
++			 readl(src + SRC_GPR9), readl(src + SRC_GPR10), readl(src + SRC_SCR));
++		return NOTIFY_DONE;
++	}
++
++	v = readl(src + SRC_GPR10);
++	if (v & SRC_GPR10_BMODE) {
++		writel(v & ~SRC_GPR10_BMODE, src + SRC_GPR10);
++		pr_emerg("pr1sme-reboot-usb: boot-mode override cleared (SRC_GPR10=%#010x)\n",
++			 readl(src + SRC_GPR10));
++	}
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block pr1sme_reboot_usb_nb = {
++	.notifier_call = pr1sme_reboot_usb_notify,
++};
++
++static int __init pr1sme_reboot_usb_init(void)
++{
++	struct device_node *np;
++	struct resource res;
++	int ret;
++
++	if (!of_machine_is_compatible("fsl,imx6ul") && !of_machine_is_compatible("fsl,imx6ull"))
++		return 0;
++
++	np = of_find_compatible_node(NULL, NULL, "fsl,imx6ul-src");
++	if (!np)
++		return -ENODEV;
++	ret = of_address_to_resource(np, 0, &res);
++	/* Only the SRC at its one known address, whole enough to hold GPR10. */
++	if (ret || res.start != SRC_BASE || resource_size(&res) < SRC_GPR10 + 4) {
++		pr_err("pr1sme-reboot-usb: %pOF is not the SRC at %#x: disabled\n", np, SRC_BASE);
++		of_node_put(np);
++		return -ENODEV;
++	}
++	src = of_iomap(np, 0);
++	of_node_put(np);
++	if (!src)
++		return -ENOMEM;
++
++	ret = register_reboot_notifier(&pr1sme_reboot_usb_nb);
++	if (ret) {
++		iounmap(src);
++		return ret;
++	}
++	pr_info("pr1sme-reboot-usb: restart command \"usb\" (reboot -s) enters the boot ROM's USB loading mode\n");
++	return 0;
++}
++device_initcall(pr1sme_reboot_usb_init);

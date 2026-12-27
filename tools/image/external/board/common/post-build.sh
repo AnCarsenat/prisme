@@ -17,3 +17,10 @@ fi
 install -D -m 0755 "$PRISME_MICROPYTHON" "$TARGET_DIR/usr/bin/micropython"
 # Files under /home/user belong to the user the launcher will run as (root for now).
 chmod 0755 "$TARGET_DIR/usr/sbin/pr1sme-session"
+# `reboot -s` must reach the kernel's USB-loading restart (package/pr1sme-reboot-usb): the
+# wrapper, not BusyBox's link, is /sbin/reboot.
+if [ -L "$TARGET_DIR/sbin/reboot" ] || ! grep -q '/usr/sbin/reboot-usb' "$TARGET_DIR/sbin/reboot" ||
+    [ ! -x "$TARGET_DIR/usr/sbin/reboot-usb" ]; then
+    echo "post-build: /sbin/reboot is not Pr1sme's wrapper (BR2_PACKAGE_PR1SME_REBOOT_USB)" >&2
+    exit 1
+fi

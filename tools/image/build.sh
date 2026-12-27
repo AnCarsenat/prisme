@@ -126,12 +126,12 @@ file "$SRC_BIN" | grep -q 'ARM' || { echo "$SRC_BIN is not an ARM binary" >&2; e
 BIN=$OUT/pr1sme-bin/pr1sme
 "$TC/bin/arm-buildroot-linux-musleabihf-strip" -o "$BIN" "$SRC_BIN"
 
-# 5. Buildroot. Buildroot does not notice a changed kernel fragment by itself: rebuild the
-#    kernel when it differs from the one last built.
+# 5. Buildroot. Buildroot does not notice a changed kernel fragment or patch by itself: rebuild
+#    the kernel when they differ from the ones last built.
 echo "== Buildroot $BR_VERSION: $DEFCONFIG"
 br "$DEFCONFIG" > /dev/null
 FRAGMENT=$OUT/linux.fragment.current
-cat "$HERE/external/board/common/linux.fragment" > "$FRAGMENT"
+cat "$HERE/external/board/common/linux.fragment" "$HERE"/external/board/common/linux/patches/*.patch > "$FRAGMENT"
 if [ "$TARGET" = g2 ]; then
     cat "$HERE/external/board/g2/linux/linux.fragment" \
         "$HERE/external/board/g2/linux/imx6ull-hp-prime-g2.dts" >> "$FRAGMENT"

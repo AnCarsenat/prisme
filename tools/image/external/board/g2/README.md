@@ -29,7 +29,7 @@ for [`tools/g2/ramboot`](../../../../g2/ramboot) (human procedure:
 5. **No flashing route from the host.** U-Boot has no DFU, fastboot, SDP, mass storage, bmode;
    the uuu script may only contain `SDP: boot`, `SDP: write -addr` (to RAM) and `SDP: jump`.
 6. **No reset by itself; a restart on request.** `wdog1` is enabled for `imx2_wdt`'s restart
-   handler (Settings > Restart to HP OS, `reboot`), without `fsl,ext-reset-output` (the reset
+   handler (Settings > Restart to HP OS, `reboot -h`; Settings > USB loading mode, `reboot -s`), without `fsl,ext-reset-output` (the reset
    stays inside the chip; the G2's WDOG_B wiring is unknown). Nothing starts the watchdog:
    U-Boot has no watchdog driver, the kernel driver does not, nothing opens `/dev/watchdog`. One
    left running before Linux (a fuse, the ROM) is fed by the kernel

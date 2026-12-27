@@ -892,6 +892,104 @@ fn run_loop_returns_restart_and_stops_reading_events() {
     assert_eq!(run(&mut p, LIGHT), Ended::Closed, "cancelled: the loop ends when the platform closes");
 }
 
+// ---- restart into USB loading mode ----
+
+/// Settings > System, the selection on "USB loading mode" (under "Restart to HP OS").
+fn usb_row(h: &mut Host) {
+    restart_row(h);
+    h.handle(key(Key::Down));
+}
+
+#[test]
+fn golden_restart_into_usb_loading_mode_asks_first() {
+    for (theme, name) in [(LIGHT, "light"), (DARK, "dark")] {
+        let mut h = host(theme);
+        usb_row(&mut h);
+        golden(&h, &format!("settings-usb-{name}.png"));
+        assert_eq!(h.handle(key(Key::Enter)), HostAction::Redraw, "Enter only asks");
+        assert!(!h.restart_requested());
+        golden(&h, &format!("settings-usb-ask-{name}.png"));
+        assert_eq!(h.handle(key(Key::Esc)), HostAction::Redraw, "Esc cancels");
+        assert!(!h.restart_requested());
+        assert_eq!(h.app_name(), Some("Settings"), "still in Settings");
+        h.handle(key(Key::Enter));
+        assert_eq!(h.handle(key(Key::Enter)), HostAction::RestartToUsbLoading, "Enter confirms");
+        assert_eq!(h.restart(), Some(Ended::RestartToUsbLoading), "not the restart to HP OS");
+    }
+}
+
+#[test]
+fn usb_loading_soft_keys_cancel_and_ok() {
+    let mut h = host(LIGHT);
+    usb_row(&mut h);
+    h.handle(key(Key::Enter));
+    h.handle(tap(4 * 53 + 20, 235)); // "cancel"
+    assert!(!h.restart_requested());
+    h.handle(key(Key::Enter));
+    assert_eq!(h.handle(tap(5 * 53 + 20, 235)), HostAction::RestartToUsbLoading, "OK");
+}
+
+#[test]
+fn usb_loading_is_not_offered_during_an_exam() {
+    let mut h = host(LIGHT);
+    h.sys.exam_cfg.data = prisme_ui::system::ExamData::Hide;
+    h.sys.exam = true;
+    h.tick(); // the exam starts: files hidden
+    usb_row(&mut h);
+    golden(&h, "settings-usb-exam.png");
+    for k in [Key::Enter, Key::Enter, Key::Down, Key::Enter, Key::Enter, Key::Up, Key::Enter, Key::Enter] {
+        let a = h.handle(key(k));
+        assert!(!matches!(a, HostAction::RestartToUsbLoading | HostAction::RestartToHpOs));
+    }
+    assert!(!h.restart_requested(), "the row is information, not a choice");
+    assert!(h.sys.exam && !h.fs().borrow().exists("/home/user/notes.txt"), "the exam goes on, files stay hidden");
+}
+
+/// An app asking anyway (not Settings) is refused during an exam, and the refusal is logged.
+#[test]
+fn the_host_refuses_usb_loading_during_an_exam() {
+    struct Restarter;
+    impl prisme_ui::App for Restarter {
+        fn name(&self) -> &str {
+            "Restarter"
+        }
+        fn softkeys(&self, _: &System) -> [&str; 6] {
+            [""; 6]
+        }
+        fn handle(&mut self, _: Event, _: &mut System) -> prisme_ui::AppAction {
+            prisme_ui::AppAction::RestartToUsbLoading
+        }
+        fn softkey(&mut self, _: usize, _: &mut System) -> prisme_ui::AppAction {
+            prisme_ui::AppAction::None
+        }
+        fn draw(&self, _: &mut Framebuffer, _: &System) {}
+    }
+    let mut h = host(LIGHT);
+    h.sys.exam = true;
+    h.tick();
+    h.take_log();
+    h.open_app(Box::new(Restarter));
+    assert_eq!(h.handle(key(Key::D1)), HostAction::Redraw);
+    assert!(!h.restart_requested());
+    assert!(h.take_log().iter().any(|l| l.contains("USB loading mode refused")), "logged");
+    h.sys.exam = false;
+    h.tick();
+    assert_eq!(h.handle(key(Key::D1)), HostAction::RestartToUsbLoading, "allowed once the exam is over");
+}
+
+#[test]
+fn run_loop_returns_usb_loading_and_stops_reading_events() {
+    let mut p = Headless::new();
+    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Down);
+    p.tap_key(Key::Enter).tap_key(Key::Enter);
+    p.tap_key(Key::D1); // never read: the loop has returned
+    assert_eq!(run(&mut p, LIGHT), Ended::RestartToUsbLoading);
+    let mut p = Headless::new();
+    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Down);
+    p.tap_key(Key::Enter).tap_key(Key::Esc);
+    assert_eq!(run(&mut p, LIGHT), Ended::Closed, "cancelled: the loop ends when the platform closes");
+}
+
 // ---- exam settings ----
 
 fn exam_tab(h: &mut Host) {

@@ -56,13 +56,18 @@ pr1sme [--root DIR] --python CODE
   | 0 | stopped (SIGTERM, SIGINT) | starts it again after a second |
   | 1 | the framebuffer could not be opened (or a `--python` script failed) | starts it again after a second |
   | 2 | bad argument | starts it again after a second |
-  | **10** | **restart to HP OS**: the user chose Settings > System > Restart to HP OS and confirmed; the console is back in text mode and the files are synced (`sync(2)`) | `sync; reboot -f` |
+  | **10** | **restart to HP OS**: the user chose Settings > System > Restart to HP OS and confirmed; the console is back in text mode and the files are synced (`sync(2)`) | `reboot -h` |
+  | **11** | **restart into USB loading mode**: Settings > System > USB loading mode, confirmed; the same, files synced | `reboot -s` |
 
-  `pr1sme` never reboots by itself (nor do its tests); only the session script acts on 10
-  (`EXIT_RESTART_HP_OS` in `device/src/main.rs`, a test keeps the two in step). The reboot goes
+  `pr1sme` never reboots by itself (nor do its tests); only the session script acts on 10 and
+  11 (`EXIT_RESTART_HP_OS`, `EXIT_RESTART_USB_LOADING` in `device/src/main.rs`, tests keep them
+  in step). `reboot` is Pr1sme's (`tools/image/external/package/pr1sme-reboot-usb`): `-h` is a
+  plain restart (BusyBox's `reboot -f`), `-s` (the default) restarts with the kernel command
+  `usb`, which makes the `pr1sme-reboot-usb` driver set the chip's boot-mode override so the
+  boot ROM comes back in Serial Download mode (USB `15a2:0080`) for the next RAM boot. The reboot goes
   through the i.MX watchdog's restart handler (`CONFIG_IMX2_WDT`, `wdog1`): the chip resets and
   its boot ROM starts HP OS from the NAND, unless the BOOT_MODE1 pad is still shorted (then the
-  ROM's USB loading mode). The launcher refuses the restart during exam mode.
+  ROM's USB loading mode). The launcher refuses both restarts during exam mode.
 - Python: the apps start `$PRISME_PYTHON`, else `micropython`, else `python3`, from `PATH`.
   With files on disk, scripts start in `$PRISME_ROOT/home/user` and see it as `/home/user`
   (`docs/PYTHON.md`), and nothing else: the interpreter runs under **Landlock** (granted: the

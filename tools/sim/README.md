@@ -48,4 +48,6 @@ The simulator is for speed, not fidelity. These are checked on the emulator (tie
 - Suspend: shown as a black screen until a key; no real power state.
 - Settings > System > Restart to HP OS: there is no HP OS here; the simulator prints
   `Simulator: this would restart the calculator into HP OS` and closes, as Pr1sme would.
+- Settings > System > USB loading mode: no boot ROM here either; the simulator prints
+  `Simulator: this would restart the calculator into USB loading mode` and closes.
 - Battery is fixed at 87%; the clock is the PC's local time.

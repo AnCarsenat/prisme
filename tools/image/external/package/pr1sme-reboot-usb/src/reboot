@@ -1,0 +1,37 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Pr1sme's /sbin/reboot (in place of BusyBox's link; BusyBox's own is still `busybox reboot`).
+#   reboot, reboot -s   soft: restart into the boot ROM's USB loading mode, for the next RAM boot
+#                       without a short (/usr/sbin/reboot-usb: the kernel's pr1sme-reboot-usb sets
+#                       the SRC boot-mode override; nothing is written to storage)
+#   reboot -h           hard: a plain restart (the i.MX watchdog), the calculator boots HP OS
+# Files are synced first. Any other option or argument is refused.
+usage() {
+    cat <<'EOT'
+Usage: reboot [-s | -h | --help]
+Restart the calculator. Files are synced first.
+  -s      soft (the default): restart into USB loading mode, so the next RAM boot
+          needs no short on BOOT_MODE1. The screen stays dark until you run the
+          RAM boot again or press RESET.
+  -h      hard: restart to HP OS (remove any short on BOOT_MODE1 first).
+  --help  show this text.
+After a power-off or HP OS, the short is needed again.
+EOT
+}
+case "$#:${1:-}" in
+    0: | 1:-s) mode=soft ;;
+    1:-h) mode=hard ;;
+    1:--help) usage; exit 0 ;;
+    *)
+        echo "reboot: unknown option or extra argument: $*" >&2
+        usage >&2
+        exit 2
+        ;;
+esac
+sync
+if [ "$mode" = soft ]; then
+    echo "reboot: restarting into USB loading mode (run the RAM boot again, or press RESET)"
+    exec /usr/sbin/reboot-usb
+fi
+echo "reboot: restarting to HP OS"
+exec /bin/busybox reboot -f
