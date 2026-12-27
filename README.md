@@ -179,9 +179,8 @@ recovery path). Read [`AGENTS.md`](AGENTS.md) for the workflow and
 
 ## Support
 
-Pr1sme is built in the open, in free time. If it is useful to you, or you would like to see it on
-more calculators sooner, you can support the work on Ko-fi: <https://ko-fi.com/ancar>. Sponsoring
-pays for test hardware (G2 units to validate installs on more board revisions) and time.
+Pr1sme is free and open source, built in my free time. If it is useful to you, you can support the
+work on Ko-fi: <https://ko-fi.com/ancar>.
 
 ## License
 
