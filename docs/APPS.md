@@ -28,7 +28,8 @@ sees the Shift (it was pressed), but not the Menu or the number after it.
 
 On the calculator (and in QEMU) the Shell app is a **real Linux shell**: BusyBox `ash`, as
 root, on a pseudo-terminal, in a terminal of 52 × 19 characters. Everything on the image works:
-`ls /dev/input`, `dmesg | tail`, `micropython`, `vi`, `top`, `reboot`. It starts as a login
+`ls /dev/input`, `dmesg | tail`, `micropython`, `vi`, `top`, `reboot -h` (restart into HP
+OS), `reboot` (= `reboot -s`, restart into USB loading mode). It starts as a login
 shell (`/etc/profile`) in the apps' home folder, which on disk is `/var/lib/pr1sme/home/user`
 (`$HOME`, `~` in the prompt); there `ls` shows what Files shows.
 

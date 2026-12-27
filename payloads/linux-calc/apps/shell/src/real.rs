@@ -306,7 +306,8 @@ pub fn toolbox() -> Toolbox {
         ("free", "memory"),
         ("df -h", "disk space"),
         ("uname -a", "the kernel"),
-        ("reboot", "restart"),
+        ("reboot -h", "restart into HP OS"),
+        ("reboot", "restart into USB loading mode"),
     ]
     .iter()
     .map(|(s, h)| item(s, s, h))
