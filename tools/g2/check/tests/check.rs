@@ -69,6 +69,17 @@ fn a_tree_without_a_nand_node_or_garbage_is_refused() {
 }
 
 #[test]
+fn only_the_g2_panel_may_sit_on_an_spi_bus() {
+    let good = check_dtb(&read("dtb-good.dtb"), Dtb::Linux);
+    assert!(good.is_ok(), "{good:#?}");
+    assert!(good.passed.iter().any(|p| p.contains("the G2 panel")), "{good:#?}");
+    refused(&check_dtb(&read("dtb-spi-other.dtb"), Dtb::Linux), "only hp,prime-g2-panel may sit on an SPI bus");
+    // Mainline's ILI9322 driver could write the panel's OTP registers.
+    let cfg = format!("{}CONFIG_DRM_PANEL_ILITEK_IL9322=y\n", text("kernel-good.config"));
+    refused(&check_kernel_config(&cfg), "CONFIG_DRM_PANEL_ILITEK_IL9322=y is forbidden");
+}
+
+#[test]
 fn the_watchdog_must_reset_the_chip_itself() {
     refused(&check_dtb(&read("dtb-wdog-off.dtb"), Dtb::Linux), "no enabled i.MX watchdog");
     refused(&check_dtb(&read("dtb-wdog-ext-reset.dtb"), Dtb::Linux), "fsl,ext-reset-output");
