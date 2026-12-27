@@ -9,8 +9,8 @@
 //!
 //! | File | Rules |
 //! |---|---|
-//! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node; Linux: the OCOTP (fuse) node disabled; a watchdog (`fsl,imx21-wdt`) enabled for the restart, none with `fsl,ext-reset-output` |
-//! | `linux.config` | no modules, no MTD at all, no OCOTP nvmem, no MMC, no PF1550 drivers, no cpufreq, no `/dev/mem`, no I2C or SPI userspace access; an initramfs and the USB serial gadget; the i.MX watchdog driver (restart), a watchdog left running before Linux fed until userspace takes it, forever (`WATCHDOG_OPEN_TIMEOUT=0`), no `WATCHDOG_NOWAYOUT` |
+//! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node; Linux: the OCOTP (fuse) node disabled; a watchdog (`fsl,imx21-wdt`) enabled for the restart, none with `fsl,ext-reset-output`; exactly one SRC (`fsl,imx6ul-src`), at `0x020d8000`, not a `syscon`; no `syscon-reboot` or `*reboot-mode` node |
+//! | `linux.config` | no modules, no MTD at all, no OCOTP nvmem, no MMC, no PF1550 drivers, no cpufreq, no `/dev/mem`, no I2C or SPI userspace access; an initramfs and the USB serial gadget; the i.MX watchdog driver (restart), a watchdog left running before Linux fed until userspace takes it, forever (`WATCHDOG_OPEN_TIMEOUT=0`), no `WATCHDOG_NOWAYOUT`; `pr1sme-reboot-usb` (`reboot -s`), no `syscon-reboot` and no reboot-mode framework |
 //! | `u-boot.config` | the `mx6ull_prime` board; environment in RAM only; the read-only command set (`PRISME_READONLY`); no NAND, MTD, UBI, MMC, SPI flash, fuse, DFU, fastboot, SDP, mass-storage, bmode, saveenv, PMIC, regulator or GPIO commands; no watchdog driver (nothing starts the watchdog before Linux) |
 //!
 //! **The watchdog.** "Restart to HP OS" (Settings) reboots through the i.MX watchdog's restart
@@ -22,6 +22,19 @@
 //! (`WATCHDOG_OPEN_TIMEOUT=0`), so it never bites. `fsl,ext-reset-output` is refused: it makes
 //! the reset go out on the WDOG_B pad, whose wiring on the G2 is unknown, instead of resetting
 //! the chip.
+//!
+//! **`reboot -s`.** "Restart into USB loading mode" (Settings) restarts with the command
+//! `usb`. The kernel's `pr1sme-reboot-usb` driver (`tools/image/external/board/common/linux/
+//! patches`) then writes the System Reset Controller's boot-mode override and nothing else:
+//! `SRC_GPR9 = 0x20` (the ROM's serial downloader, U-Boot's `bmode usb` on the 6UL/6ULL),
+//! `SRC_GPR10 |= bit 28` (use GPR9) and `SRC_SCR |= bit 0` (a warm reset keeps them); any other
+//! restart only clears GPR10 bit 28. Its addresses come from the device tree's SRC node, so the
+//! tree must have exactly one, at `0x020d8000` (the driver refuses any other address too), and
+//! it must not be a `syscon` (a generic regmap over the SRC). No restart may write a register
+//! the device tree names (`syscon-reboot`, `syscon-reboot-mode`, `nvmem-reboot-mode`: nodes and
+//! kernel options refused). [`check_reboot_usb_patch`] holds the driver to exactly those
+//! writes (a repository test runs it on the shipped patch).
+//!
 //! | `u-boot-dtb.imx` | an i.MX IVT without plugin; its DCD (run by the ROM) writes only the clock, pin and DRAM controllers; no help text of a command `PRISME_READONLY` compiles out |
 //! | `ramboot.uu` | only `SDP: boot -nojump`, `SDP: write -addr` and `SDP: jump -ivt` lines (no `FB:`, `ucmd`, flash, NAND, fuse, burn, erase…); every write inside DRAM, below U-Boot's relocation area, overlapping neither U-Boot nor another write, at the address U-Boot's environment boots from |
 //! | `zImage`, `rootfs.cpio.uboot` | a zImage within the size budget; a U-Boot ramdisk image whose CRC32 matches |
@@ -98,6 +111,7 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
     let mut nand_nodes = 0;
     let mut ocotp_seen = false;
     let mut wdog_enabled = 0;
+    let mut srcs = 0;
     root.walk(&mut |path, node, enabled| {
         let compat = node.strings("compatible");
         let is_nand = any_contains(&compat, &["gpmi-nand", "nand-controller"])
@@ -134,6 +148,28 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
                 r.ok(format!("{tag}: watchdog {path} enabled, resets the chip itself (restart)"));
             }
         }
+        if which == Dtb::Linux && enabled && any_contains(&compat, &["syscon-reboot", "reboot-mode"]) {
+            r.fail(format!(
+                "{tag}: {path} ({}) writes a register the device tree names at restart: only pr1sme-reboot-usb's \
+                 fixed boot-mode override is allowed",
+                compat.join(", ")
+            ));
+        }
+        // Enabled or not: pr1sme-reboot-usb finds the SRC by its compatible.
+        if which == Dtb::Linux && compat.iter().any(|c| c == "fsl,imx6ul-src") {
+            srcs += 1;
+            let base = node.prop("reg").filter(|v| v.len() == 8).and_then(|v| be32(v, 0));
+            if base != Some(SRC_BASE) {
+                r.fail(format!(
+                    "{tag}: SRC {path} is not at {SRC_BASE:#010x} (one address cell, one size cell): `reboot -s` \
+                     would write elsewhere"
+                ));
+            } else if compat.iter().any(|c| c == "syscon") {
+                r.fail(format!("{tag}: SRC {path} is a syscon: a generic register map over the boot-mode override"));
+            } else {
+                r.ok(format!("{tag}: SRC {path} at {SRC_BASE:#010x}, not a syscon (`reboot -s` writes only there)"));
+            }
+        }
         if which == Dtb::Linux && any_contains(&compat, &["ocotp"]) {
             ocotp_seen = true;
             if enabled {
@@ -148,6 +184,11 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
     }
     if which == Dtb::Linux && wdog_enabled == 0 {
         r.fail(format!("{tag}: no enabled i.MX watchdog (fsl,imx21-wdt): Linux could not restart into HP OS"));
+    }
+    if which == Dtb::Linux && srcs != 1 {
+        r.fail(format!(
+            "{tag}: {srcs} SRC nodes (fsl,imx6ul-src): exactly one, at {SRC_BASE:#010x}, is needed for `reboot -s`"
+        ));
     }
     if which == Dtb::Linux && !ocotp_seen {
         r.fail(format!("{tag}: no OCOTP node found: is this the i.MX6ULL G2 device tree?"));
@@ -240,6 +281,10 @@ pub const KERNEL_FORBIDDEN: &[(&str, &str)] = &[
     ("SPI_SPIDEV", "no userspace SPI"),
     ("WATCHDOG_NOWAYOUT", "a watchdog once opened could never be stopped"),
     ("SOFT_WATCHDOG", "no software watchdog that could reboot by itself"),
+    ("POWER_RESET_SYSCON", "no restart writing a register the device tree names (syscon-reboot)"),
+    ("REBOOT_MODE", "no reboot-mode framework: restart writes named by the device tree"),
+    ("SYSCON_REBOOT_MODE", "no restart writes named by the device tree"),
+    ("NVMEM_REBOOT_MODE", "no restart writes to an NVMEM cell"),
 ];
 
 /// Kernel options the RAM boot needs.
@@ -248,7 +293,94 @@ pub const KERNEL_REQUIRED: &[(&str, &str)] = &[
     ("USB_G_SERIAL", "the console over the USB cable"),
     ("IMX2_WDT", "the i.MX watchdog's restart handler: Restart to HP OS"),
     ("WATCHDOG_HANDLE_BOOT_ENABLED", "a watchdog left running before Linux is fed, never bites"),
+    ("PR1SME_REBOOT_USB", "`reboot -s`: the fixed SRC boot-mode override, Restart into USB loading mode"),
 ];
+
+/// The System Reset Controller of the i.MX6UL/ULL, where `reboot -s` writes.
+pub const SRC_BASE: u32 = 0x020D_8000;
+
+/// The register writes `pr1sme-reboot-usb` may make, exactly as in its source: the boot-mode
+/// override for `reboot -s` (GPR9 = serial downloader, GPR10 bit 28, SCR warm-reset enable)
+/// and, on any other restart, GPR10 bit 28 cleared.
+pub const REBOOT_USB_WRITES: &[&str] = &[
+    "writel(BOOT_CFG_SERIAL_DOWNLOADER, src + SRC_GPR9);",
+    "writel(v | SRC_GPR10_BMODE, src + SRC_GPR10);",
+    "writel(v | SRC_SCR_WARM_RESET_ENABLE, src + SRC_SCR);",
+    "writel(v & ~SRC_GPR10_BMODE, src + SRC_GPR10);",
+];
+
+/// The constants those writes use, with their only allowed values (U-Boot's `bmode usb` on
+/// MX6UL/MX6ULL: GPR9 = `MAKE_CFGVAL(0x20, 0, 0, 0)`, GPR10 bit 28).
+pub const REBOOT_USB_DEFINES: &[(&str, &str)] = &[
+    ("SRC_BASE", "0x020d8000"),
+    ("SRC_SCR", "0x00"),
+    ("SRC_SCR_WARM_RESET_ENABLE", "BIT(0)"),
+    ("SRC_GPR9", "0x40"),
+    ("SRC_GPR10", "0x44"),
+    ("SRC_GPR10_BMODE", "BIT(28)"),
+    ("BOOT_CFG_SERIAL_DOWNLOADER", "0x00000020"),
+];
+
+/// Check the kernel patch adding `pr1sme-reboot-usb` (its added lines): it writes only
+/// [`REBOOT_USB_WRITES`] with [`REBOOT_USB_DEFINES`], through no other write primitive, and
+/// only to the SRC at [`SRC_BASE`].
+pub fn check_reboot_usb_patch(patch: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "pr1sme-reboot-usb";
+    let code: Vec<&str> = patch
+        .lines()
+        .filter_map(|l| l.strip_prefix('+'))
+        .filter(|l| !l.starts_with("++"))
+        .map(str::trim)
+        .filter(|l| !l.starts_with('*') && !l.starts_with("/*") && !l.starts_with("//"))
+        .collect();
+    let writes: Vec<&str> = code.iter().copied().filter(|l| l.contains("writel(")).collect();
+    if writes.is_empty() {
+        r.fail(format!("{tag}: no register write found: is this the driver's patch?"));
+    }
+    for w in &writes {
+        if !REBOOT_USB_WRITES.contains(w) {
+            r.fail(format!("{tag}: unexpected register write `{w}`"));
+        }
+    }
+    for want in REBOOT_USB_WRITES {
+        if !writes.contains(want) {
+            r.fail(format!("{tag}: the write `{want}` is missing"));
+        }
+    }
+    for prim in
+        ["writel_relaxed", "writew", "writeb", "writeq", "iowrite", "__raw_write", "regmap_", "syscon_", "ioremap("]
+    {
+        if let Some(l) = code.iter().find(|l| l.contains(prim)) {
+            r.fail(format!("{tag}: `{l}` uses {prim}: only the listed writel() calls are allowed"));
+        }
+    }
+    for (name, value) in REBOOT_USB_DEFINES {
+        let found: Vec<&str> = code
+            .iter()
+            .filter_map(|l| l.strip_prefix("#define "))
+            .filter_map(|l| {
+                let mut it = l.split_whitespace();
+                (it.next() == Some(*name)).then(|| it.next().unwrap_or(""))
+            })
+            .collect();
+        if found != [*value] {
+            r.fail(format!("{tag}: #define {name} must be {value}, found {found:?}"));
+        }
+    }
+    if !code.iter().any(|l| l.contains("res.start != SRC_BASE")) {
+        r.fail(format!("{tag}: the driver does not refuse an SRC node at another address"));
+    }
+    if !code.iter().any(|l| l.contains(r#"!strcmp(cmd, "usb")"#)) {
+        r.fail(format!("{tag}: the override is not tied to the restart command \"usb\""));
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: writes only SRC_GPR9 = 0x20, SRC_GPR10 bit 28 and SRC_SCR bit 0 (\"usb\"), clears bit 28 otherwise"
+        ));
+    }
+    r
+}
 
 /// Check the kernel `.config`.
 pub fn check_kernel_config(text: &str) -> Report {
