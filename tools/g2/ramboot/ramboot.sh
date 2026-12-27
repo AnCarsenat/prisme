@@ -62,8 +62,8 @@ cat <<EOF
     - prints the read-only diagnostics: hab_status, fuse shadow registers (read), boot mode,
       I2C probe, PMIC id and charger status (read), keypad registers (read);
     - after 5 s (press a key to stop at its prompt instead) boots Linux from RAM.
-  Linux then gives a root shell on the same USB cable. The screen stays dark (no display driver
-  yet: milestone 1). Nothing is written to the NAND, the fuses or the PMIC.
+  Linux then gives a root shell on the same USB cable, and the Pr1sme launcher appears on the
+  screen. Nothing is written to the NAND, the fuses or the PMIC.
   To go back to HP OS: unplug, remove the short, press RESET (or power off).
   The console log is written to: $PWD/g2-ramboot-$(date +%Y%m%d)-*.log
 EOF
@@ -120,7 +120,10 @@ if [ $up = no ] && ! kill -0 "$UUU_PID" 2>/dev/null; then
     # uuu ended: success if the console comes up within a few seconds.
     for _ in $(seq 1 20); do console_up && { up=yes; break; }; sleep 0.5; done
 fi
-kill "$UUU_PID" 2>/dev/null; wait "$UUU_PID" 2>/dev/null
+# uuu is stopped on purpose here: its exit status (143, terminated) is not an error, and with
+# `set -e` an unguarded `wait` would end this script before the console opens.
+kill "$UUU_PID" 2>/dev/null || true
+wait "$UUU_PID" 2>/dev/null || true
 if [ $up = no ]; then
     echo "ramboot: U-Boot's USB console did not appear (log: $LOG). Only RAM was loaded: unplug," >&2
     echo "remove the short and press RESET: HP OS starts as before." >&2
