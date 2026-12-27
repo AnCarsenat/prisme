@@ -103,8 +103,11 @@ same toolchain, BusyBox, MicroPython, pr1sme and initramfs as the QEMU image, pl
 - **U-Boot** v2026.10 (mainline, Buildroot's hashed release) with the `mx6ull_prime` board and a
   read-only command set ([`external/board/g2/uboot`](external/board/g2/uboot)), output
   `u-boot-dtb.imx` (IVT + zephray's DRAM DCD, for the ROM's USB download mode);
-- **Linux 6.18** with a G2 device tree and kernel fragment
-  ([`external/board/g2/linux`](external/board/g2/linux)): 3.6 MiB, gzip;
+- **Linux 6.18** with a G2 device tree, kernel fragment and display patches
+  ([`external/board/g2/linux`](external/board/g2/linux)): gzip; the display (milestone 2,
+  untested on hardware) is DRM `mxsfb` in 8-bit serial RGB with the `panel-hp-prime-g2` driver;
+  the QEMU kernel takes the same patches (its parallel EVK panel shows they leave other panels
+  alone);
 - `rootfs.cpio.uboot`: the initramfs wrapped with its size and CRC32 for U-Boot's `bootz`.
 
 It then assembles `~/.cache/prisme/image/out-g2/kit` (those files, U-Boot's DTB and both

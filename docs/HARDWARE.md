@@ -1,7 +1,7 @@
 # HP Prime G2: hardware facts for Pr1sme bring-up
 
-> Desk research, not yet confirmed on the project's own units. Every fact carries a source and a
-> confidence level; "Open questions only hardware can answer" lists what bring-up must check.
+> Desk research, partly confirmed on one of the project's units on 2026-12-27 (§0). Every fact
+> carries a source and a confidence level; "Open questions only hardware can answer" lists what bring-up must check.
 > Nothing here is from HP's firmware (ADR-0003). Lefony OS is listed for completeness only: its
 > approach (patching HP's executable, constants recovered from HP firmware) is not reused.
 
@@ -22,6 +22,32 @@ Date: 2026-12-24. Read-only desk research. No software was downloaded or install
 
 ---
 
+## 0. Confirmed on hardware (2026-12-27, one unit)
+
+The first RAM boot of the milestone-1 kit (`tools/image/build.sh g2`, `tools/g2/ramboot`) on a
+project member's G2. One unit only: other production lots may differ. Source: that boot's
+console log; **H** for this unit.
+
+| Item | Observed |
+|---|---|
+| Boot | ROM Serial Download → U-Boot 2026.10 → Linux 6.18.66 from RAM, as planned; nothing written |
+| Model | Linux: `Machine model: HP Prime G2` (our device tree) |
+| SoC | i.MX6ULL, silicon revision 1.1 |
+| RAM | 256 MiB (Linux: 244 MiB total after the kernel and its reservations) |
+| Console | U-Boot's CDC ACM, then Linux `g_serial` (`ttyGS0`, 0525:a4a7): works |
+| Keypad | `imx-keypad` (`event0`). Matrix positions confirmed with `evtest` for five keys: (row 2, col 5) = Vars (`KEY_F9`), (4, 4) = Apps (`KEY_F2`), (4, 3) = Home (`KEY_HOME`), (5, 4) = Up (`KEY_UP`), (7, 1) = Right (`KEY_RIGHT`): zephray's positions hold for these |
+| Touch | Goodix on I2C2 0x14 (`event1`): `ID 5688, version: 0200` (GT5688). Reports about 0..320 × 0..240, with motion; orientation not checked yet. `Direct firmware load for goodix_5688_cfg.bin failed`: expected and wanted, the image ships no touch configuration, so Linux never rewrites the controller's |
+| Battery ADC | ADC1 channel 1: `in_voltage1_raw` = 3738 while a multimeter read **4.15 V** on the cell. At the assumed 3.3 V / 4095 scale that is 3.012 V at the pin, so the divider ratio is **1.378** (not 2). The G2 image sets `PRISME_BATTERY_RATIO=1.378` (`board/g2/rootfs-overlay/etc/default/pr1sme`). One point only: the reference voltage and the ratio are folded together |
+| RTC | SNVS RTC reads 1970 after the RAM boot: time is not kept (or HP OS does not set this clock) |
+| MicroPython, Landlock | work |
+| Display | dark, as expected in milestone 1 (no driver). Milestone 2 adds it (§1.1 "Display pixels") |
+
+**Recalibrating the battery ratio:** with the calculator running Pr1sme, read
+`cat /sys/bus/iio/devices/iio:device0/in_voltage1_raw` and measure the cell with a multimeter at
+the same time; ratio = cell volts ÷ (raw × 3.3 / 4095). Put it on the kernel command line
+(`PRISME_BATTERY_RATIO=…` in U-Boot's `bootargs`) or in `/etc/default/pr1sme`. More points
+(a nearly empty cell) would show whether the line is straight.
+
 ## 1. G2 hardware
 
 ### 1.1 Facts
@@ -35,7 +61,7 @@ Date: 2026-12-24. Read-only desk research. No software was downloaded or install
 | NAND layout, prinux | `mtdparts=gpmi-nand:4m(boot),8m(kernel),1m(dtb),1m(misc),-(rootfs)`. This is **prinux's own** layout, written by `flash_linux_to_nand.uu`, not HP's. Linux writes a flash BBT in the last blocks (Lefony reserves the last 256 KiB as `nand_bbt`). | H | [zuboot], [lefony] |
 | NAND layout, **stock HP** | **Not publicly documented.** HP's bootloader must sit in the i.MX ROM boot area (FCB/DBBT plus bootstream at the start of NAND), because ROM boots it. HP OS (FreeRTOS) and its filesystem follow. | M (boot area), unknown (rest) | i.MX ROM behaviour; [wiki] FreeRTOS |
 | Display controller | **Ilitek ILI9322** driver IC. It is controlled over **bit-banged 3-wire SPI** (mode 3, 100 kHz): SCK GPIO4_IO21, CS GPIO4_IO22, MOSI GPIO4_IO23, reset GPIO3_IO04, **no MISO** (registers cannot be read back). | H | [zdts], [lefony] |
-| Display pixels | **LCDIF**, **8-bit serial RGB**: each pixel goes out as 3 transfers, so the physical horizontal count is 960 while the logical framebuffer is 320×240. Pixel clock 18 MHz, about 60.2 Hz. The Linux framebuffer was XRGB8888 at 1280-byte stride. zephray had to **patch mxsfb for "serial RGB mode"**; mainline DRM mxsfb probably lacks it. The panel supply is PF1550 **LDO1 3.3 V**, which must be enabled on a cold boot. | H (timings, patch), M (mainline gap) | [zdts] commit "prime: modify mxsfb to support serial rgb mode" (2019-07-14), [lefony] |
+| Display pixels | **LCDIF**, **8-bit serial RGB**: each pixel goes out as 3 transfers, so the physical horizontal count is 960 while the logical framebuffer is 320×240. Pixel clock 18 MHz, about 60.2 Hz. The Linux framebuffer was XRGB8888 at 1280-byte stride. zephray had to **patch mxsfb for "serial RGB mode"**; mainline DRM mxsfb probably lacks it. The panel supply is PF1550 **LDO1 3.3 V**, which must be enabled on a cold boot. **Pr1sme (milestone 2):** mainline DRM mxsfb indeed lacks the mode; Pr1sme's kernel patches add it (`MEDIA_BUS_FMT_RGB888_3X8`, zephray's register values) and a write-only ILI9322 panel driver with zephray's init sequence (`tools/image/external/board/g2/linux/patches`); LDO1 is assumed left on by the PMIC (Linux does not touch the PMIC). Untested on hardware. | H (timings, patch), M (mainline gap) | [zdts] commit "prime: modify mxsfb to support serial rgb mode" (2019-07-14), [lefony] |
 | Backlight | PWM7 (pad CSI_VSYNC), enable GPIO2_IO21 | H | [zdts] |
 | Touch | **Goodix** on **I2C2 @ 0x14**, IRQ GPIO1_IO25 (falling edge), reset GPIO1_IO24. The DT says `goodix,gt928`, but a live unit reported product **5688** fw 0200, so the silicon is **GT5688**. Mainline `goodix.c` supports `"5688"` and `goodix,gt5688`. The newer port added an optional Ilitek at 0x26 for another variant, so **touch controllers differ between production lots**. | H (one unit), M (variants) | [zdts], [lefony], [mainline], [raymii] snippet |
 | Keyboard | **i.MX KPP** keypad controller at `0x020b8000`, 8×8 matrix with **50 keys populated**. Rows ROW1–7 and columns COL0–7 are on ENET1/ENET2 pads; the full pin list is in [zdts] `pinctrl_kpp_1`. A decoded keymap is in [lefony] `reference/keypad-matrix.csv`. **ON is not in the matrix**: it is the PF1550 on-key (and the SNVS power key). | H | [zdts], [lefony] |
@@ -131,13 +157,14 @@ Date: 2026-12-24. Read-only desk research. No software was downloaded or install
 2. What are BOOT_CFG / eFuse values and BT_FUSE_SEL? Read OCOTP and SRC_SBMR1/2, read-only.
 3. What is the stock HP NAND layout? Read the ROM FCB/DBBT and the bootstream positions, read-only, using standard i.MX structures, without disassembling HP code. Is there a Linux-style BBT? Which ECC/OOB scheme does HP use?
 4. Does an HP firmware update rewrite the NAND boot area (FCB/bootstreams)? This decides whether a NAND-resident Pr1sme menu survives HP updates.
-5. Which touch controller and revision does each unit have (GT5688 vs others), and what is the panel glass / ILI9322 variant?
+5. Which touch controller and revision does each unit have (GT5688 vs others), and what is the panel glass / ILI9322 variant? *One unit: GT5688, firmware 0200 (§0).* Touch orientation against the screen: to check once the screen works.
 6. Is UART1 exposed on test pads?
-7. Does the SNVS RTC keep time with the battery in but the device "off", and through coma?
-8. Is mainline DRM mxsfb usable for 8-bit serial RGB, or is a patch needed? This can be tested on hardware only.
+7. Does the SNVS RTC keep time with the battery in but the device "off", and through coma? *One unit: after a RAM boot it reads 1970 (§0): not kept, or never set by HP OS.*
+8. Is mainline DRM mxsfb usable for 8-bit serial RGB, or is a patch needed? *A patch is needed (the code has no such mode); Pr1sme's port (milestone 2) waits for the next RAM boot: colours, orientation, timings, and whether PF1550 LDO1 is on without Linux touching the PMIC.*
 9. Does U-Boot SDP or `bmode usb` (software entry to SDP) work reliably on our units? This would remove the case-opening step after first install.
 10. What are real power draw and idle drain with our payload, and does PF1550 power-off / ON-key wake work?
 11. After a RAM boot over SDP, does a watchdog reset (Linux `reboot`, Pr1sme's Settings > System > Restart to HP OS) start HP OS from NAND, or does the ROM keep the Serial Download boot mode latched when RESET was pressed with the short (SRC_SBMR2 BMOD) and come back as `15a2:0080`? Is the RESET button POR_B? Read-only to find out: `reboot` from the console, with the short removed.
+12. Battery: is the ADC-to-cell line straight (more calibration points than the one in §0), and what reference does ADC1 really use?
 
 ## Recommended safe first test (human-run, gated per ADR-0007)
 

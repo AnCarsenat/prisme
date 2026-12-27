@@ -113,9 +113,14 @@ calculator's flash memory (NAND), to its fuses or to its power chip (PMIC):** th
 check (`tools/g2/check.sh`) refuses to run otherwise. Switch off or press RESET and it is a
 stock HP Prime again.
 
-**What it does not do yet.** The screen stays dark: Linux has no driver for the G2's display mode
-yet. The On key is not read (its chip is deliberately left alone). Everything happens in a
-terminal on the computer, over the same USB cable.
+**What it does not do yet.** The On key is not read (its chip is deliberately left alone), the
+battery is not charged, and the display (milestone 2, since 2026-12-27) is untested on hardware:
+if the screen stays dark, everything still works in a terminal on the computer, over the same USB
+cable.
+
+**Confirmed on one unit (2026-12-27):** U-Boot and Linux boot from RAM, the USB console, the
+keypad, the touch controller (Goodix GT5688), the battery voltage and MicroPython all work; the
+screen stayed dark (no display driver in milestone 1). Details: `docs/HARDWARE.md`.
 
 ### Risks, read first
 
@@ -180,7 +185,7 @@ with a simulated calculator. The steps below are what it does, by hand.
    was never accessed). Pr1sme ran from RAM: its files are gone after the restart.
 
    From Pr1sme itself, **Settings > System > Restart to HP OS** does the same in software, once
-   the screen works (not yet in milestone 1): it asks first (Enter or OK restarts, Esc cancels),
+   the screen works (milestone 2, untested on hardware): it asks first (Enter or OK restarts, Esc cancels),
    then Pr1sme closes and the chip is reset through its watchdog. From the console the same
    restart is `reboot`. **Remove any short on the BOOT_MODE1 pad first**, or the calculator
    restarts into USB loading mode (`15a2:0080`, dark screen) instead of HP OS; press RESET
@@ -189,6 +194,29 @@ with a simulated calculator. The steps below are what it does, by hand.
    USB boot really starts HP OS, or the ROM keeps the USB mode it was started in, is an open
    question (`docs/HARDWARE.md`, open questions). Optional: try `reboot` in the console and report what
    happened (HP OS, or `15a2:0080` in `lsusb`).
+
+### What you should see now (milestone 2, untested on hardware)
+
+About 3 seconds after `== booting Linux from RAM`, the backlight comes on (half brightness) and
+the **Pr1sme launcher** appears on the calculator's screen, as in QEMU (`tools/image/run-qemu.sh
+--gui`): the app grid, the status bar with the battery level. The keypad and touch drive it; the
+console stays usable. In the console:
+
+- `dmesg | grep -i -E 'panel|mxsfb|drm|backlight|spi'` should show `HP Prime G2 panel on` and
+  `[drm] Initialized mxsfb-drm`, then `fb0: mxsfb-drmdrmfb frame buffer device`;
+- `cat /sys/class/graphics/fb0/virtual_size` should read `320,240`;
+- `cat /sys/class/backlight/backlight/brightness` (0–255) can be changed with `echo 40 > …`.
+
+What to report about the screen: a photo, and which of these you see:
+
+| You see | Likely cause |
+|---|---|
+| The launcher, right colours, right way up | it works: say so |
+| The launcher with red and blue swapped, or mirrored or upside down | the byte order or the panel's scan direction: a one-line fix, say which |
+| A shifted, rolling, striped or noisy picture | the timings or the clock edge |
+| Backlight on, but white or black, no picture | the panel did not take its setup (SPI) or gets no 3.3 V (PMIC LDO1 off): send `dmesg` and, from U-Boot (press a key during its 5 seconds), `i2c dev 0; i2c md 0x08 0x4c 8` (read-only) |
+| Completely dark, backlight off | the backlight did not start: `dmesg`, `ls /sys/class/backlight` |
+| No `fb0` (`pr1sme-session: no /dev/fb0` in the console) | the display driver did not probe: `dmesg` |
 
 ### What to report
 
@@ -200,6 +228,7 @@ folder (`g2-ramboot-*.log`: the whole console), and in particular:
 - both `i2c probe` lists (expected: `08` on bus 0 for the PMIC; `14`, `5D` or `26` on bus 1 for
   the touch controller) and the PF1550 registers;
 - the Linux part: `dmesg`, whether the keypad (`imx-keypad`) and touch (`Goodix`) appeared;
+- the screen (the table above), with a photo;
 - the unit: serial number's first characters and date code from the back label, HP OS version.
 - if you tried `reboot` in the console (step 8): did HP OS start, or did `15a2:0080` come back?
 - the board marking (step 4), if it is not EA656MB-6-03 03D.

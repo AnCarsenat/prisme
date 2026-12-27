@@ -38,17 +38,22 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
 
 ## Phase 4 — Hardware bring-up (gated, human-run)
 - Hardware facts gathered so far, with sources and confidence: [HARDWARE.md](HARDWARE.md).
-- **Milestone 1, the RAM-boot kit — prepared, untested on hardware**: `tools/image/build.sh g2`
+- **Milestone 1, the RAM-boot kit — works on one G2 (2026-12-27)**: `tools/image/build.sh g2`
   builds U-Boot (mainline 2026.10 + an `mx6ull_prime` board: zephray's DCD, read-only commands,
   environment in RAM), Linux 6.18 with a G2 device tree (keypad, Goodix touch, ADC battery, USB
   serial console; NAND, fuses, PMIC and display off) and the usual initramfs;
   `tools/g2/check.sh` refuses any NAND, fuse or PMIC write path in the built files;
   `tools/g2/ramboot/ramboot.sh` loads it all into RAM over the ROM's USB download mode. Human
-  procedure: [GUIDE.md](GUIDE.md#first-test-on-a-g2-ram-boot-nothing-written). Waiting for a
-  volunteer with a G2.
-- Milestone 2 (after the RAM test): display (serial-RGB LCDIF on mainline DRM), On key and
-  charger (PF1550 drivers, reviewed), idle power-off; then the dual-boot route (ADR-0001 tension,
-  HARDWARE.md §1.2).
+  procedure: [GUIDE.md](GUIDE.md#first-test-on-a-g2-ram-boot-nothing-written). First run on a
+  real G2 on 2026-12-27: U-Boot, Linux, USB console, keypad, Goodix touch, ADC battery and
+  MicroPython work (HARDWARE.md, "Confirmed on hardware").
+- **Milestone 2, the display — prepared, untested on hardware**: DRM mxsfb gains the 8-bit
+  serial RGB bus and a write-only ILI9322 panel driver (kernel patches in
+  `tools/image/external/board/g2/linux/patches`, adapted from zephray's GPL work), PWM7
+  backlight; `/dev/fb0` at 320×240, so the launcher appears on the G2's screen. Waiting for the
+  next RAM boot.
+- Milestone 2, next: On key and charger (PF1550 drivers, reviewed), idle power-off; then the
+  dual-boot route (ADR-0001 tension, HARDWARE.md §1.2).
 - Confirm RAM size / NAND OOB layout on real units. (open questions)
 - Find and validate an install route (USB if one exists, else SoC recovery mode); verify **HP OS still
   boots** first.
