@@ -426,7 +426,13 @@ fn programs(fs: &prisme_fs::SharedFs, cas: Option<Box<dyn prisme_cas::Cas>>) -> 
     }
 }
 
-/// Create the app for an id, on the session's filesystem and process list.
+/// The built-in shell (the simulator, tests, and exams that allow the Shell).
+fn builtin_shell(fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> prisme_shell::Shell {
+    prisme_shell::Shell::with_fs(fs.clone()).with_procs(procs.clone())
+}
+
+/// Create the app for an id, on the session's filesystem and process list. The Shell is the
+/// built-in one here; [`Host::open`] makes it a real shell where the platform has one.
 pub fn open(id: AppId, fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> Box<dyn App> {
     let cas = prisme_cas::engine();
     let engine = cas.name();
@@ -440,11 +446,7 @@ pub fn open(id: AppId, fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> Box<dyn
             let runner = prisme_python_app::PythonApp::new(prisme_python::engine(), fs.clone()).with_cas(cas);
             Box::new(prisme_program::Program::new(fs.clone(), runner))
         }
-        AppId::Shell => Box::new(
-            prisme_shell::Shell::with_fs(fs.clone())
-                .with_procs(procs.clone())
-                .with_python(prisme_python::engine(), cas),
-        ),
+        AppId::Shell => Box::new(builtin_shell(fs, procs).with_python(prisme_python::engine(), cas)),
         AppId::Files => Box::new(prisme_sysapps::Files::new(fs.clone())),
         AppId::Editor => Box::new(prisme_sysapps::Editor::new(fs.clone())),
         AppId::Settings => Box::new(prisme_sysapps::Settings::new(&engine, prisme_ui::build::this())),
@@ -488,6 +490,8 @@ pub struct Host {
     log: Vec<alloc::string::String>,
     /// An app asked to restart into HP OS and the host agreed ([`Host::restart_requested`]).
     restart: bool,
+    /// The platform can start a real shell: the Shell app is then a terminal, outside exams.
+    terminal: Option<prisme_hal::PtySpawn>,
 }
 
 /// The matrices M0..M9 and lists L0..L9 set aside by an exam.
@@ -548,6 +552,7 @@ impl Host {
             procs: prisme_ui::procs::shared(),
             log: Vec::new(),
             restart: false,
+            terminal: None,
         };
         if !h.sys.exam {
             // A restart ends exam mode (ADR-0016): files an exam kept aside come back.
@@ -564,6 +569,28 @@ impl Host {
             self.log.push(format!("exam: {n}"));
         }
         self.sys.exam_note = note;
+    }
+
+    /// Let the Shell app run a real shell with `spawn` (from [`Platform::terminal`]); `None`:
+    /// the built-in shell. Never used during an exam: see [`Host::open`].
+    pub fn set_terminal(&mut self, spawn: Option<prisme_hal::PtySpawn>) {
+        self.terminal = spawn;
+    }
+
+    /// Drop every app that must not run during an exam ([`App::exam_safe`]: the real shell),
+    /// open or kept, which kills what it runs. Returns how many.
+    fn drop_exam_unsafe(&mut self) -> usize {
+        let before = self.background.len();
+        self.background.retain(|k| k.app.exam_safe());
+        let mut dropped = before - self.background.len();
+        if self.app.as_ref().is_some_and(|a| !a.exam_safe()) {
+            self.app = None;
+            self.fg = (None, 0);
+            self.toolbox = None;
+            self.armed = None;
+            dropped += 1;
+        }
+        dropped
     }
 
     /// The user asked to restart into HP OS (and it was allowed): the run loop stops.
@@ -603,6 +630,11 @@ impl Host {
         self.was_exam = self.sys.exam;
         let data = self.sys.exam_cfg.data;
         if self.sys.exam {
+            // Before anything else, a real shell goes (ADR-0016): it could read what the exam is
+            // about to hide, and it never runs during an exam, whatever the exam allows.
+            if self.drop_exam_unsafe() > 0 {
+                self.log.push("exam: the real shell was ended".into());
+            }
             // Files first: if the home folder cannot be emptied, exam mode does not start.
             let done = {
                 let mut fs = self.fs.borrow_mut();
@@ -637,6 +669,10 @@ impl Host {
             }
         } else {
             self.sys.exam_since = None;
+            if self.terminal.is_some() {
+                // The built-in shell stood in during the exam: the next Shell is the real one.
+                self.background.retain(|k| k.id != AppId::Shell);
+            }
             if let Some(vars) = self.hidden_vars.take() {
                 self.sys.vars = vars;
             }
@@ -694,6 +730,10 @@ impl Host {
             // Blocked apps lose their state: nothing from before the exam stays reachable.
             let sys = &self.sys;
             self.background.retain(|k| !exam_blocked(k.id, sys));
+            // And never a real shell, however it got here.
+            if self.drop_exam_unsafe() > 0 {
+                self.log.push("exam: a real shell was ended".into());
+            }
         }
         let mut list = alloc::vec![Proc { pid: LAUNCHER_PID, name: "launcher".into(), foreground: self.app.is_none() }];
         if let Some(app) = &self.app {
@@ -825,7 +865,24 @@ impl Host {
             self.app = Some(k.app);
             self.fg = (Some(id), k.pid);
         } else {
-            self.app = Some(open(id, &self.fs, &self.procs));
+            let app = match (id, &self.terminal) {
+                // The real shell, outside exams only (ADR-0016).
+                (AppId::Shell, Some(spawn)) if !self.sys.exam => match prisme_shell::RealShell::spawn(spawn.clone()) {
+                    Ok(shell) => {
+                        self.log.push(format!("shell: started (pid {})", shell.pid().unwrap_or(0)));
+                        Box::new(shell) as Box<dyn App>
+                    }
+                    Err(e) => {
+                        self.log.push(format!("shell: cannot start a real shell: {e}"));
+                        let why = format!("No real shell ({e}): the built-in one.");
+                        let shell = builtin_shell(&self.fs, &self.procs)
+                            .with_python(prisme_python::engine(), prisme_cas::engine());
+                        Box::new(shell.note(&why, true))
+                    }
+                },
+                _ => open(id, &self.fs, &self.procs),
+            };
+            self.app = Some(app);
             let pid = self.pid();
             self.fg = (Some(id), pid);
         }
@@ -1116,6 +1173,7 @@ pub fn run_with_fs<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs
 /// [`run_with_fs`], giving `log` the host's log lines (exam mode and your files).
 pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs, log: &mut dyn FnMut(&str)) -> Ended {
     let mut host = Host::with_fs(System { theme, ..System::default() }, fs);
+    host.set_terminal(p.terminal());
     let mut dirty = true;
     let mut shown_minute = None;
     let mut backlight = None;

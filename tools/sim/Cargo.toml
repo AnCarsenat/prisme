@@ -19,6 +19,10 @@ prisme-hal = { workspace = true }
 prisme-launcher = { workspace = true }
 prisme-python = { workspace = true, features = ["std"] }
 
+# `--real-shell`: the Shell app runs your shell on a pseudo-terminal (Linux only).
+[target.'cfg(target_os = "linux")'.dependencies]
+prisme-hal-linux = { workspace = true }
+
 [features]
 # The real CAS: build Giac first (tools/giac/build-host.sh), then
 #   PRISME_GIAC_DIR=~/.cache/prisme/giac/install cargo run -p prisme-sim --features giac

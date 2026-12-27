@@ -13,7 +13,9 @@
 # MicroPython from the serial shell (and has it read a file in the home folder), runs scripts
 # the way the apps do (pr1sme --python: a script's file is on the apps' disk; with an exam store
 # present, neither the driver nor a script going round it can read it: Landlock), kills pr1sme
-# and waits for init to start it again. Last, it chooses Settings > System > Restart to HP OS
+# and waits for init to start it again. It opens the Shell app (key 5), whose real shell runs a
+# command typed on the keyboard (`expr 6 "*" 7`, `pwd`) into a file the serial shell reads
+# back. Last, it chooses Settings > System > Restart to HP OS
 # with the keyboard (Shift+Home, 3, Down, Enter, Enter): pr1sme exits 10, pr1sme-session
 # reboots, the i.MX watchdog resets the emulated chip and QEMU boots the image again (a
 # fresh initramfs: a file left in /tmp is gone). PRISME_SMOKE_TIMEOUT (seconds, default 180) bounds
@@ -69,6 +71,17 @@ wait_for() {
     done
 }
 send() { printf '%s\n' "$1" >&3; }
+# type_keys TEXT: type TEXT on the emulated USB keyboard (US layout), one monitor connection.
+type_keys() {
+    python3 -I -c '
+import socket, sys, time
+names = {" ": "spc", "\"": "shift-apostrophe", "*": "shift-8", ">": "shift-dot", "/": "slash",
+         "-": "minus", ";": "semicolon", ".": "dot", "_": "shift-minus"}
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+for c in sys.argv[2]:
+    s.sendall(("sendkey " + names.get(c, c) + "\n").encode()); time.sleep(0.2)
+time.sleep(1); s.close()' "$D/monitor" "$1"
+}
 # monitor COMMAND: one QEMU monitor command.
 monitor() {
     python3 -I -c '
@@ -149,6 +162,20 @@ wait_for "pr1sme: started" 2
 echo "run-qemu: init restarted pr1sme"
 send "uname -sr; echo SMOKE-\$((6*7))"
 wait_for "^SMOKE-42"
+
+# The Shell app: a real shell (BusyBox ash on a pseudo-terminal) in the home folder.
+screen "$D/c.ppm" > /dev/null
+monitor "sendkey 5"
+wait_for "pr1sme: shell: started (pid"
+sleep 2
+type_keys 'expr 6 "*" 7 > /tmp/shell-out; pwd >> /tmp/shell-out'
+monitor "sendkey ret"
+sleep 2
+screen "$D/d.ppm" > /dev/null
+cmp -s "$D/c.ppm.panel" "$D/d.ppm.panel" && fail "the Shell app did not draw"
+send "echo SHELL-\$(head -n 1 /tmp/shell-out) \$(tail -n 1 /tmp/shell-out)"
+wait_for "^SHELL-42 /var/lib/pr1sme/home/user"
+echo "run-qemu: the Shell app ran a real shell (typed on the keyboard, in the home folder)"
 
 # Restart to HP OS, through the real UI: the PC keyboard's Tab is Shift (Shift+Home: Settings).
 send "echo before > /tmp/restart-marker; echo MARKED"

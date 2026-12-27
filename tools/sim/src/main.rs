@@ -8,7 +8,13 @@
 //! The calculator code runs on its own thread and gets events through a channel, so the window
 //! never drops input while a screen is being drawn.
 //!
-//! `cargo run -p prisme-sim` (options: `-- --dark`, `-- --scale 1|2|3|4`, `-- --mem`).
+//! `cargo run -p prisme-sim` (options: `-- --dark`, `-- --scale 1|2|3|4`, `-- --mem`,
+//! `-- --real-shell`).
+//!
+//! The Shell app is the built-in shell, as in the tests. `--real-shell` (Linux only, off by
+//! default) makes it a terminal running your own `$SHELL -l` on a pseudo-terminal, starting in
+//! the files' home folder, as the calculator does: a real shell of your computer, as you, with
+//! the same exam rule (never during an exam).
 //!
 //! Files are kept on disk, in `$XDG_DATA_HOME/pr1sme-sim` (default `~/.local/share/pr1sme-sim`),
 //! as on the calculator: the apps and Python scripts share them, and they survive a restart.
@@ -58,6 +64,8 @@ struct Sim {
     backlight: u8,
     /// When the simulator started: [`Platform::millis`] counts from here.
     start: Instant,
+    /// `--real-shell`: where the Shell app's real shell starts.
+    shell_home: Option<std::path::PathBuf>,
 }
 
 impl Sim {
@@ -142,6 +150,12 @@ impl Platform for Sim {
 
     fn is_open(&self) -> bool {
         self.open.load(Ordering::SeqCst)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn terminal(&self) -> Option<prisme_hal::PtySpawn> {
+        let home = self.shell_home.as_deref()?;
+        Some(prisme_hal_linux::pty::spawner(prisme_hal_linux::pty::ShellConfig::login(home)))
     }
 }
 
@@ -284,7 +298,7 @@ impl ApplicationHandler<ToWindow> for Ui {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: prisme-sim [--dark] [--scale 1|2|3|4] [--mem]");
+    eprintln!("usage: prisme-sim [--dark] [--scale 1|2|3|4] [--mem] [--real-shell (Linux)]");
     std::process::exit(2)
 }
 
@@ -324,11 +338,13 @@ fn main() {
     let mut scale = 2;
     let mut theme = prisme_launcher::LIGHT;
     let mut mem = false;
+    let mut real_shell = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--dark" => theme = prisme_launcher::DARK,
             "--mem" => mem = true,
+            "--real-shell" if cfg!(target_os = "linux") => real_shell = true,
             "--scale" => match args.next().and_then(|s| s.parse().ok()) {
                 Some(s @ 1..=4) => scale = s,
                 _ => usage(),
@@ -354,7 +370,17 @@ fn main() {
         open: open.clone(),
         backlight: 255,
         start: Instant::now(),
+        shell_home: None,
     };
+    if real_shell {
+        let home = data_dir()
+            .filter(|_| !mem)
+            .map(|d| d.join("home/user"))
+            .or_else(|| std::env::var_os("HOME").map(Into::into))
+            .unwrap_or_else(|| "/".into());
+        eprintln!("--real-shell: the Shell app runs $SHELL -l in {}", home.display());
+        sim.shell_home = Some(home);
+    }
     let quit = event_loop.create_proxy();
     let calc = std::thread::spawn(move || {
         let ended = prisme_launcher::run_logged(&mut sim, theme, files(mem), &mut |line| eprintln!("{line}"));

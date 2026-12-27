@@ -147,6 +147,13 @@ pub trait App {
         self.handle(Event::Key { key: prisme_hal::Key::Shift, pressed: true }, sys);
     }
 
+    /// False for an app that must never run during an exam, whatever the exam allows: the real
+    /// shell (a root shell reads what an exam hides, ADR-0016). The host drops such an app, and
+    /// with it what it runs, the moment exam mode starts.
+    fn exam_safe(&self) -> bool {
+        true
+    }
+
     /// The app's own Toolbox, when it depends on what the app is doing (Python: the modules
     /// imported). `None`: the usual one.
     fn toolbox(&mut self, _sys: &System) -> Option<toolbox::Toolbox> {

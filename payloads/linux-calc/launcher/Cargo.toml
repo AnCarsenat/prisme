@@ -33,6 +33,10 @@ prisme-fs = { workspace = true, features = ["std", "faults"] }
 prisme-math = { workspace = true }
 prisme-hal = { workspace = true, features = ["std"] }
 
+# The Shell app on a real /bin/sh and pseudo-terminal (tests/real_shell.rs).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+prisme-hal-linux = { workspace = true }
+
 [features]
 # Build the CAS app with Giac linked in (needs PRISME_GIAC_DIR, see crates/cas).
 giac = ["prisme-cas/giac"]

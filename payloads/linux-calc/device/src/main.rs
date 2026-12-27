@@ -9,6 +9,9 @@
 //! pr1sme [--root DIR] --python CODE
 //! ```
 //!
+//! Shell: the Shell app is a real login shell (`$SHELL -l`, else `/bin/sh -l`, as root) on a
+//! pseudo-terminal, starting in the home folder below (`/` with `--mem`); never during an exam.
+//!
 //! Files: the apps see `/home/user/...`; on disk that is `$PRISME_ROOT/home/user/...`
 //! (`--root`, default `/var/lib/pr1sme`), seeded on first start. A root of `/` maps paths one
 //! to one. `--mem` keeps files in memory (lost at exit), as the simulator does.
@@ -68,6 +71,8 @@ fn main() -> ExitCode {
     }
     catch_termination();
 
+    // The real shell starts in the apps' home folder when the files are on disk.
+    let mut shell_home = PathBuf::from("/");
     let fs: prisme_fs::SharedFs = if args.mem {
         log!("files in memory (--mem)");
         prisme_fs::shared()
@@ -77,6 +82,7 @@ fn main() -> ExitCode {
             Ok(d) => {
                 log!("files under {}", root.display());
                 python_files(d.root());
+                shell_home = d.root().join("home/user");
                 Rc::new(RefCell::new(d))
             }
             Err(e) => {
@@ -93,6 +99,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // The Shell app is a real shell (as root, like pr1sme), never during an exam (the
+    // launcher's rule, ADR-0016).
+    device.enable_terminal(&shell_home);
     let theme = if args.dark { prisme_launcher::DARK } else { prisme_launcher::LIGHT };
     log!("started");
     let ended = prisme_launcher::run_logged(&mut device, theme, fs, &mut |line| log!("{line}"));
