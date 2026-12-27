@@ -478,6 +478,41 @@ arrows, since an exponent may hold anything typed. A character without a glyph d
 box instead of `?`, and a test scans every string literal in the tree so a new character
 cannot ship without its glyph.
 
+## ADR-0018 — The Shell app is a real shell, never during an exam
+
+**Context.** On the calculator the Shell app was a built-in imitation of a shell (a few commands
+on the apps' files). The image has a real one (BusyBox), and the people using Pr1sme on a G2 want
+it: `dmesg`, `ls /dev/input`, `reboot`, `micropython`, `vi`, without a serial cable. But
+`pr1sme` runs as root, so the shell does too, and a root shell can read anything, including the
+files an exam hides (ADR-0016) and the exam store's replacement home.
+
+**Decision.**
+- Where the platform can start one (the Linux device backend, `Platform::terminal`: the G2 and
+  QEMU), the Shell app is a terminal on a pseudo-terminal running `$SHELL -l` (else `/bin/sh
+  -l`, BusyBox ash) as root, in the apps' home folder. The emulator (`apps/shell/src/term.rs`)
+  covers the VT100/ANSI subset BusyBox uses; the pty code (`crates/hal-linux/src/pty.rs`) is the
+  one place with its `unsafe`. The desktop simulator keeps the built-in shell (`--real-shell`
+  opts in, on Linux); the built-in shell stays, tested.
+- **Exam rule, whatever the exam configuration**: no real shell runs during an exam. An app says
+  it must not (`App::exam_safe`); when exam mode starts, before the files are hidden, the
+  launcher drops every such app, open or kept, and dropping the shell kills its process group
+  and every other process of its session (`SIGKILL`, found in `/proc`), then reaps it. During
+  an exam, opening the Shell gives the built-in shell if the exam allows the Shell, else the
+  blocked-app screen; after the exam, the real one again. The app also kills its own shell if it
+  ever sees exam mode on.
+
+**Consequences.**
+- A real root shell outside exams means a user can change anything on the running system,
+  including Pr1sme itself; that was already true with a serial cable or a USB keyboard on the
+  console. A process detached on purpose before an exam (`setsid`, a daemon) is outside the
+  shell's session and is not killed: like a modified build, that is a determined user, which
+  the honest build check and the badge address (ADR-0014), not this rule.
+- Kept in the background, the shell is not read: a command that prints a lot waits until the
+  app is open again.
+- Tests: the emulator's sequences; a real `/bin/sh` on a real pseudo-terminal (host and
+  `qemu-arm`); the exam kills a real shell and its jobs; no shell starts during an exam; golden
+  images from a scripted terminal; the QEMU smoke types a command into the Shell app.
+
 ## Open questions (not yet decided)
 
 - Exact RAM size and NAND OOB layout per G2 revision (affects slot sizing; needs hardware).

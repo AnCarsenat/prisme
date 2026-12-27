@@ -34,9 +34,18 @@ pr1sme [--root DIR] --python CODE
   `/var/lib/pr1sme/home/user/notes.txt`. The starting tree (home folder, `programs/hello.py`,
   `notes.txt`, `/etc`, `/tmp`) is written on first start only; user files are never
   overwritten. Mount the writable partition there, or pass `--root /` to map paths one to one
-  (then the Shell can delete system files). `..` never leaves the root. If the root cannot be
+  (then the built-in Shell can delete system files). `..` never leaves the root. If the root cannot be
   created (read-only filesystem), files are kept in memory and a line is logged. `--mem` forces
   that.
+- Shell: the Shell app is a real login shell, `$SHELL -l` (else `/bin/sh -l`, BusyBox ash), as
+  root like `pr1sme`, on a pseudo-terminal (`TERM=vt102`, 52 × 19), starting in the home
+  folder (`$PRISME_ROOT/home/user`, `$HOME`; `/` with `--mem`). Its environment is fresh:
+  `PATH` and `TZ` from `pr1sme`, `HOME`, `SHELL`, `TERM`, `LANG=C.UTF-8`, a prompt showing the
+  folder (`/etc/profile.d/pr1sme.sh`). **Never during exam mode**: an exam starting kills it
+  and everything it started; during an exam the Shell app is the built-in shell (if the exam
+  allows the Shell) (ADR-0018). Each start is logged (`shell: started (pid N)`). The kernel
+  needs `CONFIG_UNIX98_PTYS` (in `imx_v6_v7_defconfig`) and `devpts` on `/dev/pts` (Buildroot's
+  `/etc/fstab`).
 - Logs go to stderr, one line each, prefixed `pr1sme:`: the display mode, each input device and
   what it was taken for, backlight and battery sources, failures.
 - SIGTERM or SIGINT: the main loop ends, the console is put back in text mode, exit 0.

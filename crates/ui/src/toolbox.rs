@@ -372,6 +372,11 @@ impl Toolbox {
         Self::from_tables(&[("Python", PYTHON), ("Math", PY_MATH), ("Const", PY_CONST)])
     }
 
+    /// A Toolbox of an app's own tabs only (the terminal's keys and commands).
+    pub fn custom(tabs: Vec<(&'static str, Vec<Line>)>) -> Self {
+        Toolbox { tabs, tab: 0, path: alloc::vec![0], keys: Default::default() }
+    }
+
     /// Add a tab (five at most fit the soft keys), unless it would be empty.
     pub fn with_tab(mut self, name: &'static str, lines: Vec<Line>) -> Self {
         if !lines.is_empty() {

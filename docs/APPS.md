@@ -1,8 +1,8 @@
 # The apps
 
 What the built-in apps do, one section each. For writing your own, see [SDK.md](SDK.md).
-Each app keeps its data while it sits in the background (`ps` and `kill` in the Shell show
-and free them).
+Each app keeps its data while it sits in the background (`ps` and `kill` in the built-in Shell
+show and free them).
 
 ## Soft keys from the keyboard (Shift+Menu)
 
@@ -23,6 +23,44 @@ meaning in full-screen plots (show the soft keys) and in the Program editor (mor
 means nothing anywhere, so it can be taken by the launcher once for every app; after it, the
 digits are free to number the keys, as HP's menus number their lines. A script waiting for keys
 sees the Shift (it was pressed), but not the Menu or the number after it.
+
+## Shell (a real shell on the calculator)
+
+On the calculator (and in QEMU) the Shell app is a **real Linux shell**: BusyBox `ash`, as
+root, on a pseudo-terminal, in a terminal of 52 × 19 characters. Everything on the image works:
+`ls /dev/input`, `dmesg | tail`, `micropython`, `vi`, `top`, `reboot -h` (restart into HP
+OS), `reboot` (= `reboot -s`, restart into USB loading mode). It starts as a login
+shell (`/etc/profile`) in the apps' home folder, which on disk is `/var/lib/pr1sme/home/user`
+(`$HOME`, `~` in the prompt); there `ls` shows what Files shows.
+
+- **Typing**: the keys type as in every text entry (Alpha, Shift, Shift+Alpha for small
+  letters; a key that types `()` leaves the cursor between them, → steps over `)`). Enter,
+  Backspace (Shift: Delete), the arrows (history, line editing; Shift+← →: start and end of the
+  line). **Esc is Ctrl-C.** Shift+↑↓ scroll back through what has gone off the screen (500
+  lines); typing goes back to the bottom.
+- **The Toolbox key** (or the **keys** soft key) gives what the keys do not type: the signs
+  (`|` `&` `$` `~` `'` `\` `` ` `` `!` `?` `%` `@` `{` `}` `>>` `2>&1` `&&` `||`), the control
+  keys (Ctrl-C, D, Z, L, U, W, R, Esc, Tab) and common commands.
+- Soft keys: **Ctrl-C**, **Tab** (completion), **Ctrl-D**, **clear** (screen and scrollback),
+  **keys**, **exit**. `exit` (or Apps) leaves the app and the shell keeps running, with
+  whatever it is doing; it is there again when you come back. When the shell itself ends
+  (`exit`, Ctrl-D), Enter starts a new one and Esc leaves.
+- The terminal understands the VT100/ANSI subset BusyBox uses (`TERM=vt102`): cursor moves,
+  erasing, scrolling regions, insert/delete, the alternate screen (`vi`, `less`), the 16
+  colours (drawn in the theme's colours, light or dark). UTF-8 is decoded; a character Prisme
+  Sans has no glyph for shows as a dotted box.
+
+**Exam mode** (ADR-0016, ADR-0018): never a real shell during an exam, whatever the exam
+allows. When an exam starts, a running shell is killed at once, with everything it started (its
+whole session), even if the exam allows the Shell app. During an exam the Shell app is the
+built-in shell below if the exam allows it, else blocked like the other apps.
+
+**Elsewhere** (the desktop simulator, the tests, and exams that allow it) the Shell app is a
+**built-in shell** that runs a few commands itself on the apps' files: `ls cd pwd cat echo mkdir
+touch rm mv cp`, `> file`, `date uname uptime whoami hostname battery`, `ps kill` (the apps),
+`python`, `settings`, `history clear help exit`. `prisme-sim --real-shell` (Linux) runs your own
+`$SHELL` in the terminal instead, starting in the simulator's home folder: a shell of your
+computer, as you.
 
 ## Matrices (matrices M0–M9, lists L0–L9)
 

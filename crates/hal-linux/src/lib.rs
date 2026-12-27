@@ -13,12 +13,13 @@
 //! | millis | `CLOCK_MONOTONIC` (through `std::time::Instant`), from the backend's creation |
 //! | off | blank and wait for a key, or suspend to RAM (`/sys/power/state`), opt-in |
 //! | idle | after N idle minutes, a command (`poweroff`): a RAM-booted G2 must not drain its cell |
+//! | terminal | a login shell on a pseudo-terminal (`openpty`, [`pty`]), for the Shell app, once [`Device::enable_terminal`] |
 //!
 //! It is its own crate, not a `prisme-hal` feature, so `prisme-hal` stays `no_std` with no
 //! `libc`: payloads that never run on Linux (bare metal) never see this code. Everything that
 //! can be computed without a device (keymap, evdev decoding, touch scaling, pixel formats,
 //! sysfs parsing, configuration) is plain code with unit tests that also run under `qemu-arm`;
-//! the system calls are confined to `sys` (Linux only), the one module with `unsafe`.
+//! the system calls are confined to `sys` and `pty` (Linux only), the two modules with `unsafe`.
 //!
 //! Configuration comes from environment variables, listed on [`Config::from_vars`].
 
@@ -27,6 +28,8 @@ extern crate alloc;
 pub mod evdev;
 pub mod fbdev;
 pub mod keymap;
+#[cfg(target_os = "linux")]
+pub mod pty;
 #[cfg(target_os = "linux")]
 mod sys;
 pub mod sysfs;
@@ -211,6 +214,8 @@ mod device {
         warned_suspend: bool,
         /// Start of [`Platform::millis`].
         started: Instant,
+        /// The Shell app's real shell, once enabled.
+        shell: Option<crate::pty::ShellConfig>,
     }
 
     impl Device {
@@ -261,9 +266,19 @@ mod device {
                 cfg,
                 warned_suspend: false,
                 started: Instant::now(),
+                shell: None,
             };
             d.rescan();
             Ok(d)
+        }
+
+        /// Let the Shell app run a real login shell (`$SHELL -l`, else `/bin/sh -l`) on a
+        /// pseudo-terminal, starting in `home` ([`Platform::terminal`]). The launcher never
+        /// starts it during exam mode.
+        pub fn enable_terminal(&mut self, home: &std::path::Path) {
+            let cfg = crate::pty::ShellConfig::login(home);
+            log!("shell: {} {} in {}", cfg.program.display(), cfg.args.join(" "), home.display());
+            self.shell = Some(cfg);
         }
 
         fn rescan(&mut self) {
@@ -442,6 +457,10 @@ mod device {
 
         fn is_open(&self) -> bool {
             !sys::terminated()
+        }
+
+        fn terminal(&self) -> Option<prisme_hal::PtySpawn> {
+            self.shell.clone().map(crate::pty::spawner)
         }
     }
 }
