@@ -16,12 +16,14 @@ extern crate std;
 
 mod framebuffer;
 mod key;
+pub mod pty;
 
 #[cfg(feature = "std")]
 pub mod headless;
 
 pub use framebuffer::{rgb565_to_rgb888, Framebuffer};
 pub use key::Key;
+pub use pty::{Pty, PtyRead, PtySpawn};
 
 /// Panel width in pixels.
 pub const WIDTH: u32 = 320;
@@ -110,5 +112,11 @@ pub trait Platform {
     /// loop then.
     fn is_open(&self) -> bool {
         true
+    }
+
+    /// Starts a real shell on a pseudo-terminal, when the platform can ([`pty`]): the Shell app
+    /// is then a terminal. `None` (the default): the Shell app is the built-in shell.
+    fn terminal(&self) -> Option<PtySpawn> {
+        None
     }
 }

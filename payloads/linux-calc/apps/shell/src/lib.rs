@@ -1,6 +1,13 @@
 //! Shell: a system shell, the way you use one on Linux — files, the system, settings. It does not
 //! calculate; that is Calc's job.
 //!
+//! Two shells. On the calculator (the Linux device backend, and QEMU) the Shell app is a **real
+//! shell** ([`RealShell`]: BusyBox ash on a pseudo-terminal, in the terminal emulator of
+//! [`term`]), never during an exam. Elsewhere (the desktop simulator, tests), and during an exam
+//! that allows the Shell, it is the **built-in shell** below ([`Shell`]), which runs a few
+//! commands itself on the apps' files.
+//!
+//! The built-in shell:
 //! Commands: `ls cd pwd cat echo mkdir touch rm mv cp` on the filesystem (`> file` and `>> file`
 //! redirect output), `date uname uptime whoami hostname battery`, `settings`, `history`, `clear`,
 //! `help`, `exit`. Quotes group words: `echo "two  spaces" > note`.
@@ -12,6 +19,11 @@
 #![no_std]
 
 extern crate alloc;
+
+mod real;
+pub mod term;
+
+pub use real::{toolbox as terminal_toolbox, RealShell};
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -158,6 +170,12 @@ impl Shell {
         };
         s.print(Kind::Output, "Pr1sme shell. Type help for the commands.");
         s
+    }
+
+    /// Print a line, as output (`error`: as an error): why the real shell could not start.
+    pub fn note(mut self, line: &str, error: bool) -> Self {
+        self.print(if error { Kind::Error } else { Kind::Output }, line);
+        self
     }
 
     /// Everything on screen, oldest first.
