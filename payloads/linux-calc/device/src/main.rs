@@ -2,7 +2,9 @@
 //! (`prisme-hal-linux`: framebuffer, evdev, sysfs), puts the apps' files on disk, and runs the
 //! launcher until SIGTERM or SIGINT, or until the user asks to restart into HP OS (Settings >
 //! System): then it syncs the files and exits with [`EXIT_RESTART_HP_OS`], which the session
-//! script (`/usr/sbin/pr1sme-session`) turns into a reboot. See `payloads/linux-calc/README.md`.
+//! script (`/usr/sbin/pr1sme-session`) turns into a reboot. Restart into USB loading mode is the
+//! same with [`EXIT_RESTART_USB_LOADING`] (the script runs `reboot -s`). See
+//! `payloads/linux-calc/README.md`.
 //!
 //! ```text
 //! pr1sme [--dark] [--root DIR | --mem]
@@ -22,6 +24,12 @@ const DEFAULT_ROOT: &str = "/var/lib/pr1sme";
 /// OS). `pr1sme` never reboots by itself: `/usr/sbin/pr1sme-session` (tools/image) runs
 /// `sync; reboot -f` when it sees this status. Keep both in step.
 pub const EXIT_RESTART_HP_OS: u8 = 10;
+
+/// Exit status meaning "restart into the boot ROM's USB loading mode" (Settings > System > USB
+/// loading mode). The session script runs `reboot -s` on it: the kernel's
+/// `pr1sme-reboot-usb` driver sets the chip's boot-mode override and the watchdog resets it.
+/// Keep both in step.
+pub const EXIT_RESTART_USB_LOADING: u8 = 11;
 
 struct Args {
     dark: bool,
@@ -108,6 +116,11 @@ fn main() -> ExitCode {
             log!("restart to HP OS: files synced, exit {EXIT_RESTART_HP_OS}");
             ExitCode::from(EXIT_RESTART_HP_OS)
         }
+        prisme_launcher::Ended::RestartToUsbLoading => {
+            sync_files();
+            log!("restart into USB loading mode: files synced, exit {EXIT_RESTART_USB_LOADING}");
+            ExitCode::from(EXIT_RESTART_USB_LOADING)
+        }
     }
 }
 
@@ -190,5 +203,20 @@ mod tests {
             "pr1sme-session reboots on {EXIT_RESTART_HP_OS}"
         );
         assert!(![0, 1, 2].contains(&EXIT_RESTART_HP_OS));
+    }
+
+    #[test]
+    fn usb_loading_code_is_the_one_the_session_script_reboots_usb_on() {
+        let script =
+            include_str!("../../../../tools/image/external/board/common/rootfs-overlay/usr/sbin/pr1sme-session");
+        let at = script
+            .find(&format!("\"$status\" -eq {EXIT_RESTART_USB_LOADING}"))
+            .expect("pr1sme-session tests the USB loading code");
+        let branch = &script[at..at + script[at..].find("\nfi").expect("its branch ends")];
+        assert!(branch.contains("exec reboot -s"), "and runs `reboot -s` on it: {branch}");
+        let at = script.find(&format!("\"$status\" -eq {EXIT_RESTART_HP_OS}")).unwrap();
+        let branch = &script[at..at + script[at..].find("\nfi").expect("its branch ends")];
+        assert!(branch.contains("exec reboot -h"), "HP OS: `reboot -h`, never the USB loading mode: {branch}");
+        assert!(![0, 1, 2, EXIT_RESTART_HP_OS].contains(&EXIT_RESTART_USB_LOADING));
     }
 }
