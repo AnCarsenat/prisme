@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use prisme_hal::headless::{read_png_rgb, write_png, Headless};
 use prisme_hal::{Battery, Clock, Event, Framebuffer, Key, TouchPhase};
-use prisme_launcher::{run, Action, AppId, Host, HostAction, Launcher, Theme, DARK, LIGHT};
+use prisme_launcher::{run, Action, AppId, Ended, Host, HostAction, Launcher, Theme, DARK, LIGHT};
 use prisme_ui::{Angle, Entry, System};
 
 fn key(k: Key) -> Event {
@@ -794,6 +794,102 @@ fn exam_mode_drops_kept_apps_it_blocks() {
     h.sys.exam = true;
     h.handle(key(Key::Right));
     assert_eq!(h.kept(), 1, "Shell is blocked in exams: its state is dropped; Calc stays");
+}
+
+// ---- restart to HP OS ----
+
+/// Settings > System, the selection on "Restart to HP OS" (under "Reset settings").
+fn restart_row(h: &mut Host) {
+    pinned_settings(h);
+    h.handle(key(Key::D3));
+    h.handle(key(Key::Down));
+}
+
+#[test]
+fn golden_restart_to_hp_os_asks_first() {
+    for (theme, name) in [(LIGHT, "light"), (DARK, "dark")] {
+        let mut h = host(theme);
+        restart_row(&mut h);
+        golden(&h, &format!("settings-restart-{name}.png"));
+        assert_eq!(h.handle(key(Key::Enter)), HostAction::Redraw, "Enter only asks");
+        assert!(!h.restart_requested());
+        golden(&h, &format!("settings-restart-ask-{name}.png"));
+        assert_eq!(h.handle(key(Key::Esc)), HostAction::Redraw, "Esc cancels");
+        assert!(!h.restart_requested());
+        assert_eq!(h.app_name(), Some("Settings"), "still in Settings");
+        h.handle(key(Key::Enter));
+        assert_eq!(h.handle(key(Key::Enter)), HostAction::RestartToHpOs, "Enter confirms");
+        assert!(h.restart_requested());
+    }
+}
+
+#[test]
+fn restart_soft_keys_cancel_and_ok() {
+    let mut h = host(LIGHT);
+    restart_row(&mut h);
+    h.handle(key(Key::Enter));
+    h.handle(tap(4 * 53 + 20, 235)); // "cancel"
+    assert!(!h.restart_requested());
+    h.handle(key(Key::Enter));
+    assert_eq!(h.handle(tap(5 * 53 + 20, 235)), HostAction::RestartToHpOs, "OK");
+}
+
+#[test]
+fn restart_is_not_offered_during_an_exam() {
+    let mut h = host(LIGHT);
+    h.sys.exam_cfg.data = prisme_ui::system::ExamData::Hide;
+    h.sys.exam = true;
+    h.tick(); // the exam starts: files hidden
+    restart_row(&mut h);
+    golden(&h, "settings-restart-exam.png");
+    for k in [Key::Enter, Key::Enter, Key::Down, Key::Enter, Key::Enter] {
+        assert_ne!(h.handle(key(k)), HostAction::RestartToHpOs);
+    }
+    assert!(!h.restart_requested(), "the row is information, not a choice");
+    assert!(h.sys.exam && !h.fs().borrow().exists("/home/user/notes.txt"), "the exam goes on, files stay hidden");
+}
+
+/// An app asking anyway (not Settings) is refused during an exam, and the refusal is logged.
+#[test]
+fn the_host_refuses_a_restart_during_an_exam() {
+    struct Restarter;
+    impl prisme_ui::App for Restarter {
+        fn name(&self) -> &str {
+            "Restarter"
+        }
+        fn softkeys(&self, _: &System) -> [&str; 6] {
+            [""; 6]
+        }
+        fn handle(&mut self, _: Event, _: &mut System) -> prisme_ui::AppAction {
+            prisme_ui::AppAction::RestartToHpOs
+        }
+        fn softkey(&mut self, _: usize, _: &mut System) -> prisme_ui::AppAction {
+            prisme_ui::AppAction::None
+        }
+        fn draw(&self, _: &mut Framebuffer, _: &System) {}
+    }
+    let mut h = host(LIGHT);
+    h.sys.exam = true;
+    h.tick();
+    h.take_log();
+    h.open_app(Box::new(Restarter));
+    assert_eq!(h.handle(key(Key::D1)), HostAction::Redraw);
+    assert!(!h.restart_requested());
+    assert!(h.take_log().iter().any(|l| l.contains("refused")), "logged");
+    h.sys.exam = false;
+    h.tick();
+    assert_eq!(h.handle(key(Key::D1)), HostAction::RestartToHpOs, "allowed once the exam is over");
+}
+
+#[test]
+fn run_loop_returns_restart_and_stops_reading_events() {
+    let mut p = Headless::new();
+    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Enter).tap_key(Key::Enter);
+    p.tap_key(Key::D1); // never read: the loop has returned
+    assert_eq!(run(&mut p, LIGHT), Ended::RestartToHpOs);
+    let mut p = Headless::new();
+    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Enter).tap_key(Key::Esc);
+    assert_eq!(run(&mut p, LIGHT), Ended::Closed, "cancelled: the loop ends when the platform closes");
 }
 
 // ---- exam settings ----

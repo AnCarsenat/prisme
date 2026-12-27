@@ -66,6 +66,11 @@ pub enum AppAction {
     Exit,
     /// Open the Toolbox over the app (a soft key standing in for the Toolbox key).
     Toolbox,
+    /// Close Pr1sme and restart the calculator into HP OS (Settings > System, after the user
+    /// confirmed). The host refuses it during exam mode. On the device the launcher returns,
+    /// `pr1sme` syncs the files and exits with its restart code, and the session script
+    /// reboots (`payloads/linux-calc/README.md`); nothing on the host machine reboots.
+    RestartToHpOs,
 }
 
 /// A full-screen app hosted by the launcher. The host draws the top bar and the soft-key menu and

@@ -56,6 +56,23 @@ The values are shared by every app, like the Home variables A..Z:
 - **Exam mode** treats them like the Home variables: an exam that hides or erases files, or
   blocks Calc, hides them (and gives them back at the end) or erases them.
 
+## Settings
+
+Shift+Home, as on HP OS. Four pages (←→ or 1–4, or the **Page** soft key): **Calc** (angle,
+CAS results, entry, number format, textbook display), **Display** (theme, brightness),
+**System** (date, time, battery, CAS engine, build; reset settings, restart to HP OS) and
+**Exam** (exam mode and its settings). ↑↓ choose a field, Enter (or **Edit**) changes it.
+
+**Restart to HP OS** (System) closes Pr1sme and restarts the calculator into HP's own system.
+It asks first: *Restart into HP OS? Pr1sme closes; unsaved work is lost. Remove any short on the
+BOOT_MODE1 pad first, or the calculator restarts into USB loading mode.* Enter or **OK**
+restarts, Esc or **cancel** does nothing. Pr1sme runs from RAM for now (milestone 1), so its
+files do not survive the restart. During exam mode the row reads *leave exam mode first* and
+cannot be chosen: leaving early goes through Settings > Exam and its password, which brings
+hidden files back; HP OS has its own exam mode. How it works: `pr1sme` exits with status 10 and
+the image's session script reboots (`payloads/linux-calc/README.md`); in the simulator it
+prints a line and closes.
+
 ## Solve
 
 HP's **Solve** and **Linear Solver** apps in one (`payloads/linux-calc/apps/solve`), on two pages:

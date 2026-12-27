@@ -173,7 +173,7 @@ pub fn min_wait(a: Option<u32>, b: Option<u32>) -> Option<u32> {
 pub use device::Device;
 
 #[cfg(target_os = "linux")]
-pub use sys::{catch_termination, terminated};
+pub use sys::{catch_termination, sync_files, terminated};
 
 #[cfg(target_os = "linux")]
 mod device {

@@ -74,7 +74,9 @@ impl App for Counter {
 ```
 
 `handle` and `softkey` return what the launcher does next: `None` (nothing changed), `Redraw`,
-`Exit` (back to the Application Library) or `Toolbox`. The optional methods have defaults:
+`Exit` (back to the Application Library), `Toolbox`, or `RestartToHpOs` (close Pr1sme and
+restart the calculator into HP OS; Settings uses it after asking, and the launcher refuses it
+during exam mode: ask the user first if you use it). The optional methods have defaults:
 
 | Method | What for |
 |---|---|

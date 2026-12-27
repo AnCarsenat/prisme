@@ -44,6 +44,8 @@ enum ToCalc {
 enum ToWindow {
     Frame,
     Sleep,
+    /// The calculator stopped (Settings > Restart to HP OS): close the window.
+    Quit,
 }
 
 /// What the calculator thread sees: a [`Platform`] fed by the window.
@@ -210,9 +212,14 @@ impl ApplicationHandler<ToWindow> for Ui {
         self.window = Some(window);
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, msg: ToWindow) {
-        if let ToWindow::Sleep = msg {
-            self.sleeping = true;
+    fn user_event(&mut self, el: &ActiveEventLoop, msg: ToWindow) {
+        match msg {
+            ToWindow::Sleep => self.sleeping = true,
+            ToWindow::Quit => {
+                el.exit();
+                return;
+            }
+            ToWindow::Frame => {}
         }
         if let Some(w) = &self.window {
             w.request_redraw();
@@ -348,8 +355,14 @@ fn main() {
         backlight: 255,
         start: Instant::now(),
     };
+    let quit = event_loop.create_proxy();
     let calc = std::thread::spawn(move || {
-        prisme_launcher::run_logged(&mut sim, theme, files(mem), &mut |line| eprintln!("{line}"))
+        let ended = prisme_launcher::run_logged(&mut sim, theme, files(mem), &mut |line| eprintln!("{line}"));
+        if ended == prisme_launcher::Ended::RestartToHpOs {
+            // There is no HP OS here: say what the calculator would do, and close like Pr1sme.
+            eprintln!("Simulator: this would restart the calculator into HP OS. Closing the simulator.");
+            let _ = quit.send_event(ToWindow::Quit);
+        }
     });
 
     let mut ui = Ui {

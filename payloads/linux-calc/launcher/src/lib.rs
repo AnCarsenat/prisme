@@ -486,6 +486,8 @@ pub struct Host {
     procs: SharedProcs,
     /// Lines for the device's log, taken by the run loop ([`Host::take_log`]).
     log: Vec<alloc::string::String>,
+    /// An app asked to restart into HP OS and the host agreed ([`Host::restart_requested`]).
+    restart: bool,
 }
 
 /// The matrices M0..M9 and lists L0..L9 set aside by an exam.
@@ -503,6 +505,20 @@ pub enum HostAction {
     None,
     Redraw,
     Suspend,
+    /// Close Pr1sme and restart the calculator into HP OS: the run loop returns
+    /// [`Ended::RestartToHpOs`].
+    RestartToHpOs,
+}
+
+/// Why the main loop ([`run`], [`run_with_fs`], [`run_logged`]) returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// The platform closed (SIGTERM, the simulator's window).
+    Closed,
+    /// The user chose Settings > System > Restart to HP OS and confirmed. The caller restarts
+    /// the calculator (the device program exits with its restart code, the session script
+    /// reboots); the launcher itself never reboots anything.
+    RestartToHpOs,
 }
 
 impl Host {
@@ -531,6 +547,7 @@ impl Host {
             hidden_data: None,
             procs: prisme_ui::procs::shared(),
             log: Vec::new(),
+            restart: false,
         };
         if !h.sys.exam {
             // A restart ends exam mode (ADR-0016): files an exam kept aside come back.
@@ -547,6 +564,11 @@ impl Host {
             self.log.push(format!("exam: {n}"));
         }
         self.sys.exam_note = note;
+    }
+
+    /// The user asked to restart into HP OS (and it was allowed): the run loop stops.
+    pub fn restart_requested(&self) -> bool {
+        self.restart
     }
 
     /// Log lines since the last call (exam mode and your files), for the device's log.
@@ -870,6 +892,18 @@ impl Host {
                 self.leave();
                 HostAction::Redraw
             }
+            // Never during an exam: leaving early goes through Settings > Exam (and its
+            // password), which brings hidden files back first. Settings does not offer it
+            // then; this guards against any other app asking.
+            AppAction::RestartToHpOs if self.sys.exam => {
+                self.log.push("restart to HP OS refused: exam mode is on".into());
+                HostAction::Redraw
+            }
+            AppAction::RestartToHpOs => {
+                self.restart = true;
+                self.log.push("restart to HP OS requested".into());
+                HostAction::RestartToHpOs
+            }
         }
     }
 
@@ -1067,19 +1101,20 @@ fn toolbox_for(app: &mut dyn App, sys: &System) -> Toolbox {
     app.toolbox(sys).unwrap_or_else(|| if app.name() == "CAS" { Toolbox::cas() } else { Toolbox::new(false) })
 }
 
-/// The main loop, on an in-memory filesystem. Returns when the platform closes.
-pub fn run<P: Platform>(p: &mut P, theme: Theme) {
+/// The main loop, on an in-memory filesystem. Returns when the platform closes or the user
+/// asks to restart into HP OS ([`Ended`]).
+pub fn run<P: Platform>(p: &mut P, theme: Theme) -> Ended {
     run_with_fs(p, theme, prisme_fs::shared())
 }
 
 /// The main loop with the apps' files on `fs` (the device: `prisme_fs::DiskFs`). Returns when
-/// the platform closes.
-pub fn run_with_fs<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs) {
+/// the platform closes or the user asks to restart into HP OS ([`Ended`]).
+pub fn run_with_fs<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs) -> Ended {
     run_logged(p, theme, fs, &mut |_| {})
 }
 
 /// [`run_with_fs`], giving `log` the host's log lines (exam mode and your files).
-pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs, log: &mut dyn FnMut(&str)) {
+pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs, log: &mut dyn FnMut(&str)) -> Ended {
     let mut host = Host::with_fs(System { theme, ..System::default() }, fs);
     let mut dirty = true;
     let mut shown_minute = None;
@@ -1099,6 +1134,9 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
         }
         for line in host.take_log() {
             log(&line);
+        }
+        if host.restart_requested() {
+            return Ended::RestartToHpOs; // asked from a tick (a timer)
         }
         // Redraw when the minute changes so the clock stays right.
         let minute = host.sys.clock.map(|c| (c.hour, c.minute));
@@ -1128,6 +1166,8 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
                 p.set_backlight(host.sys.backlight());
                 dirty = true;
             }
+            HostAction::RestartToHpOs => return Ended::RestartToHpOs,
         }
     }
+    Ended::Closed
 }
