@@ -1,0 +1,179 @@
+#!/bin/sh
+# pr1sme-display: tune the HP Prime G2's screen live, from the root shell on the USB cable.
+# Changes only display settings: the LCDIF's timing (kernel module mxsfb) and the panel's
+# picture registers (panel-hp-prime-g2, which refuses any register outside its fixed list,
+# never the panel's OTP ones). Nothing is kept: the next RAM boot starts from the defaults,
+# unless the values are built into the kit (--save says how). docs/GUIDE.md, "Tuning the display".
+#
+#   pr1sme-display                    show the current values
+#   pr1sme-display KEY=VALUE ...      set values, then apply them (the screen blinks)
+#   pr1sme-display left|right [N]     move the picture N pixels (default 1)
+#   pr1sme-display up|down [N]        move the picture N lines (default 1)
+#   pr1sme-display dot [N]            move it N dot clocks (1/3 pixel; changes the colours)
+#   pr1sme-display pattern            draw a test pattern (Pr1sme redraws at the next key)
+#   pr1sme-display apply              apply the current values again
+#   pr1sme-display --defaults         back to the built-in values
+#   pr1sme-display --save             print the values, to build them into the next kit
+#   pr1sme-display --boot             (init) apply /etc/pr1sme-display.conf if the kit has one
+set -u
+M=/sys/module/mxsfb/parameters
+P=/sys/module/panel_hp_prime_g2/parameters
+FB=/sys/class/graphics/fb0
+CONF=/etc/pr1sme-display.conf
+KEYS="hshift vshift swizzle clk vcom_amp vcom_high vreg1out contrast brightness gamma"
+DEFAULTS="hshift=1 vshift=0 swizzle=1 clk=-1 vcom_amp=20 vcom_high=58 vreg1out=-1 contrast=-1 brightness=-1 gamma=167,85,113,113,115,85,24,98"
+
+die() { echo "pr1sme-display: $*" >&2; exit 1; }
+
+# file KEY: the parameter file behind KEY.
+file() {
+    case $1 in
+        hshift | vshift | swizzle | clk) echo "$M/serial_$1" ;;
+        vcom_amp | vcom_high | vreg1out | contrast | brightness | gamma) echo "$P/$1" ;;
+        *) return 1 ;;
+    esac
+}
+
+# range KEY: "MIN MAX" (-1 = leave the panel register at the chip's default).
+range() {
+    case $1 in
+        hshift) echo "-240 600" ;;
+        vshift) echo "-17 100" ;;
+        swizzle) echo "0 3" ;;
+        clk) echo "-1 1" ;;
+        vcom_amp) echo "-1 31" ;;
+        vcom_high) echo "-1 63" ;;
+        vreg1out) echo "-1 24" ;;
+        contrast | brightness) echo "-1 255" ;;
+        gamma) echo "0 255" ;;
+    esac
+}
+
+# int VALUE MIN MAX: true if VALUE is a whole number in MIN..MAX.
+int() {
+    case $1 in '' | - | *[!0-9-]* | ?*-*) return 1 ;; esac
+    [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+
+get() { cat "$(file "$1")"; }
+
+# set KEY VALUE: check, then write the parameter (applied by apply).
+set_one() {
+    f=$(file "$1") || die "unknown setting '$1' (settings: $KEYS)"
+    [ -w "$f" ] || die "$f is missing or read-only (run as root, on a G2 kit with display tuning)"
+    r=$(range "$1")
+    if [ "$1" = gamma ]; then
+        n=0
+        for v in $(echo "$2" | tr ',' ' '); do
+            int "$v" $r || die "gamma: '$v' is not a whole number in ${r% *}..${r#* }"
+            n=$((n + 1))
+        done
+        [ "$n" = 8 ] || die "gamma needs 8 values separated by commas, got $n"
+    else
+        int "$2" $r || die "$1: '$2' is not a whole number in ${r% *}..${r#* }"
+    fi
+    echo "$2" > "$f" || die "could not write $f"
+}
+
+# apply: the display off and on again: the LCDIF mode set and the panel's setup run again,
+# with the new values. Pr1sme keeps drawing into the same frame buffer.
+apply() {
+    [ -w "$FB/blank" ] || die "$FB/blank is missing (no display)"
+    echo 4 > "$FB/blank" || die "could not turn the display off"
+    sleep 1
+    echo 0 > "$FB/blank" || die "could not turn the display on again"
+}
+
+show() {
+    for k in $KEYS; do
+        f=$(file "$k")
+        if [ -r "$f" ]; then printf '  %-10s %s\n' "$k" "$(cat "$f")"; else printf '  %-10s (missing)\n' "$k"; fi
+    done
+}
+
+set_and_apply() {
+    for kv in "$@"; do
+        case $kv in *=*) ;; *) die "expected KEY=VALUE, got '$kv' (pr1sme-display --help)" ;; esac
+        set_one "${kv%%=*}" "${kv#*=}"
+    done
+    apply
+    show
+    dmesg 2>/dev/null | grep -E 'serial RGB:|panel setup:' | tail -n 2
+}
+
+# move KEY STEP N
+move() {
+    n=${3:-1}
+    int "$n" 1 600 || die "N must be a whole number from 1 to 600"
+    set_and_apply "$1=$(( $(get "$1") + $2 * n ))"
+}
+
+# The test pattern: red, green and blue bands, a grey ramp of 16 steps, a white frame 2
+# pixels wide on the four edges, and black ticks every 40 pixels along the top.
+pattern() {
+    command -v micropython > /dev/null || die "micropython is missing"
+    micropython -c '
+W, H = 320, 240
+f = open("/dev/fb0", "wb")
+def px(r, g, b):
+    return bytes((b, g, r, 0))
+white, black = px(255, 255, 255), px(0, 0, 0)
+for y in range(H):
+    if y < 60: c = [px(255, 0, 0)] * W
+    elif y < 120: c = [px(0, 255, 0)] * W
+    elif y < 180: c = [px(0, 0, 255)] * W
+    else: c = [px(x // 20 * 17, x // 20 * 17, x // 20 * 17) for x in range(W)]
+    if y < 12:
+        for x in range(0, W, 40): c[x] = black
+    if y < 2 or y >= H - 2: c = [white] * W
+    c[0] = c[1] = c[W - 2] = c[W - 1] = white
+    f.write(b"".join(c))
+f.close()
+' || die "could not draw on /dev/fb0"
+    echo "Pattern drawn. Top to bottom: red, green, blue, then 16 grey steps from black to white;"
+    echo "a white frame on all four edges, black ticks every 40 pixels along the top (8 of them)."
+}
+
+case ${1:-} in
+    "") show ;;
+    -h | --help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+    left) move hshift -3 "${2:-}" ;;
+    right) move hshift 3 "${2:-}" ;;
+    up) move vshift -1 "${2:-}" ;;
+    down) move vshift 1 "${2:-}" ;;
+    dot) move hshift 1 "${2:-}" ;;
+    pattern) pattern ;;
+    apply) apply; show ;;
+    --defaults) set_and_apply $DEFAULTS ;;
+    --save)
+        echo "# Display values (pr1sme-display --save). To build them into the next kit, put these"
+        echo "# lines in ~/.cache/prisme/g2-display.txt on the computer (or the file named by"
+        echo "# PRISME_G2_DISPLAY), then run tools/image/build.sh g2. Please report them too."
+        for k in $KEYS; do echo "$k=$(get "$k")"; done
+        echo "# The same as kernel command-line arguments:"
+        line=
+        for k in $KEYS; do
+            case $k in
+                hshift | vshift | swizzle | clk) line="$line mxsfb.serial_$k=$(get "$k")" ;;
+                *) line="$line panel_hp_prime_g2.$k=$(get "$k")" ;;
+            esac
+        done
+        echo "#${line}"
+        ;;
+    --boot)
+        [ -f "$CONF" ] || exit 0
+        i=0
+        while [ ! -e "$FB/blank" ] && [ "$i" -lt 10 ]; do sleep 0.5; i=$((i + 1)); done
+        args=
+        while IFS= read -r l || [ -n "$l" ]; do
+            case $l in '' | \#*) continue ;; esac
+            args="$args $l"
+        done < "$CONF"
+        [ -n "$args" ] || exit 0
+        echo "pr1sme-display: applying $CONF:$args"
+        # shellcheck disable=SC2086
+        set_and_apply $args > /dev/null
+        ;;
+    -*) die "unknown option '$1' (pr1sme-display --help)" ;;
+    *) set_and_apply "$@" ;;
+esac

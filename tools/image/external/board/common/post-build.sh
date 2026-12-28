@@ -30,3 +30,9 @@ if [ -n "${BR2_CONFIG:-}" ] && ! grep -q '^BR2_PACKAGE_IFUPDOWN_SCRIPTS=y' "$BR2
     rm -f "$TARGET_DIR/etc/init.d/S40network" "$TARGET_DIR/etc/network/nfs_check" \
         "$TARGET_DIR/etc/network/if-pre-up.d/wait_iface"
 fi
+# G2: the display values built into the kit (tools/image/build.sh, PRISME_G2_DISPLAY: checked
+# there), applied at boot by /etc/init.d/S05pr1sme-display; none: the kernel's defaults.
+rm -f "$TARGET_DIR/etc/pr1sme-display.conf"
+if [ -n "${PRISME_G2_DISPLAY:-}" ]; then
+    install -D -m 0644 "$PRISME_G2_DISPLAY" "$TARGET_DIR/etc/pr1sme-display.conf"
+fi

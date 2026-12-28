@@ -435,3 +435,78 @@ fn the_repository_kit_sources_follow_the_rules() {
         assert!(!dts.contains(bad), "the G2 tree has {bad}");
     }
 }
+
+const PANEL_PATCH: &str =
+    "tools/image/external/board/g2/linux/patches/0002-drm-panel-add-the-HP-Prime-G2-LCD-ILI9322-8-bit-seri.patch";
+const MXSFB_PATCH: &str =
+    "tools/image/external/board/g2/linux/patches/0001-drm-mxsfb-add-the-8-bit-serial-RGB-bus-MEDIA_BUS_FMT.patch";
+
+#[test]
+fn the_panel_driver_can_never_write_the_otp_registers() {
+    let patch = repo(PANEL_PATCH);
+    let r = check_panel_patch(&patch);
+    assert!(r.is_ok(), "{r:#?}");
+    // The shipped list, exactly: the tuning registers and zephray's, no OTP one.
+    assert!(
+        r.passed[0].contains("0x01 0x02 0x03 0x05 0x0e 0x0f 0x10 0x11 0x12 0x13 0x14 0x15 0x16 0x17 0x30"),
+        "{r:#?}"
+    );
+    let list = r.passed[0].split(" (never").next().unwrap();
+    for otp in PANEL_OTP_REGS {
+        assert!(!list.contains(&format!("0x{otp:02x}")), "{list}");
+    }
+    let swap = |from: &str, to: &str| {
+        assert!(patch.contains(from), "{from}");
+        check_panel_patch(&patch.replacen(from, to, 1))
+    };
+    // An OTP register (or one next to them) added to the list.
+    for (reg, why) in
+        [("0x42", "OTP register"), ("0x43", "OTP register"), ("0x44", "OTP register"), ("0x40", "above 0x40")]
+    {
+        refused(&swap("+\t0x30,\t/* display on/off", &format!("+\t0x30, {reg},\t/* display on/off")), why);
+    }
+    refused(&swap("+\t0x30,\t/* display on/off", "+\tG2_OTP,\t/* display on/off"), "not a hex literal");
+    // The list check bypassed, or another way to the bus.
+    refused(&swap("if (WARN_ON(!g2_panel_allowed(reg)))", "if (0)"), "does not refuse");
+    refused(&swap("if (g2_panel_allowed_regs[i] == reg)", "if (1)"), "does not compare");
+    refused(
+        &swap(
+            "+\treturn spi_write(g2->spi, buf, sizeof(buf));",
+            "+\treturn spi_write_then_read(g2->spi, buf, 2, NULL, 0);",
+        ),
+        "exactly one bus write",
+    );
+    refused(
+        &swap("+\tret = g2_panel_setup(g2);", "+\tret = g2_panel_setup(g2);\n+\tspi_write(g2->spi, otp, 2);"),
+        "exactly one bus write",
+    );
+    refused(&check_panel_patch("+int x;\n"), "no g2_panel_allowed_regs");
+}
+
+#[test]
+fn the_mxsfb_tuning_writes_only_lcdif_registers() {
+    let patch = repo(MXSFB_PATCH);
+    let r = check_mxsfb_patch(&patch);
+    assert!(r.is_ok(), "{r:#?}");
+    assert!(r.passed[0].contains("serial_hshift, serial_vshift, serial_swizzle, serial_clk"), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(patch.contains(from), "{from}");
+        check_mxsfb_patch(&patch.replacen(from, to, 1))
+    };
+    refused(
+        &swap("module_param(serial_vshift, int, 0644);", "module_param(base, ulong, 0644);"),
+        "not a serial_* timing parameter",
+    );
+    refused(
+        &swap("+\twritel(vperiod, mxsfb->base + LCDC_VDCTRL1);", "+\twritel(vperiod, addr);"),
+        "does not write an LCDIF register",
+    );
+    refused(
+        &swap(
+            "+\twritel(vperiod, mxsfb->base + LCDC_VDCTRL1);",
+            "+\twritel_relaxed(vperiod, mxsfb->base + LCDC_VDCTRL1);",
+        ),
+        "writel_relaxed",
+    );
+    refused(&check_mxsfb_patch("+int x;\n"), "no tuning parameter");
+}
