@@ -653,8 +653,10 @@ The menu waits as long as you like (no timeout) and remembers nothing yet: On al
 
 **Installing it**: the installer writes only over blocks 0..3 that are exactly your backup's, so
 first **uninstall the 4a loader** (`uninstall.sh --backup …`, 2 + RESET for the USB loading mode;
-it ends with `UNINSTALLED`), then install as in [phase 4a](#phase-4a-installing-the-loader)
-(`install.sh` builds the loader with the menu; its summary shows `loader: 13 pages`).
+it ends with `UNINSTALLED`), then, with the install kit still running (no RESET in between),
+`install.sh --backup … --no-ramboot` (it builds the loader with the menu; its summary shows
+`loader: 13 pages`). If the calculator was reset in between, blocks 0..3 are HP's again: the USB
+loading mode then needs the pad short, as for the first install.
 
 **What to test, in this order** (case still open, the backup at hand; each step can be undone by
 holding 2 at RESET, or the pad short, then `uninstall.sh`):

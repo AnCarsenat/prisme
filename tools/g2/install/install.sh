@@ -3,7 +3,7 @@
 # four FCB blocks of the boot area). UNTESTED ON HARDWARE. A human runs this, after docs/GUIDE.md
 # ("Phase 4a: installing the loader"). Never run by automation (AGENTS.md).
 #
-#   tools/g2/install/install.sh --backup DIR [--kit DIR] [--hp-start loader|rom] [--menu-on-reset RULE] [--dry-run]
+#   tools/g2/install/install.sh --backup DIR [--kit DIR] [--hp-start loader|rom] [--menu-on-reset RULE] [--no-ramboot] [--dry-run]
 #
 # What it does, in order, stopping at the first problem:
 #   1. checks the backup folder (its SHA256SUMS; blocks 0..3 vouched for by blocks.tsv);
@@ -13,7 +13,9 @@
 #      HP's image exactly as the layout crate does); the images go next to the backup folder;
 #   3. checks the NAND install kit (tools/g2/check.sh: the window is blocks 0..3 in the device tree,
 #      the kernel configuration and both kernel patches) and refuses any other kit;
-#   4. runs the RAM boot (tools/g2/ramboot/ramboot.sh --no-console) and logs the USB console;
+#   4. runs the RAM boot (tools/g2/ramboot/ramboot.sh --no-console) and logs the USB console,
+#      unless --no-ramboot (the install kit is still running, e.g. right after uninstall.sh: an
+#      update of the loader without entering the USB loading mode again);
 #   5. shows what blocks 0..3 hold on the calculator now (nothing is written);
 #   6. asks you to type INSTALL LOADER;
 #   7. the install: blocks 3, 2, 1, then 0, each erased, programmed raw, read back and compared on
@@ -35,12 +37,14 @@ BACKUP=
 HPSTART=loader
 MENU=()
 DRY=0
+RAMBOOT=1
 while [ $# -gt 0 ]; do
     case $1 in
         --backup) BACKUP=$2; shift 2 ;;
         --kit) KIT=$2; shift 2 ;;
         --hp-start) HPSTART=$2; shift 2 ;;
         --menu-on-reset) MENU=(--menu-on-reset "$2"); shift 2 ;;
+        --no-ramboot) RAMBOOT=0; shift ;;
         --dry-run) DRY=1; shift ;;
         -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
@@ -111,12 +115,16 @@ fi
 
 # 4. The RAM boot, and the console log.
 echo
-echo "== 4. RAM boot (tools/g2/ramboot/ramboot.sh)"
-"$ROOT/tools/g2/ramboot/ramboot.sh" --kit "$KIT" --no-console ||
-    die "the RAM boot did not complete (nothing but RAM was loaded). Remove the short, press RESET: HP OS starts as before."
-python3 -I "$ROOT/tools/g2/ramboot/console.py" --log "$CLOG" --no-input > /dev/null 2>&1 &
-CPID=$!
-trap 'kill $CPID 2>/dev/null || true' EXIT
+if [ "$RAMBOOT" = 1 ]; then
+    echo "== 4. RAM boot (tools/g2/ramboot/ramboot.sh)"
+    "$ROOT/tools/g2/ramboot/ramboot.sh" --kit "$KIT" --no-console ||
+        die "the RAM boot did not complete (nothing but RAM was loaded). Remove the short, press RESET: HP OS starts as before."
+    python3 -I "$ROOT/tools/g2/ramboot/console.py" --log "$CLOG" --no-input > /dev/null 2>&1 &
+    CPID=$!
+    trap 'kill $CPID 2>/dev/null || true' EXIT
+else
+    echo "== 4. --no-ramboot: talking to the install kit that is running (its data port must be there)"
+fi
 
 # 5. What the calculator holds now.
 echo "== 5. blocks 0..3 on the calculator (nothing is written yet)"
