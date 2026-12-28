@@ -4,8 +4,8 @@
 //! `64·k + 1 ..` of block `k`) into the on-chip RAM and jumps to it. The loader then:
 //!
 //! 1. reads the keypad (hardware: `firmware/`), and decides ([`keys::decide`]): no key, or `1`
-//!    held → **HP**; `2` held → **USB loading mode**; `3` held → reserved for the menu (4b),
-//!    USB loading mode for now;
+//!    held → **HP**; `2` held → **USB loading mode**; `3` held →
+//!    the boot menu (phase 4b, [`menu`], drawn with [`display`] after Pr1sme's own DRAM set-up);
 //! 2. for HP, starts HP's own boot image the way the ROM would ([`boot`]): its IVT, boot data
 //!    and DCD headers read from NAND with the FCB's page layout ([`page`], [`bch`]), the DCD run
 //!    as an opaque list of documented commands under the ROM's address rules ([`dcd`]), the
@@ -27,7 +27,10 @@ pub mod bch;
 pub mod boot;
 pub mod config;
 pub mod dcd;
+pub mod display;
+pub mod font;
 pub mod image;
 pub mod keys;
+pub mod menu;
 pub mod page;
 pub mod regs;

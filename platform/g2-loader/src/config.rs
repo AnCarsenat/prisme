@@ -22,7 +22,9 @@
 //! | 16 | DBBT copies (bits 0..15) and stride in pages (bits 16..31) |
 //! | 17 | how to start HP ([`HpStart`]) |
 //! | 18 | the loader's own pages per copy (N; each copy at page `64·k + 1` of block k) |
-//! | 19..30 | 0 |
+//! | 19 | `--menu-on-reset` ([`ResetRule`], phase 4b): 0 = off (the 4a behaviour); else bit 0 set, the register in bits 8..15 ([`ResetSource`]) |
+//! | 20, 21 | the rule's mask and value (both 0 when off) |
+//! | 22..30 | 0 |
 //! | 31 | checksum: the one's complement of the byte sum of bytes 0..124 (as the FCB's) |
 
 /// Offset of the block in the loader's image.
@@ -43,6 +45,87 @@ pub enum HpStart {
     /// Straight to the ROM's secondary boot (it boots Firmware 2 of the new FCB, HP's firmware
     /// 1, with its own NAND driver and DCD handling), after one warm reset.
     Rom,
+}
+
+/// The register the `--menu-on-reset` rule reads (read only; never written by the loader).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetSource {
+    /// `SRC_SRSR` (`0x020D8008`), the reset controller's sticky reset status.
+    SrcSrsr = 1,
+    /// `SNVS_HPSR` (`0x020CC014`), the SNVS high-power status (the On button's state, ...).
+    SnvsHpsr = 2,
+    /// `SNVS_LPSR` (`0x020CC04C`), the SNVS low-power status (latched events).
+    SnvsLpsr = 3,
+}
+
+impl ResetSource {
+    /// The register's address.
+    pub fn addr(self) -> u32 {
+        match self {
+            ResetSource::SrcSrsr => 0x020D_8008,
+            ResetSource::SnvsHpsr => 0x020C_C014,
+            ResetSource::SnvsLpsr => 0x020C_C04C,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            ResetSource::SrcSrsr => "srsr",
+            ResetSource::SnvsHpsr => "hpsr",
+            ResetSource::SnvsLpsr => "lpsr",
+        }
+    }
+    fn from(v: u32) -> Option<ResetSource> {
+        match v {
+            1 => Some(ResetSource::SrcSrsr),
+            2 => Some(ResetSource::SnvsHpsr),
+            3 => Some(ResetSource::SnvsLpsr),
+            _ => None,
+        }
+    }
+}
+
+/// `--menu-on-reset`: how the loader tells a press of RESET from a power-up by On, so that a
+/// plain RESET opens the menu (install-design §8.2). **Off unless the installer is given a rule**,
+/// which needs the hardware fact H2 (the owner's `tools/g2/facts` readings of `SRC_SRSR`,
+/// `SNVS_HPSR` and `SNVS_LPSR` after On, after RESET and after a watchdog restart): RESET was
+/// pressed when `(register & mask) == value`. The loader only reads the register; it applies
+/// the rule only when no key is held and no "HP once" marker is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResetRule {
+    pub source: ResetSource,
+    pub mask: u32,
+    pub value: u32,
+}
+
+impl ResetRule {
+    /// Whether a register reading says "RESET was pressed".
+    pub fn matches(&self, reading: u32) -> bool {
+        reading & self.mask == self.value
+    }
+
+    /// Parses `REG:MASK:VALUE` (REG `srsr`, `hpsr` or `lpsr`; MASK and VALUE in hex, `0x`
+    /// optional; MASK not zero, VALUE inside MASK).
+    pub fn parse(s: &str) -> Option<ResetRule> {
+        let mut it = s.split(':');
+        let source = match it.next()? {
+            "srsr" => ResetSource::SrcSrsr,
+            "hpsr" => ResetSource::SnvsHpsr,
+            "lpsr" => ResetSource::SnvsLpsr,
+            _ => return None,
+        };
+        let hex = |t: &str| u32::from_str_radix(t.trim_start_matches("0x"), 16).ok();
+        let mask = hex(it.next()?)?;
+        let value = hex(it.next()?)?;
+        if it.next().is_some() {
+            return None;
+        }
+        let r = ResetRule { source, mask, value };
+        r.valid().then_some(r)
+    }
+
+    fn valid(&self) -> bool {
+        self.mask != 0 && self.value & !self.mask == 0
+    }
 }
 
 /// One boot image of HP's.
@@ -73,6 +156,8 @@ pub struct Config {
     pub hp_start: HpStart,
     /// The loader's own pages per copy.
     pub own_pages: u32,
+    /// `--menu-on-reset` (phase 4b): `None`, the default, keeps a plain RESET on the 4a path.
+    pub menu_on_reset: Option<ResetRule>,
 }
 
 /// Why a block was refused.
@@ -130,6 +215,11 @@ impl Config {
             },
         );
         put(18, self.own_pages);
+        if let Some(r) = self.menu_on_reset {
+            put(19, 1 | ((r.source as u32) << 8));
+            put(20, r.mask);
+            put(21, r.value);
+        }
         let c = checksum(&b);
         b[LEN - 4..].copy_from_slice(&c.to_le_bytes());
         b
@@ -149,9 +239,24 @@ impl Config {
         if le32(b, 31) != checksum(b) {
             return Err(ConfigError::Checksum);
         }
-        if (19..31).any(|w| le32(b, w) != 0) {
+        if (22..31).any(|w| le32(b, w) != 0) {
             return Err(ConfigError::Geometry);
         }
+        let menu_on_reset = match le32(b, 19) {
+            0 if le32(b, 20) == 0 && le32(b, 21) == 0 => None,
+            w if w & !0xff01 == 0 && w & 1 == 1 => {
+                let r = ResetRule {
+                    source: ResetSource::from((w >> 8) & 0xff).ok_or(ConfigError::Geometry)?,
+                    mask: le32(b, 20),
+                    value: le32(b, 21),
+                };
+                if !r.valid() {
+                    return Err(ConfigError::Geometry);
+                }
+                Some(r)
+            }
+            _ => return Err(ConfigError::Geometry),
+        };
         let sw = le32(b, 10);
         let swap = if sw & (1 << 31) != 0 {
             if sw & 0x7ff8_0000 != 0 {
@@ -185,6 +290,7 @@ impl Config {
             dbbt_stride: d >> 16,
             hp_start,
             own_pages: le32(b, 18),
+            menu_on_reset,
         };
         c.check()?;
         Ok(c)
@@ -257,6 +363,7 @@ pub(crate) mod tests {
             dbbt_stride: 64,
             hp_start: HpStart::Loader,
             own_pages: 8,
+            menu_on_reset: None,
         }
     }
 
@@ -291,5 +398,35 @@ pub(crate) mod tests {
         }
         let rom = Config { hp_start: HpStart::Rom, swap: None, ..c };
         assert_eq!(Config::decode(&rom.encode()), Ok(rom));
+    }
+
+    #[test]
+    fn menu_on_reset() {
+        let c = g2();
+        // Off: words 19..21 zero, the 4a block byte for byte.
+        let b = c.encode();
+        assert!(b[19 * 4..22 * 4].iter().all(|x| *x == 0));
+        let r = ResetRule::parse("srsr:0x8:8").unwrap();
+        assert_eq!(r, ResetRule { source: ResetSource::SrcSrsr, mask: 8, value: 8 });
+        let on = Config { menu_on_reset: Some(r), ..c };
+        assert_eq!(Config::decode(&on.encode()), Ok(on));
+        assert!(r.matches(0x9) && !r.matches(0x1));
+        let l = ResetRule::parse("lpsr:40000:0").unwrap();
+        assert!(l.matches(0) && !l.matches(0x40000));
+        for bad in ["srsr:0:0", "srsr:1:2", "pmic:1:1", "srsr:1", "srsr:1:1:1", "srsr:x:1"] {
+            assert_eq!(ResetRule::parse(bad), None, "{bad}");
+        }
+        // A block with a bad rule is refused as a whole.
+        let mut x = on.encode();
+        x[19 * 4 + 1] = 9; // no such register
+        let k = checksum(&x);
+        x[124..].copy_from_slice(&k.to_le_bytes());
+        assert_eq!(Config::decode(&x), Err(ConfigError::Geometry));
+        let mut x = c.encode();
+        x[20 * 4] = 1; // a mask without the rule
+        let k = checksum(&x);
+        x[124..].copy_from_slice(&k.to_le_bytes());
+        assert_eq!(Config::decode(&x), Err(ConfigError::Geometry));
+        assert_eq!(ResetSource::SrcSrsr.addr(), 0x020D_8008);
     }
 }

@@ -1277,6 +1277,7 @@ dependencies = [
 name = "prisme-g2-loader"
 version = "0.1.0"
 dependencies = [
+ "png",
  "prisme-g2-layout",
 ]
 

@@ -39,6 +39,7 @@ mkdir -p "$T/notabackup"
 expect "install: not a backup folder: refused" 1 "is not a backup folder" -- "$IS" --backup "$T/notabackup" --dry-run --kit "$KIT"
 expect "uninstall: not a backup folder: refused" 1 "is not a backup folder" -- "$US" --backup "$T/notabackup" --dry-run --kit "$KIT"
 expect "install: --hp-start other: refused" 1 "--hp-start loader or rom" -- "$IS" --backup "$T/good" --hp-start x --dry-run --kit "$KIT"
+expect "install: --menu-on-reset with a bad rule: refused" 1 "REG:MASK:VALUE" -- "$IS" --backup "$T/good" --menu-on-reset pmic:1:1 --dry-run --kit "$KIT"
 cp -r "$T/good" "$T/tampered"
 python3 -I -c "import sys; f=open(sys.argv[1],'r+b'); f.seek(135168+7); b=f.read(1); f.seek(135168+7); f.write(bytes([b[0]^1]))" "$T/tampered/nand-raw.bin"
 expect "install: a backup changed since it was taken: refused (SHA256SUMS)" 1 "does not match its SHA256SUMS" -- "$IS" --backup "$T/tampered" --dry-run --kit "$KIT"
@@ -53,6 +54,11 @@ if [ -f "$KIT/SHA256SUMS" ]; then
     out=$("$IS" --backup "$T/good" --dry-run --kit "$KIT" 2>&1)
     grep -q "NAND read-only but blocks 0..3" <<<"$out" && grep -q "= tools/g2/layout's reading: yes" <<<"$out" &&
         echo "ok    the plan names the blocks 0..3 tree; the images pass their checks" || { echo "FAIL  plan text"; fails=$((fails + 1)); }
+    out=$("$IS" --backup "$T/good" --dry-run --kit "$KIT" --menu-on-reset srsr:0x18:0x8 2>&1)
+    grep -q "a plain RESET: the boot menu when (srsr & 0x18) == 0x8" <<<"$out" && grep -q "install --dry-run: stopping here" <<<"$out" &&
+        echo "ok    --menu-on-reset srsr:0x18:0x8: the plan prints the rule" || { echo "FAIL  menu-on-reset plan"; fails=$((fails + 1)); }
+    grep -q "a plain RESET: as On" <<<"$("$IS" --backup "$T/good" --dry-run --kit "$KIT" 2>&1)" &&
+        echo "ok    without it: a plain RESET as On (the 4a behaviour)" || { echo "FAIL  plain RESET text"; fails=$((fails + 1)); }
     expect "uninstall: good kit and backup, --dry-run: no USB" 0 "uninstall --dry-run: stopping here" -- "$US" --backup "$T/good" --dry-run --kit "$KIT"
     rm -rf "$T/kit"; cp -r "$KIT" "$T/kit"
     sed -i 's/CONFIG_PR1SME_NAND_WINDOW_LAST=3/CONFIG_PR1SME_NAND_WINDOW_LAST=4/' "$T/kit/linux.config"

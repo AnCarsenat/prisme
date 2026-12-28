@@ -3,9 +3,16 @@
 //! (`tools/g2/check`, `check_loader_source`, holds it to that), plus HP's DCD (only inside
 //! [`crate::dcd::RANGES`]) and the copy of HP's image (only inside DRAM).
 //!
+//! Phase 4b (the boot menu, only when it opens: 3 held at RESET, or `--menu-on-reset`) adds the
+//! display's registers ([`MENU_WRITTEN`]), Pr1sme's DRAM set-up (through the DCD path, only
+//! inside [`crate::dcd::RANGES`]), the framebuffer (DRAM only), the panel's registers over its
+//! bus (only [`crate::display::panel::ALLOWED`]), the "HP once" marker in `SRC_GPR9`, and for
+//! "Power off" one SNVS register, `SNVS_LPCR`, only ever OR-ed with DP_EN | TOP. Nothing of it
+//! runs on the 4a paths (no key, 1, 2, or any other key).
+//!
 //! Never written: the NAND (no program, erase, or any command but READ0/READSTART and their
 //! address cycles; the write-protect pin is asserted while the loader reads), the fuses (OCOTP),
-//! the PMIC (no I2C at all), the SNVS, the watchdog's timeout (it is never armed: its enable bit
+//! the PMIC (no I2C at all), the SNVS but `SNVS_LPCR` DP_EN | TOP, the watchdog's timeout (it is never armed: its enable bit
 //! is write-once, and HP's firmware would not feed a watchdog it did not start).
 
 /// One register the loader writes.
@@ -45,6 +52,102 @@ pub const SRC_GPR9: u32 = 0x020D_8040;
 pub const SRC_GPR10: u32 = 0x020D_8044;
 /// WDOG1 control (16-bit): only to request the software reset.
 pub const WDOG1_WCR: u32 = 0x020B_C000;
+
+// --- Phase 4b: the menu's display, power-off, "HP once" --------------------------------------------
+
+/// CCM: the LCDIF clock's dividers and source (read-modify-write of their fields only).
+pub const CCM_CBCMR: u32 = 0x020C_4018;
+pub const CCM_CSCDR2: u32 = 0x020C_4038;
+/// CCM analog: the video PLL (PLL5) and its fraction, and MISC2's clear alias (VIDEO_DIV only).
+pub const ANALOG_PLL_VIDEO: u32 = 0x020C_80A0;
+pub const ANALOG_PLL_VIDEO_CLR: u32 = 0x020C_80A8;
+pub const ANALOG_PLL_VIDEO_NUM: u32 = 0x020C_80B0;
+pub const ANALOG_PLL_VIDEO_DENOM: u32 = 0x020C_80C0;
+pub const ANALOG_MISC2: u32 = 0x020C_8170;
+pub const ANALOG_MISC2_CLR: u32 = 0x020C_8178;
+/// GPIO data and direction registers of banks 2, 3, 4 (backlight enable, panel reset, the
+/// panel's SPI lines); always read-modify-write of the one bit.
+pub const GPIO2_DR: u32 = 0x020A_0000;
+pub const GPIO2_GDIR: u32 = 0x020A_0004;
+pub const GPIO3_DR: u32 = 0x020A_4000;
+pub const GPIO3_GDIR: u32 = 0x020A_4004;
+pub const GPIO4_DR: u32 = 0x020A_8000;
+pub const GPIO4_GDIR: u32 = 0x020A_8004;
+/// PWM7 (the backlight): control, sample, period.
+pub const PWM7_PWMCR: u32 = 0x020F_8000;
+pub const PWM7_PWMSAR: u32 = 0x020F_800C;
+pub const PWM7_PWMPR: u32 = 0x020F_8010;
+/// The LCDIF.
+pub const LCDIF: u32 = 0x021C_8000;
+/// `SNVS_LPCR`: the only SNVS register the loader writes, for "Power off", OR-ed with
+/// [`LPCR_DP_EN`] | [`LPCR_TOP`] (Pr1sme's Linux `syscon-poweroff`: offset 0x38, mask 0x60).
+pub const SNVS_LPCR: u32 = 0x020C_C038;
+pub const LPCR_DP_EN: u32 = 1 << 5;
+pub const LPCR_TOP: u32 = 1 << 6;
+/// Read only: the reset status registers `--menu-on-reset` may consult
+/// ([`crate::config::ResetSource`]).
+pub const SRC_SRSR: u32 = 0x020D_8008;
+pub const SNVS_HPSR: u32 = 0x020C_C014;
+pub const SNVS_LPSR: u32 = 0x020C_C04C;
+/// The "HP once" marker: `SRC_GPR9` = `"P1HP"` with `SRC_GPR10` bit 28 clear (the ROM reads
+/// GPR9 only when bit 28 is set; GPR9 and GPR10 survive the watchdog reset, as the USB loading
+/// mode shows). Set by the menu's "HP OS" before its reset; the loader clears it (GPR9 = 0) and
+/// starts HP.
+pub const HP_ONCE: u32 = u32::from_le_bytes(*b"P1HP");
+
+/// The registers the menu path writes (phase 4b), besides [`WRITTEN`]'s SRC/WDOG for its resets.
+pub const MENU_WRITTEN: &[Reg] = &[
+    Reg { addr: CCM_CBCMR, width: 4, name: "CCM_CBCMR", why: "LCDIF1_PODF = /4 (read-modify-write)" },
+    Reg {
+        addr: CCM_CSCDR2,
+        width: 4,
+        name: "CCM_CSCDR2",
+        why: "LCDIF1 pre-clock = PLL5, pre-divider /3 (read-modify-write)",
+    },
+    Reg {
+        addr: ANALOG_PLL_VIDEO,
+        width: 4,
+        name: "CCM_ANALOG_PLL_VIDEO",
+        why: "PLL5 = 864 MHz, post divider /4, enabled",
+    },
+    Reg {
+        addr: ANALOG_PLL_VIDEO_CLR,
+        width: 4,
+        name: "CCM_ANALOG_PLL_VIDEO_CLR",
+        why: "BYPASS cleared once PLL5 locked",
+    },
+    Reg { addr: ANALOG_PLL_VIDEO_NUM, width: 4, name: "CCM_ANALOG_PLL_VIDEO_NUM", why: "0 (no fraction)" },
+    Reg { addr: ANALOG_PLL_VIDEO_DENOM, width: 4, name: "CCM_ANALOG_PLL_VIDEO_DENOM", why: "1" },
+    Reg {
+        addr: ANALOG_MISC2_CLR,
+        width: 4,
+        name: "CCM_ANALOG_MISC2_CLR",
+        why: "VIDEO_DIV (bits 30..31) to /1, only if it is /2 or /4",
+    },
+    Reg {
+        addr: IOMUXC,
+        width: 4,
+        name: "IOMUXC (display::PADS, PWM_PAD, HSYNC_DAISY)",
+        why: "the LCD, panel SPI/reset, backlight pads as the device tree",
+    },
+    Reg { addr: GPIO2_DR, width: 4, name: "GPIO2_DR / GDIR", why: "bit 21: the backlight enable" },
+    Reg { addr: GPIO3_DR, width: 4, name: "GPIO3_DR / GDIR", why: "bit 4: the panel's reset" },
+    Reg { addr: GPIO4_DR, width: 4, name: "GPIO4_DR / GDIR", why: "bits 21..23: the panel's SPI clock, select, data" },
+    Reg { addr: PWM7_PWMCR, width: 4, name: "PWM7 PWMCR/PWMSAR/PWMPR", why: "the backlight, 50 %" },
+    Reg {
+        addr: LCDIF,
+        width: 4,
+        name: "LCDIF",
+        why: "reset, 8-bit serial RGB timing and format, framebuffer, run (display::lcdif)",
+    },
+    Reg { addr: SNVS_LPCR, width: 4, name: "SNVS_LPCR", why: "\"Power off\" only: |= DP_EN | TOP" },
+    Reg {
+        addr: SRC_GPR9,
+        width: 4,
+        name: "SRC_GPR9",
+        why: "the \"HP once\" marker before the menu's reset to HP; cleared (0) when the loader takes it",
+    },
+];
 
 /// The KPP pads: (mux register offset, pad control offset, daisy (input select) offset or 0,
 /// pad control value from the Pr1sme device tree). Mux mode 6 (KPP) for all; daisy value 0.
@@ -118,7 +221,7 @@ pub const WRITTEN: &[Reg] = &[
         addr: SRC_SCR,
         width: 4,
         name: "SRC_SCR",
-        why: "warm_rst_enable (bit 0) before a reset that must keep GPR9/GPR10",
+        why: "warm_rst_enable (bit 0) set before the USB-mode and secondary-boot resets; cleared before the menu's reset to HP (a cold reset: the DRAM controller back in its reset state)",
     },
     Reg {
         addr: SRC_GPR9,
@@ -171,6 +274,26 @@ mod tests {
             let dcd = crate::dcd::allowed(r.addr, r.width);
             assert_eq!(dcd, r.addr == CCM_CCGR5 || r.addr == IOMUXC, "{}", r.name);
         }
+        // The menu's: the CCM, CCM analog and IOMUXC are DCD ranges, nothing else is; none is
+        // the GPMI, the OCOTP (0x021BC000) or an I2C controller.
+        for r in MENU_WRITTEN {
+            let dcd = crate::dcd::allowed(r.addr, r.width);
+            assert_eq!(dcd, (0x020C_4000..0x020C_9000).contains(&r.addr) || r.addr == IOMUXC, "{}", r.name);
+            assert!(!(GPMI..GPMI + 0x2000).contains(&r.addr) && !(0x021B_C000..0x021B_D000).contains(&r.addr));
+            assert!(!(0x021A_0000..0x021B_0000).contains(&r.addr), "I2C: {}", r.name);
+        }
+        // SNVS: LPCR alone.
+        let snvs: Vec<_> =
+            MENU_WRITTEN.iter().chain(WRITTEN).filter(|r| (0x020C_C000..0x020D_0000).contains(&r.addr)).collect();
+        assert_eq!(snvs.len(), 1);
+        assert_eq!(snvs[0].addr, SNVS_LPCR);
+        assert_eq!(LPCR_DP_EN | LPCR_TOP, 0x60);
+        assert_eq!(crate::config::ResetSource::SrcSrsr.addr(), SRC_SRSR);
+        assert_eq!(crate::config::ResetSource::SnvsHpsr.addr(), SNVS_HPSR);
+        assert_eq!(crate::config::ResetSource::SnvsLpsr.addr(), SNVS_LPSR);
+        assert_eq!(crate::display::lcdif::BASE, LCDIF);
+        assert_eq!(crate::display::backlight::PWM7, PWM7_PWMCR);
+        assert_eq!(crate::display::gpio::GPIO4 + crate::display::gpio::DR, GPIO4_DR);
         assert_eq!(KPP_PADS.iter().filter(|p| p.2 != 0).count(), 5);
         assert!(KPP_PADS.iter().all(|p| p.0 < 0x200 && (0x300..0x400).contains(&p.1)));
     }
