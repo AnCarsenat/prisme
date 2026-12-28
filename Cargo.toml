@@ -24,6 +24,7 @@ members = [
     "templates/app",
     "tools/g2/backup",
     "tools/g2/check",
+    "tools/g2/layout",
     "tools/sim",
 ]
 

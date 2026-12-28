@@ -63,8 +63,11 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
      `tools/g2/check.sh` otherwise), `tools/g2/backup/backup.sh` (raw with spare areas, twice
      compared, the boot area through ECC, two places);
      [GUIDE.md](GUIDE.md#backing-up-the-calculators-storage-phase-1-read-only);
-  2. offline layout analysis on the computer (the ROM's FCB/DBBT and boot stream positions,
-     HARDWARE.md "NAND facts to be filled from the backup");
+  2. **offline layout analysis on the computer — done on one unit's backup (2026-12-28)**:
+     `tools/g2/layout` (FCB, DBBT, boot image IVT headers, ECC with the FCB's layout, true bad
+     blocks, used/erased map), results in HARDWARE.md "NAND layout of the stock G2" (HAB open,
+     HP's boot images unsigned), the install design in
+     [pr1sme/install-design.md](pr1sme/install-design.md);
   3. prove a restore (on the computer, then on the device, reviewed: `tools/recovery`);
   4. install (chain-load, `tools/flash`, reviewed).
 - Confirm RAM size / NAND OOB layout on real units. (open questions)

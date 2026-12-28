@@ -9,14 +9,17 @@
 # What it does, in order, stopping at the first problem:
 #   1. checks the NAND backup kit (tools/g2/check.sh: every read-only layer) and refuses
 #      anything else, the RAM-boot kit included;
-#   2. builds the receiver (prisme-g2-backup) and prepares two folders: the backup, and a copy;
+#   2. builds the receiver (prisme-g2-backup) and the layout tool (prisme-g2-layout), and
+#      prepares two folders: the backup, and a copy;
 #   3. runs the RAM boot (tools/g2/ramboot/ramboot.sh --no-console: exactly one 15a2:0080,
 #      typed RAM BOOT, uuu; nothing but RAM is written);
 #   4. logs the USB console (console.py) while the receiver reads the NAND through the second
 #      USB serial port: every block raw (data and spare areas, as stored), the boot area
 #      through ECC, then every block again, compared;
 #   5. writes the backup folder (image, per-block SHA-256, manifest, summary), copies it to the
-#      second place and checks the copy.
+#      second place and checks the copy;
+#   6. writes layout.txt next to it (tools/g2/layout, on this computer: the boot ROM's FCB,
+#      DBBT, boot image headers, bad blocks, used/erased map; read-only, not fatal).
 #
 # Nothing is written to the calculator. Afterwards, remove the short and press RESET: HP OS
 # starts as before. --dry-run stops after the plan and touches no USB device.
@@ -55,9 +58,10 @@ KIT=$(cd "$KIT" && pwd)
 
 # 2. The receiver and the two folders.
 echo "== 2. the receiver (prisme-g2-backup) and the folders"
-(cd "$ROOT" && CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} cargo build -q --release --locked -p prisme-g2-backup --bin prisme-g2-backup) ||
-    die "could not build prisme-g2-backup"
+(cd "$ROOT" && CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} cargo build -q --release --locked -p prisme-g2-backup --bin prisme-g2-backup -p prisme-g2-layout --bin prisme-g2-layout) ||
+    die "could not build prisme-g2-backup and prisme-g2-layout"
 RECV=$ROOT/target/release/prisme-g2-backup
+LAYOUT=$ROOT/target/release/prisme-g2-layout
 if [ -z "$SERIAL" ] && [ "$DRY" = 0 ] && [ -t 0 ]; then
     printf 'A short name for this calculator, e.g. the last 4 characters of the serial number on its\nback label (letters and digits; Enter for "G2"): '
     read -r SERIAL
@@ -143,6 +147,15 @@ cp -a "$DEST/$NAME" "$COPY/$NAME"
 (cd "$COPY/$NAME" && sha256sum --quiet --strict -c SHA256SUMS) || die "the copy in $COPY/$NAME does not match: copy again"
 (cd "$DEST/$NAME" && sha256sum --quiet --strict -c SHA256SUMS) || die "the backup in $DEST/$NAME does not match its SHA256SUMS"
 echo "  ok    both copies match their SHA256SUMS"
+# 6. The layout report (phase 2, read on this computer only; not part of SHA256SUMS). A failure
+#    here leaves the backup as it is.
+echo "== 6. the layout (tools/g2/layout: the boot ROM's structures, bad blocks, used/erased map)"
+if "$LAYOUT" "$DEST/$NAME/nand-raw.bin" --manifest "$DEST/$NAME/manifest.txt" > "$DEST/$NAME/layout.txt"; then
+    cp "$DEST/$NAME/layout.txt" "$COPY/$NAME/layout.txt"
+    grep -E '^  (copy at page|firmware [12]:|true bad blocks:|DBBT lists:)' "$DEST/$NAME/layout.txt" | sed 's/^/  /'
+else
+    echo "  the layout report failed (the backup itself is fine): run $LAYOUT on nand-raw.bin later"
+fi
 cat <<EOF
 
 The backup is done: $DEST/$NAME
@@ -150,8 +163,8 @@ The backup is done: $DEST/$NAME
 Keep both; copy one to a USB stick or another computer as well. Nothing was written to the
 calculator. Now remove the short and press RESET: HP OS starts as before.
 
-Send back (an issue on the Pr1sme repository): summary.txt and manifest.txt from the folder,
-and console.log. NOT the image (nand-raw.bin): it holds HP's firmware and your own data.
+Send back (an issue on the Pr1sme repository): summary.txt, manifest.txt and layout.txt from the
+folder, and console.log. NOT the image (nand-raw.bin): it holds HP's firmware and your own data.
 EOF
 [ $rc = 0 ] || echo "WARNING: the backup is complete but some blocks read differently or with errors (summary.txt)."
 exit $rc
