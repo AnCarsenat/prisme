@@ -177,6 +177,36 @@ impl BatteryReader {
     }
 }
 
+/// The processor's clock and core voltages, read-only, for the start-up log: the ARM core
+/// clock from the common clock framework's debugfs (`kernel/debug/clk/arm/clk_rate`: debugfs
+/// must be mounted, the G2 image mounts it read-only), the i.MX's internal LDO outputs from the
+/// regulator class (`cpu` = VDD_ARM and `vddsoc`: the anatop regulators, `microvolts`). Pr1sme never
+/// changes either (no cpufreq, no voltage change: G2 safety rules). One line, missing parts
+/// said so.
+pub fn cpu_report(sys: &Path) -> String {
+    let mhz = |p: &Path| read_trim(p).and_then(|s| s.parse::<u64>().ok()).map(|hz| (hz + 500_000) / 1_000_000);
+    let clk = sys.join("kernel/debug/clk");
+    let mut s = match mhz(&clk.join("arm/clk_rate")) {
+        Some(m) => alloc::format!("cpu: ARM core clock {m} MHz"),
+        None => String::from("cpu: ARM core clock unknown (no kernel/debug/clk/arm: debugfs not mounted?)"),
+    };
+    if let Some(m) = mhz(&clk.join("pll1_sys/clk_rate")) {
+        s += &alloc::format!(", ARM PLL {m} MHz");
+    }
+    // imx6ul.dtsi names the ARM LDO "cpu" (reg_arm) and the SoC one "vddsoc" (reg_soc).
+    for (name, label) in [("cpu", "vddarm"), ("vddsoc", "vddsoc")] {
+        let uv = entries(&sys.join("class/regulator"))
+            .into_iter()
+            .find(|r| read_trim(&r.join("name")).as_deref() == Some(name))
+            .and_then(|r| read_trim(&r.join("microvolts")))
+            .and_then(|v| v.parse::<u32>().ok());
+        if let Some(uv) = uv {
+            s += &alloc::format!(", {label} {}.{:03} V", uv / 1_000_000, uv / 1000 % 1000);
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +234,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn cpu_report_reads_the_clock_and_the_ldos() {
+        let t = Tree::new("cpu");
+        assert!(cpu_report(&t.0).contains("unknown"), "{}", cpu_report(&t.0));
+        t.file("kernel/debug/clk/arm/clk_rate", "396000000\n")
+            .file("kernel/debug/clk/pll1_sys/clk_rate", "792000000\n")
+            .file("class/regulator/regulator.1/name", "cpu\n")
+            .file("class/regulator/regulator.1/microvolts", "1150000\n")
+            .file("class/regulator/regulator.2/name", "vddsoc\n")
+            .file("class/regulator/regulator.2/microvolts", "1175000\n")
+            .file("class/regulator/regulator.3/name", "vddpu\n");
+        assert_eq!(cpu_report(&t.0), "cpu: ARM core clock 396 MHz, ARM PLL 792 MHz, vddarm 1.150 V, vddsoc 1.175 V");
     }
 
     #[test]

@@ -111,6 +111,40 @@ the same time; ratio = cell volts ÷ (raw × 3.3 / 4095). Put it on the kernel c
 - ADR-0007 says "QEMU does not model the display". Upstream QEMU gained an **i.MX6UL LCDIF model in April 2026** (see §4).
 - ADR-0001 says "HP OS region never written" and "menu at power-on". The ROM boots exactly one bootstream from the NAND boot area, which today holds **HP's bootloader**. A power-on menu therefore **requires writing the ROM boot area**: the FCB plus our bootstream, keeping HP's original bootstream bytes unmodified and chain-loading them. Otherwise Pr1sme stays RAM-only via SDP. This is the central design tension; §6 has details.
 
+### 1.3 CPU clock and core voltages (why the G2 may be slow, and what Pr1sme does not change)
+
+Desk research, 2026-12-28; nothing measured on hardware yet. Pr1sme has no CPU frequency
+scaling (`CONFIG_CPU_FREQ` off: it changes core voltages, a G2 safety rule), so the ARM core runs
+at whatever the boot ROM and U-Boot leave.
+
+| Item | Finding | Conf. | Source |
+|---|---|---|---|
+| Clock after the boot ROM | **396 MHz** ARM, 132 MHz AHB: "To i.MX6UL, when power up, default ARM core and AHB rate is 396M and 132M" | M (NXP's code comment; matches imbushuo's "runs at 396 MHz") | U-Boot 2026.10 `arch/arm/mach-imx/mx6/soc.c`, `arch_cpu_init`; [uefi] |
+| What our U-Boot changes | **No clock**: the board file (`board/hp/mx6ull_prime/mx6ull_prime.c`) sets none; the DCD (`imximage.cfg`) writes only the CCM clock gates (`0x020c4068`–`0x020c4080`), IOMUX and the DRAM controller, not the ARM PLL (`CCM_ANALOG_PLL_ARM`, `0x020c8000`) or `CCM_CACRR`. `board_postclk_init` raises the internal **LDO_SOC to 1.175 V**; LDO_ARM is not touched. U-Boot prints the real clock: `CPU: Freescale i.MX6ULL rev1.1 … MHz (running at N MHz)`. | H (source) | U-Boot 2026.10 `mx6/soc.c`, `cpu.c` `print_cpuinfo`; tools/image/external/board/g2/uboot |
+| What Linux changes | **No clock and no voltage**: `clk-imx6ul.c` sets AHB, ENET and CSI rates, never `arm`; without cpufreq nothing uses the operating points; the anatop regulator driver only reads its registers at probe | H (source) | Linux 6.18 `drivers/clk/imx/clk-imx6ul.c`, `drivers/regulator/anatop-regulator.c` |
+| VDD_ARM per frequency | 900 MHz 1.275 V, 792 MHz 1.225 V, **528 MHz 1.175 V**, **396 MHz 1.025 V**, 198 MHz 0.950 V (VDD_SOC 1.175 V up to 792 MHz). These are the outputs of the SoC's **internal LDO_ARM** (anatop `PMU_REG_CORE`, fed by VDD_ARM_IN from the PF1550), not of the PMIC | H | Linux `imx6ull.dtsi` `operating-points` / `fsl,soc-operating-points`; i.MX6ULL RM, PMU chapter |
+| LDO_ARM after reset | `PMU_REG_CORE` resets to `0x00482012`: REG0_TARG (ARM) = 0x12 = **1.150 V**, REG2_TARG (SOC) = 0x12 = 1.150 V (then 1.175 V by U-Boot). Whether HP's ROM path changes it is not known | M (QEMU's model of the RM reset value) | QEMU `hw/misc/imx6ul_ccm.c`; U-Boot `set_ldo_voltage` (0.7 V + 25 mV × value) |
+
+**Conclusion.** 528 MHz needs VDD_ARM 1.175 V; the reset value is 1.150 V. Going faster therefore
+needs a **core-voltage change** (LDO_ARM up a step, or two for 792 MHz), which Pr1sme does not
+make on its own: it is a **future, reviewed decision** (a U-Boot change on a critical path, with
+the voltage first raised and checked, then the ARM PLL), only if the first reading shows the
+clock really is 396 MHz and speed is still a problem after the software fixes. If the reading
+shows LDO_ARM already at 1.175 V or more, 528 MHz would need only a clock change: still a
+reviewed U-Boot change, not done here.
+
+**The reading.** pr1sme logs, at every start, read-only: `cpu: ARM core clock N MHz, ARM PLL N
+MHz, vddarm N V, vddsoc N V` (clock from `/sys/kernel/debug/clk`, debugfs mounted read-only by
+the image's init; voltages from the anatop regulators, `/sys/class/regulator/*/microvolts`).
+U-Boot's `CPU:` line says the same for the clock.
+
+**What made the screen lag (measured in QEMU, the reasons hold for any clock).** One frame per
+touch event (a finger sends about 100 moves a second; a frame that takes longer than 10 ms
+falls behind and the delay grows, holding up the keys pressed after it), and a per-pixel colour
+conversion of the whole screen for every frame. The run loop now draws once for all waiting
+moves; the backend writes only changed rows, through a 512-byte table.
+`payloads/linux-calc/README.md` "Frame timing" has `PRISME_TRACE`, the on-device numbers.
+
 ---
 
 ## 2. Existing open work on the G2
@@ -195,6 +229,7 @@ the same time; ratio = cell volts ÷ (raw × 3.3 / 4095). Put it on the kernel c
 11. After a RAM boot over SDP, does a watchdog reset (Linux `reboot`, Pr1sme's Settings > System > Restart to HP OS) start HP OS from NAND, or does the ROM keep the Serial Download boot mode latched when RESET was pressed with the short (SRC_SBMR2 BMOD) and come back as `15a2:0080`? Is the RESET button POR_B? Read-only to find out: `reboot -h` from the console, with the short removed.
 12. Does `reboot -s` (Pr1sme's `pr1sme-reboot-usb`: `SRC_GPR9 = 0x20`, `SRC_GPR10` bit 28, `SRC_SCR` warm-reset enable, then the WDOG1 software reset) bring the ROM back as `15a2:0080` without the short? With `warm_reset=0` (a cold reset, Linux's default `SRC_SCR`) too? (§1, route (b), "reported unreliable after a watchdog reset".)
 13. Battery: is the ADC-to-cell line straight (more calibration points than the one in §0), and what reference does ADC1 really use?
+14. What clock and core voltages does the ARM run at after our RAM boot (pr1sme's `cpu:` log line, U-Boot's `CPU: … (running at N MHz)`), and how long do frames take (`PRISME_TRACE`)? (§1.3)
 
 ## Recommended safe first test (human-run, gated per ADR-0007)
 

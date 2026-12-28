@@ -1954,3 +1954,27 @@ fn stats_keeps_its_data_in_the_background() {
     h.open(AppId::Stats);
     golden(&h, "stats-kept.png");
 }
+
+#[test]
+fn a_flood_of_moves_is_drawn_once() {
+    // A finger dragging the Graph plot: 100 moves already waiting are handled before the next
+    // frame (one present, not 100), and that frame shows them all.
+    let touch = |x: u16, phase| Event::Touch { x, y: 100, phase };
+    let mut p = Headless::new();
+    p.tap_key(Key::D3).tap_key(Key::Plot).script([touch(100, TouchPhase::Down)]);
+    p.script((1..=100).map(|i| touch(100 + i, TouchPhase::Move)));
+    p.script([Event::Key { key: Key::Shift, pressed: false }]);
+    run(&mut p, LIGHT);
+    assert!(p.presents <= 6, "{} presents", p.presents);
+
+    let mut h = Host::new(System { theme: LIGHT, ..System::default() }); // as `run` makes it
+    for ev in [key(Key::D3), key(Key::Plot), touch(100, TouchPhase::Down)] {
+        h.handle(ev);
+    }
+    for i in 1..=100 {
+        h.handle(touch(100 + i, TouchPhase::Move));
+    }
+    let mut fb = Framebuffer::new();
+    h.draw(&mut fb);
+    assert_eq!(p.shown().unwrap().pixels(), fb.pixels(), "the frame after the flood shows every move");
+}

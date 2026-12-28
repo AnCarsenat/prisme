@@ -317,6 +317,13 @@ folder (`g2-ramboot-*.log`: the whole console), and in particular:
   `echo 0 > /sys/module/pr1sme_reboot_usb/parameters/warm_reset` (a cold reset instead of a
   warm one) and report both.
 - the board marking (step 4), if it is not EA656MB-6-03 03D.
+- **speed**: U-Boot's `CPU: … (running at N MHz)` line and pr1sme's `pr1sme: cpu: ARM core
+  clock …` line (both in the log; read-only). Then, in the console, turn on the timing trace
+  with `killall -USR1 pr1sme`, and in Pr1sme: press a few keys on the home screen, open Graph,
+  press Plot, drag the plot with one finger for a few seconds, pinch with two fingers. Turn the
+  trace off with `killall -USR1 pr1sme` again and paste the `pr1sme: trace:` lines (`draw`,
+  `present`, `input to screen` in ms). Say whether keys and dragging still feel late, and
+  whether the pinch zooms (fingers apart: in; together: out).
 
 If anything goes wrong (no `15a2:0080`, uuu errors, no console), press RESET without the short:
 HP OS starts. Report what you saw.

@@ -121,6 +121,26 @@ pub fn eviocgname(f: &File) -> Option<String> {
     Some(String::from_utf8_lossy(s).into_owned())
 }
 
+const IOC_WRITE: u32 = 1;
+
+/// `EVIOCSCLOCKID`: stamp the device's events with `CLOCK_MONOTONIC` (default: the wall
+/// clock), so they compare with [`monotonic_us`] (PRISME_TRACE's latencies).
+pub fn eviocsclockid_monotonic(f: &File) -> io::Result<()> {
+    let id: libc::c_int = libc::CLOCK_MONOTONIC;
+    let req = ioc(IOC_WRITE, b'E', 0xa0, std::mem::size_of::<libc::c_int>());
+    // SAFETY: EVIOCSCLOCKID reads one `int` from the pointer, which points at a live `c_int`.
+    check(unsafe { libc::ioctl(f.as_raw_fd(), req as _, &id as *const libc::c_int) }).map(|_| ())
+}
+
+/// `CLOCK_MONOTONIC` in microseconds (the clock of evdev timestamps after
+/// [`eviocsclockid_monotonic`], and of `std::time::Instant`).
+pub fn monotonic_us() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `ts` is a live, writable timespec; CLOCK_MONOTONIC always exists on Linux.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000
+}
+
 /// A shared, writable memory mapping of a file (the framebuffer), unmapped on drop.
 pub struct Mapping {
     ptr: *mut u8,
@@ -196,6 +216,31 @@ pub fn catch_termination() {
     }
 }
 
+static TRACE_TOGGLED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_usr1(_: libc::c_int) {
+    // Async-signal-safe: one atomic read-modify-write.
+    TRACE_TOGGLED.fetch_xor(true, Ordering::SeqCst);
+}
+
+/// Make SIGUSR1 switch the timing trace on and off ([`trace_toggled`]): `killall -USR1 pr1sme`
+/// from the console, without restarting it. SA_RESTART: nothing is interrupted.
+pub fn catch_trace_toggle() {
+    // SAFETY: as in `catch_termination`; the handler does one atomic operation.
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_usr1 as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        sa.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(libc::SIGUSR1, &sa, std::ptr::null_mut());
+    }
+}
+
+/// True after an odd number of SIGUSR1 ([`catch_trace_toggle`]).
+pub fn trace_toggled() -> bool {
+    TRACE_TOGGLED.load(Ordering::SeqCst)
+}
+
 /// True once SIGTERM or SIGINT arrived.
 pub fn terminated() -> bool {
     TERMINATED.load(Ordering::SeqCst)
@@ -256,6 +301,8 @@ mod tests {
         assert_eq!(ioc(IOC_READ, b'E', 0x20, 4), 0x8004_4520);
         assert_eq!(ioc(IOC_READ, b'E', 0x40, 24), 0x8018_4540);
         assert_eq!(ioc(IOC_READ, b'E', 0x06, 128), 0x8080_4506);
+        // EVIOCSCLOCKID = _IOW('E', 0xa0, int).
+        assert_eq!(ioc(IOC_WRITE, b'E', 0xa0, 4), 0x4004_45a0);
     }
 
     #[test]
