@@ -44,6 +44,21 @@ pub fn decode(buf: &[u8]) -> impl Iterator<Item = RawEvent> + '_ {
     })
 }
 
+/// Like [`decode`], with each record's timestamp in microseconds (the `timeval` the kernel
+/// put in front of it: on [`CLOCK_MONOTONIC`](https://man7.org/linux/man-pages/man2/clock_gettime.2.html)
+/// once the device was switched to it, `EVIOCSCLOCKID`).
+pub fn decode_timed(buf: &[u8]) -> impl Iterator<Item = (RawEvent, u64)> + '_ {
+    const W: usize = core::mem::size_of::<usize>();
+    buf.chunks_exact(EVENT_SIZE).zip(decode(buf)).map(|(r, e)| {
+        let word = |i: usize| {
+            let mut b = [0u8; W];
+            b.copy_from_slice(&r[i * W..][..W]);
+            usize::from_ne_bytes(b) as u64
+        };
+        (e, word(0).saturating_mul(1_000_000).saturating_add(word(1)))
+    })
+}
+
 /// Touch calibration: how the controller's axes sit on the panel. From `PRISME_TOUCH`, a comma
 /// list of `swap-xy`, `invert-x`, `invert-y` (swap first, then the inversions on panel axes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,9 +97,44 @@ pub fn scale(v: i32, range: Range, size: u32) -> u16 {
     (p * (size as i64 - 1) / span) as u16
 }
 
+/// The most multitouch slots followed; contacts in higher slots are ignored.
+pub const SLOTS: usize = 10;
+
+/// The smallest change in finger distance sent as a pinch step, in thousandths: 3 %. Below it
+/// the fingers are taken as still (the controller's jitter is a pixel or two).
+pub const PINCH_DEADZONE_MILLI: u32 = 30;
+
+/// One multitouch slot: a finger, while `id >= 0` (`ABS_MT_TRACKING_ID`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Contact {
+    id: i32,
+    raw: (i32, i32),
+}
+
+impl Contact {
+    const NONE: Contact = Contact { id: -1, raw: (0, 0) };
+}
+
+/// What the contacts are doing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gesture {
+    /// At most one finger: Down / Move / Up of the first contact.
+    Single,
+    /// Two fingers or more: pinch steps from the first two slots in use (`pair`), whose
+    /// distance at the last step sent was `dist` panel pixels.
+    Pinch { pair: (usize, usize), dist: f64 },
+    /// A pinch lost a finger: nothing is sent until every finger is up, so the one left
+    /// behind neither pans nor taps.
+    Ending,
+}
+
 /// A touchscreen (or an absolute pointer such as QEMU's tablet): its records become
-/// Down / Move / Up in panel pixels, one per `SYN_REPORT`. Only the first contact is followed
-/// (no pinch yet).
+/// Down / Move / Up in panel pixels, one per `SYN_REPORT`, for the first contact. A device
+/// with multitouch slots ([`Touch::with_slots`]) also gives [`Event::Pinch`] while two fingers
+/// are down: the centre between them and the change in their distance since the last step
+/// (relative, above 1000 = apart), in steps of at least [`PINCH_DEADZONE_MILLI`]. A contact
+/// that becomes part of a pinch ends silently (no Up, so no tap), and so does the finger left
+/// when the other lifts.
 #[derive(Clone, Debug)]
 pub struct Touch {
     /// The axis codes giving the position: `ABS_X`/`ABS_Y`, or the MT ones.
@@ -98,17 +148,47 @@ pub struct Touch {
     sent: Option<(u16, u16)>,
     /// After `SYN_DROPPED`: ignore records up to the next report.
     dropped: bool,
+    /// The `ABS_MT_POSITION_X/Y` ranges when the device has slots (pinch); `None`: one
+    /// contact only.
+    mt: Option<(Range, Range)>,
+    contacts: [Contact; SLOTS],
+    gesture: Gesture,
 }
 
 impl Touch {
     pub fn new(axes: (u16, u16), ranges: (Range, Range), cal: Calibration) -> Self {
-        Self { axes, ranges, cal, raw: (0, 0), slot: 0, touching: false, sent: None, dropped: false }
+        let mt = (axes == (ABS_MT_POSITION_X, ABS_MT_POSITION_Y)).then_some(ranges);
+        Self {
+            axes,
+            ranges,
+            cal,
+            raw: (0, 0),
+            slot: 0,
+            touching: false,
+            sent: None,
+            dropped: false,
+            mt,
+            contacts: [Contact::NONE; SLOTS],
+            gesture: Gesture::Single,
+        }
+    }
+
+    /// Follow the multitouch slots too (the device has `ABS_MT_POSITION_X/Y` with these
+    /// ranges), for pinches. Single-finger events still come from `axes`.
+    pub fn with_slots(mut self, ranges: (Range, Range)) -> Self {
+        self.mt = Some(ranges);
+        self
     }
 
     /// The panel position of the current raw position.
     pub fn position(&self) -> (u16, u16) {
-        let mut x = (self.raw.0, self.ranges.0);
-        let mut y = (self.raw.1, self.ranges.1);
+        self.to_panel(self.raw, self.ranges)
+    }
+
+    /// A raw position on axes with `ranges`, in panel pixels (calibrated).
+    fn to_panel(&self, raw: (i32, i32), ranges: (Range, Range)) -> (u16, u16) {
+        let mut x = (raw.0, ranges.0);
+        let mut y = (raw.1, ranges.1);
         if self.cal.swap_xy {
             core::mem::swap(&mut x, &mut y);
         }
@@ -131,10 +211,29 @@ impl Touch {
             }
             return None;
         }
+        // Every slot's contact, for pinches.
+        if e.kind == EV_ABS && self.mt.is_some() {
+            if let Some(c) = usize::try_from(self.slot).ok().and_then(|s| self.contacts.get_mut(s)) {
+                match e.code {
+                    ABS_MT_TRACKING_ID => c.id = e.value,
+                    ABS_MT_POSITION_X => c.raw.0 = e.value,
+                    ABS_MT_POSITION_Y => c.raw.1 = e.value,
+                    _ => {}
+                }
+            }
+        }
         // MT records count only for the first slot.
         let mt = e.code >= ABS_MT_SLOT;
         match (e.kind, e.code) {
-            (EV_SYN, SYN_DROPPED) => self.dropped = true,
+            (EV_SYN, SYN_DROPPED) => {
+                // Lost records may include a lift: forget the slots rather than wait for a
+                // finger that is gone; a pinch in progress ends.
+                self.dropped = true;
+                self.contacts = [Contact::NONE; SLOTS];
+                if self.gesture != Gesture::Single {
+                    self.gesture = Gesture::Ending;
+                }
+            }
             (EV_SYN, SYN_REPORT) => return self.report(),
             (EV_KEY, BTN_TOUCH | BTN_LEFT) => self.touching = e.value != 0,
             (EV_ABS, ABS_MT_SLOT) => self.slot = e.value,
@@ -147,7 +246,76 @@ impl Touch {
         None
     }
 
+    /// The first two slots with a finger, and how many there are.
+    fn fingers(&self) -> (Option<(usize, usize)>, usize) {
+        let mut down = self.contacts.iter().enumerate().filter(|(_, c)| c.id >= 0).map(|(i, _)| i);
+        let (a, b) = (down.next(), down.next());
+        let n = a.is_some() as usize + b.is_some() as usize + down.count();
+        (a.zip(b), n)
+    }
+
+    /// Panel positions of two slots' contacts, and their distance in panel pixels.
+    fn pair_geometry(&self, (a, b): (usize, usize)) -> ((u16, u16), f64) {
+        let ranges = self.mt.unwrap_or(self.ranges);
+        let pa = self.to_panel(self.contacts[a].raw, ranges);
+        let pb = self.to_panel(self.contacts[b].raw, ranges);
+        let centre = (((pa.0 as u32 + pb.0 as u32) / 2) as u16, ((pa.1 as u32 + pb.1 as u32) / 2) as u16);
+        let (dx, dy) = (pa.0 as f64 - pb.0 as f64, pa.1 as f64 - pb.1 as f64);
+        (centre, (dx * dx + dy * dy).sqrt().max(1.0))
+    }
+
     fn report(&mut self) -> Option<Event> {
+        let (pair, n) = if self.mt.is_some() { self.fingers() } else { (None, 0) };
+        match self.gesture {
+            Gesture::Single => match pair {
+                Some(pair) => {
+                    // A second finger: the first one's touch ends here, silently (no Up).
+                    let (_, dist) = self.pair_geometry(pair);
+                    self.gesture = Gesture::Pinch { pair, dist };
+                    self.sent = None;
+                    None
+                }
+                None => self.single(),
+            },
+            Gesture::Pinch { pair: was, dist } => match pair {
+                None => {
+                    self.gesture = Gesture::Ending;
+                    self.end(n);
+                    None
+                }
+                Some(pair) if pair != was => {
+                    // Another finger took part: start again from the new pair.
+                    let (_, dist) = self.pair_geometry(pair);
+                    self.gesture = Gesture::Pinch { pair, dist };
+                    None
+                }
+                Some(pair) => {
+                    let (centre, now) = self.pair_geometry(pair);
+                    let milli = (now / dist * 1000.0).round().clamp(1.0, u16::MAX as f64) as u32;
+                    if milli.abs_diff(1000) < PINCH_DEADZONE_MILLI {
+                        return None;
+                    }
+                    self.gesture = Gesture::Pinch { pair, dist: now };
+                    Some(Event::Pinch { x: centre.0, y: centre.1, scale_milli: milli as u16 })
+                }
+            },
+            Gesture::Ending => {
+                self.end(n);
+                None
+            }
+        }
+    }
+
+    /// After a pinch: back to single touch once no finger is down (`n` contacts left).
+    fn end(&mut self, n: usize) {
+        if n == 0 && !self.touching {
+            self.gesture = Gesture::Single;
+            self.sent = None;
+        }
+    }
+
+    /// One finger: Down, Move or Up of the followed contact.
+    fn single(&mut self) -> Option<Event> {
         let (x, y) = self.position();
         let phase = match (self.sent, self.touching) {
             (None, true) => TouchPhase::Down,
@@ -241,10 +409,25 @@ mod dev {
                 Some((ax, ay)) => {
                     let rx = sys::eviocgabs(&file, ax).ok()?;
                     let ry = sys::eviocgabs(&file, ay).ok()?;
-                    Some(Touch::new((ax, ay), (rx, ry), cal))
+                    let t = Touch::new((ax, ay), (rx, ry), cal);
+                    // A touchscreen with slots (the G2's Goodix also emulates ABS_X/ABS_Y):
+                    // follow them too, for pinches.
+                    let slots = bit(&abs, ABS_MT_SLOT) && bit(&abs, ABS_MT_POSITION_X) && bit(&abs, ABS_MT_POSITION_Y);
+                    let mt = || {
+                        Some((
+                            sys::eviocgabs(&file, ABS_MT_POSITION_X).ok()?,
+                            sys::eviocgabs(&file, ABS_MT_POSITION_Y).ok()?,
+                        ))
+                    };
+                    Some(match mt().filter(|_| slots && ax == ABS_X) {
+                        Some(r) => t.with_slots(r),
+                        None => t,
+                    })
                 }
                 None => None,
             };
+            // Timestamps on the steady clock, comparable with `Instant` (PRISME_TRACE).
+            let _ = sys::eviocsclockid_monotonic(&file);
             let has = |c: u16| bit(&keys, c);
             let kind = Kind::detect(has);
             let mapped = (0..=KEY_MAX).any(|c| has(c) && direct(c).is_some());
@@ -277,17 +460,23 @@ mod dev {
             s
         }
 
-        /// Read what is pending. `Err` when the device is gone.
-        pub fn read_events(&mut self, out: &mut Vec<Event>) -> std::io::Result<()> {
+        /// Read what is pending. `Err` when the device is gone. Returns the kernel timestamp
+        /// (microseconds, `CLOCK_MONOTONIC`) of the oldest record that gave an event, if any.
+        pub fn read_events(&mut self, out: &mut Vec<Event>) -> std::io::Result<Option<u64>> {
+            let mut oldest: Option<u64> = None;
             loop {
                 match self.file.read(&mut self.buf) {
                     Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
                     Ok(n) => {
-                        for e in decode(&self.buf[..n]) {
+                        for (e, t) in decode_timed(&self.buf[..n]) {
+                            let before = out.len();
                             self.decoder.feed(e, out);
+                            if out.len() > before && oldest.is_none() {
+                                oldest = Some(t);
+                            }
                         }
                     }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(oldest),
                     Err(e) if e.kind() == ErrorKind::Interrupted => {}
                     Err(e) => return Err(e),
                 }
@@ -388,37 +577,217 @@ mod tests {
         );
     }
 
-    #[test]
-    fn multitouch_follows_the_first_slot() {
-        let mut t = Touch::new(
+    fn mt_only() -> Touch {
+        Touch::new(
             (ABS_MT_POSITION_X, ABS_MT_POSITION_Y),
             (Range { min: 0, max: 319 }, Range { min: 0, max: 239 }),
             Calibration::default(),
-        );
-        let ev = run(
-            &mut t,
+        )
+    }
+
+    /// The G2's Goodix: slots, and the emulated single pointer (ABS_X/ABS_Y, BTN_TOUCH) the
+    /// kernel adds for the oldest contact (input_mt_report_pointer_emulation).
+    fn goodix() -> Touch {
+        let r = (Range { min: 0, max: 319 }, Range { min: 0, max: 239 });
+        touch(Calibration::default()).with_slots(r)
+    }
+
+    /// One contact's records in its slot (`id` -1: lifted).
+    fn finger(slot: i32, id: i32, x: i32, y: i32) -> Vec<RawEvent> {
+        let mut v = vec![raw(EV_ABS, ABS_MT_SLOT, slot), raw(EV_ABS, ABS_MT_TRACKING_ID, id)];
+        if id >= 0 {
+            v.extend([raw(EV_ABS, ABS_MT_POSITION_X, x), raw(EV_ABS, ABS_MT_POSITION_Y, y)]);
+        }
+        v
+    }
+
+    /// A Goodix frame: both fingers' slots (`None`: up), the emulated pointer, SYN.
+    fn frame(a: Option<(i32, i32)>, b: Option<(i32, i32)>) -> Vec<RawEvent> {
+        let mut v = Vec::new();
+        for (slot, f) in [(0, a), (1, b)] {
+            match f {
+                Some((x, y)) => v.extend(finger(slot, 10 + slot, x, y)),
+                None => v.extend(finger(slot, -1, 0, 0)),
+            }
+        }
+        if let Some((x, y)) = a.or(b) {
+            v.extend([raw(EV_ABS, ABS_X, x), raw(EV_ABS, ABS_Y, y)]);
+        }
+        v.push(raw(EV_KEY, BTN_TOUCH, (a.is_some() || b.is_some()) as i32));
+        v.push(SYN);
+        v
+    }
+
+    fn frames(t: &mut Touch, fs: &[Vec<RawEvent>]) -> Vec<Event> {
+        fs.iter().flat_map(|f| run(t, f)).collect()
+    }
+
+    fn pinches(ev: &[Event]) -> Vec<(u16, u16, u16)> {
+        ev.iter()
+            .map(|e| match *e {
+                Event::Pinch { x, y, scale_milli } => (x, y, scale_milli),
+                other => panic!("not a pinch: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_finger_on_a_multitouch_screen_is_plain_touch() {
+        let ev = frames(
+            &mut goodix(),
             &[
-                raw(EV_ABS, ABS_MT_SLOT, 0),
-                raw(EV_ABS, ABS_MT_TRACKING_ID, 7),
-                raw(EV_ABS, ABS_MT_POSITION_X, 100),
-                raw(EV_ABS, ABS_MT_POSITION_Y, 50),
-                SYN,
-                raw(EV_ABS, ABS_MT_SLOT, 1),
-                raw(EV_ABS, ABS_MT_TRACKING_ID, 8),
-                raw(EV_ABS, ABS_MT_POSITION_X, 300),
-                SYN, // second finger: ignored
-                raw(EV_ABS, ABS_MT_SLOT, 0),
-                raw(EV_ABS, ABS_MT_TRACKING_ID, -1),
-                SYN,
+                frame(Some((100, 50)), None),
+                frame(Some((110, 50)), None),
+                frame(Some((110, 50)), None),
+                frame(None, None),
             ],
         );
         assert_eq!(
             ev,
             [
                 Event::Touch { x: 100, y: 50, phase: TouchPhase::Down },
-                Event::Touch { x: 100, y: 50, phase: TouchPhase::Up },
+                Event::Touch { x: 110, y: 50, phase: TouchPhase::Move },
+                Event::Touch { x: 110, y: 50, phase: TouchPhase::Up },
             ]
         );
+    }
+
+    #[test]
+    fn two_fingers_apart_pinch_out() {
+        let mut t = goodix();
+        let ev = frames(&mut t, &[frame(Some((150, 120)), None)]);
+        assert_eq!(ev, [Event::Touch { x: 150, y: 120, phase: TouchPhase::Down }]);
+        // The second finger: no event (the first touch ends silently), then the spread.
+        let ev = frames(
+            &mut t,
+            &[
+                frame(Some((150, 120)), Some((170, 120))), // 20 px apart
+                frame(Some((140, 120)), Some((180, 120))), // 40
+                frame(Some((140, 120)), Some((180, 121))), // jitter: below the dead zone
+                frame(Some((130, 120)), Some((190, 120))), // 60
+            ],
+        );
+        assert_eq!(pinches(&ev), [(160, 120, 2000), (160, 120, 1500)]);
+        let product: f64 = pinches(&ev).iter().map(|p| p.2 as f64 / 1000.0).product();
+        assert!((product - 3.0).abs() < 1e-9, "the steps multiply to the whole spread (60 / 20)");
+        // The second finger lifts, the first moves on and lifts: no pan, no tap.
+        let ev = frames(&mut t, &[frame(Some((130, 120)), None), frame(Some((100, 100)), None), frame(None, None)]);
+        assert_eq!(ev, []);
+        // Then single touch as before.
+        let ev = frames(&mut t, &[frame(Some((5, 6)), None), frame(None, None)]);
+        assert_eq!(
+            ev,
+            [Event::Touch { x: 5, y: 6, phase: TouchPhase::Down }, Event::Touch { x: 5, y: 6, phase: TouchPhase::Up }]
+        );
+    }
+
+    #[test]
+    fn two_fingers_together_pinch_in() {
+        let mut t = goodix();
+        let ev = frames(
+            &mut t,
+            &[
+                frame(Some((60, 100)), Some((260, 140))), // both in one frame: no Down at all
+                frame(Some((110, 110)), Some((210, 130))),
+                frame(None, None), // both lift together
+            ],
+        );
+        let p = pinches(&ev);
+        assert_eq!(p.len(), 1);
+        assert_eq!((p[0].0, p[0].1), (160, 120), "around the centre between the fingers");
+        assert!(p[0].2 < 1000 && (p[0].2 as i32 - 500).abs() <= 2, "half the distance: {}", p[0].2);
+        let ev = frames(&mut t, &[frame(Some((7, 8)), None)]);
+        assert_eq!(ev, [Event::Touch { x: 7, y: 8, phase: TouchPhase::Down }], "single touch again");
+    }
+
+    #[test]
+    fn multitouch_only_devices_pinch_too() {
+        // No ABS_X/ABS_Y: the first slot is the single touch, as before.
+        let mut t = mt_only();
+        let mut ev = run(&mut t, &[finger(0, 7, 100, 50), vec![SYN]].concat());
+        assert_eq!(ev, [Event::Touch { x: 100, y: 50, phase: TouchPhase::Down }]);
+        ev = run(&mut t, &[finger(1, 8, 200, 50), vec![SYN]].concat());
+        assert_eq!(ev, [], "a second finger: the first touch ends without an Up");
+        ev = run(&mut t, &[finger(1, 8, 300, 50), vec![SYN]].concat());
+        assert_eq!(pinches(&ev), [(200, 50, 2000)]);
+        ev = run(&mut t, &[finger(0, -1, 0, 0), vec![SYN], finger(1, -1, 0, 0), vec![SYN]].concat());
+        assert_eq!(ev, []);
+        ev = run(&mut t, &[finger(1, 9, 10, 20), vec![SYN], finger(1, -1, 0, 0), vec![SYN]].concat());
+        assert_eq!(ev, [], "a finger in another slot only: not followed (as before)");
+    }
+
+    #[test]
+    fn a_single_touch_device_never_pinches() {
+        // QEMU's tablet: ABS_X/ABS_Y only. Slot records (none expected) change nothing.
+        let mut t = touch(Calibration::default());
+        let ev = run(
+            &mut t,
+            &[
+                raw(EV_ABS, ABS_X, 10),
+                raw(EV_KEY, BTN_TOUCH, 1),
+                SYN,
+                raw(EV_ABS, ABS_MT_SLOT, 1),
+                raw(EV_ABS, ABS_MT_TRACKING_ID, 3),
+                SYN,
+                raw(EV_KEY, BTN_TOUCH, 0),
+                SYN,
+            ],
+        );
+        assert_eq!(
+            ev,
+            [
+                Event::Touch { x: 10, y: 0, phase: TouchPhase::Down },
+                Event::Touch { x: 10, y: 0, phase: TouchPhase::Up }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pinch_survives_dropped_records() {
+        let mut t = goodix();
+        frames(&mut t, &[frame(Some((100, 100)), Some((200, 100)))]);
+        // Records lost (the lift among them): the pinch ends; the next touch after the
+        // fingers are up is plain again.
+        let mut ev = run(&mut t, &[raw(EV_SYN, SYN_DROPPED, 0), raw(EV_ABS, ABS_X, 1), SYN]);
+        ev.extend(frames(&mut t, &[frame(None, None), frame(Some((30, 40)), None)]));
+        assert_eq!(ev, [Event::Touch { x: 30, y: 40, phase: TouchPhase::Down }]);
+    }
+
+    #[test]
+    fn a_pinch_from_the_bytes_the_kernel_hands_out() {
+        // The evdev byte stream of a two-finger spread then a pinch-in, through the decoder.
+        let bytes: Vec<u8> = [
+            frame(Some((150, 100)), Some((170, 100))),
+            frame(Some((140, 100)), Some((180, 100))),
+            frame(Some((150, 100)), Some((170, 100))),
+            frame(None, None),
+        ]
+        .concat()
+        .iter()
+        .flat_map(|r| record(r.kind, r.code, r.value))
+        .collect();
+        let mut d = Decoder { keys: None, touch: Some(goodix()) };
+        let mut out = Vec::new();
+        for e in decode(&bytes) {
+            d.feed(e, &mut out);
+        }
+        let p = pinches(&out);
+        assert_eq!(p.len(), 2);
+        assert!(p[0].2 > 1000 && p[1].2 < 1000, "{p:?}");
+    }
+
+    #[test]
+    fn timestamps_decode() {
+        let mut buf = Vec::new();
+        for (sec, usec) in [(12usize, 345usize), (0, 999_999)] {
+            buf.extend(sec.to_ne_bytes());
+            buf.extend(usec.to_ne_bytes());
+            buf.extend(EV_KEY.to_ne_bytes());
+            buf.extend(30u16.to_ne_bytes());
+            buf.extend(1i32.to_ne_bytes());
+        }
+        let v: Vec<_> = decode_timed(&buf).collect();
+        assert_eq!(v, [(raw(EV_KEY, 30, 1), 12_000_345), (raw(EV_KEY, 30, 1), 999_999)]);
     }
 
     #[test]

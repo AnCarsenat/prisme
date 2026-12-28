@@ -70,6 +70,8 @@ pub struct Config {
     /// Idle time before [`Config::idle_cmd`] runs; `None`: never.
     pub idle_off: Option<Duration>,
     pub idle_cmd: String,
+    /// Log each frame's timings ([`Device`]'s trace): `PRISME_TRACE=1`, or SIGUSR1 at any time.
+    pub trace: bool,
 }
 
 impl Default for Config {
@@ -100,6 +102,7 @@ impl Config {
     /// | `PRISME_OFF` | `blank` | `blank` or `mem` (suspend to RAM) |
     /// | `PRISME_IDLE_OFF` | `15` | idle minutes before `PRISME_IDLE_OFF_CMD`; `0`: never |
     /// | `PRISME_IDLE_OFF_CMD` | `poweroff` | run with `/bin/sh -c` |
+    /// | `PRISME_TRACE` | — | `1`: log each frame's timings (also toggled by SIGUSR1) |
     pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Config {
         let path = |k: &str, d: &str| PathBuf::from(get(k).unwrap_or_else(|| d.into()));
         let tty = match get("PRISME_TTY").as_deref() {
@@ -123,6 +126,7 @@ impl Config {
             off: if get("PRISME_OFF").as_deref() == Some("mem") { OffMode::Mem } else { OffMode::Blank },
             idle_off: (minutes > 0.0).then(|| Duration::from_secs_f32(minutes * 60.0)),
             idle_cmd: get("PRISME_IDLE_OFF_CMD").unwrap_or_else(|| "poweroff".into()),
+            trace: get("PRISME_TRACE").is_some_and(|v| !matches!(v.trim(), "" | "0" | "off")),
         }
     }
 }
@@ -163,12 +167,86 @@ impl Idle {
     }
 }
 
+/// The earlier of two optional times.
+#[cfg(target_os = "linux")]
+fn min_wait_u64(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
 /// The shorter of two optional waits (`None`: forever).
 pub fn min_wait(a: Option<u32>, b: Option<u32>) -> Option<u32> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, None) => a,
         (None, b) => b,
+    }
+}
+
+/// Frame timings for PRISME_TRACE, in microseconds of `CLOCK_MONOTONIC`: when input came (the
+/// kernel's timestamp of the oldest event not yet on screen), when pr1sme read it, when the
+/// launcher last got an event (or a timeout) back, and the frame's present.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trace {
+    /// Kernel time of the oldest event not shown yet, and when it was read.
+    input: Option<(u64, u64)>,
+    /// Events read since then.
+    events: usize,
+    /// When `next_event` last returned.
+    returned: u64,
+    frames: u64,
+}
+
+impl Trace {
+    /// Events were read at `read`, the oldest stamped `kernel` by the kernel.
+    pub fn read(&mut self, kernel: Option<u64>, read: u64, events: usize) {
+        if events == 0 {
+            return;
+        }
+        if self.input.is_none() {
+            // A timestamp from another clock (a kernel that ignored EVIOCSCLOCKID) or the
+            // future reads as "just now".
+            let k = kernel.filter(|&k| k <= read).unwrap_or(read);
+            self.input = Some((k, read));
+        }
+        self.events += events;
+    }
+
+    /// `next_event` returns at `now`.
+    pub fn returned(&mut self, now: u64) {
+        self.returned = now;
+    }
+
+    /// The launcher waits again (not a poll) with nothing to show: the input it had changed
+    /// nothing on screen, it is not pending any more.
+    pub fn idle(&mut self) {
+        self.input = None;
+        self.events = 0;
+    }
+
+    /// A frame was presented from `start` to `end` (`rows` rows written): its log line.
+    pub fn frame(&mut self, start: u64, end: u64, rows: usize) -> String {
+        let ms = |us: u64| us as f64 / 1000.0;
+        self.frames += 1;
+        let mut s = format!(
+            "trace: frame {} draw {:.1} ms, present {:.1} ms ({rows} rows)",
+            self.frames,
+            ms(start.saturating_sub(self.returned)),
+            ms(end.saturating_sub(start))
+        );
+        if let Some((kernel, read)) = self.input.take() {
+            s += &format!(
+                "; input to screen {:.1} ms (waiting to be read {:.1} ms, {} events)",
+                ms(end.saturating_sub(kernel)),
+                ms(read.saturating_sub(kernel)),
+                self.events
+            );
+        }
+        self.events = 0;
+        s
     }
 }
 
@@ -216,6 +294,7 @@ mod device {
         started: Instant,
         /// The Shell app's real shell, once enabled.
         shell: Option<crate::pty::ShellConfig>,
+        trace: Trace,
     }
 
     impl Device {
@@ -233,6 +312,11 @@ mod device {
                 l.format.bytes,
                 l.line_length
             );
+            log!("{}", crate::sysfs::cpu_report(&cfg.sys));
+            sys::catch_trace_toggle();
+            if cfg.trace {
+                log!("trace on (PRISME_TRACE): one line per frame; SIGUSR1 switches it off");
+            }
             let console = cfg.tty.as_ref().and_then(|t| {
                 let r = std::fs::OpenOptions::new().write(true).open(t).and_then(|f| sys::GraphicsConsole::enter(&f));
                 if let Err(e) = &r {
@@ -267,7 +351,9 @@ mod device {
                 warned_suspend: false,
                 started: Instant::now(),
                 shell: None,
+                trace: Trace::default(),
             };
+            d.trace.returned(sys::monotonic_us());
             d.rescan();
             Ok(d)
         }
@@ -302,11 +388,18 @@ mod device {
             let ready = sys::poll(&fds, wait)?;
             let mut out = Vec::new();
             let mut gone = Vec::new();
+            let mut oldest: Option<u64> = None;
             for i in ready {
-                if let Err(e) = self.inputs[i].read_events(&mut out) {
-                    log!("input {} gone: {e}", self.inputs[i].path.display());
-                    gone.push(i);
+                match self.inputs[i].read_events(&mut out) {
+                    Ok(t) => oldest = min_wait_u64(oldest, t),
+                    Err(e) => {
+                        log!("input {} gone: {e}", self.inputs[i].path.display());
+                        gone.push(i);
+                    }
                 }
+            }
+            if self.tracing() {
+                self.trace.read(oldest, sys::monotonic_us(), out.len());
             }
             for i in gone.into_iter().rev() {
                 self.inputs.remove(i);
@@ -316,6 +409,10 @@ mod device {
             }
             self.queue.extend(out);
             Ok(())
+        }
+
+        fn tracing(&self) -> bool {
+            self.cfg.trace != sys::trace_toggled()
         }
 
         fn input_seen(&mut self) {
@@ -349,6 +446,45 @@ mod device {
             }
         }
 
+        /// [`Platform::next_event`] without the trace.
+        fn wait_event(&mut self, timeout_ms: Option<u32>) -> Option<Event> {
+            if timeout_ms != Some(0) && self.queue.is_empty() && self.tracing() {
+                // A real wait with nothing queued: what came before is handled and drew
+                // nothing (a key release), so it is no longer waiting for the screen.
+                self.trace.idle();
+            }
+            let deadline = timeout_ms.map(|t| Instant::now() + Duration::from_millis(t as u64));
+            loop {
+                if let Some(e) = self.queue.pop_front() {
+                    return Some(e);
+                }
+                if sys::terminated() {
+                    return None;
+                }
+                self.check_idle();
+                let now = Instant::now();
+                let left = deadline.map(|d| d.saturating_duration_since(now).as_millis() as u32);
+                if left == Some(0) {
+                    // A poll: still read what is already there (the launcher draining its
+                    // input before it draws).
+                    if timeout_ms == Some(0) && self.pump(Some(0)).is_ok() {
+                        if let Some(e) = self.queue.pop_front() {
+                            return Some(e);
+                        }
+                    }
+                    return None;
+                }
+                match self.pump(min_wait(left, self.idle.remaining_ms(now))) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => {
+                        log!("poll: {e}");
+                        return None;
+                    }
+                }
+            }
+        }
+
         /// Off without suspend: wait for a key press or a touch, then drop what was queued.
         fn blank_until_input(&mut self) {
             self.queue.clear();
@@ -376,33 +512,20 @@ mod device {
         }
 
         fn present(&mut self) {
-            self.display.show(self.fb.pixels());
+            let start = sys::monotonic_us();
+            let rows = self.display.show(self.fb.pixels());
+            if self.tracing() {
+                let line = self.trace.frame(start, sys::monotonic_us(), rows);
+                log!("{line}");
+            }
         }
 
         fn next_event(&mut self, timeout_ms: Option<u32>) -> Option<Event> {
-            let deadline = timeout_ms.map(|t| Instant::now() + Duration::from_millis(t as u64));
-            loop {
-                if let Some(e) = self.queue.pop_front() {
-                    return Some(e);
-                }
-                if sys::terminated() {
-                    return None;
-                }
-                self.check_idle();
-                let now = Instant::now();
-                let left = deadline.map(|d| d.saturating_duration_since(now).as_millis() as u32);
-                if left == Some(0) {
-                    return None;
-                }
-                match self.pump(min_wait(left, self.idle.remaining_ms(now))) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    Err(e) => {
-                        log!("poll: {e}");
-                        return None;
-                    }
-                }
+            let e = self.wait_event(timeout_ms);
+            if self.tracing() {
+                self.trace.returned(sys::monotonic_us());
             }
+            e
         }
 
         fn set_backlight(&mut self, level: u8) {
@@ -420,6 +543,8 @@ mod device {
                         let _ = self.pump(Some(0));
                         self.queue.clear();
                         self.idle.input(Instant::now());
+                        // The display was off: write the next frame whole.
+                        self.display.invalidate();
                         return;
                     }
                     Err(e) if !self.warned_suspend => {
@@ -431,6 +556,7 @@ mod device {
             }
             self.blank_until_input();
             self.idle.input(Instant::now());
+            self.display.invalidate();
         }
 
         fn battery(&self) -> Option<Battery> {
@@ -524,6 +650,32 @@ mod tests {
         let never = Idle::new(None, t0);
         assert!(!never.due(t0 + Duration::from_secs(1 << 20)));
         assert_eq!(never.remaining_ms(t0), None);
+    }
+
+    #[test]
+    fn trace_lines() {
+        let mut t = Trace::default();
+        t.returned(1_000);
+        assert_eq!(t.frame(9_000, 11_500, 240), "trace: frame 1 draw 8.0 ms, present 2.5 ms (240 rows)");
+        // A key pressed at 20 ms, read at 21 ms, then the frame it caused.
+        t.read(Some(20_000), 21_000, 1);
+        t.read(Some(22_000), 23_000, 2); // more before the frame: the oldest counts
+        t.returned(23_100);
+        assert_eq!(
+            t.frame(30_000, 31_000, 12),
+            "trace: frame 2 draw 6.9 ms, present 1.0 ms (12 rows); input to screen 11.0 ms \
+             (waiting to be read 1.0 ms, 3 events)"
+        );
+        // Input that drew nothing is forgotten when the launcher waits again.
+        t.read(Some(40_000), 40_100, 1);
+        t.idle();
+        assert!(!t.frame(50_000, 50_500, 0).contains("input"));
+        // A timestamp from another clock reads as "just now".
+        t.read(Some(u64::MAX), 60_000, 1);
+        assert!(t.frame(60_000, 61_000, 1).contains("input to screen 1.0 ms (waiting to be read 0.0 ms"));
+        assert!(Config::from_vars(|k| (k == "PRISME_TRACE").then(|| "1".into())).trace);
+        assert!(!Config::from_vars(|k| (k == "PRISME_TRACE").then(|| "0".into())).trace);
+        assert!(!Config::default().trace);
     }
 
     #[test]

@@ -990,6 +990,9 @@ impl Host {
 
     pub fn handle(&mut self, ev: Event) -> HostAction {
         let armed = self.armed.is_some();
+        // A pinch: the finger that came first ended without an Up (the device backend sends
+        // none, so it taps nothing); a soft key it held is let go.
+        let released = matches!(ev, Event::Pinch { .. }) && self.pressed_softkey.take().is_some();
         let a = self.handle_event(ev);
         let before = self.app.is_some();
         self.sync();
@@ -997,8 +1000,8 @@ impl Host {
             self.armed = None;
             return HostAction::Redraw; // the app on screen was killed
         }
-        if a == HostAction::None && armed != self.armed.is_some() {
-            return HostAction::Redraw; // the numbers on the soft keys come or go
+        if a == HostAction::None && (armed != self.armed.is_some() || released) {
+            return HostAction::Redraw; // the numbers on the soft keys come or go, or one is let go
         }
         a
     }
@@ -1007,6 +1010,7 @@ impl Host {
         if let Some(a) = self.armed_event(ev) {
             return a;
         }
+
         // Global keys first.
         if let Event::Key { key, pressed: true } = ev {
             match key {
@@ -1201,7 +1205,9 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
     let mut dirty = true;
     let mut shown_minute = None;
     let mut backlight = None;
-    while p.is_open() {
+    // An event read while draining moves (below) that is not one: handled after the frame.
+    let mut pending: Option<Event> = None;
+    while p.is_open() || pending.is_some() {
         // Brightness setting -> backlight, whenever it changes.
         let want = host.sys.backlight();
         if backlight != Some(want) {
@@ -1233,24 +1239,51 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
         }
         // Wake up at least every second to keep the clock current; often while a script runs,
         // or when the app asked for an earlier tick.
-        let Some(ev) = p.next_event(Some(host.tick_wait())) else { continue };
-        host.sys.millis = p.millis();
-        let action = host.handle(ev);
-        for line in host.take_log() {
-            log(&line);
-        }
-        match action {
-            HostAction::None => {}
-            HostAction::Redraw => dirty = true,
-            HostAction::Suspend => {
-                p.set_backlight(0);
-                p.suspend();
-                p.set_backlight(host.sys.backlight());
-                dirty = true;
+        let Some(mut ev) = pending.take().or_else(|| p.next_event(Some(host.tick_wait()))) else { continue };
+        // A move (or a pinch step) takes the ones already waiting with it before the next
+        // frame: a finger sends about a hundred a second, and one frame each would fall
+        // further and further behind the finger, and delay every key pressed after it.
+        let mut handled = 0;
+        loop {
+            host.sys.millis = p.millis();
+            let action = host.handle(ev);
+            for line in host.take_log() {
+                log(&line);
             }
-            HostAction::RestartToHpOs => return Ended::RestartToHpOs,
-            HostAction::RestartToUsbLoading => return Ended::RestartToUsbLoading,
+            match action {
+                HostAction::None => {}
+                HostAction::Redraw => dirty = true,
+                HostAction::Suspend => {
+                    p.set_backlight(0);
+                    p.suspend();
+                    p.set_backlight(host.sys.backlight());
+                    dirty = true;
+                    break;
+                }
+                HostAction::RestartToHpOs => return Ended::RestartToHpOs,
+                HostAction::RestartToUsbLoading => return Ended::RestartToUsbLoading,
+            }
+            handled += 1;
+            if !coalesces(&ev) || handled == MAX_EVENTS_PER_FRAME {
+                break;
+            }
+            match p.next_event(Some(0)) {
+                Some(next) if coalesces(&next) => ev = next,
+                Some(next) => {
+                    pending = Some(next);
+                    break;
+                }
+                None => break,
+            }
         }
     }
     Ended::Closed
+}
+
+/// The most moves handled between two frames: the screen still follows a flood of input.
+pub const MAX_EVENTS_PER_FRAME: usize = 64;
+
+/// Events that need no frame of their own when more of them are already waiting.
+fn coalesces(ev: &Event) -> bool {
+    matches!(ev, Event::Touch { phase: TouchPhase::Move, .. } | Event::Pinch { .. })
 }

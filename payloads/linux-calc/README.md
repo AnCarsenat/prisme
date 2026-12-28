@@ -108,6 +108,7 @@ pr1sme [--root DIR] --python CODE
 | `PRISME_OFF` | `blank` | what the On key's "off" does: `blank` (backlight off, wait for a key or touch) or `mem` (suspend to RAM via `/sys/power/state`, blanking if refused) |
 | `PRISME_IDLE_OFF` | `15` | minutes without input (on or blanked) before `PRISME_IDLE_OFF_CMD` runs; `0`: never |
 | `PRISME_IDLE_OFF_CMD` | `poweroff` | run with `/bin/sh -c`; the panel is blanked first |
+| `PRISME_TRACE` | — | `1`: one timing line per frame on stderr (below); `killall -USR1 pr1sme` switches it on or off at any time |
 
 Suspend stays opt-in until suspend and wake-up are proven on a G2 (nobody has done it yet): a
 calculator that suspends but cannot wake loses its RAM-booted system. Without suspend, the idle
@@ -121,6 +122,43 @@ RGB565), 24 or 32 bpp (XRGB8888, which the known G2 Linux port uses), any channe
 `line_length` and the pan offset. A larger framebuffer (QEMU, a PC) shows the panel at its
 top-left; a smaller one its top-left part.
 
+Only what changed is written: a row equal to the one on screen is skipped, a changed row is
+written from its first to its last changed pixel. Pixels are converted through three small
+tables (512 bytes, exactly the per-pixel formula) into a row buffer in cached memory, then
+copied to the framebuffer in one go: the mapping is uncached, write-combined memory. Under the
+G2's Linux (DRM `mxsfb`, fbdev emulation `drm_fbdev_dma`), `/dev/fb0` *is* the scanout buffer:
+the driver's framebuffer has no `dirty` hook, so there is no shadow copy and no deferred-I/O
+delay, and a write is on the panel at the next refresh (60 Hz).
+
+### Frame timing (`PRISME_TRACE`)
+
+With `PRISME_TRACE=1` (or after `killall -USR1 pr1sme`), each frame logs one line:
+
+```
+pr1sme: trace: frame 12 draw 9.8 ms, present 2.1 ms (35 rows); input to screen 14.6 ms (waiting to be read 0.4 ms, 3 events)
+```
+
+- **draw**: from the launcher getting its event (or its tick) to the frame being handed over:
+  handling the input, the app's work, drawing the 320×240 back buffer.
+- **present**: copying it to the framebuffer; **rows**: how many changed.
+- **input to screen** (when input caused the frame): from the kernel's timestamp of the oldest
+  event shown to the end of the present (event timestamps are on `CLOCK_MONOTONIC`,
+  `EVIOCSCLOCKID`); **waiting to be read**: how long it sat in the kernel before pr1sme read it
+  (large means the loop was busy); **events**: how many this frame took in.
+
+The keypad's own scan comes before the timestamp (`imx-keypad` waits for a key to be stable over
+a few 10 ms scans), so a key's real latency is a few tens of milliseconds more than "input to
+screen".
+
+The run loop draws once for all the moves (and pinch steps) already waiting: a finger sends
+about a hundred a second, and a frame for each fell further and further behind it, delaying
+every key pressed after it. Other events still get a frame each.
+
+At start, pr1sme logs the processor's clock and core voltages, read-only:
+`cpu: ARM core clock 396 MHz, ARM PLL 792 MHz, vddarm 1.150 V, vddsoc 1.175 V` (the clock from
+debugfs, which the images mount read-only, the voltages from the i.MX's internal regulators in
+`/sys/class/regulator`). Pr1sme never changes either: `docs/HARDWARE.md` §1.3.
+
 ### Input
 
 Every `/dev/input/event*` is examined (`EVIOCGBIT`); with none, the folder is scanned again
@@ -129,8 +167,15 @@ every 2 s. A device is used as:
 - **touch** if it has `ABS_X`+`ABS_Y` or `ABS_MT_POSITION_X`+`_Y` (Goodix GT5688/GT928 on the
   G2, QEMU's `usb-tablet`, a USB touchscreen). The axis ranges (`EVIOCGABS`) are scaled to
   320×240, then `PRISME_TOUCH` applies. `BTN_TOUCH`/`BTN_LEFT` or the first MT slot's tracking
-  id say whether the finger is down; one Down/Move/Up per `SYN_REPORT`. Only the first finger is
-  followed (no pinch yet).
+  id say whether the finger is down; one Down/Move/Up per `SYN_REPORT`, for the first finger.
+  **Two fingers pinch** on a device with multitouch slots (`ABS_MT_SLOT`, the G2's Goodix):
+  every slot's tracking id and position are followed (up to 10), and while two fingers are down
+  each report gives `Event::Pinch` around the point between the first two, with the change in
+  their distance since the last step sent (`scale_milli`, 1000 = none, above = apart: Graph and
+  Stats zoom in), once it is at least 3 % (the dead zone; the steps multiply to the whole
+  spread). The first finger's touch ends silently when the second lands (no Up, so no tap; a
+  soft key it held is let go), and the finger left when the other lifts sends nothing until it
+  lifts too. One finger behaves as before. Lost records (`SYN_DROPPED`) end a pinch.
 - **PC keyboard** if it has the letter keys (QEMU, USB): read like the simulator reads one —
   what the key types on a **US layout** becomes the G2 keys that type it (`a` → Shift, Alpha,
   Vars; `A` → Alpha, Vars), Ctrl+letter is a maths key (Ctrl+S sin, C cos, T tan, L ln, G log,

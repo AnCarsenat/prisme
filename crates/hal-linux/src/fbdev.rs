@@ -115,24 +115,122 @@ impl Layout {
     }
 }
 
+/// RGB565 → framebuffer pixel by table: the value is `red[p >> 11] | green[(p >> 5) & 63] |
+/// blue[p & 31]`, exactly [`PixelFormat::convert`], for any format, from 512 bytes that stay in
+/// the cache (the conversion was the costliest part of a frame on the G2's Cortex-A7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Converter {
+    red: [u32; 32],
+    green: [u32; 64],
+    blue: [u32; 32],
+}
+
+impl Converter {
+    pub fn new(f: &PixelFormat) -> Converter {
+        let mut c = Converter { red: [0; 32], green: [0; 64], blue: [0; 32] };
+        for (i, v) in c.red.iter_mut().enumerate() {
+            *v = f.convert((i as u16) << 11);
+        }
+        for (i, v) in c.green.iter_mut().enumerate() {
+            *v = f.convert((i as u16) << 5);
+        }
+        for (i, v) in c.blue.iter_mut().enumerate() {
+            *v = f.convert(i as u16);
+        }
+        c
+    }
+
+    #[inline(always)]
+    pub fn pixel(&self, p: u16) -> u32 {
+        self.red[(p >> 11) as usize] | self.green[((p >> 5) & 63) as usize] | self.blue[(p & 31) as usize]
+    }
+}
+
 /// Copy the 320×240 back buffer `src` into the framebuffer memory `dst` (little-endian pixels,
 /// as on ARM and x86). `dst` must be at least [`Layout::needed`] long.
 pub fn blit(src: &[u16], dst: &mut [u8], l: &Layout) {
-    let w = WIDTH.min(l.xres) as usize;
-    let h = HEIGHT.min(l.yres) as usize;
-    let bpp = l.format.bytes;
-    for y in 0..h {
-        let row = &src[y * WIDTH as usize..][..w];
-        let out = &mut dst[l.start + y * l.line_length..][..w * bpp];
-        if l.format == PixelFormat::RGB565 {
-            for (d, s) in out.chunks_exact_mut(2).zip(row) {
-                d.copy_from_slice(&s.to_le_bytes());
-            }
-        } else {
-            for (d, s) in out.chunks_exact_mut(bpp).zip(row) {
-                d.copy_from_slice(&l.format.convert(*s).to_le_bytes()[..bpp]);
-            }
+    Blitter::new(*l).show(src, dst);
+}
+
+/// Copies frames into a framebuffer, writing only what changed since the last one: a row equal
+/// to the one shown is skipped, a changed row is written from its first to its last changed
+/// pixel. Rows are converted in a small buffer in cached memory, then copied to the
+/// framebuffer in one go (the mapping is uncached, write-combined memory).
+#[derive(Clone, Debug)]
+pub struct Blitter {
+    layout: Layout,
+    conv: Converter,
+    /// The frame last written; `None`: the framebuffer's content is unknown (write it all).
+    shown: Option<alloc::vec::Vec<u16>>,
+    row: alloc::vec::Vec<u8>,
+}
+
+impl Blitter {
+    pub fn new(layout: Layout) -> Blitter {
+        let w = WIDTH.min(layout.xres) as usize;
+        Blitter {
+            conv: Converter::new(&layout.format),
+            layout,
+            shown: None,
+            row: alloc::vec![0; w * layout.format.bytes],
         }
+    }
+
+    /// Forget what the framebuffer shows: the next frame is written whole.
+    pub fn invalidate(&mut self) {
+        self.shown = None;
+    }
+
+    /// Write `src` (320×240) into `dst`; returns how many rows were written.
+    pub fn show(&mut self, src: &[u16], dst: &mut [u8]) -> usize {
+        let l = self.layout;
+        let w = WIDTH.min(l.xres) as usize;
+        let h = HEIGHT.min(l.yres) as usize;
+        let bpp = l.format.bytes;
+        let mut written = 0;
+        for y in 0..h {
+            let row = &src[y * WIDTH as usize..][..w];
+            // The changed span of this row: all of it without a previous frame.
+            let (a, b) = match &self.shown {
+                Some(prev) => {
+                    let old = &prev[y * WIDTH as usize..][..w];
+                    if old == row {
+                        continue;
+                    }
+                    let a = row.iter().zip(old).position(|(n, o)| n != o).unwrap_or(0);
+                    let b = w - row.iter().rev().zip(old.iter().rev()).position(|(n, o)| n != o).unwrap_or(0);
+                    (a, b)
+                }
+                None => (0, w),
+            };
+            let stage = &mut self.row[..(b - a) * bpp];
+            let pixels = &row[a..b];
+            match bpp {
+                2 if l.format == PixelFormat::RGB565 => {
+                    for (d, s) in stage.chunks_exact_mut(2).zip(pixels) {
+                        d.copy_from_slice(&s.to_le_bytes());
+                    }
+                }
+                4 => {
+                    for (d, s) in stage.chunks_exact_mut(4).zip(pixels) {
+                        d.copy_from_slice(&self.conv.pixel(*s).to_le_bytes());
+                    }
+                }
+                _ => {
+                    for (d, s) in stage.chunks_exact_mut(bpp).zip(pixels) {
+                        d.copy_from_slice(&self.conv.pixel(*s).to_le_bytes()[..bpp]);
+                    }
+                }
+            }
+            let at = l.start + y * l.line_length + a * bpp;
+            dst[at..at + stage.len()].copy_from_slice(stage);
+            written += 1;
+        }
+        match &mut self.shown {
+            Some(prev) => prev.copy_from_slice(src),
+            None => self.shown = Some(src.to_vec()),
+        }
+        written
     }
 }
 
@@ -152,6 +250,7 @@ mod dev {
         _file: File,
         map: Mapping,
         layout: Layout,
+        blitter: Blitter,
     }
 
     impl Display {
@@ -177,15 +276,21 @@ mod dev {
                 return Err(io::Error::other("framebuffer smaller than its reported geometry"));
             }
             let map = Mapping::new(&file, len)?;
-            Ok(Display { _file: file, map, layout })
+            Ok(Display { _file: file, map, layout, blitter: Blitter::new(layout) })
         }
 
         pub fn layout(&self) -> &Layout {
             &self.layout
         }
 
-        pub fn show(&mut self, pixels: &[u16]) {
-            blit(pixels, self.map.bytes(), &self.layout);
+        /// Show a frame; returns how many rows changed ([`Blitter`]).
+        pub fn show(&mut self, pixels: &[u16]) -> usize {
+            self.blitter.show(pixels, self.map.bytes())
+        }
+
+        /// The next frame is written whole (something else may have drawn on the screen).
+        pub fn invalidate(&mut self) {
+            self.blitter.invalidate();
         }
     }
 }
@@ -256,6 +361,49 @@ mod tests {
         blit(&src, &mut dst, &l);
         assert_eq!(&dst[..8], &[0xff, 0xff, 0xff, 0, 0, 0, 0xff, 0]);
         assert_eq!(&dst[199 * 1280 + 4..][..4], &[0, 0, 0xff, 0]);
+    }
+
+    #[test]
+    fn the_table_converts_like_convert() {
+        for f in [
+            PixelFormat { bytes: 4, red: (16, 8), green: (8, 8), blue: (0, 8) },
+            PixelFormat { bytes: 2, red: (0, 5), green: (5, 6), blue: (11, 5) },
+            PixelFormat { bytes: 3, red: (0, 8), green: (8, 8), blue: (16, 8) },
+            PixelFormat::RGB565,
+        ] {
+            let c = Converter::new(&f);
+            for p in 0..=u16::MAX {
+                assert_eq!(c.pixel(p), f.convert(p), "{f:?} {p:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_changed_rows_and_spans_are_written() {
+        let f = PixelFormat { bytes: 4, red: (16, 8), green: (8, 8), blue: (0, 8) };
+        let l = Layout { format: f, line_length: 1280, start: 0, xres: 320, yres: 240 };
+        let mut b = Blitter::new(l);
+        let mut src = panel(|x, y| (x * 7 + y * 13) as u16);
+        let mut dst = vec![0; l.needed()];
+        assert_eq!(b.show(&src, &mut dst), 240, "the first frame is written whole");
+        let mut whole = vec![0; l.needed()];
+        blit(&src, &mut whole, &l);
+        assert_eq!(dst, whole);
+        assert_eq!(b.show(&src, &mut dst), 0, "nothing changed");
+        // Two pixels of row 10 change: only that span is written (poison outside it).
+        src[10 * 320 + 5] = 0xffff;
+        src[10 * 320 + 9] = 0x001f;
+        dst[10 * 1280 + 4 * 4] = 0x5a; // pixel 4, left of the span
+        dst[10 * 1280 + 10 * 4] = 0x5a; // pixel 10, right of it
+        assert_eq!(b.show(&src, &mut dst), 1);
+        assert_eq!(&dst[10 * 1280 + 5 * 4..][..4], &[0xff, 0xff, 0xff, 0]);
+        assert_eq!(&dst[10 * 1280 + 9 * 4..][..4], &[0xff, 0, 0, 0]);
+        assert_eq!(dst[10 * 1280 + 4 * 4], 0x5a, "left of the changed span: not rewritten");
+        assert_eq!(dst[10 * 1280 + 10 * 4], 0x5a, "right of it: not rewritten");
+        b.invalidate();
+        assert_eq!(b.show(&src, &mut dst), 240, "after invalidate: whole again");
+        blit(&src, &mut whole, &l);
+        assert_eq!(dst, whole);
     }
 
     #[test]
