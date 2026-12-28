@@ -1,6 +1,6 @@
 [package]
 name = "prisme-g2-loader"
-description = "Pr1sme's NAND chain-loader for the HP Prime G2 (phase 4a): the boot logic, no_std and tested on the host (configuration block, software BCH, page layout, IVT/DCD checks, the ROM-like start of HP's image, the key decision)"
+description = "Pr1sme's NAND chain-loader for the HP Prime G2 (phases 4a, 4b): the boot logic, no_std and tested on the host (configuration block, software BCH, page layout, IVT/DCD checks, the ROM-like start of HP's image, the key decision)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,3 +12,4 @@ publish = false
 
 [dev-dependencies]
 prisme-g2-layout = { path = "../../tools/g2/layout" }
+png = { workspace = true }

@@ -3,7 +3,7 @@
 # four FCB blocks of the boot area). UNTESTED ON HARDWARE. A human runs this, after docs/GUIDE.md
 # ("Phase 4a: installing the loader"). Never run by automation (AGENTS.md).
 #
-#   tools/g2/install/install.sh --backup DIR [--kit DIR] [--hp-start loader|rom] [--dry-run]
+#   tools/g2/install/install.sh --backup DIR [--kit DIR] [--hp-start loader|rom] [--menu-on-reset RULE] [--dry-run]
 #
 # What it does, in order, stopping at the first problem:
 #   1. checks the backup folder (its SHA256SUMS; blocks 0..3 vouched for by blocks.tsv);
@@ -23,6 +23,9 @@
 #
 # --hp-start rom: the loader starts HP through the ROM's own secondary boot instead of reading HP's
 # image itself (see docs/pr1sme/install-design.md). --dry-run stops after step 3 (no USB).
+# --menu-on-reset REG:MASK:VALUE (phase 4b, off by default): a plain RESET opens the boot menu when
+# (REG & MASK) == VALUE, REG srsr, hpsr or lpsr; only from your H2 readings (docs/GUIDE.md, "The
+# boot menu"). Without it RESET starts HP as On does, and the menu is 3 held at RESET.
 # The undo: tools/g2/install/uninstall.sh --backup DIR.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -30,14 +33,16 @@ ROOT=$(cd "$HERE/../../.." && pwd)
 KIT=${PRISME_CACHE:-$HOME/.cache/prisme}/image/out-g2-install/kit
 BACKUP=
 HPSTART=loader
+MENU=()
 DRY=0
 while [ $# -gt 0 ]; do
     case $1 in
         --backup) BACKUP=$2; shift 2 ;;
         --kit) KIT=$2; shift 2 ;;
         --hp-start) HPSTART=$2; shift 2 ;;
+        --menu-on-reset) MENU=(--menu-on-reset "$2"); shift 2 ;;
         --dry-run) DRY=1; shift ;;
-        -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -68,7 +73,7 @@ LOADER=$(mktemp -d)/p1ld.elf
 (cd "$ROOT" && CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} cargo build -q --release --locked -p prisme-g2-install) ||
     die "could not build prisme-g2-install"
 TOOL=$ROOT/target/release/prisme-g2-install
-"$TOOL" images --backup "$BACKUP" --loader "$LOADER" --hp-start "$HPSTART" --out "$IMAGES" ||
+"$TOOL" images --backup "$BACKUP" --loader "$LOADER" --hp-start "$HPSTART" "${MENU[@]}" --out "$IMAGES" ||
     die "the install images failed their checks (above). Nothing was sent."
 
 # 3. The kit.
@@ -115,7 +120,7 @@ trap 'kill $CPID 2>/dev/null || true' EXIT
 
 # 5. What the calculator holds now.
 echo "== 5. blocks 0..3 on the calculator (nothing is written yet)"
-"$TOOL" hello --backup "$BACKUP" --loader "$LOADER" --hp-start "$HPSTART" --log "$LOG.hello" ||
+"$TOOL" hello --backup "$BACKUP" --loader "$LOADER" --hp-start "$HPSTART" "${MENU[@]}" --log "$LOG.hello" ||
     die "not writing (above). Nothing was written. Press RESET (without the short): HP OS starts as before.
 Send $LOG.hello and $CLOG."
 
@@ -129,7 +134,7 @@ read -r answer
 # 7. The install and the checks.
 echo "== 7. the install"
 set +e
-"$TOOL" install --backup "$BACKUP" --loader "$LOADER" --hp-start "$HPSTART" --confirm "$answer" --log "$LOG"
+"$TOOL" install --backup "$BACKUP" --loader "$LOADER" --hp-start "$HPSTART" "${MENU[@]}" --confirm "$answer" --log "$LOG"
 rc=$?
 set -e
 sleep 2

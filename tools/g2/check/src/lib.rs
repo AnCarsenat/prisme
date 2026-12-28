@@ -80,7 +80,8 @@
 //! ([`check_install_rootfs`]). The restore kit keeps 3..3 and refuses every install part; the
 //! backup and RAM-boot kits refuse both. Repository tests hold the install tool's MTD code
 //! ([`check_nandinstall_source`]) and the NAND chain-loader's hardware writes
-//! ([`check_loader_source`]) to their rules.
+//! ([`check_loader_source`]; its boot menu's panel and SNVS writes, phase 4b:
+//! [`check_loader_display`]) to their rules.
 
 pub mod fdt;
 
@@ -3025,6 +3026,15 @@ pub fn check_nandinstall_source(src: &str) -> Report {
 /// `dcd::allowed` addresses) and the copy of HP's image (only inside DRAM).
 pub const LOADER_WRITERS: &[&str] = &["w32", "w16", "crumb", "dcd_write", "dram_copy"];
 
+/// The only lines of the loader's firmware that may name the SNVS (phase 4b).
+pub const LOADER_SNVS_LINES: &[&str] = &[
+    "SnvsLpcr,",
+    "Reg::SnvsLpcr => regs::SNVS_LPCR,",
+    "w32(Reg::SnvsLpcr, r32(regs::SNVS_LPCR) | regs::LPCR_DP_EN | regs::LPCR_TOP);",
+    "ResetSource::SnvsHpsr => regs::SNVS_HPSR,",
+    "ResetSource::SnvsLpsr => regs::SNVS_LPSR,",
+];
+
 /// Check the NAND chain-loader's firmware sources (`platform/g2-loader/firmware/src`): `hw` is
 /// its file of hardware access, `main` its start-up, `regs` the library's register list.
 /// - `write_volatile` only in [`LOADER_WRITERS`]; none in `main`;
@@ -3033,7 +3043,12 @@ pub const LOADER_WRITERS: &[&str] = &["w32", "w16", "crumb", "dcd_write", "dram_
 /// - the NAND commands: an enum of exactly `READ0` and `READSTART` (`regs::NAND_READ0` = 0x00,
 ///   `regs::NAND_READSTART` = 0x30); the data register written only by `cmd` and `addr`;
 /// - no watchdog timeout armed (`WCR` written only with `regs::WCR_RESET_NOW`), no I2C, no
-///   OCOTP, no SNVS register named.
+///   OCOTP named;
+/// - phase 4b: the SNVS named only in [`LOADER_SNVS_LINES`] (`SNVS_LPCR` written once, in
+///   `power_off`, OR-ed with DP_EN | TOP; `SNVS_HPSR`/`SNVS_LPSR` read for `--menu-on-reset`);
+///   the panel's SPI lines (`GPIO4_DR`) driven only by the bus's `sck`/`select`/`mosi` and their
+///   idle levels; one `panel::write` call; the framebuffer proven in DRAM; Pr1sme's DCD through
+///   `dcd_write`.
 pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
     let mut r = Report::default();
     let tag = "loader (firmware/src)";
@@ -3108,15 +3123,149 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
             r.fail(format!("{tag}: WDOG1_WCR written otherwise than with WCR_RESET_NOW: `{l}`"));
         }
     }
-    for (what, needle) in [("I2C", "I2C"), ("the fuses (OCOTP)", "OCOTP"), ("the SNVS", "SNVS_")] {
-        if code.iter().any(|l| l.contains(needle)) || main.contains(needle) {
+    let main_code: Vec<&str> = main.lines().map(str::trim).filter(|l| !l.starts_with("//")).collect();
+    for (what, needle) in [("I2C", "I2C"), ("the fuses (OCOTP)", "OCOTP")] {
+        if code.iter().chain(&main_code).any(|l| l.contains(needle)) {
             r.fail(format!("{tag}: names {what} ({needle})"));
         }
+    }
+    // The SNVS (phase 4b): one register written, SNVS_LPCR, only OR-ed with DP_EN | TOP in
+    // power_off(); SNVS_HPSR and SNVS_LPSR only read, for --menu-on-reset.
+    for l in code.iter().chain(&main_code) {
+        if (l.contains("SNVS_") || l.contains("Reg::Snvs")) && !LOADER_SNVS_LINES.contains(l) {
+            r.fail(format!("{tag}: the SNVS named outside its allowed uses: `{l}`"));
+        }
+    }
+    let mut cur = String::new();
+    let mut lpcr_writes = 0;
+    for l in &code {
+        if let Some(n) = fn_name(l) {
+            cur = n;
+        }
+        if l.contains("Reg::SnvsLpcr") && !l.starts_with("Reg::SnvsLpcr =>") {
+            lpcr_writes += 1;
+            if cur != "power_off" {
+                r.fail(format!("{tag}: SNVS_LPCR written in {cur}(): only power_off()"));
+            }
+        }
+    }
+    if lpcr_writes > 1 {
+        r.fail(format!("{tag}: SNVS_LPCR written {lpcr_writes} times: once, in power_off()"));
+    }
+    for want in [
+        "pub const SNVS_LPCR: u32 = 0x020C_C038;",
+        "pub const LPCR_DP_EN: u32 = 1 << 5;",
+        "pub const LPCR_TOP: u32 = 1 << 6;",
+    ] {
+        if !regs.contains(want) {
+            r.fail(format!("{tag}: regs.rs: `{want}` not found (SNVS_LPCR DP_EN | TOP, as syscon-poweroff)"));
+        }
+    }
+    // The panel's bus (GPIO4 bits 21..23): driven only by the bus's own functions (reached only
+    // through the library's allow-listed `display::panel::write`) and its idle levels.
+    let mut cur = String::new();
+    for l in &code {
+        if let Some(n) = fn_name(l) {
+            cur = n;
+        }
+        if l.contains("Reg::Gpio4Dr") && !l.starts_with("Reg::Gpio4Dr =>") {
+            let idle = cur == "display_on"
+                && [
+                    "gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, display::gpio::SPI_SCK.1, true);",
+                    "gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, display::gpio::SPI_CS.1, true);",
+                    "gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, display::gpio::SPI_MOSI.1, false);",
+                ]
+                .contains(l);
+            if !["sck", "select", "mosi"].contains(&cur.as_str()) && !idle {
+                r.fail(format!(
+                    "{tag}: the panel's bus (GPIO4_DR) driven in {cur}(): only the panel bus's sck/select/mosi"
+                ));
+            }
+        }
+    }
+    let panel_writes: Vec<&&str> = code.iter().filter(|l| l.contains("panel::write(")).collect();
+    if panel_writes.len() != 1 || !panel_writes[0].contains("panel::write(&mut PanelBus, reg, value)") {
+        r.fail(format!(
+            "{tag}: the panel is written other than through one `panel::write(&mut PanelBus, ...)`: {panel_writes:?}"
+        ));
+    }
+    if !body_of("framebuffer").iter().any(|l| l.contains("display::FB >= DRAM_START")) {
+        r.fail(format!("{tag}: framebuffer() does not prove the framebuffer lies in DRAM"));
+    }
+    if !body_of("dram_init").iter().any(|l| l.starts_with("dcd_write(addr, 4, value);")) {
+        r.fail(format!("{tag}: dram_init() does not go through dcd_write (the DCD's ranges)"));
     }
     if r.is_ok() {
         r.ok(format!(
             "{tag}: memory written only by {LOADER_WRITERS:?}; registers from the documented list; NAND commands READ0 and \
-             READSTART only; no watchdog timeout, I2C, fuse or SNVS access"
+             READSTART only; no watchdog timeout, I2C or fuse access; of the SNVS only LPCR |= DP_EN | TOP (power off); the \
+             panel's bus only through the allow-listed panel::write"
+        ));
+    }
+    r
+}
+
+/// Check the loader's boot menu display code (`platform/g2-loader/src/display.rs`, phase 4b)
+/// against the panel driver's patch (`patch`, `0002-*`): the loader's `panel::ALLOWED` is
+/// exactly the driver's `g2_panel_allowed_regs` (never an OTP register 0x42..0x44, nothing at or
+/// above 0x40); `panel::write` starts by refusing a register outside it; every `Write(reg, ..)`
+/// of its sequences is in it.
+pub fn check_loader_display(display: &str, patch: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "loader boot menu (display.rs)";
+    let hex = |t: &str| t.trim().strip_prefix("0x").and_then(|h| u8::from_str_radix(h, 16).ok());
+    let kernel: Vec<u8> = added_code(patch)
+        .iter()
+        .skip_while(|l| !l.starts_with("static const u8 g2_panel_allowed_regs[] = {"))
+        .skip(1)
+        .take_while(|l| **l != "};")
+        .flat_map(|l| l.split("/*").next().unwrap_or("").split(',').filter_map(hex).collect::<Vec<_>>())
+        .collect();
+    let Some(list) = display
+        .split_once("pub const ALLOWED: [u8; ")
+        .and_then(|(_, rest)| rest.split_once('='))
+        .and_then(|(_, rest)| rest.split_once('['))
+        .and_then(|(_, rest)| rest.split_once("];"))
+        .map(|x| x.0)
+    else {
+        r.fail(format!("{tag}: no `pub const ALLOWED: [u8; N] = [...]` found"));
+        return r;
+    };
+    let ours: Vec<u8> = list.split(',').filter(|t| !t.trim().is_empty()).filter_map(hex).collect();
+    if kernel.is_empty() || ours != kernel {
+        r.fail(format!("{tag}: panel::ALLOWED {ours:02x?} is not the kernel driver's list {kernel:02x?}"));
+    }
+    for v in &ours {
+        if PANEL_OTP_REGS.contains(v) || *v >= 0x40 {
+            r.fail(format!("{tag}: panel register 0x{v:02x} allowed: never an OTP register, nothing at or above 0x40"));
+        }
+    }
+    let code: Vec<&str> = display.lines().map(str::trim).filter(|l| !l.starts_with("//")).collect();
+    let body: Vec<&&str> = code
+        .iter()
+        .skip_while(|l| !l.starts_with("pub fn write<P: Pins>(p: &mut P, reg: u8, value: u8) -> bool {"))
+        .skip(1)
+        .take(1)
+        .collect();
+    if body.first().map(|l| **l) != Some("if !allowed(reg) {") {
+        r.fail(format!("{tag}: panel::write does not start by refusing a register outside ALLOWED"));
+    }
+    let mut writes = 0;
+    for l in &code {
+        for part in l.split("Write(").skip(1) {
+            let Some(reg) = part.split(',').next().and_then(hex) else { continue };
+            writes += 1;
+            if !ours.contains(&reg) {
+                r.fail(format!("{tag}: a sequence writes panel register 0x{reg:02x}, outside the allow-list"));
+            }
+        }
+    }
+    if writes == 0 {
+        r.fail(format!("{tag}: no panel sequence found"));
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: panel writes ({writes} in the sequences) only to the kernel driver's allow-list, never 0x42-0x44"
         ));
     }
     r

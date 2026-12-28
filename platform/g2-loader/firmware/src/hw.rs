@@ -8,11 +8,16 @@
 //! reference manual's register descriptions and Linux's drivers (`imx_keypad.c`,
 //! `gpmi-nand`), not run on a G2 yet. The loader proves its NAND reader before trusting it
 //! (`boot::self_test`: its own first page read back through it), and every wait is bounded.
+//! (Phase 4a has since worked on the owner's G2.) Phase 4b's display code (Pr1sme's DCD, the
+//! clocks, the panel over its bus, the LCDIF, the backlight, power-off) is untested on hardware:
+//! it plays back `prisme_g2_loader::display`'s values, those of Pr1sme's Linux on the G2.
 
 use core::ptr::{read_volatile, write_volatile};
 
 use prisme_g2_loader::boot::Memory;
+use prisme_g2_loader::config::ResetSource;
 use prisme_g2_loader::dcd::{self, Bus};
+use prisme_g2_loader::display::{self, lcdif, panel};
 use prisme_g2_loader::image::{DRAM_END, DRAM_START};
 use prisme_g2_loader::keys::{Matrix, COLS, ROWS};
 use prisme_g2_loader::page::RAW;
@@ -39,6 +44,32 @@ pub enum Reg {
     SrcGpr9,
     SrcGpr10,
     Wdog1Wcr,
+    // Phase 4b, the menu only (regs::MENU_WRITTEN).
+    CcmCbcmr,
+    CcmCscdr2,
+    PllVideo,
+    PllVideoClr,
+    PllVideoNum,
+    PllVideoDenom,
+    Misc2Clr,
+    /// Pad `i` of `display::PADS`: its mux, its pad control.
+    DisplayPadMux(usize),
+    DisplayPadCtl(usize),
+    PwmPadMux,
+    PwmPadCtl,
+    HsyncDaisy,
+    Gpio2Dr,
+    Gpio2Gdir,
+    Gpio3Dr,
+    Gpio3Gdir,
+    Gpio4Dr,
+    Gpio4Gdir,
+    Pwm7Cr,
+    Pwm7Sar,
+    Pwm7Pr,
+    /// An LCDIF register (offsets: `display::lcdif`).
+    Lcdif(u32),
+    SnvsLpcr,
 }
 
 impl Reg {
@@ -61,6 +92,29 @@ impl Reg {
             Reg::SrcGpr9 => regs::SRC_GPR9,
             Reg::SrcGpr10 => regs::SRC_GPR10,
             Reg::Wdog1Wcr => regs::WDOG1_WCR,
+            Reg::CcmCbcmr => regs::CCM_CBCMR,
+            Reg::CcmCscdr2 => regs::CCM_CSCDR2,
+            Reg::PllVideo => regs::ANALOG_PLL_VIDEO,
+            Reg::PllVideoClr => regs::ANALOG_PLL_VIDEO_CLR,
+            Reg::PllVideoNum => regs::ANALOG_PLL_VIDEO_NUM,
+            Reg::PllVideoDenom => regs::ANALOG_PLL_VIDEO_DENOM,
+            Reg::Misc2Clr => regs::ANALOG_MISC2_CLR,
+            Reg::DisplayPadMux(i) => regs::IOMUXC + display::PADS[i].0,
+            Reg::DisplayPadCtl(i) => regs::IOMUXC + display::PADS[i].1,
+            Reg::PwmPadMux => regs::IOMUXC + display::PWM_PAD.0,
+            Reg::PwmPadCtl => regs::IOMUXC + display::PWM_PAD.1,
+            Reg::HsyncDaisy => regs::IOMUXC + display::HSYNC_DAISY,
+            Reg::Gpio2Dr => regs::GPIO2_DR,
+            Reg::Gpio2Gdir => regs::GPIO2_GDIR,
+            Reg::Gpio3Dr => regs::GPIO3_DR,
+            Reg::Gpio3Gdir => regs::GPIO3_GDIR,
+            Reg::Gpio4Dr => regs::GPIO4_DR,
+            Reg::Gpio4Gdir => regs::GPIO4_GDIR,
+            Reg::Pwm7Cr => regs::PWM7_PWMCR,
+            Reg::Pwm7Sar => regs::PWM7_PWMSAR,
+            Reg::Pwm7Pr => regs::PWM7_PWMPR,
+            Reg::Lcdif(off) => regs::LCDIF + (off & 0x3fc),
+            Reg::SnvsLpcr => regs::SNVS_LPCR,
         }) as usize
     }
 }
@@ -440,6 +494,39 @@ pub fn take_secondary_flag() -> bool {
     }
 }
 
+/// The menu's "HP OS": the "HP once" marker in `SRC_GPR9` (`SRC_GPR10` bits 28 and 30 clear, so
+/// the ROM ignores GPR9 and boots the NAND as at power-on), then a **cold** watchdog reset
+/// (`SRC_SCR` warm_rst_enable cleared): the DRAM controller Pr1sme's DCD set up goes back to its
+/// reset state, so HP's DCD later runs on a clean controller, never over Pr1sme's set-up.
+pub fn hp_once_reset() -> ! {
+    w32(Reg::SrcGpr9, regs::HP_ONCE);
+    w32(Reg::SrcGpr10, r32(regs::SRC_GPR10) & !(regs::GPR10_BMODE | regs::GPR10_PERSIST_SECONDARY));
+    w32(Reg::SrcScr, r32(regs::SRC_SCR) & !regs::SCR_WARM_RESET);
+    loop {
+        w16(Reg::Wdog1Wcr, regs::WCR_RESET_NOW);
+        spin(100_000);
+    }
+}
+
+/// The "HP once" marker at entry (the menu chose HP before this reset): cleared if set.
+pub fn take_hp_once() -> bool {
+    if r32(regs::SRC_GPR9) == regs::HP_ONCE && r32(regs::SRC_GPR10) & regs::GPR10_BMODE == 0 {
+        w32(Reg::SrcGpr9, 0);
+        true
+    } else {
+        false
+    }
+}
+
+/// `--menu-on-reset`: the rule's register, read (never written).
+pub fn reset_reading(src: ResetSource) -> u32 {
+    r32(match src {
+        ResetSource::SrcSrsr => regs::SRC_SRSR,
+        ResetSource::SnvsHpsr => regs::SNVS_HPSR,
+        ResetSource::SnvsLpsr => regs::SNVS_LPSR,
+    })
+}
+
 fn wdog_reset() -> ! {
     w32(Reg::SrcScr, r32(regs::SRC_SCR) | regs::SCR_WARM_RESET);
     loop {
@@ -461,4 +548,157 @@ pub fn usb_mode() -> ! {
 pub fn secondary_boot() -> ! {
     w32(Reg::SrcGpr10, (r32(regs::SRC_GPR10) & !regs::GPR10_BMODE) | regs::GPR10_PERSIST_SECONDARY);
     wdog_reset()
+}
+
+// --- Phase 4b: DRAM, the display, power-off (the menu only) ----------------------------------------
+
+/// Pr1sme's own DRAM set-up (`display::PRISME_DCD`, the RAM-boot kit's DCD), each write through
+/// [`dcd_write`]: only inside the DCD's ranges.
+pub fn dram_init() {
+    for (addr, value) in display::PRISME_DCD {
+        dcd_write(addr, 4, value);
+    }
+}
+
+/// The framebuffer in DRAM (after [`dram_init`]).
+pub fn framebuffer() -> &'static mut [u32] {
+    const _: () = assert!(
+        display::FB >= DRAM_START
+            && display::FB as u64 + display::FB_BYTES as u64 <= DRAM_END
+            && display::FB.is_multiple_of(64)
+    );
+    // SAFETY: 300 KiB of DRAM (checked above at build time), set up by `dram_init`, used by
+    // nothing else while the menu runs.
+    unsafe { core::slice::from_raw_parts_mut(display::FB as usize as *mut u32, display::WIDTH * display::HEIGHT) }
+}
+
+/// A pause of at least `n` milliseconds.
+pub fn ms(n: u32) {
+    for _ in 0..n {
+        spin(400_000);
+    }
+}
+
+/// One GPIO line: its data register (read-modify-write of the bit).
+fn gpio_out(dr: Reg, dr_addr: u32, bit: u32, high: bool) {
+    let v = r32(dr_addr);
+    w32(dr, if high { v | (1 << bit) } else { v & !(1 << bit) });
+}
+
+/// The panel's bus on GPIO4 (SCK 21, CS 22 active low, MOSI 23): the only way to the panel is
+/// `display::panel::write`, which refuses every register outside the allow-list.
+struct PanelBus;
+
+impl panel::Pins for PanelBus {
+    fn sck(&mut self, high: bool) {
+        gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, display::gpio::SPI_SCK.1, high);
+    }
+    fn select(&mut self, on: bool) {
+        gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, display::gpio::SPI_CS.1, !on);
+    }
+    fn mosi(&mut self, high: bool) {
+        gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, display::gpio::SPI_MOSI.1, high);
+    }
+    fn half_period(&mut self) {
+        spin(4000); // ≥ 10 µs: well under 100 kHz
+    }
+}
+
+/// Plays a panel sequence (`display::panel::PREPARE`, `ENABLE`, `DISABLE`).
+fn panel_run(seq: &[panel::Step]) {
+    for s in seq {
+        match *s {
+            panel::Step::ResetAssert => gpio_out(Reg::Gpio3Dr, regs::GPIO3_DR, display::gpio::PANEL_RESET.1, false),
+            panel::Step::ResetRelease => gpio_out(Reg::Gpio3Dr, regs::GPIO3_DR, display::gpio::PANEL_RESET.1, true),
+            panel::Step::WaitMs(n) => ms(n),
+            panel::Step::Write(reg, value) => {
+                let _ = panel::write(&mut PanelBus, reg, value);
+            }
+        }
+    }
+}
+
+/// Polls an LCDIF register until `bit` is clear (bounded).
+fn lcdif_wait_clear(off: u32, bit: u32) -> bool {
+    (0..TIMEOUT).any(|_| r32(lcdif::BASE + off) & bit == 0)
+}
+
+/// The display on, showing the framebuffer: pads, GPIO lines, the 18 MHz pixel clock, the panel
+/// (reset and set-up), the LCDIF in 8-bit serial RGB, the panel on, the backlight on. The order
+/// of Linux's display start (panel prepare, controller, panel enable, backlight).
+pub fn display_on() {
+    // Pads, as the device tree.
+    for (i, p) in display::PADS.iter().enumerate() {
+        w32(Reg::DisplayPadCtl(i), p.3);
+        w32(Reg::DisplayPadMux(i), p.2);
+    }
+    w32(Reg::HsyncDaisy, 0);
+    // GPIO lines: SCK high (idle), CS high (not selected), MOSI low, panel reset released,
+    // backlight off; then outputs.
+    gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, display::gpio::SPI_SCK.1, true);
+    gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, display::gpio::SPI_CS.1, true);
+    gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, display::gpio::SPI_MOSI.1, false);
+    gpio_out(Reg::Gpio3Dr, regs::GPIO3_DR, display::gpio::PANEL_RESET.1, true);
+    gpio_out(Reg::Gpio2Dr, regs::GPIO2_DR, display::gpio::BACKLIGHT_EN.1, false);
+    w32(Reg::Gpio4Gdir, r32(regs::GPIO4_GDIR) | (7 << 21));
+    w32(Reg::Gpio3Gdir, r32(regs::GPIO3_GDIR) | (1 << 4));
+    w32(Reg::Gpio2Gdir, r32(regs::GPIO2_GDIR) | (1 << 21));
+    // The pixel clock: PLL5 864 MHz (bypassed while it locks), /4, /1, /3, /4 = 18 MHz.
+    w32(Reg::PllVideoNum, 0);
+    w32(Reg::PllVideoDenom, 1);
+    w32(Reg::PllVideo, display::clock::PLL_VALUE_BYPASSED);
+    if (0..TIMEOUT).any(|_| r32(regs::ANALOG_PLL_VIDEO) & display::clock::PLL_LOCK != 0) {
+        w32(Reg::PllVideoClr, display::clock::PLL_BYPASS);
+    }
+    if r32(regs::ANALOG_MISC2) & (1 << 30) != 0 {
+        w32(Reg::Misc2Clr, display::clock::MISC2_VIDEO_DIV);
+    }
+    w32(Reg::CcmCscdr2, (r32(regs::CCM_CSCDR2) & !display::clock::CSCDR2_MASK) | display::clock::CSCDR2_VALUE);
+    w32(Reg::CcmCbcmr, (r32(regs::CCM_CBCMR) & !display::clock::CBCMR_MASK) | display::clock::CBCMR_VALUE);
+    // The panel: reset, set-up (allow-listed registers only).
+    panel_run(&display::panel::PREPARE);
+    // The LCDIF: block reset (Linux mxsfb_reset_block), format and timing, framebuffer, run.
+    w32(Reg::Lcdif(lcdif::CTRL + lcdif::CLR), lcdif::CTRL_SFTRST);
+    let _ = lcdif_wait_clear(lcdif::CTRL, lcdif::CTRL_SFTRST);
+    w32(Reg::Lcdif(lcdif::CTRL + lcdif::CLR), lcdif::CTRL_CLKGATE);
+    let _ = lcdif_wait_clear(lcdif::CTRL, lcdif::CTRL_CLKGATE);
+    w32(Reg::Lcdif(lcdif::CTRL1 + lcdif::SET), lcdif::CTRL1_FIFO_CLEAR);
+    w32(Reg::Lcdif(lcdif::CTRL1 + lcdif::CLR), lcdif::CTRL1_FIFO_CLEAR);
+    w32(Reg::Lcdif(lcdif::AS_CTRL), 0);
+    for (off, value) in lcdif::REGS {
+        w32(Reg::Lcdif(off), value);
+    }
+    w32(Reg::Lcdif(lcdif::VDCTRL4), lcdif::VDCTRL4_VALUE & !lcdif::VDCTRL4_SYNC_SIGNALS_ON);
+    w32(Reg::Lcdif(lcdif::CUR_BUF), display::FB);
+    w32(Reg::Lcdif(lcdif::NEXT_BUF), display::FB);
+    let c2 = r32(lcdif::BASE + lcdif::CTRL2);
+    w32(Reg::Lcdif(lcdif::CTRL2), (c2 & !lcdif::CTRL2_OUTSTANDING_MASK) | lcdif::CTRL2_OUTSTANDING_16);
+    w32(Reg::Lcdif(lcdif::CTRL + lcdif::SET), lcdif::CTRL_DOTCLK_MODE);
+    w32(Reg::Lcdif(lcdif::VDCTRL4), lcdif::VDCTRL4_VALUE);
+    w32(Reg::Lcdif(lcdif::CTRL + lcdif::SET), lcdif::CTRL_RUN);
+    // The panel on, then the backlight.
+    panel_run(&display::panel::ENABLE);
+    w32(Reg::PwmPadCtl, display::PWM_PAD.3);
+    w32(Reg::PwmPadMux, display::PWM_PAD.2);
+    w32(Reg::Pwm7Cr, 0);
+    w32(Reg::Pwm7Sar, display::backlight::PWMSAR_VALUE);
+    w32(Reg::Pwm7Pr, display::backlight::PWMPR_VALUE);
+    w32(Reg::Pwm7Cr, display::backlight::PWMCR_VALUE);
+    gpio_out(Reg::Gpio2Dr, regs::GPIO2_DR, display::gpio::BACKLIGHT_EN.1, true);
+}
+
+/// The display off before the loader resets the chip: backlight off, panel to standby
+/// (`display::panel::DISABLE`), the LCDIF stopped.
+pub fn display_off() {
+    gpio_out(Reg::Gpio2Dr, regs::GPIO2_DR, display::gpio::BACKLIGHT_EN.1, false);
+    w32(Reg::Pwm7Cr, 0);
+    panel_run(&display::panel::DISABLE);
+    w32(Reg::Lcdif(lcdif::CTRL + lcdif::CLR), lcdif::CTRL_RUN);
+}
+
+/// "Power off": the SNVS drops PMIC_ON_REQ (`SNVS_LPCR` |= DP_EN | TOP, as Pr1sme's Linux
+/// `syscon-poweroff`); the PF1550 then turns its rails off. Returns if it did not (the caller
+/// waits and says so).
+pub fn power_off() {
+    w32(Reg::SnvsLpcr, r32(regs::SNVS_LPCR) | regs::LPCR_DP_EN | regs::LPCR_TOP);
 }

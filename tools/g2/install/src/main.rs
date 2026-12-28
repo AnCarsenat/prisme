@@ -2,7 +2,7 @@
 //! and `uninstall.sh`).
 //!
 //! ```text
-//! prisme-g2-install images    --backup DIR --loader ELF --out DIR [--hp-start loader|rom] [--write-chip FILE]
+//! prisme-g2-install images    --backup DIR --loader ELF --out DIR [--hp-start loader|rom] [--menu-on-reset REG:MASK:VALUE] [--write-chip FILE]
 //! prisme-g2-install hello     --backup DIR [--loader ELF] [--port PATH|auto] [--wait SECS]
 //! prisme-g2-install install   --backup DIR --loader ELF --confirm "INSTALL LOADER" [--hp-start loader|rom]
 //!                             [--port PATH|auto] [--wait SECS] [--log FILE] [--stop-after N]
@@ -36,11 +36,11 @@ use prisme_g2_install::session::{
 use prisme_g2_install::{elf, synth};
 use prisme_g2_layout::analysis::analyse;
 use prisme_g2_layout::flash::{Chip, FileFlash};
-use prisme_g2_loader::config::HpStart;
+use prisme_g2_loader::config::{HpStart, ResetRule};
 
 const USAGE: &str = "usage: prisme-g2-install images --backup DIR --loader ELF --out DIR [--hp-start loader|rom] [--write-chip FILE]
        prisme-g2-install hello --backup DIR [--loader ELF] [--port PATH|auto] [--wait SECS]
-       prisme-g2-install install --backup DIR --loader ELF --confirm \"INSTALL LOADER\" [--hp-start loader|rom] [--port PATH|auto] [--log FILE]
+       prisme-g2-install install --backup DIR --loader ELF --confirm \"INSTALL LOADER\" [--hp-start loader|rom] [--menu-on-reset REG:MASK:VALUE] [--port PATH|auto] [--log FILE]
        prisme-g2-install uninstall --backup DIR --confirm \"UNINSTALL LOADER\" [--loader ELF] [--allow-unknown] [--port PATH|auto] [--log FILE]
        prisme-g2-install make-test-chip --out DIR [--blocks N] [--fake-hp ELF] [--no-bad-block] [--bad-dcd-fw1] [--bad-dcd-fw2] [--fw1-pages N]
        prisme-g2-install find-port
@@ -53,6 +53,7 @@ struct Args {
     out: Option<PathBuf>,
     write_chip: Option<PathBuf>,
     hp_start: Option<String>,
+    menu_on_reset: Option<String>,
     port: Option<String>,
     wait: Option<u64>,
     log: Option<PathBuf>,
@@ -104,6 +105,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--out" => a.out = Some(v.into()),
             "--write-chip" => a.write_chip = Some(v.into()),
             "--hp-start" => a.hp_start = Some(v.clone()),
+            "--menu-on-reset" => a.menu_on_reset = Some(v.clone()),
             "--port" => a.port = Some(v.clone()),
             "--wait" => a.wait = Some(num(v)?),
             "--log" => a.log = Some(v.into()),
@@ -177,6 +179,18 @@ fn hp_start(a: &Args) -> Result<HpStart, String> {
     }
 }
 
+/// `--menu-on-reset REG:MASK:VALUE` (phase 4b, off when absent): a plain RESET opens the boot menu
+/// when `(REG & MASK) == VALUE`, REG one of `srsr`, `hpsr`, `lpsr`. Only from the owner's H2
+/// readings (`tools/g2/facts`, docs/GUIDE.md): the rule must tell RESET from On.
+fn menu_on_reset(a: &Args) -> Result<Option<ResetRule>, String> {
+    match a.menu_on_reset.as_deref() {
+        None => Ok(None),
+        Some(r) => ResetRule::parse(r).map(Some).ok_or_else(|| {
+            format!("--menu-on-reset {r}: REG:MASK:VALUE, REG srsr, hpsr or lpsr, MASK not 0, VALUE inside MASK (hex)")
+        }),
+    }
+}
+
 /// Builds the install images from the backup and the loader, and checks them on this computer
 /// (no device): the text of the checks, and the images.
 fn prepare(a: &Args, backup: &BootBlocks) -> Result<(Images, String), String> {
@@ -184,7 +198,7 @@ fn prepare(a: &Args, backup: &BootBlocks) -> Result<(Images, String), String> {
     let elf_path = a.loader.as_ref().ok_or("--loader ELF is required (tools/g2/install/build-loader.sh)")?;
     let bytes = std::fs::read(elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
     let elf = elf::parse(&bytes).map_err(|e| format!("{}: {e}", elf_path.display()))?;
-    let img = images::build(&backup.raw, &elf, hp_start(a)?, a.allow_test)?;
+    let img = images::build_with(&backup.raw, &elf, hp_start(a)?, menu_on_reset(a)?, a.allow_test)?;
     let mut t = String::new();
     t.push_str(&format!(
         "  loader: {} pages ({} bytes of code and data, budget 32 pages), image SHA-256 {}{}\n",
@@ -200,6 +214,18 @@ fn prepare(a: &Args, backup: &BootBlocks) -> Result<(Images, String), String> {
                 "the loader reads HP's firmware 1 (else 2) as the ROM would; the ROM's secondary boot if both fail",
             HpStart::Rom =>
                 "the ROM's secondary boot (HP's firmware 1 as the new FCB's Firmware 2), after one warm reset",
+        }
+    ));
+    t.push_str(&format!(
+        "  a plain RESET: {}\n",
+        match img.config.menu_on_reset {
+            None => "as On (HP, or the key held); the boot menu with 3 held".to_string(),
+            Some(r) => format!(
+                "the boot menu when ({} & {:#x}) == {:#x} (--menu-on-reset), else as On; 3 held: the menu",
+                r.source.name(),
+                r.mask,
+                r.value
+            ),
         }
     ));
     t.push_str(&format!(

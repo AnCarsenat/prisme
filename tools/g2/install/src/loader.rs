@@ -115,6 +115,7 @@ mod tests {
             dbbt_stride: 64,
             hp_start: HpStart::Loader,
             own_pages: 1,
+            menu_on_reset: None,
         }
     }
 
