@@ -214,6 +214,57 @@ mod tests {
         assert!(![0, 1, 2].contains(&EXIT_RESTART_HP_OS));
     }
 
+    /// Runs the image's `pr1sme-poweroff` with stand-ins for `sync`, `poweroff`, `sleep` and
+    /// `reboot` (first in `PATH`: they only record their arguments) on a fake sysfs. Returns
+    /// its exit status and the commands it ran.
+    #[cfg(unix)]
+    fn poweroff_script(driver_bound: bool) -> (Option<i32>, Vec<String>) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tools/image/external/board/common/rootfs-overlay/usr/sbin/pr1sme-poweroff"
+        );
+        let dir = std::env::temp_dir().join(format!("pr1sme-poweroff-{}-{driver_bound}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        let drivers = dir.join("sys/bus/platform/drivers/syscon-poweroff");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&drivers).unwrap();
+        if driver_bound {
+            std::fs::create_dir(drivers.join("20cc000.snvs:snvs-poweroff")).unwrap();
+        }
+        let calls = dir.join("calls");
+        for name in ["sync", "poweroff", "sleep", "reboot"] {
+            let stub = bin.join(name);
+            std::fs::write(&stub, format!("#!/bin/sh\necho \"{name} $*\" >> '{}'\n", calls.display())).unwrap();
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let status = std::process::Command::new("/bin/sh")
+            .arg(script)
+            .env("PATH", path)
+            .env("PRISME_SYSFS", dir.join("sys"))
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        let ran = std::fs::read_to_string(&calls).unwrap_or_default().lines().map(String::from).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        (status.code(), ran)
+    }
+
+    /// Off: sync first; without a power-off driver nothing else (exit 3: pr1sme turns the
+    /// screen off instead); with one, `poweroff -f`, and if that returns (the power stayed on)
+    /// a wait, then the restart to HP OS (`reboot -h`, never the USB loading mode).
+    #[cfg(unix)]
+    #[test]
+    fn the_power_off_script_syncs_then_powers_off_or_says_it_cannot() {
+        let (status, ran) = poweroff_script(false);
+        assert_eq!((status, ran), (Some(3), vec!["sync ".to_string()]), "no driver: nothing but sync");
+        let (status, ran) = poweroff_script(true);
+        assert_eq!(status, Some(0), "the stand-in reboot returns 0");
+        assert_eq!(ran, ["sync ", "poweroff -f", "sleep 5", "sync ", "reboot -h"]);
+    }
+
     #[test]
     fn usb_loading_code_is_the_one_the_session_script_reboots_usb_on() {
         let script =

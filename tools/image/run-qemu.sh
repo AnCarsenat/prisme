@@ -23,7 +23,10 @@
 # before the reset, and the image boots again (QEMU has no boot ROM to enter Serial Download
 # mode). Last, the console's reboot: --help, refused options, `reboot` (= -s) and `reboot -h`
 # both restart the machine, only the first through the override; then the same two typed in
-# the Shell app's real shell. PRISME_SMOKE_TIMEOUT
+# the Shell app's real shell. Last, Off (Shift+On): it asks; Esc cancels; without the SNVS
+# power-off driver (unbound from the serial shell) pr1sme stays on with the screen off and a
+# key wakes it; with it, Enter powers the machine off (SNVS_LPCR DP_EN|TOP) and QEMU exits.
+# PRISME_SMOKE_TIMEOUT
 # (seconds, default 180) bounds each wait; PRISME_SCREENSHOT=file.png keeps a screenshot of the
 # launcher.
 set -euo pipefail
@@ -273,6 +276,54 @@ monitor "sendkey ret"
 wait_for "pr1sme: started" 8
 [ "$(grep -c "pr1sme-reboot-usb: restarting" "$LOG" || true)" = 3 ] || fail "reboot -h from the Shell app set the USB loading mode"
 echo "run-qemu: reboot and reboot -h work from the Shell app's real shell"
+
+# Off (Shift+On; the PC keyboard's Tab is Shift and Pause is On), first without a power-off
+# driver: the serial shell unbinds the SNVS power-off, pr1sme-poweroff finds none and exits 3,
+# and pr1sme stays (screen off, a key wakes it). Then with it: the kernel sets SNVS_LPCR
+# DP_EN|TOP, QEMU's SNVS model powers the machine off and QEMU exits.
+send ""
+sleep 1
+send "cd /sys/bus/platform/drivers/syscon-poweroff && ls | grep poweroff > /tmp/po && cat /tmp/po > unbind && ! ls | grep -q poweroff && echo UNBOUND-\$(cat /tmp/po | wc -l); cd /"
+wait_for "^UNBOUND-1"
+sleep 1
+screen "$D/e.ppm" > /dev/null
+monitor "sendkey tab"
+monitor "sendkey pause"
+sleep 2
+screen "$D/f.ppm" > /dev/null
+cmp -s "$D/e.ppm.panel" "$D/f.ppm.panel" && fail "Shift+On did not ask before turning off"
+grep -q "pr1sme: off: power-off requested" "$LOG" && fail "Shift+On turned off without asking"
+monitor "sendkey esc"
+sleep 1
+grep -q "pr1sme: off: power-off requested" "$LOG" && fail "Esc did not cancel the power-off"
+monitor "sendkey tab"
+monitor "sendkey pause"
+monitor "sendkey ret"
+wait_for "pr1sme: off: power-off requested"
+wait_for "pr1sme-poweroff: no power-off driver"
+wait_for "pr1sme: off: the calculator is still on; screen off instead"
+monitor "sendkey right"   # wakes the screen
+sleep 2
+[ "$(grep -c "pr1sme: started" "$LOG" || true)" = 8 ] || fail "pr1sme restarted after the failed power-off"
+send "pidof pr1sme > /dev/null && echo STILL-ON-\$((40+2))"
+wait_for "^STILL-ON-42"
+echo "run-qemu: Shift+On asks first; without a power-off driver pr1sme stays on (screen off, a key wakes it)"
+send "cat /tmp/po > /sys/bus/platform/drivers/syscon-poweroff/bind && echo BOUND-\$((40+2))"
+wait_for "^BOUND-42"
+monitor "sendkey tab"
+monitor "sendkey pause"
+monitor "sendkey ret"
+wait_for "pr1sme-poweroff: files synced; powering off"
+start=$(date +%s)
+while kill -0 "$QPID" 2>/dev/null; do
+    [ $(( $(date +%s) - start )) -lt "$TIMEOUT" ] || fail "QEMU still running ${TIMEOUT}s after Shift+On, Enter"
+    sleep 0.5
+done
+grep -a -q "reboot: Power down" "$LOG" || fail "QEMU exited without the kernel's power-off"
+grep -a -q "pr1sme-poweroff: still running" "$LOG" && fail "the power-off did not cut the power"
+echo "run-qemu: Shift+On, Enter: the SNVS power-off turned the machine off (QEMU exited)"
+grep -a -E "pr1sme: off:|pr1sme-poweroff:|reboot: Power down" "$LOG" | tr -d '\r' | sed 's/^/  /'
+
 echo "----- console (tail) -----"
 tr -d '\r' < "$LOG" | tail -n 25
 echo "--------------------------"

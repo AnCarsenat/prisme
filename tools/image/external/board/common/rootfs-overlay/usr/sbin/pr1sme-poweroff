@@ -1,0 +1,36 @@
+#!/bin/sh
+# Turn the calculator off for real: Off (Shift+On, confirmed) and the idle power-off, both run
+# by pr1sme (PRISME_POWEROFF_CMD, PRISME_IDLE_OFF_CMD). It never touches the PMIC: the kernel's
+# power-off on the G2 is the SNVS's (syscon-poweroff: SNVS_LPCR DP_EN|TOP, which drops
+# PMIC_ON_REQ, the PF1550's PWRON input; docs/HARDWARE.md "On key and power-off").
+#
+#   1. sync (the apps' files);
+#   2. no power-off driver bound (a kernel without the SNVS power-off): exit 3, nothing done.
+#      Without one, Linux's power-off would only halt the CPU in a busy loop, screen dark and
+#      power on, until RESET. pr1sme then turns the screen off instead (a key wakes it);
+#   3. `poweroff -f`: the kernel stops the devices and asks for the power-off. When the power
+#      goes, nothing after this runs;
+#   4. still running PRISME_OFF_WAIT seconds later (default 5): the request did not cut the
+#      power, and the kernel has already stopped the display and the USB port. Say so and
+#      restart to HP OS (`reboot -h`, the watchdog's reset): HP OS manages its own power and
+#      turns itself off when idle. Pr1sme was going away anyway (it runs from RAM).
+#
+# PRISME_SYSFS (default /sys): the sysfs root, as for pr1sme (tests).
+# Exit status: 3 (no power-off driver), 4 (`poweroff -f` could not run); otherwise it does not
+# return. Keep it in step with payloads/linux-calc/README.md (Power).
+say() {
+    echo "pr1sme-poweroff: $*" >&2
+    if [ -w /dev/kmsg ]; then echo "pr1sme-poweroff: $*" > /dev/kmsg; fi
+}
+sync
+drivers=${PRISME_SYSFS:-/sys}/bus/platform/drivers/syscon-poweroff
+if ! ls "$drivers" 2>/dev/null | grep -q poweroff; then
+    say "no power-off driver (syscon-poweroff) bound: the calculator stays on"
+    exit 3
+fi
+say "files synced; powering off ($(ls "$drivers" | grep poweroff | head -n 1))"
+poweroff -f || { say "poweroff -f failed"; exit 4; }
+sleep "${PRISME_OFF_WAIT:-5}"
+say "still running ${PRISME_OFF_WAIT:-5} s after the power-off request: the power was not cut; restarting to HP OS"
+sync
+exec reboot -h

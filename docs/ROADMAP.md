@@ -52,7 +52,8 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
   `tools/image/external/board/g2/linux/patches`, adapted from zephray's GPL work), PWM7
   backlight; `/dev/fb0` at 320×240, so the launcher appears on the G2's screen. Waiting for the
   next RAM boot.
-- Milestone 2, next: On key and charger (PF1550 drivers, reviewed), idle power-off; then the
+- Milestone 2, next: On key and Off through the SNVS (no PMIC driver; waiting for a hardware
+  test), charger (PF1550 driver, reviewed); then the
   dual-boot route (ADR-0001 tension, HARDWARE.md §1.2).
 - **Writing Pr1sme to the calculator** (route chosen 2026-12-28: chain-load, HP untouched), four
   phases, each gated by the owner:

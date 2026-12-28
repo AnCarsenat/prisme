@@ -2,10 +2,10 @@
 //!
 //! Two kinds of keyboards reach Pr1sme on Linux:
 //!
-//! - **The G2 keypad.** Its driver does not exist yet; the device tree will describe it as a
-//!   `gpio-matrix-keypad` whose `linux,keymap` sends the codes of [`G2_KEYPAD`], one per key
-//!   (and `KEY_POWER` for On, possibly from a separate `gpio-keys` node). Presses and releases
-//!   are passed through as they come, so held keys (Python's `iskeydown`) work.
+//! - **The G2 keypad.** The i.MX keypad controller (`imx-keypad`), whose device-tree
+//!   `linux,keymap` sends the codes of [`G2_KEYPAD`], one per key; and On, not in the matrix:
+//!   `KEY_POWER` from a separate device, the SNVS ON/OFF button (`snvs-pwrkey`). Presses and
+//!   releases are passed through as they come, so held keys (Python's `iskeydown`) work.
 //! - **A PC keyboard** (QEMU, USB): any device that has the letter keys. It is read like the
 //!   simulator reads one (`tools/sim/src/keymap.rs`): what the key types — on a US layout,
 //!   since evdev reports positions — becomes the G2 keys that type it ([`Key::for_char`]),
@@ -356,6 +356,8 @@ mod tests {
         assert_eq!(m.key(KEY_F16, 0), [Event::Key { key: Key::Sin, pressed: false }]);
         assert_eq!(m.key(KEY_LEFTSHIFT, 1), [Event::Key { key: Key::Shift, pressed: true }]);
         assert_eq!(m.key(KEY_POWER, 1), [Event::Key { key: Key::On, pressed: true }]);
+        // The G2's On key is a device of its own (snvs-pwrkey) with KEY_POWER alone: a keypad.
+        assert_eq!(Kind::detect(|c| c == KEY_POWER), Kind::Keypad);
         assert_eq!(m.key(KEY_KP0, 1), [Event::Key { key: Key::D0, pressed: true }]);
         assert!(m.key(BTN_TOUCH, 1).is_empty());
     }

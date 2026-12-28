@@ -116,8 +116,7 @@ calculator's flash memory (NAND), to its fuses or to its power chip (PMIC):** th
 check (`tools/g2/check.sh`) refuses to run otherwise. Switch off or press RESET and it is a
 stock HP Prime again.
 
-**What it does not do yet.** The On key is not read (its chip is deliberately left alone), the
-battery is not charged, and the display (milestone 2) showed its first picture on 2026-12-27 and
+**What it does not do yet.** The battery is not charged, and the display (milestone 2) showed its first picture on 2026-12-27 and
 is being tuned ([Tuning the display](#tuning-the-display)): if the screen stays dark, everything still works in a terminal on the computer, over the same USB
 cable.
 
@@ -250,6 +249,44 @@ What to report about the screen: a photo, and which of these you see:
 | Completely dark, backlight off | the backlight did not start: `dmesg`, `ls /sys/class/backlight` |
 | No `fb0` (`pr1sme-session: no /dev/fb0` in the console) | the display driver did not probe: `dmesg` |
 
+### On and Off (to be confirmed)
+
+The kit reads the **On** key through the chip's own ON/OFF button input (the SNVS), not through
+the power chip (PMIC), which stays untouched. As on HP OS:
+
+- **On**: turns the screen off (Pr1sme keeps running); On or any key turns it back on. While a
+  Python script runs, On stops it.
+- **Shift+On**: **Off**. Pr1sme asks first: *"Turn the calculator off? Pr1sme runs from RAM: it
+  and its files are lost, and the next On starts HP OS."* Enter (or OK, or Shift+On again) turns
+  it off; Esc or On cancels. Allowed during an exam, as on HP OS (the exam ends with Pr1sme).
+- Off syncs the files, then asks the chip to switch the power off (one register of the SNVS,
+  `SNVS_LPCR` DP_EN|TOP: the chip drops its PMIC_ON_REQ line and the PMIC turns off; no PMIC
+  register is written). **Pressing On afterwards should start HP OS**: Pr1sme was only in RAM.
+- If the power is **still on 5 seconds later**, the request did not reach the PMIC: Pr1sme says
+  so in the console and **restarts to HP OS** (which turns itself off when idle). The idle
+  power-off (15 minutes without input) does the same.
+- Holding On for about 5 s may cut the power by itself (the SNVS's long-press, now that it
+  drives PMIC_ON_REQ): the next On starts HP OS.
+
+**If On does not bring the calculator back** after Off: press On for a second or two, then
+plug in the USB cable, then press RESET (the hole on the back). Report which one worked. Only
+if none does, open the case and disconnect and reconnect the battery.
+
+What to report (in the issue, with the console log):
+
+- does **On** turn the screen off, and does On (or another key) turn it back on? In the
+  console, `dmesg | grep -i -E 'snvs|pwrkey|input'` (the `snvs-pwrkey` input device) and, while
+  pressing On, `cat /proc/interrupts | grep -i snvs` before and after;
+- does **Shift+On, Enter** turn the calculator off (screen dark, the console's USB port gone in
+  `lsusb`)? Or did it restart into HP OS about 6 seconds later (the console's last lines:
+  `pr1sme-poweroff: still running … the power was not cut`)?
+- after Off: what did **On** do (HP OS started? nothing?), and did you need the USB cable or
+  RESET;
+- the battery: its voltage (`cat /sys/bus/iio/devices/iio:device0/in_voltage1_raw`) just before
+  Off, and how HP OS shows the battery after it (a calculator that stayed on in the dark would
+  have drained it);
+- whether holding On for 5 seconds (while Pr1sme runs) switches the calculator off.
+
 ### Tuning the display
 
 `pr1sme-display` changes the screen's timing and the panel's picture settings **live**: no new
@@ -296,7 +333,9 @@ panel driver's fixed list (never the panel's one-time-programmable registers; ch
 **Keeping the values.** `--save` prints the values as `key=value` lines and as kernel
 command-line arguments. To build them into your next kit, put the lines in
 `~/.cache/prisme/g2-display.txt` on the computer (or name another file with
-`PRISME_G2_DISPLAY=…`) and run `tools/image/build.sh g2`: the kit applies them at boot, before
+`PRISME_G2_DISPLAY=…`) and run `tools/image/build.sh g2` (the whole `--save` output can go in as
+it is: its `#` lines are comments, and line ends copied from the console log are fine; the lines
+must start at the left margin): the kit applies them at boot, before
 Pr1sme starts (`/etc/pr1sme-display.conf`, `KIT-INFO` lists them). Once confirmed, they become
 the defaults in the repository.
 
@@ -311,6 +350,7 @@ folder (`g2-ramboot-*.log`: the whole console), and in particular:
   the touch controller) and the PF1550 registers;
 - the Linux part: `dmesg`, whether the keypad (`imx-keypad`) and touch (`Goodix`) appeared;
 - the screen (the table above), with a photo, and the output of `pr1sme-display --save`;
+- On and Off: the questions of [On and Off](#on-and-off-to-be-confirmed);
 - the unit: serial number's first characters and date code from the back label, HP OS version.
 - if you tried `reboot -h` in the console (step 8): did HP OS start, or did `15a2:0080` come back?
 - if you tried `reboot` / `reboot -s` (step 9): did `15a2:0080` come back without the short (and

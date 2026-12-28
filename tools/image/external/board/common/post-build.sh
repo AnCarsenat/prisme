@@ -34,5 +34,9 @@ fi
 # there), applied at boot by /etc/init.d/S05pr1sme-display; none: the kernel's defaults.
 rm -f "$TARGET_DIR/etc/pr1sme-display.conf"
 if [ -n "${PRISME_G2_DISPLAY:-}" ]; then
-    install -D -m 0644 "$PRISME_G2_DISPLAY" "$TARGET_DIR/etc/pr1sme-display.conf"
+    # Without carriage returns: lines copied from the serial console's log end in CR LF, and
+    # a value "144\r" would be refused by the kernel at boot.
+    mkdir -p "$TARGET_DIR/etc"
+    tr -d '\r' < "$PRISME_G2_DISPLAY" > "$TARGET_DIR/etc/pr1sme-display.conf"
+    chmod 0644 "$TARGET_DIR/etc/pr1sme-display.conf"
 fi

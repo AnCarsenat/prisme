@@ -91,6 +91,15 @@ pub trait Platform {
     /// Suspend to RAM; returns after resume. This is the calculator's "off" (ADR-0003).
     fn suspend(&mut self);
 
+    /// Turn the machine off for real (Off: Shift+On, after the user confirmed). On a device that
+    /// can, this does not return: the power goes. It returns `false` when the machine is still
+    /// on (no power-off on this platform, or the request did not cut the power and nothing else
+    /// happened); the caller then turns the screen off instead ([`Platform::suspend`]). The
+    /// default: no power-off.
+    fn power_off(&mut self) -> bool {
+        false
+    }
+
     /// Battery state, if known.
     fn battery(&self) -> Option<Battery> {
         None

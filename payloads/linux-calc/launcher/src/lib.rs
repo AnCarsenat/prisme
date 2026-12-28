@@ -6,8 +6,9 @@
 //! The launcher hosts apps the HP Prime way: the **top bar** stays on every screen (tap RAD/DEG or
 //! EXACT/APPROX to switch them, tap the time or battery for the status panel), apps get a
 //! **soft-key menu** of six touch buttons at the bottom, and global keys work everywhere:
-//! **On** suspends, **Apps** or **Home** go back to the home screen, **Shift+Home** opens the
-//! status panel (date, time, battery; angle, CAS mode, entry, theme).
+//! **On** turns the screen off (a key wakes it), **Shift+On** turns the calculator off (as on HP
+//! OS, after a question: [`OFF_QUESTION`]), **Apps** or **Home** go back to the home screen,
+//! **Shift+Home** opens the status panel (date, time, battery; angle, CAS mode, entry, theme).
 //!
 //! The soft keys are touch buttons, as on HP OS; **Shift+Menu** reaches them from the keyboard
 //! on every screen (an app, the Toolbox, a form, a full-screen plot, a running script): the
@@ -493,7 +494,15 @@ pub struct Host {
     restart: Option<Ended>,
     /// The platform can start a real shell: the Shell app is then a terminal, outside exams.
     terminal: Option<prisme_hal::PtySpawn>,
+    /// Shift+On asked "Turn the calculator off?" and waits for the answer.
+    off_ask: bool,
 }
+
+/// The question Shift+On asks before turning the calculator off. Pr1sme runs from RAM: a real
+/// power-off loses it and its files, and the next power-on starts HP OS from the calculator's
+/// own storage (docs/GUIDE.md).
+pub const OFF_QUESTION: &str = "Turn the calculator off? Pr1sme runs from RAM: it and its files are lost, \
+     and the next On starts HP OS.";
 
 /// The matrices M0..M9 and lists L0..L9 set aside by an exam.
 type HiddenData = ([prisme_ui::data::Matrix; prisme_ui::data::COUNT], [Vec<f64>; prisme_ui::data::COUNT]);
@@ -516,6 +525,9 @@ pub enum HostAction {
     /// Close Pr1sme and restart the chip into the boot ROM's USB loading mode: the run loop
     /// returns [`Ended::RestartToUsbLoading`].
     RestartToUsbLoading,
+    /// Turn the calculator off for real (Shift+On, confirmed): [`Platform::power_off`]; if the
+    /// machine is still on afterwards, the screen goes off instead, as for On.
+    PowerOff,
 }
 
 /// Why the main loop ([`run`], [`run_with_fs`], [`run_logged`]) returned.
@@ -561,6 +573,7 @@ impl Host {
             log: Vec::new(),
             restart: None,
             terminal: None,
+            off_ask: false,
         };
         if !h.sys.exam {
             // A restart ends exam mode (ADR-0016): files an exam kept aside come back.
@@ -775,6 +788,44 @@ impl Host {
         self.app.as_ref().map(|a| a.name())
     }
 
+    /// Shift+On's question ([`OFF_QUESTION`]) is on screen.
+    pub fn off_asked(&self) -> bool {
+        self.off_ask
+    }
+
+    /// An event while Shift+On's question is on screen: Enter, the OK soft key or Shift+On
+    /// again turns the calculator off; Esc, On or the cancel soft key keeps it on; anything
+    /// else waits. Allowed during an exam, as on HP OS: the power-off ends Pr1sme and the exam
+    /// with it (nothing of it survives: Pr1sme and its files are in RAM).
+    fn off_event(&mut self, ev: Event) -> HostAction {
+        let yes = match ev {
+            Event::Key { key: Key::Enter, pressed: true } => true,
+            Event::Key { key: Key::On, pressed: true } if self.shift => true,
+            Event::Key { key: Key::Shift, pressed: true } => {
+                self.shift = !self.shift;
+                return HostAction::None;
+            }
+            Event::Key { key: Key::Esc | Key::On, pressed: true } => false,
+            Event::Touch { x, y, phase: TouchPhase::Up } => match softkeys::hit(x, y) {
+                Some(5) => true,
+                Some(4) => false,
+                _ => return HostAction::None,
+            },
+            _ => return HostAction::None,
+        };
+        self.off_ask = false;
+        self.shift = false;
+        if !yes {
+            return HostAction::Redraw;
+        }
+        self.log.push(if self.sys.exam {
+            "off: power-off requested during an exam (it ends with Pr1sme)".into()
+        } else {
+            "off: power-off requested".into()
+        });
+        HostAction::PowerOff
+    }
+
     pub fn panel_open(&self) -> bool {
         self.panel.is_some()
     }
@@ -947,6 +998,30 @@ impl Host {
         if let Some(p) = &self.panel {
             p.draw(fb, &self.sys);
         }
+        if self.off_ask {
+            self.draw_off_question(fb);
+        }
+    }
+
+    /// Shift+On's question: a framed box over the screen, and the cancel and OK soft keys.
+    fn draw_off_question(&self, fb: &mut Framebuffer) {
+        let t = self.sys.theme;
+        let lines = prisme_ui::font::wrap(OFF_QUESTION, WIDTH as i32 - 36);
+        let row = prisme_ui::font::LROW;
+        let h = lines.len() as i32 * row + 2 * row + 12;
+        let y = (HEIGHT as i32 - prisme_ui::SOFT_H - h) / 2;
+        let r = Rectangle::new(Point::new(10, y), Size::new(WIDTH - 20, h as u32));
+        let _ = r.into_styled(PrimitiveStyle::with_fill(t.paper)).draw(fb);
+        let _ = r.into_styled(PrimitiveStyle::with_stroke(t.ink, 1)).draw(fb);
+        let title = MonoTextStyle::new(LABEL, t.accent);
+        prisme_ui::text(fb, "Off", Point::new(18, y + 6), title);
+        let st = MonoTextStyle::new(LABEL, t.ink);
+        for (k, l) in lines.iter().enumerate() {
+            prisme_ui::text(fb, l, Point::new(18, y + 6 + (k as i32 + 1) * row), st);
+        }
+        let hint = MonoTextStyle::new(LABEL, t.muted);
+        prisme_ui::text(fb, "Enter: off    Esc: cancel", Point::new(18, y + 6 + (lines.len() as i32 + 1) * row), hint);
+        softkeys::draw(fb, &t, &["", "", "", "", "cancel", "OK"], None);
     }
 
     fn app_action(&mut self, a: AppAction) -> HostAction {
@@ -1007,6 +1082,9 @@ impl Host {
     }
 
     fn handle_event(&mut self, ev: Event) -> HostAction {
+        if self.off_ask {
+            return self.off_event(ev);
+        }
         if let Some(a) = self.armed_event(ev) {
             return a;
         }
@@ -1031,7 +1109,20 @@ impl Host {
                         Some(current.unwrap_or_else(|| labels.iter().position(|s| !s.is_empty()).unwrap_or(0)));
                     return HostAction::Redraw;
                 }
-                // On stops a running script, as on HP's Python; otherwise it turns the calculator off.
+                // Shift+On: Off, as on HP OS, after a question (Pr1sme and its files are in RAM).
+                Key::On if self.shift => {
+                    self.shift = false;
+                    if self.toolbox.is_none() {
+                        if let Some(app) = &mut self.app {
+                            app.cancel_shift(&mut self.sys);
+                        }
+                    }
+                    self.armed = None;
+                    self.pressed_softkey = None;
+                    self.off_ask = true;
+                    return HostAction::Redraw;
+                }
+                // On stops a running script, as on HP's Python; otherwise it turns the screen off.
                 Key::On => {
                     let stopped = match &mut self.app {
                         Some(app) if app.busy() => app.interrupt(&mut self.sys),
@@ -1256,6 +1347,17 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
                 HostAction::Suspend => {
                     p.set_backlight(0);
                     p.suspend();
+                    p.set_backlight(host.sys.backlight());
+                    dirty = true;
+                    break;
+                }
+                HostAction::PowerOff => {
+                    p.set_backlight(0);
+                    // Returns only if the machine is still on: then the screen goes off, as for On.
+                    if !p.power_off() {
+                        log("off: the calculator is still on; screen off instead (a key wakes it)");
+                        p.suspend();
+                    }
                     p.set_backlight(host.sys.backlight());
                     dirty = true;
                     break;

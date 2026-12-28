@@ -10,8 +10,8 @@
 //!
 //! | File | Rules |
 //! |---|---|
-//! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node; Linux: the OCOTP (fuse) node disabled; on an SPI bus, only the G2 panel (`hp,prime-g2-panel`); a watchdog (`fsl,imx21-wdt`) enabled for the restart, none with `fsl,ext-reset-output`; exactly one SRC (`fsl,imx6ul-src`), at `0x020d8000`, not a `syscon`; no `syscon-reboot` or `*reboot-mode` node |
-//! | `linux.config` | no modules, no MTD at all, no OCOTP nvmem, no MMC, no PF1550 drivers, no cpufreq, no `/dev/mem`, no I2C or SPI userspace access, not mainline's ILI9322 panel driver; an initramfs and the USB serial gadget; the i.MX watchdog driver (restart), a watchdog left running before Linux fed until userspace takes it, forever (`WATCHDOG_OPEN_TIMEOUT=0`), no `WATCHDOG_NOWAYOUT`; `pr1sme-reboot-usb` (`reboot -s`), no `syscon-reboot` and no reboot-mode framework |
+//! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node; Linux: the OCOTP (fuse) node disabled; on an SPI bus, only the G2 panel (`hp,prime-g2-panel`); a watchdog (`fsl,imx21-wdt`) enabled for the restart, none with `fsl,ext-reset-output`; exactly one SRC (`fsl,imx6ul-src`), at `0x020d8000`, not a `syscon`; no `syscon-reboot` or `*reboot-mode` node; Linux: no power key or power-off node but the SNVS's own (at `0x020cc000`): `snvs-powerkey` (`KEY_POWER`, no `power-off-time-sec`) and `syscon-poweroff` setting exactly `SNVS_LPCR` DP_EN\|TOP (offset `0x38`, mask and value `0x60`) |
+//! | `linux.config` | no modules, no MTD at all, no OCOTP nvmem, no MMC, no PF1550 drivers, no cpufreq, no `/dev/mem`, no I2C or SPI userspace access, not mainline's ILI9322 panel driver; an initramfs and the USB serial gadget; the i.MX watchdog driver (restart), a watchdog left running before Linux fed until userspace takes it, forever (`WATCHDOG_OPEN_TIMEOUT=0`), no `WATCHDOG_NOWAYOUT`; `pr1sme-reboot-usb` (`reboot -s`), no `syscon-reboot` and no reboot-mode framework; the SNVS power key and the syscon power-off (On and Off) |
 //! | `u-boot.config` | the `mx6ull_prime` board; environment in RAM only; the read-only command set (`PRISME_READONLY`); no NAND, MTD, UBI, MMC, SPI flash, fuse, DFU, fastboot, SDP, mass-storage, bmode, saveenv, PMIC, regulator or GPIO commands; no watchdog driver (nothing starts the watchdog before Linux) |
 //!
 //! **The watchdog.** "Restart to HP OS" (Settings) reboots through the i.MX watchdog's restart
@@ -35,6 +35,14 @@
 //! the device tree names (`syscon-reboot`, `syscon-reboot-mode`, `nvmem-reboot-mode`: nodes and
 //! kernel options refused). [`check_reboot_usb_patch`] holds the driver to exactly those
 //! writes (a repository test runs it on the shipped patch).
+//!
+//! **On and Off.** The G2's On key is the SNVS ON/OFF button (no PMIC driver: the PF1550 node
+//! stays disabled), and Off is the SNVS power-off request. Only the SNVS's own two nodes may
+//! be enabled, exactly as mainline's `imx6ul.dtsi` describes them: `snvs-powerkey` (writes
+//! `SNVS_LPCR` DP_EN at probe and `SNVS_LPSR` SPO, its own write-1-to-clear flag; no
+//! `power-off-time-sec`, which would rewrite LPCR's long-press time) and `syscon-poweroff`
+//! (sets `SNVS_LPCR` DP_EN|TOP, bits 5 and 6, read-modify-write, at power-off). Any other power
+//! key or power-off node (`gpio-poweroff`, `regulator-poweroff`, the PF1550 on-key) is refused.
 //!
 //! **The display and its tuning.** `panel-hp-prime-g2` writes the panel over SPI, and root may
 //! tune it live (VCOM, VREG1OUT, contrast, brightness, gamma) and the LCDIF's serial timing
@@ -146,8 +154,17 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
     let mut ocotp_seen = false;
     let mut wdog_enabled = 0;
     let mut srcs = 0;
+    // Enabled power-key and power-off nodes anywhere, and those found exactly as allowed.
+    let mut power_nodes: Vec<String> = Vec::new();
+    let mut power_allowed: Vec<String> = Vec::new();
     root.walk(&mut |path, node, enabled| {
         let compat = node.strings("compatible");
+        if linux && enabled && any_contains(&compat, &["poweroff", "power-off", "pwrkey", "onkey"]) {
+            power_nodes.push(path.to_string());
+        }
+        if linux && enabled && compat.iter().any(|c| c == "fsl,sec-v4.0-mon") {
+            power_allowed.extend(check_snvs(&mut r, tag, path, node));
+        }
         let is_nand = any_contains(&compat, &["gpmi-nand", "nand-controller"])
             || node.name.starts_with("nand-controller")
             || node.name.starts_with("gpmi");
@@ -237,6 +254,12 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
             }
         }
     });
+    for p in power_nodes.iter().filter(|p| !power_allowed.contains(p)) {
+        r.fail(format!(
+            "{tag}: power key or power-off node {p} is enabled: only the SNVS's own snvs-powerkey and \
+             snvs-poweroff (SNVS_LPCR DP_EN|TOP) are allowed"
+        ));
+    }
     if nand_nodes == 0 {
         r.fail(format!("{tag}: no NAND controller node found: is this the i.MX6ULL G2 device tree?"));
     }
@@ -325,6 +348,91 @@ pub fn check_backup_nand(r: &mut Report, tag: &str, path: &str, node: &fdt::Node
             p.name
         ));
     }
+}
+
+/// The i.MX6UL/ULL SNVS (secure non-volatile storage: RTC, ON/OFF button, power-off request).
+pub const SNVS_BASE: u32 = 0x020C_C000;
+/// SNVS_LPCR, the low-power control register, offset in the SNVS.
+pub const SNVS_LPCR: u32 = 0x38;
+/// SNVS_LPCR DP_EN (bit 5, "dumb PMIC") | TOP (bit 6, turn off system power): the only bits the
+/// power-off may set.
+pub const SNVS_POWEROFF_BITS: u32 = 0x60;
+/// `KEY_POWER`, the code the On key must send (crates/hal-linux keymap: On).
+pub const KEY_POWER: u32 = 116;
+
+/// The children of an enabled SNVS node that may be enabled, each with the only properties it
+/// may have. `snvs_pwrkey` (the On key) writes LPCR DP_EN at probe and LPSR SPO (its own
+/// write-1-to-clear flag); `power-off-time-sec` would also rewrite LPCR's long-press time, so
+/// it is refused. `syscon-poweroff` sets exactly LPCR DP_EN|TOP.
+const SNVS_PWRKEY_PROPS: &[&str] =
+    &["compatible", "regmap", "interrupts", "linux,keycode", "wakeup-source", "status", "phandle"];
+const SNVS_POWEROFF_PROPS: &[&str] = &["compatible", "regmap", "offset", "mask", "value", "status", "phandle"];
+
+/// Check an enabled SNVS node (`fsl,sec-v4.0-mon`) and its power key and power-off children;
+/// returns the paths of those that are exactly as allowed.
+fn check_snvs(r: &mut Report, tag: &str, path: &str, node: &fdt::Node) -> Vec<String> {
+    let mut allowed = Vec::new();
+    let base = node.prop("reg").filter(|v| v.len() == 8).and_then(|v| be32(v, 0));
+    let phandle = node.prop("phandle").and_then(|v| be32(v, 0));
+    let u32_prop = |n: &fdt::Node, name: &str| n.prop(name).filter(|v| v.len() == 4).and_then(|v| be32(v, 0));
+    let (mut keys, mut offs) = (0, 0);
+    for c in node.children.iter().filter(|c| c.own_status_okay()) {
+        let cpath = format!("{path}/{}", c.name);
+        let cc = c.strings("compatible");
+        let (kind, props) = if cc == ["fsl,sec-v4.0-pwrkey"] {
+            ("power key", SNVS_PWRKEY_PROPS)
+        } else if cc == ["syscon-poweroff"] {
+            ("power-off", SNVS_POWEROFF_PROPS)
+        } else {
+            continue;
+        };
+        let mut bad = Vec::new();
+        if base != Some(SNVS_BASE) {
+            bad.push(format!("the SNVS is not at {SNVS_BASE:#010x}"));
+        }
+        if let Some((n, _)) = c.props.iter().find(|(n, _)| !props.contains(&n.as_str())) {
+            bad.push(format!("property {n} is not allowed"));
+        }
+        // The register map must be this SNVS (no regmap: the parent's, the same).
+        if let Some(v) = c.prop("regmap") {
+            if v.len() != 4 || be32(v, 0) != phandle {
+                bad.push("its regmap is not this SNVS".to_string());
+            }
+        }
+        if kind == "power key" {
+            keys += 1;
+            if u32_prop(c, "linux,keycode").unwrap_or(KEY_POWER) != KEY_POWER {
+                bad.push(format!("linux,keycode is not KEY_POWER ({KEY_POWER})"));
+            }
+        } else {
+            offs += 1;
+            let (o, m, v) = (u32_prop(c, "offset"), u32_prop(c, "mask"), u32_prop(c, "value"));
+            if (o, m, v) != (Some(SNVS_LPCR), Some(SNVS_POWEROFF_BITS), Some(SNVS_POWEROFF_BITS)) {
+                bad.push(format!(
+                    "it must set exactly SNVS_LPCR DP_EN|TOP: offset {SNVS_LPCR:#x}, mask and value \
+                     {SNVS_POWEROFF_BITS:#x} (has offset {o:#x?}, mask {m:#x?}, value {v:#x?})"
+                ));
+            }
+        }
+        if bad.is_empty() {
+            r.ok(format!(
+                "{tag}: SNVS {kind} {cpath}: {}",
+                if kind == "power key" {
+                    "KEY_POWER from the ON/OFF button; writes only SNVS_LPCR DP_EN and SNVS_LPSR SPO"
+                } else {
+                    "sets only SNVS_LPCR DP_EN|TOP (asks the PMIC to turn off; no PMIC register written)"
+                }
+            ));
+            allowed.push(cpath);
+        } else {
+            r.fail(format!("{tag}: SNVS {kind} {cpath}: {}", bad.join("; ")));
+        }
+    }
+    if keys > 1 || offs > 1 {
+        r.fail(format!("{tag}: SNVS {path}: more than one power key or power-off node"));
+        allowed.clear();
+    }
+    allowed
 }
 
 /// Parse a Kconfig `.config`: symbol → value, for the lines `CONFIG_X=value` only.
@@ -426,6 +534,8 @@ pub const KERNEL_REQUIRED: &[(&str, &str)] = &[
     ("IMX2_WDT", "the i.MX watchdog's restart handler: Restart to HP OS"),
     ("WATCHDOG_HANDLE_BOOT_ENABLED", "a watchdog left running before Linux is fed, never bites"),
     ("PR1SME_REBOOT_USB", "`reboot -s`: the fixed SRC boot-mode override, Restart into USB loading mode"),
+    ("KEYBOARD_SNVS_PWRKEY", "the On key: the SNVS ON/OFF button, without a PMIC driver"),
+    ("POWER_RESET_SYSCON_POWEROFF", "Off: SNVS_LPCR DP_EN|TOP (without it, `poweroff` halts with the power on)"),
 ];
 
 /// The System Reset Controller of the i.MX6UL/ULL, where `reboot -s` writes.
