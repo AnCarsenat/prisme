@@ -77,6 +77,8 @@ the same time; ratio = cell volts ÷ (raw × 3.3 / 4095). Put it on the kernel c
 (`PRISME_BATTERY_RATIO=…` in U-Boot's `bootargs`) or in `/etc/default/pr1sme`. More points
 (a nearly empty cell) would show whether the line is straight.
 
+- Panel contrast and brightness: the chip's own values looked washed out; **contrast 128 and brightness 128** (registers 0x0e/0x0f, set with `pr1sme-display`) looked right on the user's unit (2026-12-28) and are now the driver's defaults.
+
 ## 1. G2 hardware
 
 ### 1.1 Facts

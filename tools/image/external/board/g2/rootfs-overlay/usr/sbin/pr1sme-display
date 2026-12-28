@@ -21,7 +21,7 @@ P=/sys/module/panel_hp_prime_g2/parameters
 FB=/sys/class/graphics/fb0
 CONF=/etc/pr1sme-display.conf
 KEYS="hshift vshift swizzle clk vcom_amp vcom_high vreg1out contrast brightness gamma"
-DEFAULTS="hshift=1 vshift=0 swizzle=1 clk=-1 vcom_amp=20 vcom_high=58 vreg1out=-1 contrast=-1 brightness=-1 gamma=167,85,113,113,115,85,24,98"
+DEFAULTS="hshift=1 vshift=0 swizzle=1 clk=-1 vcom_amp=20 vcom_high=58 vreg1out=-1 contrast=128 brightness=128 gamma=167,85,113,113,115,85,24,98"
 
 die() { echo "pr1sme-display: $*" >&2; exit 1; }
 
