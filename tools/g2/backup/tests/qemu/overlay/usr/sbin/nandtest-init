@@ -1,0 +1,20 @@
+#!/bin/sh
+# The QEMU test of the NAND backup kit's read-only layers (tools/g2/backup/tests/qemu-readonly-test.sh
+# reads these lines on the console). /dev/mtd0: a read-only partition of a simulated NAND;
+# /dev/mtd1: a writeable one, where only CONFIG_PR1SME_NAND_READONLY stands in the way.
+echo "NANDTEST: begin"
+cat /proc/mtd
+for m in mtd0 mtd1; do
+    echo "NANDTEST: $m name=$(cat /sys/class/mtd/$m/name) flags=$(cat /sys/class/mtd/$m/flags) size=$(cat /sys/class/mtd/$m/size)"
+done
+/usr/sbin/mtd-rotest /dev/mtd0 /dev/mtd1
+if /usr/sbin/pr1sme-nanddump info /dev/mtd1 > /tmp/info1 2>&1; then
+    echo "NANDTEST: FAIL pr1sme-nanddump accepted the writeable /dev/mtd1"
+else
+    grep -q "writeable" /tmp/info1 && echo "NANDTEST: ok pr1sme-nanddump refuses a writeable device"
+fi
+/usr/sbin/pr1sme-nanddump info /dev/mtd0 > /tmp/info0 2>&1 && grep -q "writeable=no" /tmp/info0 &&
+    echo "NANDTEST: ok pr1sme-nanddump reads the read-only /dev/mtd0"
+dmesg | grep -i "nand\|mtd" | sed 's/^/NANDTEST: kmsg /'
+/usr/sbin/pr1sme-nanddump serve /dev/ttymxc1 /dev/mtd0 &
+echo "NANDTEST: serving"

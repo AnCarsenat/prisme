@@ -1,0 +1,7 @@
+# QEMU test kernel of the NAND backup kit (tools/g2/backup/tests/qemu-readonly-test.sh), NEVER
+# a calculator kit: the backup kit's MTD options and CONFIG_PR1SME_NAND_READONLY patch, plus a
+# simulated NAND (nandsim: write-capable by design, refused in any G2 kit by tools/g2/check)
+# split on the command line into a read-only and a writeable partition, to prove both
+# read-only layers on a running kernel.
+CONFIG_MTD_NAND_NANDSIM=y
+CONFIG_MTD_CMDLINE_PARTS=y

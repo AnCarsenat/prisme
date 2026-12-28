@@ -1,4 +1,5 @@
-//! Safety check of the HP Prime G2 RAM-boot kit (`tools/g2/ramboot`, milestone 1).
+//! Safety check of the HP Prime G2 RAM-boot kit (`tools/g2/ramboot`, milestone 1) and of the
+//! read-only NAND backup kit (`tools/g2/backup`, below).
 //!
 //! The kit loads U-Boot, Linux, a device tree and an initramfs into the calculator's RAM over
 //! USB. Nothing may be written to the calculator: not the NAND (HP's bootloader, HP OS and its
@@ -46,6 +47,21 @@
 //! | `u-boot-dtb.imx` | an i.MX IVT without plugin; its DCD (run by the ROM) writes only the clock, pin and DRAM controllers; no help text of a command `PRISME_READONLY` compiles out |
 //! | `ramboot.uu` | only `SDP: boot -nojump`, `SDP: write -addr` and `SDP: jump -ivt` lines (no `FB:`, `ucmd`, flash, NAND, fuse, burn, erase…); every write inside DRAM, below U-Boot's relocation area, overlapping neither U-Boot nor another write, at the address U-Boot's environment boots from |
 //! | `zImage`, `rootfs.cpio.uboot` | a zImage within the size budget; a U-Boot ramdisk image whose CRC32 matches |
+//!
+//! **The NAND backup kit** (`tools/g2/backup`, [`Kind::Backup`]: the kit holding
+//! `imx6ull-hp-prime-g2-backup.dtb` instead of `imx6ull-hp-prime-g2.dtb`) reads the NAND and
+//! writes nothing. Every rule above holds for it, except "no NAND" and "no MTD", replaced by:
+//!
+//! | File | Rules |
+//! |---|---|
+//! | `imx6ull-hp-prime-g2-backup.dtb` | exactly one NAND controller, enabled: the GPMI at `0x01806000`, whose only child is one `fixed-partitions` node with one partition, `reg = <0 0x20000000>`, `read-only` ([`check_backup_nand`]); no `nand-on-flash-bbt` anywhere. U-Boot's tree: NAND disabled, as before |
+//! | `linux.config` | `MTD` (with its character device), `MTD_OF_PARTS`, `MTD_RAW_NAND`, `MTD_NAND_GPMI_NAND`, `MXS_DMA`, `PR1SME_NAND_READONLY`; no other MTD option than [`BACKUP_MTD_ALLOWED`]; none of [`BACKUP_KERNEL_FORBIDDEN`] (UBI, UBIFS, JFFS2, mtdblock, MTD tests, oops/pstore, nandsim, command-line partitions, partitioned master) |
+//! | `nand-readonly.patch` | the kernel patch, as text ([`check_nand_readonly_patch`]): each write, erase, lock and bad-block path returns `-EROFS` first, only [`READONLY_OPCODES`] reach the chip and no data is sent, timing mode 0, the write-protect pin never released, raw reads as stored, no write added (`build.sh` checks the same guards in the built kernel's source) |
+//! | `busybox.config`, the root filesystem | no MTD/UBI writing applet ([`check_busybox_config`]); the unpacked cpio ([`check_backup_rootfs`]): no file or applet named as a NAND writing tool, no module, `pr1sme-nanddump` started on `ttyGS1` |
+//! | `ramboot.uu` | as above, loading `imx6ull-hp-prime-g2-backup.dtb` |
+//!
+//! The reader's MTD code itself (`tools/g2/backup/src/mtd.rs`) is held to read-only ioctls by a
+//! repository test ([`check_nanddump_source`]).
 
 pub mod fdt;
 
@@ -96,6 +112,9 @@ pub enum Dtb {
     Linux,
     /// U-Boot's own (built into `u-boot-dtb.imx`).
     UBoot,
+    /// The NAND backup kit's kernel tree: as [`Dtb::Linux`], but the NAND controller enabled,
+    /// read-only ([`check_backup_nand`]).
+    LinuxBackup,
 }
 
 fn any_contains(list: &[String], needles: &[&str]) -> bool {
@@ -112,7 +131,10 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
     let tag = match which {
         Dtb::Linux => "Linux DTB",
         Dtb::UBoot => "U-Boot DTB",
+        Dtb::LinuxBackup => "Linux DTB (backup)",
     };
+    let linux = which != Dtb::UBoot;
+    let mut nand_enabled = 0;
     let root = match fdt::parse(blob) {
         Ok(n) => n,
         Err(e) => {
@@ -131,13 +153,21 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
             || node.name.starts_with("gpmi");
         if is_nand {
             nand_nodes += 1;
-            if enabled {
+            if which == Dtb::LinuxBackup {
+                if enabled {
+                    nand_enabled += 1;
+                    check_backup_nand(&mut r, tag, path, node);
+                } else {
+                    r.fail(format!("{tag}: NAND controller {path} is disabled: the backup kit has nothing to read"));
+                }
+            } else if enabled {
                 r.fail(format!("{tag}: NAND controller {path} is enabled (must be status = \"disabled\")"));
             } else {
                 r.ok(format!("{tag}: NAND controller {path} disabled"));
             }
         }
-        if enabled && node.prop("nand-on-flash-bbt").is_some() {
+        // The backup kit: not even on a disabled node.
+        if (enabled || which == Dtb::LinuxBackup) && node.prop("nand-on-flash-bbt").is_some() {
             r.fail(format!("{tag}: {path} has nand-on-flash-bbt (Linux would write a bad-block table)"));
         }
         if enabled && any_contains(&compat, &["usdhc", "esdhc", "-mmc", "sdhci"]) {
@@ -151,7 +181,7 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
         }
         // An SPI bus carries the G2 panel alone: no spidev, no other device, nothing that
         // could reach a flash or the panel's OTP through another driver.
-        if which == Dtb::Linux && enabled && compat.iter().any(|c| c.contains("spi")) {
+        if linux && enabled && compat.iter().any(|c| c.contains("spi")) {
             for c in node.children.iter().filter(|c| c.own_status_okay() && c.prop("compatible").is_some()) {
                 let cc = c.strings("compatible");
                 if cc.iter().any(|x| x == G2_PANEL) {
@@ -165,7 +195,7 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
                 }
             }
         }
-        if which == Dtb::Linux && enabled && any_contains(&compat, &["fsl,imx21-wdt"]) {
+        if linux && enabled && any_contains(&compat, &["fsl,imx21-wdt"]) {
             if node.prop("fsl,ext-reset-output").is_some() {
                 r.fail(format!(
                     "{tag}: watchdog {path} has fsl,ext-reset-output (the reset would go to the WDOG_B pad, \
@@ -176,7 +206,7 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
                 r.ok(format!("{tag}: watchdog {path} enabled, resets the chip itself (restart)"));
             }
         }
-        if which == Dtb::Linux && enabled && any_contains(&compat, &["syscon-reboot", "reboot-mode"]) {
+        if linux && enabled && any_contains(&compat, &["syscon-reboot", "reboot-mode"]) {
             r.fail(format!(
                 "{tag}: {path} ({}) writes a register the device tree names at restart: only pr1sme-reboot-usb's \
                  fixed boot-mode override is allowed",
@@ -184,7 +214,7 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
             ));
         }
         // Enabled or not: pr1sme-reboot-usb finds the SRC by its compatible.
-        if which == Dtb::Linux && compat.iter().any(|c| c == "fsl,imx6ul-src") {
+        if linux && compat.iter().any(|c| c == "fsl,imx6ul-src") {
             srcs += 1;
             let base = node.prop("reg").filter(|v| v.len() == 8).and_then(|v| be32(v, 0));
             if base != Some(SRC_BASE) {
@@ -198,7 +228,7 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
                 r.ok(format!("{tag}: SRC {path} at {SRC_BASE:#010x}, not a syscon (`reboot -s` writes only there)"));
             }
         }
-        if which == Dtb::Linux && any_contains(&compat, &["ocotp"]) {
+        if linux && any_contains(&compat, &["ocotp"]) {
             ocotp_seen = true;
             if enabled {
                 r.fail(format!("{tag}: fuse controller (OCOTP) {path} is enabled"));
@@ -210,21 +240,91 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
     if nand_nodes == 0 {
         r.fail(format!("{tag}: no NAND controller node found: is this the i.MX6ULL G2 device tree?"));
     }
-    if which == Dtb::Linux && wdog_enabled == 0 {
+    if which == Dtb::LinuxBackup && nand_enabled != 1 {
+        r.fail(format!("{tag}: {nand_enabled} enabled NAND controllers: the backup kit reads exactly one"));
+    }
+    if linux && wdog_enabled == 0 {
         r.fail(format!("{tag}: no enabled i.MX watchdog (fsl,imx21-wdt): Linux could not restart into HP OS"));
     }
-    if which == Dtb::Linux && srcs != 1 {
+    if linux && srcs != 1 {
         r.fail(format!(
             "{tag}: {srcs} SRC nodes (fsl,imx6ul-src): exactly one, at {SRC_BASE:#010x}, is needed for `reboot -s`"
         ));
     }
-    if which == Dtb::Linux && !ocotp_seen {
+    if linux && !ocotp_seen {
         r.fail(format!("{tag}: no OCOTP node found: is this the i.MX6ULL G2 device tree?"));
     }
     if r.is_ok() {
-        r.ok(format!("{tag}: no enabled NAND, flash, SD/eMMC or PMIC node, no nand-on-flash-bbt"));
+        if which == Dtb::LinuxBackup {
+            r.ok(format!(
+                "{tag}: the NAND controller alone, read-only; no flash, SD/eMMC or PMIC node, no nand-on-flash-bbt"
+            ));
+        } else {
+            r.ok(format!("{tag}: no enabled NAND, flash, SD/eMMC or PMIC node, no nand-on-flash-bbt"));
+        }
     }
     r
+}
+
+/// The NAND of the G2: 512 MiB. The backup kit's one partition covers it all.
+pub const NAND_SIZE: u32 = 0x2000_0000;
+
+/// The backup kit's enabled NAND controller: the i.MX GPMI at `0x01806000`, whose only child
+/// is a `fixed-partitions` node holding exactly one partition, the whole chip, `read-only`
+/// (Linux then registers no writeable device: no partitioned master, no command-line
+/// partitions, both refused in the kernel configuration).
+pub fn check_backup_nand(r: &mut Report, tag: &str, path: &str, node: &fdt::Node) {
+    let before = r.failures.len();
+    let compat = node.strings("compatible");
+    if compat != ["fsl,imx6q-gpmi-nand"] {
+        r.fail(format!("{tag}: NAND controller {path} is {compat:?}, not the i.MX6 GPMI (fsl,imx6q-gpmi-nand)"));
+    }
+    if node.prop("reg").and_then(|v| be32(v, 0)) != Some(0x0180_6000) {
+        r.fail(format!("{tag}: NAND controller {path} is not at 0x01806000"));
+    }
+    let names: Vec<&str> = node.children.iter().map(|c| c.name.as_str()).collect();
+    if names != ["partitions"] {
+        r.fail(format!(
+            "{tag}: NAND controller {path} has children {names:?}: exactly one, `partitions`, is allowed \
+             (without it Linux registers the whole chip writeable)"
+        ));
+        return;
+    }
+    let parts = &node.children[0];
+    if parts.strings("compatible") != ["fixed-partitions"] {
+        r.fail(format!("{tag}: {path}/partitions is not compatible = \"fixed-partitions\""));
+    }
+    let cells = |n: &str| parts.prop(n).and_then(|v| be32(v, 0));
+    if cells("#address-cells") != Some(1) || cells("#size-cells") != Some(1) {
+        r.fail(format!("{tag}: {path}/partitions needs #address-cells = <1> and #size-cells = <1>"));
+    }
+    if parts.children.len() != 1 {
+        r.fail(format!(
+            "{tag}: {path}/partitions has {} partitions: exactly one, the whole chip, read-only",
+            parts.children.len()
+        ));
+        return;
+    }
+    let p = &parts.children[0];
+    if p.prop("read-only").is_none() {
+        r.fail(format!("{tag}: {path}/partitions/{} is not read-only", p.name));
+    }
+    let reg = p.prop("reg");
+    if reg.map(<[u8]>::len) != Some(8)
+        || reg.and_then(|v| be32(v, 0)) != Some(0)
+        || reg.and_then(|v| be32(v, 4)) != Some(NAND_SIZE)
+    {
+        r.fail(format!("{tag}: {path}/partitions/{} must be reg = <0x0 {NAND_SIZE:#x}> (the whole chip)", p.name));
+    }
+    if !p.children.is_empty() {
+        r.fail(format!("{tag}: {path}/partitions/{} has sub-partitions", p.name));
+    }
+    if r.failures.len() == before {
+        r.ok(format!(
+            "{tag}: NAND controller {path} enabled with one partition, {}, the whole chip, read-only",
+            p.name
+        ));
+    }
 }
 
 /// Parse a Kconfig `.config`: symbol → value, for the lines `CONFIG_X=value` only.
@@ -555,14 +655,48 @@ pub fn check_mxsfb_patch(patch: &str) -> Report {
     r
 }
 
-/// Check the kernel `.config`.
+/// Check the kernel `.config` of the RAM-boot kit.
 pub fn check_kernel_config(text: &str) -> Report {
+    check_kernel_config_of(text, Kind::RamBoot)
+}
+
+/// Check the kernel `.config` of a kit of this kind. The backup kit's: every rule of the
+/// RAM-boot kit's but "no MTD"; instead the MTD options on are exactly
+/// [`BACKUP_MTD_ALLOWED`], [`BACKUP_KERNEL_FORBIDDEN`] are off and [`BACKUP_KERNEL_REQUIRED`]
+/// on (`CONFIG_PR1SME_NAND_READONLY`).
+pub fn check_kernel_config_of(text: &str, kind: Kind) -> Report {
     let mut r = Report::default();
     let cfg = parse_config(text);
     if cfg.get("ARM").map(String::as_str) != Some("y") || !cfg.contains_key("SOC_IMX6UL") {
         r.fail("linux.config: not an i.MX6UL/ULL ARM kernel configuration".to_string());
     }
-    check_config(&mut r, "linux.config", &cfg, KERNEL_FORBIDDEN, KERNEL_REQUIRED);
+    match kind {
+        Kind::RamBoot => check_config(&mut r, "linux.config", &cfg, KERNEL_FORBIDDEN, KERNEL_REQUIRED),
+        Kind::Backup => {
+            let forbidden: Vec<(&str, &str)> = KERNEL_FORBIDDEN
+                .iter()
+                .copied()
+                .filter(|(s, _)| *s != "MTD" && *s != "MTD_*")
+                .chain(BACKUP_KERNEL_FORBIDDEN.iter().copied())
+                .collect();
+            let required: Vec<(&str, &str)> =
+                KERNEL_REQUIRED.iter().copied().chain(BACKUP_KERNEL_REQUIRED.iter().copied()).collect();
+            check_config(&mut r, "linux.config", &cfg, &forbidden, &required);
+            let extra: Vec<&String> = cfg
+                .keys()
+                .filter(|k| k.starts_with("MTD") && on(&cfg, k) && !BACKUP_MTD_ALLOWED.contains(&k.as_str()))
+                .collect();
+            if extra.is_empty() {
+                r.ok(format!("linux.config: the MTD options on are only {}", BACKUP_MTD_ALLOWED.join(", ")));
+            }
+            for k in extra {
+                r.fail(format!(
+                    "linux.config: CONFIG_{k}={} is not one of the backup kit's read-only MTD options",
+                    cfg[k]
+                ));
+            }
+        }
+    }
     // Not a y/n option: 0 means fed until userspace opens it, however long that takes.
     match cfg.get("WATCHDOG_OPEN_TIMEOUT").map(String::as_str) {
         Some("0") | None => {
@@ -995,6 +1129,462 @@ pub fn check_layout(cmds: &[Sdp], sizes: &BTreeMap<String, u64>, uboot: Option<I
     r
 }
 
+/// The MTD options the backup kit may have on: MTD (its character device, read through ioctls,
+/// is part of the core), device-tree partitions, the raw NAND core with its ECC framework (and
+/// the software Hamming code it selects: a computation), the i.MX GPMI driver, and the CFI
+/// geometry defaults that are on whenever MTD is (no CFI driver). Every other `CONFIG_MTD*` (block devices, UBI, tests, oops/pstore writers, other
+/// chips, nandsim, command-line partitions, the partitioned master...) is refused.
+pub const BACKUP_MTD_ALLOWED: &[&str] = &[
+    "MTD",
+    "MTD_OF_PARTS",
+    "MTD_RAW_NAND",
+    "MTD_NAND_CORE",
+    "MTD_NAND_ECC",
+    "MTD_NAND_ECC_SW_HAMMING",
+    "MTD_NAND_GPMI_NAND",
+    "MTD_MAP_BANK_WIDTH_1",
+    "MTD_MAP_BANK_WIDTH_2",
+    "MTD_MAP_BANK_WIDTH_4",
+    "MTD_CFI_I1",
+    "MTD_CFI_I2",
+];
+
+/// Kernel options the backup kit must not have (beyond the RAM-boot kit's list).
+pub const BACKUP_KERNEL_FORBIDDEN: &[(&str, &str)] = &[
+    ("MTD_PARTITIONED_MASTER", "the whole chip registered again beside the read-only partition, writeable"),
+    ("MTD_CMDLINE_PARTS", "partitions from the command line would replace the device tree's read-only one"),
+    ("MTD_TESTS", "the MTD tests erase and write"),
+    ("MTD_NAND_NANDSIM", "a simulated NAND (QEMU test image only)"),
+    ("MTD_BLOCK", "no MTD block device"),
+    ("MTD_BLOCK_RO", "no MTD block device"),
+    ("MTD_OOPS", "mtdoops writes panic logs to flash"),
+    ("MTD_PSTORE", "mtdpstore writes to flash"),
+    ("MTD_SWAP", "swap on flash"),
+    ("MTD_UBI*", "no UBI: it writes (wear levelling, scrubbing)"),
+    ("UBIFS_FS", "no UBIFS"),
+    ("JFFS2_FS", "no JFFS2: it writes (garbage collection)"),
+    ("PSTORE*", "no persistent store"),
+    ("FTL", "no flash translation layer"),
+    ("NFTL", "no flash translation layer"),
+    ("INFTL", "no flash translation layer"),
+    ("RFD_FTL", "no flash translation layer"),
+    ("SSFDC", "no flash translation layer"),
+    ("SM_FTL", "no flash translation layer"),
+];
+
+/// Kernel options the backup kit needs.
+pub const BACKUP_KERNEL_REQUIRED: &[(&str, &str)] = &[
+    ("MTD", "reading the NAND; /dev/mtd0 (mtdchar is part of the MTD core)"),
+    ("MTD_OF_PARTS", "the device tree's read-only partition"),
+    ("MTD_RAW_NAND", "the raw NAND core"),
+    ("MTD_NAND_GPMI_NAND", "the i.MX NAND controller"),
+    ("MXS_DMA", "the GPMI's DMA"),
+    ("PR1SME_NAND_READONLY", "every write, erase and bad-block mark refused (nand-readonly.patch)"),
+];
+
+/// Functions of the read-only patch that must start by refusing: `if
+/// (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY)) return -EROFS;` (file, function).
+pub const READONLY_GUARDS: &[(&str, &str)] = &[
+    ("drivers/mtd/mtdcore.c", "mtd_erase"),
+    ("drivers/mtd/mtdcore.c", "mtd_panic_write"),
+    ("drivers/mtd/mtdcore.c", "mtd_write_oob"),
+    ("drivers/mtd/mtdcore.c", "mtd_write_user_prot_reg"),
+    ("drivers/mtd/mtdcore.c", "mtd_lock_user_prot_reg"),
+    ("drivers/mtd/mtdcore.c", "mtd_erase_user_prot_reg"),
+    ("drivers/mtd/mtdcore.c", "mtd_lock"),
+    ("drivers/mtd/mtdcore.c", "mtd_unlock"),
+    ("drivers/mtd/mtdcore.c", "mtd_block_markbad"),
+    ("drivers/mtd/nand/raw/nand_base.c", "nand_do_write_oob"),
+    ("drivers/mtd/nand/raw/nand_base.c", "nand_markbad_bbm"),
+    ("drivers/mtd/nand/raw/nand_base.c", "nand_block_markbad_lowlevel"),
+    ("drivers/mtd/nand/raw/nand_base.c", "nand_do_write_ops"),
+    ("drivers/mtd/nand/raw/nand_base.c", "panic_nand_write"),
+    ("drivers/mtd/nand/raw/nand_base.c", "nand_write_oob"),
+    ("drivers/mtd/nand/raw/nand_base.c", "nand_erase_nand"),
+    ("drivers/mtd/nand/raw/nand_base.c", "nand_block_markbad"),
+    ("drivers/mtd/nand/raw/nand_bbt.c", "write_bbt"),
+    ("drivers/mtd/nand/raw/nand_bbt.c", "nand_update_bbt"),
+    ("drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c", "gpmi_ecc_write_page"),
+    ("drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c", "gpmi_ecc_write_oob"),
+    ("drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c", "gpmi_ecc_write_page_raw"),
+    ("drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c", "gpmi_block_markbad"),
+];
+
+/// The only NAND commands the patched `nand_exec_op()` lets reach the chip: reads, status,
+/// identification, parameter page, GET_FEATURES, RESET. No program, erase, SET_FEATURES,
+/// lock or OTP command; no data sent to the chip at all.
+pub const READONLY_OPCODES: &[&str] = &[
+    "NAND_CMD_READ0",
+    "NAND_CMD_READSTART",
+    "NAND_CMD_READCACHESEQ",
+    "NAND_CMD_READCACHEEND",
+    "NAND_CMD_RNDOUT",
+    "NAND_CMD_RNDOUTSTART",
+    "NAND_CMD_STATUS",
+    "NAND_CMD_READID",
+    "NAND_CMD_PARAM",
+    "NAND_CMD_GET_FEATURES",
+    "NAND_CMD_RESET",
+];
+
+/// One guard found in a patch: an added `if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY)...)`
+/// and the added statement right after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guard {
+    /// File (`b/` path without the prefix).
+    pub file: String,
+    /// Enclosing function.
+    pub function: String,
+    /// The condition, its lines joined.
+    pub condition: String,
+    /// The statement it guards.
+    pub then: String,
+}
+
+/// The function a definition line names: `static int foo(struct x *y,` → `foo`.
+fn function_name(line: &str) -> Option<String> {
+    let first = line.chars().next()?;
+    if !(first.is_ascii_alphabetic() || first == '_') || line.trim_end().ends_with(';') {
+        return None;
+    }
+    let head = line.split('(').next()?;
+    if head.len() == line.len() || head.contains('=') {
+        return None;
+    }
+    let name = head.split_whitespace().last()?.trim_start_matches('*');
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| name.to_string())
+}
+
+/// Every guard a patch adds, with its file and enclosing function (the last function
+/// definition before it in its hunk, or the hunk header's).
+pub fn patch_guards(patch: &str) -> Vec<Guard> {
+    let mut out = Vec::new();
+    let mut file = String::new();
+    let mut func = String::new();
+    let lines: Vec<&str> = patch.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let l = lines[i];
+        if let Some(f) = l.strip_prefix("+++ b/") {
+            file = f.to_string();
+            func.clear();
+        } else if let Some(rest) = l.strip_prefix("@@") {
+            func = rest.split("@@").nth(1).map(str::trim).and_then(function_name).unwrap_or_default();
+        } else if let Some(body) = l.strip_prefix(' ').or_else(|| l.strip_prefix('+')) {
+            if let Some(f) = function_name(body) {
+                func = f;
+            }
+            let t = body.trim();
+            if l.starts_with('+') && t.starts_with("if (") && t.contains("IS_ENABLED(CONFIG_PR1SME_NAND_READONLY)") {
+                let mut cond = t.to_string();
+                let mut j = i + 1;
+                while !cond.ends_with(')') && !cond.ends_with('{') && j < lines.len() && lines[j].starts_with('+') {
+                    cond.push(' ');
+                    cond.push_str(lines[j][1..].trim());
+                    j += 1;
+                }
+                let then = lines.get(j).and_then(|x| x.strip_prefix('+')).map(str::trim).unwrap_or("").to_string();
+                out.push(Guard { file: file.clone(), function: func.clone(), condition: cond, then });
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Check the kernel patch adding `CONFIG_PR1SME_NAND_READONLY` (`nand-readonly.patch` in the
+/// backup kit, `board/g2-backup/linux/patches/0001-…` in the repository):
+/// - every function of [`READONLY_GUARDS`] starts with the guard returning `-EROFS`;
+/// - `nand_exec_op()` refuses (`-EROFS`) any operation [`READONLY_OPCODES`] does not allow,
+///   and any data sent to the chip (`NAND_OP_DATA_OUT_INSTR`); `nand_scan_with_ids()` refuses a
+///   driver without `->exec_op()`; `nand_setup_interface()` returns at once (no SET_FEATURES);
+/// - GPMI: the write-protect pin is never released (`BM_GPMI_CTRL1_DEV_RESET` written only
+///   when the option is off), raw reads return the stored bytes;
+/// - the option is a plain `bool` without `default y`, and the patch adds no write: no
+///   program, erase, SET_FEATURES or bad-block call, no register write but that one.
+pub fn check_nand_readonly_patch(patch: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "nand-readonly.patch";
+    let guards = patch_guards(patch);
+    let plain = "if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))";
+    for (file, func) in READONLY_GUARDS {
+        let ok = guards.iter().any(|g| {
+            g.file == *file && g.function == *func && g.condition == plain && g.then.starts_with("return -EROFS;")
+        });
+        if !ok {
+            r.fail(format!("{tag}: {file}: {func}() does not start by returning -EROFS"));
+        }
+    }
+    let has = |file: &str, func: &str, cond: &str, then: &str| {
+        guards
+            .iter()
+            .any(|g| g.file == file && g.function == func && g.condition.contains(cond) && g.then.starts_with(then))
+    };
+    if !has("drivers/mtd/nand/raw/internals.h", "nand_exec_op", "!pr1sme_nand_op_reads_only(op))", "return -EROFS;") {
+        r.fail(format!("{tag}: nand_exec_op() does not refuse the operations that are not reads"));
+    }
+    if !has("drivers/mtd/nand/raw/nand_base.c", "nand_scan_with_ids", "!nand_has_exec_op(chip))", "return -EROFS;") {
+        r.fail(format!("{tag}: nand_scan_with_ids() does not refuse a driver without ->exec_op()"));
+    }
+    if !has("drivers/mtd/nand/raw/nand_base.c", "nand_setup_interface", plain, "return 0;") {
+        r.fail(format!("{tag}: nand_setup_interface() does not stay in timing mode 0 (SET_FEATURES)"));
+    }
+    if !has(
+        "drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c",
+        "gpmi_ecc_read_page_raw",
+        "if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY)) {",
+        "if (buf)",
+    ) {
+        r.fail(format!("{tag}: gpmi_ecc_read_page_raw() does not return the stored bytes"));
+    }
+    // The opcode allow-list, exactly; data out refused.
+    let code = added_code(patch);
+    let start = code.iter().position(|l| l.starts_with("static inline bool pr1sme_nand_op_reads_only("));
+    match start {
+        None => r.fail(format!("{tag}: no pr1sme_nand_op_reads_only() filter")),
+        Some(s) => {
+            let body: Vec<&str> = code[s..].iter().copied().take_while(|l| *l != "}").collect();
+            let cases: Vec<&str> =
+                body.iter().filter_map(|l| l.strip_prefix("case ")).map(|l| l.trim_end_matches(':')).collect();
+            if cases != READONLY_OPCODES {
+                r.fail(format!(
+                    "{tag}: the commands allowed to reach the chip are {cases:?}, expected {READONLY_OPCODES:?}"
+                ));
+            }
+            let w = body
+                .windows(2)
+                .any(|w| w[0] == "if (instr->type == NAND_OP_DATA_OUT_INSTR)" && w[1] == "return false;");
+            if !w {
+                r.fail(format!("{tag}: pr1sme_nand_op_reads_only() does not refuse data sent to the chip"));
+            }
+            if !body.windows(2).any(|w| w[0] == "default:" && w[1] == "return false;") {
+                r.fail(format!("{tag}: pr1sme_nand_op_reads_only() does not refuse unknown commands"));
+            }
+        }
+    }
+    // GPMI's write-protect pin.
+    let dev_reset: Vec<usize> =
+        code.iter().enumerate().filter(|(_, l)| l.contains("BM_GPMI_CTRL1_DEV_RESET")).map(|(i, _)| i).collect();
+    let wp_ok = dev_reset.len() == 1
+        && dev_reset[0] > 0
+        && code[dev_reset[0] - 1] == "if (!IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))"
+        && patch.lines().any(|l| l == "-\twritel(BM_GPMI_CTRL1_DEV_RESET, r->gpmi_regs + HW_GPMI_CTRL1_SET);");
+    if !wp_ok {
+        r.fail(format!("{tag}: gpmi_init() may still release the write-protect pin (BM_GPMI_CTRL1_DEV_RESET)"));
+    }
+    // The option.
+    let kconfig: Vec<&str> =
+        patch.lines().skip_while(|l| *l != "+config PR1SME_NAND_READONLY").take_while(|l| l.starts_with('+')).collect();
+    if kconfig.is_empty() || !kconfig.iter().any(|l| l.trim_start_matches('+').trim().starts_with("bool ")) {
+        r.fail(format!("{tag}: no `config PR1SME_NAND_READONLY` bool option"));
+    } else if kconfig.iter().any(|l| l.trim_start_matches('+').trim().starts_with("default")) {
+        r.fail(format!("{tag}: PR1SME_NAND_READONLY must have no default (set only by the backup kit)"));
+    }
+    // No write added.
+    for prim in [
+        "nand_prog_page",
+        "nand_erase_op",
+        "nand_set_features",
+        "nand_write_data_op",
+        "->_write",
+        "->_erase",
+        "block_markbad(",
+        "mtd_write",
+        "mtd_erase",
+        "writel_relaxed",
+        "iowrite",
+        "writeb",
+        "writew",
+    ] {
+        if let Some(l) = code.iter().find(|l| l.contains(prim)) {
+            r.fail(format!("{tag}: the patch adds `{l}` ({prim})"));
+        }
+    }
+    let writes: Vec<&&str> = code.iter().filter(|l| l.contains("writel(")).collect();
+    if writes.len() != 1 || !writes[0].contains("BM_GPMI_CTRL1_DEV_RESET") {
+        r.fail(format!("{tag}: register writes added: {writes:?} (only the guarded DEV_RESET one is allowed)"));
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: {} write, erase, lock and bad-block paths return -EROFS; only {} commands reach the chip; \
+             timing mode 0; write-protect pin kept asserted; raw reads as stored",
+            READONLY_GUARDS.len(),
+            READONLY_OPCODES.len()
+        ));
+    }
+    r
+}
+
+/// BusyBox applets that write, erase, lock or mark MTD or UBI devices: off in the backup kit.
+pub const BUSYBOX_FORBIDDEN: &[(&str, &str)] = &[
+    ("NANDWRITE", "writes NAND pages"),
+    ("FLASHCP", "writes flash"),
+    ("FLASH_ERASEALL", "erases flash"),
+    ("FLASH_LOCK", "locks flash"),
+    ("FLASH_UNLOCK", "unlocks flash"),
+    ("UBI*", "UBI tools"),
+];
+
+/// Check BusyBox's `.config` (the backup kit's `busybox.config`).
+pub fn check_busybox_config(text: &str) -> Report {
+    let mut r = Report::default();
+    let cfg = parse_config(text);
+    if !on(&cfg, "BUSYBOX") && !cfg.contains_key("HAVE_DOT_CONFIG") {
+        r.fail("busybox.config: not a BusyBox configuration".to_string());
+    }
+    check_config(&mut r, "busybox.config", &cfg, BUSYBOX_FORBIDDEN, &[]);
+    r
+}
+
+/// File names that never belong in the backup kit's root filesystem: NAND, MTD and UBI
+/// writing tools (mtd-utils, BusyBox applets, NXP's kobs-ng), the QEMU test's write prober.
+pub const ROOTFS_FORBIDDEN: &[&str] = &[
+    "nandwrite",
+    "nanddump",
+    "nandtest",
+    "nandflipbits",
+    "flashcp",
+    "flash_erase",
+    "flash_eraseall",
+    "flash_lock",
+    "flash_unlock",
+    "flash_otp_write",
+    "flash_otp_lock",
+    "flash_otp_erase",
+    "mtd_debug",
+    "mtdpart",
+    "kobs-ng",
+    "ubiformat",
+    "ubiattach",
+    "ubidetach",
+    "ubimkvol",
+    "ubirmvol",
+    "ubirsvol",
+    "ubiupdatevol",
+    "ubirename",
+    "ubinize",
+    "mkfs.ubifs",
+    "mkfs.jffs2",
+    "mtd-rotest",
+];
+
+/// The files of a `newc` cpio archive: (name, data).
+pub fn parse_cpio(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut out = Vec::new();
+    let mut p = 0usize;
+    let hexn = |b: &[u8]| std::str::from_utf8(b).ok().and_then(|s| usize::from_str_radix(s, 16).ok());
+    loop {
+        let h = data.get(p..p + 110).ok_or("cpio: truncated header")?;
+        if &h[..6] != b"070701" && &h[..6] != b"070702" {
+            return Err(format!("cpio: no newc header at {p}"));
+        }
+        let field = |i: usize| hexn(&h[6 + i * 8..14 + i * 8]).ok_or("cpio: bad header field");
+        let filesize = field(6)?;
+        let namesize = field(11)?;
+        let name_end = p + 110 + namesize;
+        let name = data.get(p + 110..name_end.saturating_sub(1)).ok_or("cpio: truncated name")?;
+        let name = String::from_utf8_lossy(name).into_owned();
+        let dstart = (name_end + 3) & !3;
+        let dend = dstart + filesize;
+        let body = data.get(dstart..dend).ok_or("cpio: truncated data")?.to_vec();
+        p = (dend + 3) & !3;
+        if name == "TRAILER!!!" {
+            return Ok(out);
+        }
+        out.push((name.trim_start_matches("./").to_string(), body));
+    }
+}
+
+/// Check the backup kit's root filesystem (the cpio inside `rootfs.cpio.uboot`, unpacked by
+/// `check.sh`): no file named as a NAND writing tool, no kernel module, no such applet in
+/// BusyBox's applet table; the reader and its init line present.
+pub fn check_backup_rootfs(cpio: &[u8]) -> Report {
+    let mut r = Report::default();
+    let tag = "rootfs";
+    let files = match parse_cpio(cpio) {
+        Ok(f) => f,
+        Err(e) => {
+            r.fail(format!("{tag}: {e}"));
+            return r;
+        }
+    };
+    for (name, _) in &files {
+        let base = name.rsplit('/').next().unwrap_or(name);
+        if ROOTFS_FORBIDDEN.contains(&base) || base.starts_with("flash_") || base.starts_with("ubi") {
+            r.fail(format!("{tag}: /{name}: a NAND, MTD or UBI writing tool"));
+        }
+        if base.ends_with(".ko") {
+            r.fail(format!("{tag}: /{name}: a kernel module"));
+        }
+    }
+    match files.iter().find(|(n, _)| n == "bin/busybox") {
+        None => r.fail(format!("{tag}: no /bin/busybox")),
+        Some((_, bb)) => {
+            if !find(bb, b"\0getty\0") {
+                r.fail(format!("{tag}: BusyBox's applet table not found"));
+            }
+            for a in ROOTFS_FORBIDDEN {
+                if find(bb, format!("\0{a}\0").as_bytes()) {
+                    r.fail(format!("{tag}: BusyBox has the applet {a}"));
+                }
+            }
+        }
+    }
+    if !files.iter().any(|(n, d)| n == "usr/sbin/pr1sme-nanddump" && d.starts_with(b"\x7fELF")) {
+        r.fail(format!("{tag}: no /usr/sbin/pr1sme-nanddump"));
+    }
+    let inittab = files.iter().find(|(n, _)| n == "etc/inittab").map(|(_, d)| String::from_utf8_lossy(d).into_owned());
+    if !inittab
+        .is_some_and(|t| t.lines().any(|l| l == "::respawn:/usr/sbin/pr1sme-nanddump serve /dev/ttyGS1 /dev/mtd0"))
+    {
+        r.fail(format!("{tag}: /etc/inittab does not start pr1sme-nanddump on ttyGS1 for /dev/mtd0"));
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: {} files, no NAND/MTD/UBI writing tool or applet, no module; pr1sme-nanddump on ttyGS1",
+            files.len()
+        ));
+    }
+    r
+}
+
+/// Which kit a directory holds: the backup kit has the backup device tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The RAM-boot kit (`tools/g2/ramboot`): no NAND access at all.
+    RamBoot,
+    /// The read-only NAND backup kit (`tools/g2/backup`).
+    Backup,
+}
+
+/// The RAM-boot kit's Linux device tree.
+pub const LINUX_DTB: &str = "imx6ull-hp-prime-g2.dtb";
+/// The backup kit's.
+pub const BACKUP_DTB: &str = "imx6ull-hp-prime-g2-backup.dtb";
+
+/// The kind of the kit in `dir`.
+pub fn kit_kind(dir: &Path) -> Kind {
+    if dir.join(BACKUP_DTB).exists() {
+        Kind::Backup
+    } else {
+        Kind::RamBoot
+    }
+}
+
+/// The files of a backup kit.
+pub const BACKUP_KIT_FILES: &[&str] = &[
+    "u-boot-dtb.imx",
+    "u-boot.dtb",
+    "u-boot.config",
+    "zImage",
+    BACKUP_DTB,
+    "linux.config",
+    "rootfs.cpio.uboot",
+    "ramboot.uu",
+    "busybox.config",
+    "nand-readonly.patch",
+];
+
 /// The files of a kit.
 pub const KIT_FILES: &[&str] = &[
     "u-boot-dtb.imx",
@@ -1007,11 +1597,30 @@ pub const KIT_FILES: &[&str] = &[
     "ramboot.uu",
 ];
 
-/// Check a whole kit directory.
+/// Check a whole kit directory (a backup kit without its root filesystem's contents: see
+/// [`check_kit_with`]).
 pub fn check_kit(dir: &Path) -> Report {
+    check_kit_with(dir, None)
+}
+
+/// Check a whole kit directory; `rootfs_cpio`: the unpacked cpio of `rootfs.cpio.uboot`
+/// (required for a backup kit, whose root filesystem is checked too).
+pub fn check_kit_with(dir: &Path, rootfs_cpio: Option<&[u8]>) -> Report {
     let mut r = Report::default();
+    let kind = kit_kind(dir);
+    let (files, dtb) = match kind {
+        Kind::RamBoot => (KIT_FILES, LINUX_DTB),
+        Kind::Backup => (BACKUP_KIT_FILES, BACKUP_DTB),
+    };
+    r.ok(match kind {
+        Kind::RamBoot => "kit: the RAM-boot kit (no NAND access)".to_string(),
+        Kind::Backup => "kit: the NAND backup kit (read-only)".to_string(),
+    });
+    if kind == Kind::Backup && dir.join(LINUX_DTB).exists() {
+        r.fail(format!("kit: a backup kit with the RAM-boot kit's {LINUX_DTB} too: one tree per kit"));
+    }
     let mut data: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    for f in KIT_FILES {
+    for f in files {
         match fs::read(dir.join(f)) {
             Ok(b) => {
                 data.insert((*f).to_string(), b);
@@ -1023,9 +1632,22 @@ pub fn check_kit(dir: &Path) -> Report {
         return r;
     }
     let text = |f: &str| String::from_utf8_lossy(&data[f]).into_owned();
-    r.merge(check_dtb(&data["imx6ull-hp-prime-g2.dtb"], Dtb::Linux));
+    match kind {
+        Kind::RamBoot => r.merge(check_dtb(&data[dtb], Dtb::Linux)),
+        Kind::Backup => {
+            r.merge(check_dtb(&data[dtb], Dtb::LinuxBackup));
+            r.merge(check_nand_readonly_patch(&text("nand-readonly.patch")));
+            r.merge(check_busybox_config(&text("busybox.config")));
+            match rootfs_cpio {
+                Some(c) => r.merge(check_backup_rootfs(c)),
+                None => {
+                    r.fail("rootfs: a backup kit's root filesystem must be checked (check.sh unpacks it)".to_string())
+                }
+            }
+        }
+    }
     r.merge(check_dtb(&data["u-boot.dtb"], Dtb::UBoot));
-    r.merge(check_kernel_config(&text("linux.config")));
+    r.merge(check_kernel_config_of(&text("linux.config"), kind));
     r.merge(check_uboot_config(&text("u-boot.config")));
     let (imx, uboot) = check_imx(&data["u-boot-dtb.imx"]);
     r.merge(imx);
@@ -1038,7 +1660,7 @@ pub fn check_kit(dir: &Path) -> Report {
         let f = match c {
             Sdp::Boot(f) | Sdp::Jump(f) | Sdp::Write(f, _) => f,
         };
-        if !KIT_FILES.contains(&f.as_str()) || f.ends_with(".config") || f == "ramboot.uu" {
+        if !files.contains(&f.as_str()) || f.ends_with(".config") || f.ends_with(".patch") || f == "ramboot.uu" {
             r.fail(format!("ramboot.uu: loads {f}, which is not a kit image"));
         }
     }
@@ -1049,5 +1671,70 @@ pub fn check_kit(dir: &Path) -> Report {
     }
     let sizes = data.iter().map(|(k, v)| (k.clone(), v.len() as u64)).collect();
     r.merge(check_layout(&cmds, &sizes, uboot, &data["u-boot-dtb.imx"]));
+    r
+}
+
+/// The MTD ioctls the backup kit's reader (`tools/g2/backup/src/mtd.rs`) may make: all of the
+/// kind mtdchar allows on a read-only file descriptor.
+pub const NANDDUMP_IOCTLS: &[&str] = &["MEMGETINFO", "MEMGETBADBLOCK", "MEMREAD"];
+
+/// MTD ioctls that write, erase, lock or mark: never named in the reader.
+pub const NANDDUMP_FORBIDDEN: &[&str] = &[
+    "MEMERASE",
+    "MEMWRITE",
+    "MEMWRITEOOB",
+    "MEMSETBADBLOCK",
+    "MEMLOCK",
+    "MEMUNLOCK",
+    "OTPLOCK",
+    "OTPERASE",
+    "OTPSELECT",
+    "MTDFILEMODE",
+    "BLKPG",
+];
+
+/// Check the reader's MTD access code: every `ioctl(fd, REQ, ...)` call uses one of
+/// [`NANDDUMP_IOCTLS`], none of [`NANDDUMP_FORBIDDEN`] is named, the device is opened with
+/// `.read(true)` only and refused when `MTD_WRITEABLE`.
+pub fn check_nanddump_source(src: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "pr1sme-nanddump (mtd.rs)";
+    let code: Vec<&str> = src.lines().map(str::trim).filter(|l| !l.starts_with("//")).collect();
+    let mut calls = 0;
+    for l in &code {
+        for (i, _) in l.match_indices("ioctl(") {
+            // `libc::ioctl(` is the one wrapper; `fn ioctl<` its definition.
+            if l[..i].ends_with("libc::") || l[..i].ends_with("fn ") {
+                continue;
+            }
+            calls += 1;
+            let arg = l[i + 6..].split(',').nth(1).map(str::trim).unwrap_or("");
+            if !NANDDUMP_IOCTLS.contains(&arg) {
+                r.fail(format!("{tag}: `{l}` makes the ioctl {arg:?}: only {NANDDUMP_IOCTLS:?}"));
+            }
+        }
+        for w in NANDDUMP_FORBIDDEN {
+            if l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|t| t == *w) {
+                r.fail(format!("{tag}: `{l}` names {w}"));
+            }
+        }
+        if l.contains(".write(true)") || l.contains("O_RDWR") || l.contains("O_WRONLY") {
+            r.fail(format!("{tag}: `{l}` opens for writing"));
+        }
+    }
+    if calls == 0 {
+        r.fail(format!("{tag}: no ioctl call found: is this the reader's MTD code?"));
+    }
+    if !code.iter().any(|l| l.contains("OpenOptions::new().read(true).open(path)")) {
+        r.fail(format!("{tag}: the MTD device is not opened read-only"));
+    }
+    if !code.iter().any(|l| l.contains("if info.flags & MTD_WRITEABLE != 0 {")) {
+        r.fail(format!("{tag}: a writeable MTD device is not refused"));
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: opens the NAND read-only, refuses a writeable one, {calls} ioctl calls, all {NANDDUMP_IOCTLS:?}"
+        ));
+    }
     r
 }

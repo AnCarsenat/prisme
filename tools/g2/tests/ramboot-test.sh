@@ -45,6 +45,14 @@ expect "kernel with GPMI NAND: refused" 1 "CONFIG_MTD_NAND_GPMI_NAND=y is forbid
 mk panel; echo "CONFIG_DRM_PANEL_ILITEK_IL9322=y" >> "$T/panel/linux.config"; reseal panel
 expect "kernel with mainline's ILI9322 driver: refused" 1 "CONFIG_DRM_PANEL_ILITEK_IL9322=y is forbidden" -- "$RB" --dry-run --kit "$T/panel"
 
+# The NAND backup kit's tree dropped into the RAM-boot kit: the kit is then held to the backup
+# kit's rules, which it fails (no read-only patch, no checked root filesystem...): refused.
+BKIT=${PRISME_CACHE:-$HOME/.cache/prisme}/image/out-g2-backup/kit
+if [ -f "$BKIT/imx6ull-hp-prime-g2-backup.dtb" ]; then
+    mk mixed; cp "$BKIT/imx6ull-hp-prime-g2-backup.dtb" "$T/mixed/"; reseal mixed
+    expect "RAM-boot kit with the backup kit's NAND tree added: refused" 1 "one tree per kit" -- "$RB" --dry-run --kit "$T/mixed"
+fi
+
 # console.py: a bare LF is shown as CR LF, a CR LF stays as it is, across chunk boundaries.
 expect "console.py: lone LF shown as CR LF" 0 "ok" -- python3 -B -c "
 import importlib.util, sys

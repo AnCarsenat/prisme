@@ -1,0 +1,5 @@
+# QEMU test image of the NAND backup kit (tools/g2/backup/tests/qemu-readonly-test.sh).
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -t sysfs sysfs /sys
+::sysinit:/usr/sbin/nandtest-init
+ttymxc0::respawn:/bin/sh

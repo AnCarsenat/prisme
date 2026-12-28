@@ -2,7 +2,7 @@
 # The first test on an HP Prime G2: boot Pr1sme from the calculator's RAM over USB.
 # UNTESTED ON HARDWARE. A human runs this, after following docs/GUIDE.md ("First test on a G2").
 #
-#   tools/g2/ramboot/ramboot.sh [--kit DIR] [--dry-run]
+#   tools/g2/ramboot/ramboot.sh [--kit DIR] [--dry-run] [--no-console]
 #
 # What it does, in order, stopping at the first problem:
 #   1. runs the kit's safety check (tools/g2/check.sh): refuses a kit that fails it;
@@ -16,16 +16,21 @@
 #
 # Nothing is written to the calculator's NAND, fuses or PMIC. Power-off or RESET (without the
 # short) and it is a stock HP Prime again. --dry-run stops after step 3 and touches no USB.
+# --no-console stops after step 6, U-Boot up (tools/g2/backup/backup.sh opens the console and
+# the data port itself). The kit may be the read-only NAND backup kit (tools/g2/backup): the
+# same RAM boot, its Linux reads the NAND (and writes nothing); the plan says so.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 KIT=${PRISME_CACHE:-$HOME/.cache/prisme}/image/out-g2/kit
 DRY=0
+CONSOLE=1
 while [ $# -gt 0 ]; do
     case $1 in
         --kit) KIT=$2; shift 2 ;;
         --dry-run) DRY=1; shift ;;
-        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+        --no-console) CONSOLE=0; shift ;;
+        -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -49,21 +54,32 @@ echo "  $UUU: $("$UUU" -h 2>&1 | head -1)"
 
 # 3. The plan.
 size() { printf '%7d KiB' $(( $(stat -c %s "$KIT/$1") / 1024 )); }
+DTB=imx6ull-hp-prime-g2.dtb
+DTB_WHAT="device tree (NAND controller disabled)"
+LINUX_WHAT="Linux then gives a root shell on the same USB cable, and the Pr1sme launcher appears on the
+  screen. Nothing is written to the NAND, the fuses or the PMIC."
+if [ -f "$KIT/imx6ull-hp-prime-g2-backup.dtb" ]; then
+    DTB=imx6ull-hp-prime-g2-backup.dtb
+    DTB_WHAT="device tree (NAND READ-ONLY)"
+    LINUX_WHAT="THE NAND BACKUP KIT: Linux READS the calculator's NAND (a read-only partition; the kernel
+  refuses every write, erase and bad-block mark: tools/g2/check) and sends it to this computer on
+  a second USB serial port (tools/g2/backup/backup.sh receives it). Nothing is written to the
+  NAND, the fuses or the PMIC."
+fi
 cat <<EOF
 
 == 3. What will happen
   The calculator's boot ROM (in Serial Download mode) receives, over USB, into RAM only:
     u-boot-dtb.imx           $(size u-boot-dtb.imx)  ROM runs its DRAM set-up (DCD), copies U-Boot to RAM
     zImage                   $(size zImage)  -> RAM 0x80800000   Linux
-    imx6ull-hp-prime-g2.dtb  $(size imx6ull-hp-prime-g2.dtb)  -> RAM 0x83000000   device tree (NAND controller disabled)
+    $(printf '%-24s' $DTB) $(size $DTB)  -> RAM 0x83000000   $DTB_WHAT
     rootfs.cpio.uboot        $(size rootfs.cpio.uboot)  -> RAM 0x88000000   root filesystem (pr1sme, MicroPython, Giac)
   then starts U-Boot, which:
     - waits until this computer opens its USB console (step 7 does that);
     - prints the read-only diagnostics: hab_status, fuse shadow registers (read), boot mode,
       I2C probe, PMIC id and charger status (read), keypad registers (read);
     - after 5 s (press a key to stop at its prompt instead) boots Linux from RAM.
-  Linux then gives a root shell on the same USB cable, and the Pr1sme launcher appears on the
-  screen. Nothing is written to the NAND, the fuses or the PMIC.
+  $LINUX_WHAT
   To go back to HP OS: unplug, remove the short, press RESET (or power off).
   The console log is written to: $PWD/g2-ramboot-$(date +%Y%m%d)-*.log
 EOF
@@ -130,6 +146,10 @@ if [ $up = no ]; then
     exit 1
 fi
 echo "ramboot: U-Boot is up (USB console 0525:a4a7)." | tee -a "$LOG"
+if [ "$CONSOLE" = 0 ]; then
+    echo "ramboot: --no-console: stopping here (log: $LOG)."
+    exit 0
+fi
 
 # 7. The console.
 echo "== 7. USB console (Ctrl-] quits). Log: $LOG"
