@@ -202,7 +202,7 @@ moves; the backend writes only changed rows, through a 512-byte table.
 | Risk | Bricks? | Reversible? | Notes |
 |---|---|---|---|
 | RAM-only boot via ROM SDP | No (ROM is mask, re-enterable) | Yes, press RESET | Main residual risks: wrong PMIC regulator writes (over-voltage on SW1/LDOs) and ESD/shorts while the case is open. **Never write PF1550 voltage registers in early tests.** |
-| **Linux NAND driver during "RAM-only" boot** | Can corrupt HP data | Maybe not | `nand-on-flash-bbt` in the Prime DTS makes Linux **create and write a BBT in the last NAND blocks** if none exists. On stock HP NAND that **writes to HP's flash**, and it may mis-mark blocks as bad because HP's OOB layout differs. zephray added a `-nobbt` DTS for this reason. **For any first test, disable `&gpmi` in the DT and do not run U-Boot `nand` commands.** Read-only NAND use comes later, behind a reviewed driver config (no BBT write, `nand_bbt` read-only). |
+| **Linux NAND driver during "RAM-only" boot** | Can corrupt HP data | Maybe not | `nand-on-flash-bbt` in the Prime DTS makes Linux **create and write a BBT in the last NAND blocks** if none exists. On stock HP NAND that **writes to HP's flash**, and it may mis-mark blocks as bad because HP's OOB layout differs. zephray added a `-nobbt` DTS for this reason. **For any first test, disable `&gpmi` in the DT and do not run U-Boot `nand` commands.** Read-only NAND use comes later, behind a reviewed driver config (no BBT write, `nand_bbt` read-only). *That is the NAND backup kit (`tools/g2/backup`): no `nand-on-flash-bbt`, a read-only partition, `CONFIG_PR1SME_NAND_READONLY` (writes, erases, marks and BBT writes refused in the kernel), checked by `tools/g2/check.sh`.* |
 | Writing the NAND boot area (FCB/bootstream) | **Yes, soft-brick** (the pad-short SDP route always remains) | Yes, if a raw dump of the boot area exists, ROM SDP still works (open case), and HAB is open | Keep two bootstream copies (`kobs-ng` writes redundant copies). An HP OS update via the Connectivity Kit may overwrite our boot area (unknown). |
 | Full raw NAND restore | — | Unreliable | prinux's raw `nanddump --noecc --oob` backup is author-disclaimed. **Bug: `restore_nand.uu` restores only 0–256 MiB** of the 512 MiB backed up, and backup filenames are inconsistent (`.gz` only on the last chunk). **Do not use as-is.** |
 | Fuse (OCOTP) writes | **Permanent brick or lock** | **No** | Exclude every fuse-writing path from builds (U-Boot `CONFIG_CMD_FUSE=n`, no nvmem write). |
@@ -214,11 +214,32 @@ moves; the backend writes only changed rows, through a 512-byte table.
 
 ---
 
+## NAND facts to be filled from the backup (phase 2)
+
+The read-only backup (`tools/g2/backup`, docs/GUIDE.md "Backing up the calculator's storage")
+gives, per unit, the raw image (every page: 2048 data bytes then the 64-byte spare area, as stored)
+and the manifest. Phase 2 reads, on the computer, only the i.MX6UL/ULL boot ROM's **documented**
+NAND structures (reference manual, "NAND Flash boot"): no HP code is disassembled or run (ADR-0003).
+To fill in, with the unit's manifest as source:
+
+| Fact | From | Value |
+|---|---|---|
+| NAND chip ID, maker, ONFI or not | the console's `nand:` lines (manifest `kmsg*`) | to fill |
+| Factory bad blocks (Linux's in-RAM table, from the markers) | manifest `bad_blocks` | to fill |
+| Write-protect pin seen asserted by the chip | the patch's probe line (`write-protect pin …`) | to fill |
+| FCB: where (search area, stride, copies), its ECC | the raw image, blocks 0.. (FCB fingerprint `FCB ` at its documented offset, its own BCH) | to fill |
+| FCB fields: page/block sizes, ECC type and strength per block, metadata size, `Firmware1_startingPage`, `Firmware2_startingPage`, `PagesInFirmware1/2`, DBBT search start, bad-block marker byte/bit and its swap | the decoded FCB | to fill |
+| DBBT: where, the bad blocks it lists | the raw image (DBBT fingerprint `DBBT`) | to fill |
+| Boot streams: first and second copy positions and lengths (HP's bootloader, as bytes only) | FCB fields | to fill |
+| ECC layout of the boot streams vs Linux's BCH geometry | `boot-ecc.tsv` (pages Linux's ECC could correct) vs the FCB | to fill |
+| Where HP's filesystem starts; is there a Linux-style BBT (`Bbt0`/`1tbB`) | the raw image | to fill |
+| Blocks that read differently between two passes | manifest `flaky_blocks` | to fill |
+
 ## Open questions only hardware can answer
 
 1. Is HAB open on *our* units? Run `hab_status` from RAM-loaded U-Boot, or read OCOTP_CFG5 SEC_CONFIG read-only. Record the serial-number / date-code lot.
 2. What are BOOT_CFG / eFuse values and BT_FUSE_SEL? Read OCOTP and SRC_SBMR1/2, read-only.
-3. What is the stock HP NAND layout? Read the ROM FCB/DBBT and the bootstream positions, read-only, using standard i.MX structures, without disassembling HP code. Is there a Linux-style BBT? Which ECC/OOB scheme does HP use?
+3. What is the stock HP NAND layout? Read the ROM FCB/DBBT and the bootstream positions, read-only, using standard i.MX structures, without disassembling HP code. Is there a Linux-style BBT? Which ECC/OOB scheme does HP use? *The read-only backup kit (`tools/g2/backup`) takes the raw copy this needs; "NAND facts to be filled from the backup" lists what to read from it.*
 4. Does an HP firmware update rewrite the NAND boot area (FCB/bootstreams)? This decides whether a NAND-resident Pr1sme menu survives HP updates.
 5. Which touch controller and revision does each unit have (GT5688 vs others), and what is the panel glass / ILI9322 variant? *One unit: GT5688, firmware 0200 (§0).* Touch orientation against the screen: to check now that the screen works.
 6. Is UART1 exposed on test pads?

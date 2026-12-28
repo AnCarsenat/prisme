@@ -54,6 +54,18 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
   next RAM boot.
 - Milestone 2, next: On key and charger (PF1550 drivers, reviewed), idle power-off; then the
   dual-boot route (ADR-0001 tension, HARDWARE.md §1.2).
+- **Writing Pr1sme to the calculator** (route chosen 2026-12-28: chain-load, HP untouched), four
+  phases, each gated by the owner:
+  1. **read-only full NAND backup — prepared, untested on hardware**: `tools/image/build.sh
+     g2-backup` (the NAND backup kit: NAND controller in its tree only, one read-only partition,
+     `CONFIG_PR1SME_NAND_READONLY` kernel patch, no UBI/UBIFS/JFFS2, no writing tool; refused by
+     `tools/g2/check.sh` otherwise), `tools/g2/backup/backup.sh` (raw with spare areas, twice
+     compared, the boot area through ECC, two places);
+     [GUIDE.md](GUIDE.md#backing-up-the-calculators-storage-phase-1-read-only);
+  2. offline layout analysis on the computer (the ROM's FCB/DBBT and boot stream positions,
+     HARDWARE.md "NAND facts to be filled from the backup");
+  3. prove a restore (on the computer, then on the device, reviewed: `tools/recovery`);
+  4. install (chain-load, `tools/flash`, reviewed).
 - Confirm RAM size / NAND OOB layout on real units. (open questions)
 - Find and validate an install route (USB if one exists, else SoC recovery mode); verify **HP OS still
   boots** first.
