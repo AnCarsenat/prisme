@@ -6,7 +6,10 @@
 > steps that have been validated on the project's own calculators. Meanwhile, everything can be
 > tried in the simulator: see [Try it without a calculator](#try-it-without-a-calculator).
 > The one thing prepared for a real G2 is a **RAM-only first test** that writes nothing:
-> [First test on a G2](#first-test-on-a-g2-ram-boot-nothing-written) (untested on hardware).
+> [First test on a G2](#first-test-on-a-g2-ram-boot-nothing-written) (works on one unit), and
+> after it a **read-only backup of the calculator's storage**, the first step towards installing:
+> [Backing up the calculator's storage](#backing-up-the-calculators-storage-phase-1-read-only)
+> (untested on hardware).
 
 ## What installing does — and doesn't
 
@@ -368,6 +371,84 @@ folder (`g2-ramboot-*.log`: the whole console), and in particular:
 If anything goes wrong (no `15a2:0080`, uuu errors, no console), press RESET without the short:
 HP OS starts. Report what you saw.
 
+## Backing up the calculator's storage (phase 1, read-only)
+
+> **UNTESTED ON HARDWARE.** The first of four steps to put Pr1sme on the calculator next to HP OS
+> (the route chosen: Pr1sme chain-loads HP's bootloader, HP's bytes untouched). Each step waits for
+> the owner's go: (1) this backup, (2) its analysis on the computer, (3) proving a restore,
+> (4) the install. This step **reads** the calculator's storage and **writes nothing to it**.
+
+**What it does.** The same RAM boot as the [first test](#first-test-on-a-g2-ram-boot-nothing-written),
+with another kit, the *NAND backup kit*: its Linux can read the calculator's storage (the NAND
+chip: HP's bootloader, HP OS, your programs and data) and sends all of it, byte for byte, to the
+computer over the same USB cable. Then it reads it all **a second time** and compares: a block that
+reads differently is read twice more and reported, never silently accepted. The copy is kept in
+**two places** on the computer, checked. It is what makes every later step reversible: whatever
+happens later, this copy can put the calculator back exactly as it is today.
+
+**Why it cannot write.** It is the first time Pr1sme touches the NAND, so writing is ruled out at
+every level, and the kit's check (`tools/g2/check.sh`) refuses to run a kit where any level is
+missing: the whole chip is one **read-only** partition; the kernel refuses every write, erase and
+bad-block mark, sends the chip only read commands, and keeps the chip's write-protect pin
+asserted; no bad-block table is ever written (it is kept in memory); the kit carries no tool that
+writes flash; the program that reads it opens it read-only. Details: [`tools/g2/backup`](../tools/g2/backup/README.md).
+
+**What it does not do.** It changes nothing on the calculator, and it is not yet a way to restore
+(step 3 proves that, on the computer first). The copy holds HP's firmware and your data: it stays
+on your computer.
+
+### Before you start
+
+- Have done the [first test](#first-test-on-a-g2-ram-boot-nothing-written) once (the same risks
+  apply: opening the case, static electricity, the pad short; read them there).
+- Battery **above 50 %**, or charging.
+- About **1.2 GB free** on the computer (the copy is about 0.6 GB, kept twice); ideally a USB stick
+  for a third copy.
+- **Update the udev rule** of the first test (step 2 there) so that the modem manager of some
+  Linux desktops leaves the calculator's ports alone (it would otherwise send `AT` commands to
+  them while the copy runs): the second line becomes
+
+  ```
+  SUBSYSTEM=="tty", ATTRS{idVendor}=="0525", ATTRS{idProduct}=="a4a7", MODE="0660", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
+  ```
+
+  then `sudo udevadm control --reload && sudo udevadm trigger` (your decision, as before).
+
+### Steps
+
+1. **Build the backup kit** (about an hour the first time, in `~/.cache/prisme`, no sudo; the
+   RAM-boot kit is left as it is): `tools/image/build.sh g2-backup`. It must end with
+   `G2 kit check passed` and the kit's folder (`~/.cache/prisme/image/out-g2-backup/kit`).
+2. **See the plan without the calculator**: `tools/g2/backup/backup.sh --dry-run`. It checks the
+   kit, names the two folders and the time it will take.
+3. **Enter Serial Download mode** exactly as in the first test, steps 4 and 5 (case open, short
+   BOOT_MODE1, press RESET, remove the short; `lsusb` shows `15a2:0080`).
+4. **Run the backup**: `tools/g2/backup/backup.sh --serial ABCD` (`ABCD`: a short name for this
+   calculator, e.g. the last characters of the serial number on its back label; add
+   `--copy /media/…/your-stick` to put the second copy on a USB stick). Type `RAM BOOT` when asked.
+   Then do not touch the cable: progress lines show the block count and the time left.
+   - The RAM boot: under a minute. U-Boot and Linux start: about 30 seconds.
+   - The first read of the whole chip (528 MiB): **about 3 to 10 minutes** (the USB serial
+     port's speed).
+   - The boot area through ECC, then the second read and comparison: **2 to 5 minutes**.
+5. **Read the summary** it prints (also `summary.txt`): `complete, both reads agree` is the good
+   result. It names the two folders (`~/.local/share/pr1sme/backups/ABCD-<date>-<time>` and
+   `~/Pr1sme-backups/ABCD-<date>-<time>`), both checked against their `SHA256SUMS`.
+6. **Return to HP OS**: make sure nothing shorts the pad, press RESET. HP OS starts as before.
+7. **Keep the copies.** Put one more on a USB stick or another computer. Never edit them.
+
+### What to send back
+
+From the backup folder: **`summary.txt`, `manifest.txt` and `console.log`** (an issue on the
+Pr1sme repository). **Not the image** (`nand-raw.bin`): it holds HP's firmware and your own data;
+nobody needs it but you. The analysis of the chip's layout (step 2) asks for specific facts from it
+later, read on your computer.
+
+If it fails (no data port, many damaged frames, a timeout): nothing was written to the calculator;
+press RESET without the short and HP OS starts as before. The partial download is left in a
+hidden `.…partial` folder next to the backups (not a backup: delete it). Report the messages and
+the console log.
+
 ## Try it without a calculator
 
 Everything in Pr1sme today runs in the desktop simulator (Rust needed):
@@ -405,3 +486,4 @@ what QEMU does not model (the G2's own keypad, battery): [`tools/image/README.md
 | Boot menu key | Hardware bring-up (roadmap phase 4) |
 | Supported HP OS builds | Validation on real units |
 | The first RAM boot on a real G2 | A volunteer with a G2 ([First test](#first-test-on-a-g2-ram-boot-nothing-written)) |
+| The first full backup of a G2's NAND | The owner's go, then [Backing up](#backing-up-the-calculators-storage-phase-1-read-only); then phases 2-4 (analysis, restore, install) |

@@ -1,4 +1,4 @@
-# tools/g2 — the HP Prime G2 RAM-boot kit (milestones 1 and 2)
+# tools/g2 — the HP Prime G2 RAM-boot kit (milestones 1 and 2) and the NAND backup kit
 
 **Booted on one G2 (2026-12-27); the display (milestone 2) is untested on hardware.** Everything
 for testing on a real G2, prepared and checked on a computer: boot Pr1sme from the calculator's RAM over USB, write nothing to it. The human
@@ -12,7 +12,8 @@ procedure, risks and what to report: [`docs/GUIDE.md`](../../docs/GUIDE.md#first
 | `ramboot/ramboot.sh` | for the human: check, plan, exactly one `15a2:0080` device, typed `RAM BOOT`, uuu, then the console. `--dry-run` stops before touching USB. Never run by automation (AGENTS.md) |
 | `ramboot/console.py` | the USB serial console with a log file (stdlib Python); shows a bare line feed as CR LF (no staircase), logs the bytes as received |
 | `ramboot/build-uuu.sh` | NXP uuu `uuu_1.5.243` (commit pinned, BSD-3-Clause) and its tinyxml2 (zlib), built into `~/.cache/prisme/uuu` |
+| `backup/` | **the read-only NAND backup kit** (phase 1 of writing Pr1sme to the calculator): `backup.sh` RAM-boots the backup kit (`tools/image/build.sh g2-backup`) with `ramboot.sh --no-console` and copies the whole NAND to this computer, twice compared, into two folders; the reader on the calculator and the receiver ([README](backup/README.md)). `check.sh` recognises the backup kit (its `imx6ull-hp-prime-g2-backup.dtb`) and holds it to its own NAND rules: the NAND controller enabled in that tree only, without `nand-on-flash-bbt`, one read-only partition covering the chip; `CONFIG_PR1SME_NAND_READONLY` and the patch itself (every write, erase, lock and bad-block path returns `-EROFS`, only read commands reach the chip, write-protect pin kept asserted); MTD options from a short allow-list, no UBI/UBIFS/JFFS2/mtdblock/MTD tests/command-line partitions/partitioned master; no NAND writing tool or applet in the root filesystem (unpacked and listed); every other rule as above. The RAM-boot kit still refuses any NAND access |
 
-This kit lives outside `tools/flash` and `tools/recovery` on purpose: it flashes nothing.
+These kits live outside `tools/flash` and `tools/recovery` on purpose: they flash nothing (the backup kit reads the NAND, never writes it).
 A future dual-boot installer, which would write the NAND boot area, belongs there and needs the
 decision that follows this test (ADR-0001, ADR-0013).

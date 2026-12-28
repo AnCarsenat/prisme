@@ -123,6 +123,27 @@ It then assembles `~/.cache/prisme/image/out-g2/kit` (those files, U-Boot's DTB 
 [`external/board/g2/README.md`](external/board/g2/README.md). The human procedure:
 [`docs/GUIDE.md`](../../docs/GUIDE.md#first-test-on-a-g2-ram-boot-nothing-written).
 
+### The NAND backup kit (phase 1 of writing Pr1sme to the calculator, read-only)
+
+`tools/image/build.sh g2-backup` builds the **read-only NAND backup kit** in its own output,
+`~/.cache/prisme/image/out-g2-backup/kit` (the RAM-boot kit is untouched): the same U-Boot,
+RAM layout and root filesystem, but a Linux that can **read** the NAND —
+[`external/board/g2-backup`](external/board/g2-backup): the NAND controller enabled in this kit's
+device tree only (no `nand-on-flash-bbt`, the whole chip one `read-only` partition), the kernel
+patch `CONFIG_PR1SME_NAND_READONLY` (every write, erase and bad-block mark refused in the MTD core,
+the raw NAND core and the GPMI driver; only read commands reach the chip; the write-protect pin
+kept asserted), no UBI, UBIFS, JFFS2, mtdblock or MTD tests, BusyBox without its MTD writing
+applets, a second USB serial port for the data, and the reader `pr1sme-nanddump`
+([`tools/g2/backup`](../g2/backup)). The kit adds `busybox.config` and `nand-readonly.patch`
+(checked as text, and against the built kernel source by `build.sh`), and
+[`tools/g2/check.sh`](../g2/check.sh) refuses it unless every read-only layer holds. The human
+procedure: [`docs/GUIDE.md`](../../docs/GUIDE.md#backing-up-the-calculators-storage-phase-1-read-only).
+
+`tools/image/build.sh qemu-nandtest` builds a **test image, never a kit**: the QEMU kernel with
+the backup kit's MTD options and patch plus `nandsim` (a simulated NAND), BusyBox, the reader and
+a write prober; [`tools/g2/backup/tests/qemu-readonly-test.sh`](../g2/backup/tests/qemu-readonly-test.sh)
+boots it and proves the read-only layers on a running kernel and the whole backup pipeline.
+
 ## For CI (advice, not wired in)
 
 A full build is too slow for every pull request. Suggested: a separate workflow (nightly and on

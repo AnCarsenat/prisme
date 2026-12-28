@@ -1,0 +1,100 @@
+# Pr1sme's read-only NAND backup kit for the HP Prime G2 (tools/g2/backup, phase 1): the RAM-boot
+# kit of pr1sme_g2_defconfig, whose Linux can READ the NAND, and a data port to copy all of it
+# to the computer. Built by tools/image/build.sh g2-backup (its own output, out-g2-backup, and
+# kit), checked by tools/g2/check.sh, which refuses the kit unless every read-only layer holds.
+# Identical to pr1sme_g2_defconfig but for the lines marked "backup:".
+#
+# SAFETY RULES (binding; tools/g2/check.sh enforces them on the built files, not this comment):
+#   1. RAM boot only, as the RAM-boot kit: the U-Boot, its read-only command set and the RAM layout
+#      are the same.
+#   2. The NAND is read, never written: the NAND controller is enabled only in this kit's device
+#      tree (imx6ull-hp-prime-g2-backup.dts), without nand-on-flash-bbt, the whole chip one
+#      read-only partition; the kernel (board/g2-backup/linux) has CONFIG_PR1SME_NAND_READONLY
+#      (every write, erase and bad-block mark refused, in the MTD core, the raw NAND core and the
+#      GPMI driver) and no UBI, UBIFS, JFFS2, mtdblock, MTD tests or command-line partitions; the
+#      root filesystem has no NAND writing tool (board/g2-backup/busybox.fragment, post-build.sh).
+#   3. and 4. as pr1sme_g2_defconfig: no fuse (OCOTP) and no PF1550 voltage writes.
+
+# CPU
+BR2_arm=y
+BR2_cortex_a7=y
+BR2_ARM_EABIHF=y
+BR2_ARM_FPU_NEON_VFPV4=y
+
+# Toolchain: the project's Bootlin armv7-eabihf musl toolchain (GCC 15.3, musl 1.2.6,
+# headers 5.10), the one tools/giac/build-arm.sh downloads and Giac is built with.
+BR2_TOOLCHAIN_EXTERNAL=y
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
+BR2_TOOLCHAIN_EXTERNAL_PREINSTALLED=y
+BR2_TOOLCHAIN_EXTERNAL_PATH="$(PRISME_TC)"
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="arm-buildroot-linux-musleabihf"
+BR2_TOOLCHAIN_EXTERNAL_GCC_15=y
+BR2_TOOLCHAIN_EXTERNAL_HEADERS_5_10=y
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM_MUSL=y
+BR2_TOOLCHAIN_EXTERNAL_CXX=y
+BR2_TOOLCHAIN_EXTERNAL_OPENMP=y
+
+BR2_JLEVEL=4
+BR2_OPTIMIZE_S=y
+
+# System: BusyBox init, devtmpfs, no getty (board/common/rootfs-overlay/etc/inittab starts
+# pr1sme and a serial shell; board/g2/rootfs-overlay puts the shell on the USB serial port).
+# backup:
+BR2_TARGET_GENERIC_HOSTNAME="pr1sme-g2-backup"
+BR2_TARGET_GENERIC_ISSUE="Pr1sme"
+BR2_INIT_BUSYBOX=y
+# backup: BusyBox without its MTD/UBI writing applets.
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_PRISME_PATH)/board/g2-backup/busybox.fragment"
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS=y
+# BR2_TARGET_GENERIC_GETTY is not set
+BR2_SYSTEM_DHCP=""
+# No network on the G2 (the kernel has no IPv4/IPv6): no ifupdown scripts, so no
+# "Starting network: ... FAIL" at boot.
+# BR2_PACKAGE_IFUPDOWN_SCRIPTS is not set
+# backup: the data port's reader (pr1sme-nanddump) started by init on ttyGS1.
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_PRISME_PATH)/board/common/rootfs-overlay $(BR2_EXTERNAL_PRISME_PATH)/board/g2/rootfs-overlay $(BR2_EXTERNAL_PRISME_PATH)/board/g2-backup/rootfs-overlay"
+BR2_ROOTFS_DEVICE_TABLE="system/device_table.txt $(BR2_EXTERNAL_PRISME_PATH)/board/common/permissions.txt"
+# `reboot -s` (package/pr1sme-reboot-usb): restart into the boot ROM's USB loading mode.
+BR2_PACKAGE_PR1SME_REBOOT_USB=y
+# backup: installs pr1sme-nanddump and refuses a root filesystem with a NAND writing tool.
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_PRISME_PATH)/board/common/post-build.sh $(BR2_EXTERNAL_PRISME_PATH)/board/g2-backup/post-build.sh"
+
+# Kernel: the 6.18 long-term series as pinned (and hashed) by this Buildroot release.
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_LATEST_6_18=y
+BR2_LINUX_KERNEL_USE_DEFCONFIG=y
+BR2_LINUX_KERNEL_DEFCONFIG="imx_v6_v7"
+# Pr1sme's kernel patches (board/common/linux/patches: pr1sme-reboot-usb, `reboot -s`) and the
+# display's (board/g2/linux/patches: DRM mxsfb 8-bit serial RGB, the G2 panel driver).
+# backup: and CONFIG_PR1SME_NAND_READONLY (board/g2-backup/linux/patches).
+BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/board/g2-backup/linux/patches"
+# backup: MTD read-only, the second USB serial port.
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux.fragment $(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/linux.fragment $(BR2_EXTERNAL_PRISME_PATH)/board/g2-backup/linux/linux.fragment"
+BR2_LINUX_KERNEL_ZIMAGE=y
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+# backup: this kit's tree includes the RAM-boot kit's (both copied, only the backup one is used).
+BR2_LINUX_KERNEL_CUSTOM_DTS_PATH="$(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/imx6ull-hp-prime-g2.dts $(BR2_EXTERNAL_PRISME_PATH)/board/g2-backup/linux/imx6ull-hp-prime-g2-backup.dts"
+
+# Userspace: BusyBox (default). MicroPython (ADR-0015) is not Buildroot's package but the
+# pinned, tested static build of tools/micropython/build.sh --arm, installed by post-build.sh,
+# so the device runs exactly the interpreter Pr1sme's Python tests pass on.
+
+# Bootloader: mainline U-Boot (this Buildroot's pinned and hashed release) with the G2 board and
+# the read-only command set, board/g2/uboot/*.patch. Output: u-boot-dtb.imx (IVT + DCD for the ROM).
+BR2_TARGET_UBOOT=y
+BR2_TARGET_UBOOT_BUILD_SYSTEM_KCONFIG=y
+BR2_TARGET_UBOOT_LATEST_VERSION=y
+BR2_TARGET_UBOOT_PATCH="$(BR2_EXTERNAL_PRISME_PATH)/board/g2/uboot"
+BR2_TARGET_UBOOT_USE_DEFCONFIG=y
+BR2_TARGET_UBOOT_BOARD_DEFCONFIG="mx6ull_prime"
+BR2_TARGET_UBOOT_NEEDS_DTC=y
+BR2_TARGET_UBOOT_NEEDS_OPENSSL=y
+# BR2_TARGET_UBOOT_FORMAT_BIN is not set
+BR2_TARGET_UBOOT_FORMAT_DTB_IMX=y
+
+# Root filesystem: an initramfs only, also wrapped for U-Boot (rootfs.cpio.uboot: its size and
+# CRC32, checked by bootz before Linux starts).
+BR2_TARGET_ROOTFS_CPIO=y
+BR2_TARGET_ROOTFS_CPIO_GZIP=y
+BR2_TARGET_ROOTFS_CPIO_UIMAGE=y
+# BR2_TARGET_ROOTFS_TAR is not set

@@ -515,6 +515,361 @@ fn the_mxsfb_tuning_writes_only_lcdif_registers() {
     refused(&check_mxsfb_patch("+int x;\n"), "no tuning parameter");
 }
 
+// --- The read-only NAND backup kit (tools/g2/backup) ---------------------------------------
+
+#[test]
+fn the_backup_tree_reads_the_nand_and_the_ram_boot_kit_still_refuses_it() {
+    let good = check_dtb(&read("dtb-backup-good.dtb"), Dtb::LinuxBackup);
+    assert!(good.is_ok(), "{good:#?}");
+    assert!(
+        good.passed.iter().any(|p| p.contains("one partition, partition@0, the whole chip, read-only")),
+        "{good:#?}"
+    );
+    // The same tree is refused as a RAM-boot kit's (or as U-Boot's): no NAND there, ever.
+    refused(
+        &check_dtb(&read("dtb-backup-good.dtb"), Dtb::Linux),
+        "NAND controller /soc/nand-controller@1806000 is enabled",
+    );
+    refused(&check_dtb(&read("dtb-backup-good.dtb"), Dtb::UBoot), "is enabled");
+    // A backup tree with the NAND off reads nothing.
+    refused(&check_dtb(&read("dtb-good.dtb"), Dtb::LinuxBackup), "is disabled: the backup kit has nothing to read");
+}
+
+#[test]
+fn a_backup_tree_that_could_write_the_nand_is_refused() {
+    for (f, needle) in [
+        ("dtb-backup-writeable.dtb", "partitions/partition@0 is not read-only"),
+        ("dtb-backup-bbt.dtb", "nand-on-flash-bbt (Linux would write a bad-block table)"),
+        ("dtb-backup-two-parts.dtb", "has 2 partitions"),
+        ("dtb-backup-no-parts.dtb", "has children []"),
+        ("dtb-backup-small-part.dtb", "must be reg = <0x0 0x20000000> (the whole chip)"),
+        ("dtb-backup-chip-node.dtb", "exactly one, `partitions`, is allowed"),
+    ] {
+        refused(&check_dtb(&read(f), Dtb::LinuxBackup), needle);
+    }
+    // The other rules hold in the backup tree too.
+    refused(&check_dtb(&read("dtb-pmic-okay.dtb"), Dtb::LinuxBackup), "PMIC node");
+    refused(&check_dtb(&read("dtb-ocotp-okay.dtb"), Dtb::LinuxBackup), "fuse controller (OCOTP)");
+    refused(
+        &check_dtb(&read("dtb-gpio-poweroff.dtb"), Dtb::LinuxBackup),
+        "power-off node /soc/gpio-poweroff is enabled",
+    );
+    refused(&check_dtb(&read("dtb-snvs-poweroff-mask.dtb"), Dtb::LinuxBackup), "must set exactly SNVS_LPCR DP_EN|TOP");
+}
+
+#[test]
+fn the_backup_kernel_has_read_only_mtd_and_nothing_that_writes() {
+    let good = text("kernel-backup-good.config");
+    let r = check_kernel_config_of(&good, Kind::Backup);
+    assert!(r.is_ok(), "{r:#?}");
+    // The RAM-boot kit's rules refuse that kernel: it has MTD.
+    refused(&check_kernel_config(&good), "CONFIG_MTD=y is forbidden");
+    refused(&check_kernel_config(&good), "CONFIG_MTD_NAND_GPMI_NAND=y is forbidden");
+    // Every way to write, or to register a writeable device, is refused.
+    for (sym, needle) in [
+        ("MTD_PARTITIONED_MASTER", "CONFIG_MTD_PARTITIONED_MASTER=y is forbidden"),
+        ("MTD_CMDLINE_PARTS", "CONFIG_MTD_CMDLINE_PARTS=y is forbidden"),
+        ("MTD_TESTS", "CONFIG_MTD_TESTS=y is forbidden"),
+        ("MTD_NAND_NANDSIM", "CONFIG_MTD_NAND_NANDSIM=y is forbidden"),
+        ("MTD_BLOCK", "CONFIG_MTD_BLOCK=y is forbidden"),
+        ("MTD_OOPS", "CONFIG_MTD_OOPS=y is forbidden"),
+        ("MTD_UBI", "CONFIG_MTD_UBI=y is forbidden"),
+        ("UBIFS_FS", "CONFIG_UBIFS_FS=y is forbidden"),
+        ("JFFS2_FS", "CONFIG_JFFS2_FS=y is forbidden"),
+        ("PSTORE", "CONFIG_PSTORE=y is forbidden"),
+        ("MTD_SPI_NOR", "CONFIG_MTD_SPI_NOR=y is not one of the backup kit's read-only MTD options"),
+        ("MTD_NAND_VF610_NFC", "is not one of the backup kit's read-only MTD options"),
+        ("MODULES", "CONFIG_MODULES=y is forbidden"),
+        ("NVMEM_IMX_OCOTP", "CONFIG_NVMEM_IMX_OCOTP=y is forbidden"),
+        ("REGULATOR_PF1550", "CONFIG_REGULATOR_PF1550=y is forbidden"),
+        ("DEVMEM", "CONFIG_DEVMEM=y is forbidden"),
+    ] {
+        refused(&check_kernel_config_of(&format!("{good}CONFIG_{sym}=y\n"), Kind::Backup), needle);
+    }
+    let without = good.replace("CONFIG_PR1SME_NAND_READONLY=y\n", "");
+    refused(&check_kernel_config_of(&without, Kind::Backup), "CONFIG_PR1SME_NAND_READONLY=y is required");
+    let without = good.replace("CONFIG_MTD_OF_PARTS=y\n", "");
+    refused(&check_kernel_config_of(&without, Kind::Backup), "CONFIG_MTD_OF_PARTS=y is required");
+}
+
+const READONLY_PATCH: &str =
+    "tools/image/external/board/g2-backup/linux/patches/0001-mtd-add-PR1SME_NAND_READONLY-a-read-only-MTD-and-raw.patch";
+
+#[test]
+fn the_readonly_patch_refuses_every_write_erase_and_mark() {
+    let patch = repo(READONLY_PATCH);
+    let r = check_nand_readonly_patch(&patch);
+    assert!(r.is_ok(), "{r:#?}");
+    // Each required guard is found where it should be.
+    let guards = patch_guards(&patch);
+    for (file, func) in READONLY_GUARDS {
+        assert!(guards.iter().any(|g| g.file == *file && g.function == *func), "{file} {func}: {guards:#?}");
+    }
+    let swap = |from: &str, to: &str| {
+        assert!(patch.contains(from), "{from}");
+        check_nand_readonly_patch(&patch.replacen(from, to, 1))
+    };
+    let guard =
+        "+\tif (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))\n+\t\treturn -EROFS;\t/* Pr1sme backup kit: read-only */\n";
+    // A guard removed (the first: mtd_erase), or returning something else.
+    refused(&swap(guard, ""), "mtd_erase() does not start by returning -EROFS");
+    let ret0 = "+\tif (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))\n+\t\treturn 0;\n";
+    refused(&swap(guard, ret0), "mtd_erase() does not start by returning -EROFS");
+    // A program command let through, data out allowed, unknown commands allowed.
+    refused(
+        &swap("+\t\tcase NAND_CMD_RESET:\n", "+\t\tcase NAND_CMD_RESET:\n+\t\tcase NAND_CMD_SEQIN:\n"),
+        "the commands allowed",
+    );
+    refused(
+        &swap("+\t\tif (instr->type == NAND_OP_DATA_OUT_INSTR)\n+\t\t\treturn false;\n", ""),
+        "data sent to the chip",
+    );
+    refused(&swap("+\t\tdefault:\n+\t\t\treturn false;\n", "+\t\tdefault:\n+\t\t\tbreak;\n"), "unknown commands");
+    refused(&swap("!pr1sme_nand_op_reads_only(op))", "0)"), "nand_exec_op() does not refuse");
+    refused(
+        &swap(
+            "+\tif (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))\n+\t\treturn 0;\t/* Pr1sme backup kit: timing mode 0",
+            "+\tif (0)\n+\t\treturn 0;\t/* x",
+        ),
+        "SET_FEATURES",
+    );
+    // The write-protect pin released after all.
+    refused(
+        &swap(
+            "+\tif (!IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))\n+\t\twritel(BM_GPMI",
+            "+\tif (1)\n+\t\twritel(BM_GPMI",
+        ),
+        "write-protect pin",
+    );
+    // The option on by default; a write added.
+    refused(&swap("+\tbool \"Refuse every write", "+\tdefault y\n+\tbool \"Refuse every write"), "no default");
+    refused(
+        &swap("+\t\tdev_info(this->dev,", "+\t\tnand_prog_page_op(chip, 0, 0, NULL, 0);\n+\t\tdev_info(this->dev,"),
+        "nand_prog_page",
+    );
+    refused(&check_nand_readonly_patch("+int x;\n"), "does not start by returning -EROFS");
+}
+
+#[test]
+fn busybox_without_its_nand_writing_applets() {
+    assert!(check_busybox_config(&text("busybox-good.config")).is_ok());
+    for sym in ["NANDWRITE", "FLASHCP", "FLASH_ERASEALL", "FLASH_LOCK", "FLASH_UNLOCK", "UBIRENAME", "UBIATTACH"] {
+        let cfg = format!("{}CONFIG_{sym}=y\n", text("busybox-good.config"));
+        refused(&check_busybox_config(&cfg), &format!("CONFIG_{sym}=y is forbidden"));
+    }
+    // The kit's fragment turns every one of them off.
+    let frag = repo("tools/image/external/board/g2-backup/busybox.fragment");
+    for sym in [
+        "NANDWRITE",
+        "FLASHCP",
+        "FLASH_ERASEALL",
+        "FLASH_LOCK",
+        "FLASH_UNLOCK",
+        "UBIATTACH",
+        "UBIDETACH",
+        "UBIMKVOL",
+        "UBIRMVOL",
+        "UBIRSVOL",
+        "UBIUPDATEVOL",
+        "UBIRENAME",
+    ] {
+        assert!(frag.contains(&format!("# CONFIG_{sym} is not set")), "{sym}");
+    }
+}
+
+/// A newc cpio archive of these files.
+fn cpio(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut add = |name: &str, data: &[u8]| {
+        let hdr = format!(
+            "070701{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}",
+            1,
+            0o100755,
+            0,
+            0,
+            1,
+            0,
+            data.len(),
+            0,
+            0,
+            0,
+            0,
+            name.len() + 1,
+            0
+        );
+        out.extend(hdr.as_bytes());
+        out.extend(name.as_bytes());
+        out.push(0);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+        out.extend(data);
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
+    };
+    for (n, d) in files {
+        add(n, d);
+    }
+    add("TRAILER!!!", b"");
+    out
+}
+
+const BUSYBOX: &[u8] = b"\x7fELF...\0[\0[[\0cat\0dd\0getty\0ls\0sh\0";
+const INITTAB: &[u8] = b"::respawn:/usr/sbin/pr1sme-nanddump serve /dev/ttyGS1 /dev/mtd0\n";
+
+fn rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut files: Vec<(&str, &[u8])> =
+        vec![("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nanddump", b"\x7fELF reader"), ("etc/inittab", INITTAB)];
+    files.extend_from_slice(extra);
+    cpio(&files)
+}
+
+#[test]
+fn the_backup_root_filesystem_has_no_nand_writing_tool() {
+    let r = check_backup_rootfs(&rootfs(&[]));
+    assert!(r.is_ok(), "{r:#?}");
+    for name in [
+        "usr/sbin/nandwrite",
+        "usr/sbin/flash_erase",
+        "usr/sbin/flashcp",
+        "usr/sbin/kobs-ng",
+        "usr/sbin/ubiformat",
+        "usr/sbin/mtd_debug",
+        "usr/sbin/mtd-rotest",
+        "usr/sbin/flash_otp_write",
+    ] {
+        refused(&check_backup_rootfs(&rootfs(&[(name, b"x")])), "a NAND, MTD or UBI writing tool");
+    }
+    refused(&check_backup_rootfs(&rootfs(&[("lib/modules/nandsim.ko", b"x")])), "a kernel module");
+    // A BusyBox with a writing applet built in (its link left out of the archive).
+    let bb = b"\x7fELF...\0[\0cat\0flashcp\0getty\0".as_slice();
+    let c = cpio(&[("bin/busybox", bb), ("usr/sbin/pr1sme-nanddump", b"\x7fELF"), ("etc/inittab", INITTAB)]);
+    refused(&check_backup_rootfs(&c), "BusyBox has the applet flashcp");
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("etc/inittab", INITTAB)]);
+    refused(&check_backup_rootfs(&c), "no /usr/sbin/pr1sme-nanddump");
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nanddump", b"\x7fELF"), ("etc/inittab", b"")]);
+    refused(&check_backup_rootfs(&c), "/etc/inittab does not start pr1sme-nanddump");
+    refused(&check_backup_rootfs(b"not a cpio"), "cpio");
+}
+
+/// A fake backup kit: the RAM-boot fake kit with the backup tree, kernel, BusyBox
+/// configuration, the shipped read-only patch and the backup script.
+fn backup_kit(name: &str) -> PathBuf {
+    let dir = kit(name, 0x021B_0000, &repo("tools/g2/backup/ramboot.uu"));
+    fs::remove_file(dir.join(LINUX_DTB)).unwrap();
+    fs::write(dir.join(BACKUP_DTB), read("dtb-backup-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-backup-good.config")).unwrap();
+    fs::write(dir.join("busybox.config"), read("busybox-good.config")).unwrap();
+    fs::write(dir.join("nand-readonly.patch"), repo(READONLY_PATCH)).unwrap();
+    dir
+}
+
+#[test]
+fn a_good_backup_kit_passes_and_its_parts_are_each_required() {
+    let dir = backup_kit("backup-good");
+    assert_eq!(kit_kind(&dir), Kind::Backup);
+    let r = check_kit_with(&dir, Some(&rootfs(&[])));
+    assert!(r.is_ok(), "{r:#?}");
+    // Its root filesystem must be checked.
+    refused(&check_kit_with(&dir, None), "must be checked");
+    refused(&check_kit_with(&dir, Some(&rootfs(&[("usr/sbin/nandwrite", b"x")]))), "writing tool");
+    // A writeable partition in the kit's tree.
+    fs::write(dir.join(BACKUP_DTB), read("dtb-backup-writeable.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "is not read-only");
+    fs::write(dir.join(BACKUP_DTB), read("dtb-backup-good.dtb")).unwrap();
+    // The patch or the option missing.
+    fs::write(dir.join("nand-readonly.patch"), "").unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "nand-readonly.patch");
+    fs::write(dir.join("nand-readonly.patch"), repo(READONLY_PATCH)).unwrap();
+    let cfg = text("kernel-backup-good.config").replace("CONFIG_PR1SME_NAND_READONLY=y\n", "");
+    fs::write(dir.join("linux.config"), cfg).unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "CONFIG_PR1SME_NAND_READONLY=y is required");
+    fs::write(dir.join("linux.config"), read("kernel-backup-good.config")).unwrap();
+    // The RAM-boot kit's tree beside it, or loaded by its script.
+    fs::write(dir.join(LINUX_DTB), read("dtb-good.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "one tree per kit");
+    fs::remove_file(dir.join(LINUX_DTB)).unwrap();
+    let uu = repo("tools/g2/backup/ramboot.uu").replace(BACKUP_DTB, LINUX_DTB);
+    fs::write(dir.join("ramboot.uu"), uu).unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "loads imx6ull-hp-prime-g2.dtb, which is not a kit image");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_ram_boot_kit_with_a_nand_kernel_is_still_refused() {
+    // The backup kit's kernel or tree in a RAM-boot kit (no backup tree there): refused.
+    let dir = kit("ramboot-with-mtd", 0x021B_0000, &real_script());
+    assert_eq!(kit_kind(&dir), Kind::RamBoot);
+    fs::write(dir.join("linux.config"), read("kernel-backup-good.config")).unwrap();
+    refused(&check_kit(&dir), "CONFIG_MTD=y is forbidden");
+    fs::write(dir.join("linux.config"), read("kernel-good.config")).unwrap();
+    fs::write(dir.join(LINUX_DTB), read("dtb-backup-good.dtb")).unwrap();
+    refused(&check_kit(&dir), "NAND controller /soc/nand-controller@1806000 is enabled");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The repository's backup sources follow the rules: the tree, the kernel fragment, the
+/// script, init, the reader's MTD code.
+#[test]
+fn the_repository_backup_sources_follow_the_rules() {
+    let dts = repo("tools/image/external/board/g2-backup/linux/imx6ull-hp-prime-g2-backup.dts");
+    assert!(!dts.lines().any(|l| l.trim_start().starts_with("nand-on-flash-bbt")), "no nand-on-flash-bbt");
+    assert!(dts.contains("\t\t\treg = <0x0 0x20000000>;\n\t\t\tread-only;\n"), "the whole chip, read-only");
+    assert!(dts.contains("#include \"imx6ull-hp-prime-g2.dts\""), "the RAM-boot kit's tree, unchanged");
+    let frag = repo("tools/image/external/board/g2-backup/linux/linux.fragment");
+    let cfg = parse_config(&frag);
+    for (sym, _) in BACKUP_KERNEL_REQUIRED {
+        assert_eq!(cfg.get(*sym).map(String::as_str), Some("y"), "{sym}");
+    }
+    for (pat, _) in BACKUP_KERNEL_FORBIDDEN {
+        let p = pat.trim_end_matches('*');
+        assert!(!cfg.iter().any(|(k, v)| k.starts_with(p) && v == "y"), "{pat}");
+    }
+    for k in cfg.keys().filter(|k| k.starts_with("MTD") && cfg[*k] == "y") {
+        assert!(BACKUP_MTD_ALLOWED.contains(&k.as_str()), "{k}");
+    }
+    for sym in ["MTD_CMDLINE_PARTS", "MTD_PARTITIONED_MASTER", "MTD_TESTS", "MTD_UBI", "UBIFS_FS", "JFFS2_FS"] {
+        assert!(frag.contains(&format!("# CONFIG_{sym} is not set")), "{sym}");
+    }
+    let (r, cmds) = parse_uuu(&repo("tools/g2/backup/ramboot.uu"));
+    assert!(r.is_ok(), "{r:#?}");
+    assert!(cmds.contains(&Sdp::Write(BACKUP_DTB.into(), 0x8300_0000)));
+    // Same RAM loads as the RAM-boot kit's, but the tree.
+    let (_, normal) = parse_uuu(&real_script());
+    let swapped: Vec<Sdp> = normal
+        .into_iter()
+        .map(|c| match c {
+            Sdp::Write(f, a) if f == LINUX_DTB => Sdp::Write(BACKUP_DTB.into(), a),
+            c => c,
+        })
+        .collect();
+    assert_eq!(cmds, swapped);
+    let inittab = repo("tools/image/external/board/g2-backup/rootfs-overlay/etc/inittab");
+    assert!(inittab.lines().any(|l| l == "::respawn:/usr/sbin/pr1sme-nanddump serve /dev/ttyGS1 /dev/mtd0"));
+    let r = check_nanddump_source(&repo("tools/g2/backup/src/mtd.rs"));
+    assert!(r.is_ok(), "{r:#?}");
+    let src = repo("tools/g2/backup/src/mtd.rs");
+    refused(
+        &check_nanddump_source(&src.replace(".read(true).open(path)", ".read(true).write(true).open(path)")),
+        "opens for writing",
+    );
+    refused(
+        &check_nanddump_source(&src.replacen("MEMGETBADBLOCK, &mut ofs", "MEMSETBADBLOCK, &mut ofs", 1)),
+        "MEMSETBADBLOCK",
+    );
+    refused(
+        &check_nanddump_source(&src.replace("if info.flags & MTD_WRITEABLE != 0 {", "if false {")),
+        "writeable MTD device is not refused",
+    );
+    // The QEMU test image is never a kit: its kernel has nandsim and command-line partitions.
+    let test = repo("tools/g2/backup/tests/qemu/nandtest.fragment") + &frag;
+    refused(
+        &check_kernel_config_of(&format!("CONFIG_ARM=y\nCONFIG_SOC_IMX6UL=y\n{test}"), Kind::Backup),
+        "MTD_NAND_NANDSIM",
+    );
+}
+
 /// On and Off: only the SNVS's own power key and power-off, exactly as mainline describes them
 /// (LPCR DP_EN|TOP, KEY_POWER, no long-press rewrite); no other power-off; the PMIC stays off.
 #[test]
