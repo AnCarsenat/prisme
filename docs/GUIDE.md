@@ -530,6 +530,123 @@ start as before. Do not go on to step 4; send the logs. If block 3 itself is lef
 summary says which pages differ), the calculator still boots; the same command can be run again,
 and the backup still holds the right bytes.
 
+## Phase 4a: installing the loader
+
+> **UNTESTED ON HARDWARE. IT REWRITES THE BOOT AREA (blocks 0..3).** Step 4 of the four (backup,
+> analysis, prove a restore, **install**), part a: a small loader of Pr1sme's, started by the boot
+> ROM, that starts HP OS exactly as before when no key is held, and gives the **USB loading mode
+> without opening the case** when **2** is held. Nothing of Pr1sme itself goes into the NAND yet
+> (that comes after the evidence of `install-design.md` §8.1). Needs the owner's go, and this PR's
+> review.
+
+**What it writes.** Blocks 0..3 hold the four copies of the boot ROM's FCB (the table that tells
+the ROM what to boot). The install rewrites each of them as: **HP's FCB with four fields changed**
+(Firmware 1 = the loader, in the same block; Firmware 2 = HP's own bootloader, unchanged on the
+chip), then the loader's pages (about 10 pages, under 20 KiB). **Nothing else is written**: HP's
+bootloader, HP OS and its data are not touched. If the ROM cannot read the loader, it starts HP's
+bootloader itself (its Firmware 2).
+
+**What the calculator does afterwards** (the loader, `platform/g2-loader`):
+
+| At power-on or RESET | What happens |
+|---|---|
+| no key | HP OS starts, as before (the loader reads HP's bootloader from NAND as the ROM did and starts it) |
+| **1** held | HP OS, once you let go of 1 |
+| **2** held | **USB loading mode**: the computer shows `15a2:0080`; RAM-boot any kit as usual, **without opening the case** |
+| **3** held | reserved for the boot menu (phase 4b); USB loading mode for now |
+| any other key (HP's Symb, C+F+O...), or several keys | HP OS at once, the keys still held for HP |
+
+If the loader cannot start HP itself (it checks its own NAND reader first, then every page and
+header), it asks the ROM to start HP's bootloader (one extra reset); if even that comes back, it
+goes to the USB loading mode, so the computer can always uninstall. It never writes the NAND, the
+fuses or the PMIC.
+
+**What stops anything else from being written.** The install kit is the restore kit of phase 3
+with the window widened to **blocks 0..3** (`tools/g2/check.sh` refuses it otherwise): the whole
+chip one read-only partition plus one writeable partition of blocks 0..3; the kernel refuses every
+erase and write outside them, down to the commands sent to the chip; the write-protect pin is
+released only while one of them is erased or programmed. The tool on the calculator writes only in
+a plan the computer declares (block 3 first, block 0 last); the computer writes only if blocks 0..3
+are **exactly** your backup's, only images it built from your backup and checked by decoding them
+again (the whole chip after the install, as the ROM would read it), and only after you type
+`INSTALL LOADER`. Each block is erased, programmed, read back and compared before the next one;
+**block 0, the copy the ROM reads first, is written last**: until then HP boots from its own,
+untouched copy. Details: [`tools/g2/install`](../tools/g2/install/README.md).
+
+### Before you start
+
+- Phases 1 and 3 done: a backup in two places, and `RESTORE PROVEN` on this calculator.
+- The same set-up (case open, the pad short, udev rules; add `0525:a4a7` interface 02 as for the
+  restore), battery above 50 %, nothing else showing up as `15a2:0080` or `0525:a4a7`.
+- Keep the case open for this first install: the pad short is the way back if anything goes wrong.
+
+### Steps
+
+1. **Build the install kit**: `tools/image/build.sh g2-install` (ends with `G2 kit check passed`,
+   kit in `~/.cache/prisme/image/out-g2-install/kit`).
+2. **See the plan without the calculator**:
+   `tools/g2/install/install.sh --backup ~/.local/share/pr1sme/backups/ABCD-… --dry-run`. It checks
+   the backup, builds the loader (`build-loader.sh`) and the install images, and checks them: every
+   line `ok`, in particular `the loader's own logic over that chip ... = tools/g2/layout's reading:
+   yes`. The images go next to the backup (`ABCD-…-loader-images`).
+3. **Enter Serial Download mode** (short BOOT_MODE1, RESET, remove the short; `lsusb` shows
+   `15a2:0080`).
+4. **Run it** without `--dry-run`. Type `RAM BOOT`. After about a minute it shows blocks 0..3:
+   **all four must say `HP's (the backup's bytes)`**, or it stops and writes nothing.
+5. **Type `INSTALL LOADER`.** It writes blocks 3, 2, 1, 0 (a few seconds), then reads them back.
+6. **Read the summary**: every line `ok`, and `INSTALLED`.
+7. **First start**: remove the short, press **RESET with no key held**: HP OS should start as before
+   (perhaps half a second later). Then **hold 2, press RESET, keep 2 held a second**: `lsusb` shows
+   `15a2:0080`; `tools/g2/ramboot/ramboot.sh` RAM-boots Pr1sme as usual, case closed.
+8. Try **1** + RESET (HP once you let go) and **3** + RESET (USB mode too, for now).
+
+### Uninstalling (the undo)
+
+`tools/g2/install/uninstall.sh --backup ~/.local/share/pr1sme/backups/ABCD-…`: get the calculator
+into USB loading mode (**hold 2 at RESET**, or the pad short), type `RAM BOOT`, check what blocks
+0..3 hold, type `UNINSTALL LOADER`: every block that differs from the backup is put back (3, 2, 1, 0),
+read back and compared. `UNINSTALLED` means blocks 0..3 are byte for byte the backup's: the NAND is
+exactly as backed up. It needs only the backup (no loader build). Right after a failed install, while
+the install kit still runs, add `--no-ramboot`. If a block holds something it does not recognise (an
+interruption in the middle of a page), it asks for `--allow-unknown`.
+
+### If something goes wrong
+
+- **The install stops with `FAIL`**: unless the summary says block 0 was written, HP's own FCB copy 0
+  is untouched and HP boots as before. Run `uninstall.sh --backup … --no-ramboot` right away.
+- **HP does not start after the install** (blank screen, nothing): hold **2** and press RESET; if
+  `15a2:0080` shows, run `uninstall.sh`. If not (the keypad is not read as expected), use the pad
+  short + RESET (the ROM's Serial Download does not depend on the NAND at all) and `uninstall.sh`.
+  Then send the logs: this is exactly what the facts below help explain.
+- **Power lost during the install or uninstall**: at most one block is half written; the others hold
+  a whole FCB (HP's or ours, both start HP). Run `uninstall.sh` (with `--allow-unknown` if asked).
+
+### What to send back
+
+The logs next to the backup folder: `ABCD-…-install-<date>.log` (and `.log.hello`), `…-console.log`
+(the kernel's `pr1sme: write window blocks 0..3 …` line), the same for an uninstall. Block checksums
+and kernel messages only. **Not** the backup, **not** the `-loader-images` folder (it holds HP's FCB).
+
+## Phase 4b facts (read-only)
+
+The boot menu (RESET opens it, `install-design.md` §8.2) needs facts only the calculator can give
+(H1..H7). `tools/g2/facts/facts.sh --label NAME` RAM-boots the **normal** kit, stops U-Boot at its
+prompt and sends only `md` (memory display) commands: the reset status, the boot-mode registers,
+the SNVS registers, the watchdog's reset reason, the keypad, on-chip RAM (and the loader's
+breadcrumb at `0x00918000`). Nothing is written. Run it once per situation, each time getting into
+Serial Download mode the way the label says (pad short, or after the install by holding 2):
+
+| Label | How the calculator was started just before | Fact |
+|---|---|---|
+| `on` | from off, with On | H1, H2, H3 |
+| `reset` | with RESET | H1, H2, H3 |
+| `reset-1`, `reset-2`, `reset-3` | RESET while holding 1, 2 or 3 (and the short) | H6: is the key still read as held? |
+| `watchdog` | `reboot -s` in Pr1sme | H2 |
+| `after-hp` | after HP OS ran a while (then RESET + short) | H7: SNVS registers HP uses |
+
+`--dry-run` prints the commands without touching USB. Send back the files in
+`~/.local/share/pr1sme/facts/` with their labels.
+
 ## Try it without a calculator
 
 Everything in Pr1sme today runs in the desktop simulator (Rust needed):
@@ -564,7 +681,7 @@ what QEMU does not model (the G2's own keypad, battery): [`tools/image/README.md
 |---|---|
 | Check / install / uninstall / recover commands | PrimeLink's Pr1sme backend (ADR-0012) and the installer (ADR-0013) |
 | How the installer reaches the boot area | Validating a route on real units (open question in `DECISIONS.md`) |
-| Boot menu (RESET opens it; 1, 2 or 3 held while pressing RESET) | The design ([`pr1sme/install-design.md`](pr1sme/install-design.md) §8.2) and its hardware facts H1–H7 |
+| Boot menu (RESET opens it; 1, 2 or 3 held while pressing RESET) | Phase 4a (the loader: 1 = HP, 2 = USB mode, 3 = USB mode for now) is [implemented, untested](#phase-4a-installing-the-loader); the menu (4b) needs the [hardware facts H1–H7](#phase-4b-facts-read-only) |
 | Supported HP OS builds | Validation on real units |
 | The first RAM boot on a real G2 | A volunteer with a G2 ([First test](#first-test-on-a-g2-ram-boot-nothing-written)) |
 | The first full backup of a G2's NAND | The owner's go, then [Backing up](#backing-up-the-calculators-storage-phase-1-read-only); then phases 2-4 (analysis, restore, install) |
