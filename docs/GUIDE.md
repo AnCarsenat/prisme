@@ -227,6 +227,11 @@ console stays usable. In the console:
 - `cat /sys/class/graphics/fb0/virtual_size` should read `320,240`;
 - `cat /sys/class/backlight/backlight/brightness` (0–255) can be changed with `echo 40 > …`.
 
+**If Pr1sme hangs**, from the console: `killall pr1sme`. Init starts it again a second later
+(`pr1sme-session: pr1sme exited …; restarting`), your files are kept; `killall -9 pr1sme` if it
+does not stop. From the screen, **Settings > System > Restart Pr1sme** does the same (it asks
+first; not during an exam).
+
 **The first test on a G2 (2026-12-27, with the kit of PR #74)** showed the launcher, sharp, but
 shifted about one column to the left (the left column and the clock missing, a dark then a light
 band on the right), with the colours wrong (the cream paper lavender, the red marks blue) and a
@@ -245,6 +250,7 @@ What to report about the screen: a photo, and which of these you see:
 | Washed out, too dark, banding in the grey steps | the panel's VCOM, contrast, brightness or gamma (next section) |
 | Mirrored or upside down | the panel's scan direction: report it (not tunable yet) |
 | Rolling, striped or noisy | the clock edge: `pr1sme-display clk=0`, then `clk=1` |
+| White screen, no launcher, but the console works | run `pr1sme-display apply` (one display off/on cycle; the boot does it once since the first-boot white screen of 2026-12-28) and report it |
 | Backlight on, but white or black, no picture | the panel did not take its setup (SPI) or gets no 3.3 V (PMIC LDO1 off): send `dmesg` and, from U-Boot (press a key during its 5 seconds), `i2c dev 0; i2c md 0x08 0x4c 8` (read-only) |
 | Completely dark, backlight off | the backlight did not start: `dmesg`, `ls /sys/class/backlight` |
 | No `fb0` (`pr1sme-session: no /dev/fb0` in the console) | the display driver did not probe: `dmesg` |

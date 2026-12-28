@@ -1,6 +1,6 @@
 //! Settings, in four tabs: **Calc** (angle, CAS results, entry), **Display** (theme,
-//! brightness), **System** (date, time, battery, engine, build; reset settings, restart to HP
-//! OS, restart into USB loading mode) and **Exam**
+//! brightness), **System** (date, time, battery, engine, build; reset settings, restart
+//! Pr1sme, restart to HP OS, restart into USB loading mode) and **Exam**
 //! (exam mode: which apps it blocks, what happens to your files, a password to leave early, a
 //! time limit; and whether this build is an official release). The exam settings are locked
 //! while exam mode runs.
@@ -8,6 +8,10 @@
 //! Keys: ←→ or 1–4 change tab, ↑↓ choose a setting, Enter changes it, + and − set brightness,
 //! Esc leaves. Touch: tap a tab, tap a setting (brightness: left half darker, right half
 //! brighter). Reset, restart and exam mode ask first.
+//!
+//! **Restart Pr1sme** closes Pr1sme and starts it again, the calculator staying on
+//! ([`AppAction::RestartPr1sme`]): files are kept, settings and open apps start fresh. The same
+//! exam rule as the restart to HP OS below (a restart would end the exam).
 //!
 //! **Restart to HP OS** closes Pr1sme and restarts the calculator into HP's own system
 //! ([`AppAction::RestartToHpOs`]). Not during an exam: the row then says to leave exam mode
@@ -40,6 +44,10 @@ const TABS: [&str; 4] = ["Calc", "Display", "System", "Exam"];
 const PAGES: [&str; 4] = [">Page 1/4", ">Page 2/4", ">Page 3/4", ">Page 4/4"];
 /// Right edge of the labels; fields start after it.
 const LABEL_RIGHT: i32 = 128;
+const PRISME_LABEL: &str = "Restart Pr1sme";
+/// The question before restarting Pr1sme itself. Settings live in memory: they start fresh.
+const PRISME_QUESTION: &str =
+    "Restart Pr1sme? Your files are kept (saved first); settings and open apps start fresh. The calculator stays on.";
 const RESTART_LABEL: &str = "Restart to HP OS";
 /// The restart question: Pr1sme runs from RAM, and a BOOT_MODE1 short left in place would
 /// bring the ROM's USB loading mode back instead of HP OS (docs/GUIDE.md).
@@ -61,6 +69,7 @@ enum Action {
     Theme,
     Brightness,
     Reset,
+    RestartPrisme,
     RestartHpOs,
     RestartUsb,
     Exam,
@@ -74,6 +83,7 @@ enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ask {
     Reset,
+    RestartPrisme,
     RestartHpOs,
     RestartUsb,
     EnterExam,
@@ -153,6 +163,11 @@ impl Settings {
                 Row::Info("CAS engine", self.cas_engine.clone()),
                 Row::Info("Build", self.build.describe()),
                 Row::Act(Action::Reset, "Reset settings", "Reset".into()),
+                if sys.exam {
+                    Row::Info(PRISME_LABEL, "leave exam mode first".into())
+                } else {
+                    Row::Act(Action::RestartPrisme, PRISME_LABEL, "Restart".into())
+                },
                 if sys.exam {
                     Row::Info(RESTART_LABEL, "leave exam mode first".into())
                 } else {
@@ -349,6 +364,8 @@ impl Settings {
                     if up { (sys.brightness + 10).min(100) } else { sys.brightness.saturating_sub(10).max(10) };
             }
             Action::Reset => self.ask = Some(Ask::Reset),
+            Action::RestartPrisme if !sys.exam => self.ask = Some(Ask::RestartPrisme),
+            Action::RestartPrisme => {}
             Action::RestartHpOs if !sys.exam => self.ask = Some(Ask::RestartHpOs),
             Action::RestartHpOs => {}
             Action::RestartUsb if !sys.exam => self.ask = Some(Ask::RestartUsb),
@@ -377,6 +394,8 @@ impl Settings {
         match self.ask.take() {
             Some(Ask::Reset) => sys.reset_settings(),
             // Exam mode may have started since the question (a script, a timer): ask again later.
+            Some(Ask::RestartPrisme) if sys.exam => self.message = Some("Leave exam mode first."),
+            Some(Ask::RestartPrisme) => return AppAction::RestartPr1sme,
             Some(Ask::RestartHpOs) if sys.exam => self.message = Some("Leave exam mode first."),
             Some(Ask::RestartHpOs) => return AppAction::RestartToHpOs,
             Some(Ask::RestartUsb) if sys.exam => self.message = Some("Leave exam mode first."),
@@ -478,6 +497,7 @@ impl App for Settings {
             Action::Theme => "Light or dark paper",
             Action::Brightness => "+ and -, or tap the left or right half",
             Action::Reset => "Angle, CAS, entry, theme, brightness to defaults",
+            Action::RestartPrisme => "Close Pr1sme and start it again; files kept",
             Action::RestartHpOs => "Close Pr1sme and start HP's own system",
             Action::RestartUsb => "Restart into USB loading mode (for a new kit)",
             Action::Exam if sys.exam => "Leave exam mode (password if set)",
@@ -664,6 +684,7 @@ impl App for Settings {
         let stars: String = self.pin.chars().map(|_| '*').collect();
         let line = match self.ask {
             Some(Ask::Reset) => Some(String::from("Reset all settings to their defaults?")),
+            Some(Ask::RestartPrisme) => Some(String::from(PRISME_QUESTION)),
             Some(Ask::RestartHpOs) => Some(String::from(RESTART_QUESTION)),
             Some(Ask::RestartUsb) => Some(String::from(USB_QUESTION)),
             Some(Ask::EnterExam) => Some(String::from(match sys.exam_cfg.data {
