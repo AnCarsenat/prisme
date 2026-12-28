@@ -11,3 +11,6 @@ publish = false
 [[bin]]
 name = "prisme-g2-layout"
 path = "src/main.rs"
+
+[dependencies]
+prisme-g2-backup = { path = "../backup" }

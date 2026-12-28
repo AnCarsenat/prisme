@@ -68,8 +68,15 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
      blocks, used/erased map), results in HARDWARE.md "NAND layout of the stock G2" (HAB open,
      HP's boot images unsigned), the install design in
      [pr1sme/install-design.md](pr1sme/install-design.md);
-  3. prove a restore (on the computer, then on the device, reviewed: `tools/recovery`);
-  4. install (chain-load, `tools/flash`, reviewed).
+  3. **prove a restore — implemented, on block 3 alone (the fourth FCB copy), awaiting the owner's
+     run**: the restore kit (`tools/image/build.sh g2-restore`: the backup kit plus a write window of
+     block 3, `platform/nand/g2-write-window`, `CONFIG_PR1SME_NAND_WRITE_WINDOW`), the tool
+     (`tools/recovery/g2-restore`), `tools/g2/restore/restore.sh`; tested on synthetic images and on
+     QEMU with `nandsim`; [GUIDE.md](GUIDE.md#phase-3-proving-a-restore-block-3-only);
+  4. install (chain-load, `tools/flash`, reviewed): design in
+     [pr1sme/install-design.md](pr1sme/install-design.md), with the owner's decisions of 2026-12-28
+     (Pr1sme fully on the calculator after evidence, `prisme-g2-layout --diff`; RESET opens the boot
+     menu, keys held while pressing RESET switch directly).
 - Confirm RAM size / NAND OOB layout on real units. (open questions)
 - Find and validate an install route (USB if one exists, else SoC recovery mode); verify **HP OS still
   boots** first.

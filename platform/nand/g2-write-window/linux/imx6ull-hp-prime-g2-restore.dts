@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * HP Prime G2: the device tree of Pr1sme's NAND restore kit (phase 3: prove a restore on
+ * block 3 alone). It is the read-only backup kit's tree (imx6ull-hp-prime-g2-backup.dts,
+ * included unchanged: the NAND controller with zephray's pins, no nand-on-flash-bbt, the whole
+ * chip one read-only partition, /dev/mtd0) with exactly one addition: a second partition
+ * holding block 3 alone (bytes 0x60000..0x7ffff, the fourth copy of the boot ROM's FCB),
+ * writeable, /dev/mtd1.
+ *
+ * Why two overlapping partitions: every byte of the chip keeps a read-only view (mtd0: the
+ * restore tool reads blocks 0..3 back through it, a path independent of the one it writes
+ * through), and the only writeable view is block 3. Nothing else of the chip is reachable
+ * for writing from userspace. Under it, the kernel's CONFIG_PR1SME_NAND_WRITE_WINDOW refuses
+ * any erase or program outside block 3 whatever partition it comes through (MTD core, raw
+ * NAND core with a command filter on the row address, GPMI driver), and the GPMI driver keeps
+ * the chip's write-protect pin asserted except during an erase or program of block 3.
+ * tools/g2/check.sh refuses the kit unless all of this holds.
+ */
+
+#include "imx6ull-hp-prime-g2-backup.dts"
+
+/ {
+	model = "HP Prime G2 (Pr1sme NAND restore, block 3 only)";
+};
+
+&gpmi {
+	partitions {
+		/* Block 3 alone, the fourth FCB copy: the only writeable partition. */
+		partition@60000 {
+			label = "fcb3";
+			reg = <0x60000 0x20000>;
+		};
+	};
+};

@@ -18,7 +18,8 @@
 # short) and it is a stock HP Prime again. --dry-run stops after step 3 and touches no USB.
 # --no-console stops after step 6, U-Boot up (tools/g2/backup/backup.sh opens the console and
 # the data port itself). The kit may be the read-only NAND backup kit (tools/g2/backup): the
-# same RAM boot, its Linux reads the NAND (and writes nothing); the plan says so.
+# same RAM boot, its Linux reads the NAND (and writes nothing); or the NAND restore kit (phase 3,
+# tools/g2/restore): its Linux can write block 3 alone, when restore.sh asks; the plan says so.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
@@ -58,7 +59,14 @@ DTB=imx6ull-hp-prime-g2.dtb
 DTB_WHAT="device tree (NAND controller disabled)"
 LINUX_WHAT="Linux then gives a root shell on the same USB cable, and the Pr1sme launcher appears on the
   screen. Nothing is written to the NAND, the fuses or the PMIC."
-if [ -f "$KIT/imx6ull-hp-prime-g2-backup.dtb" ]; then
+if [ -f "$KIT/imx6ull-hp-prime-g2-restore.dtb" ]; then
+    DTB=imx6ull-hp-prime-g2-restore.dtb
+    DTB_WHAT="device tree (NAND read-only but block 3)"
+    LINUX_WHAT="THE NAND RESTORE KIT (phase 3): Linux reads the calculator's NAND and can write ONE block,
+  block 3 (the fourth copy of the boot ROM's FCB), and only when tools/g2/restore/restore.sh sends
+  it from your backup after you type WRITE BLOCK 3. The kernel refuses every other write, erase
+  and bad-block mark (tools/g2/check). Nothing is written to the fuses or the PMIC."
+elif [ -f "$KIT/imx6ull-hp-prime-g2-backup.dtb" ]; then
     DTB=imx6ull-hp-prime-g2-backup.dtb
     DTB_WHAT="device tree (NAND READ-ONLY)"
     LINUX_WHAT="THE NAND BACKUP KIT: Linux READS the calculator's NAND (a read-only partition; the kernel

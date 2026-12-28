@@ -381,7 +381,7 @@ HP OS starts. Report what you saw.
 
 > **UNTESTED ON HARDWARE.** The first of four steps to put Pr1sme on the calculator next to HP OS
 > (the route chosen: Pr1sme chain-loads HP's bootloader, HP's bytes untouched). Each step waits for
-> the owner's go: (1) this backup, (2) its analysis on the computer, (3) proving a restore,
+> the owner's go: (1) this backup, (2) its analysis on the computer, (3) [proving a restore](#phase-3-proving-a-restore-block-3-only),
 > (4) the install. This step **reads** the calculator's storage and **writes nothing to it**.
 
 **What it does.** The same RAM boot as the [first test](#first-test-on-a-g2-ram-boot-nothing-written),
@@ -463,6 +463,73 @@ press RESET without the short and HP OS starts as before. The partial download i
 hidden `.…partial` folder next to the backups (not a backup: delete it). Report the messages and
 the console log.
 
+## Phase 3: proving a restore (block 3 only)
+
+> **UNTESTED ON HARDWARE. THE FIRST WRITE TO THE CALCULATOR'S STORAGE.** Step 3 of the four (backup,
+> analysis, **prove a restore**, install), approved by the owner on 2026-12-28. It writes **one block**
+> of the NAND, and writes back exactly what is already there.
+
+**What it does.** The backup of step 1 only makes later steps reversible once a restore has been
+seen to work. This step writes back **block 3** from your backup and checks it byte for byte.
+Block 3 holds the fourth copy of the boot ROM's FCB, the table that tells the ROM where HP's
+bootloader is; the ROM reads that copy **only if copies 0, 1 and 2 all fail**, so HP OS starts from
+copy 0 whatever happens to copy 3. Block 3 already holds exactly the backup's bytes: when it works,
+**the calculator is exactly as before** — nothing visible changes. What you get is the proof (and
+the log) that the restore path works on your calculator: erase, raw program, read back, compare.
+
+**What stops anything else from being written.** The kit is the backup kit with one change, and
+`tools/g2/check.sh` refuses to use it unless every layer holds: the whole chip is still one
+read-only partition, plus one writeable partition holding block 3 alone; the kernel refuses every
+erase and write outside block 3 (in three places, down to the commands sent to the chip, which
+must name a page of block 3), every bad-block mark, every lock, and keeps the chip's write-protect
+pin asserted except while block 3 is being erased or programmed; the only tool that writes can
+write only block 3, and only after the computer sends it with its checksum; the computer sends it
+only if the calculator's blocks 0..3 read **exactly** as in your backup, and only after you type
+`WRITE BLOCK 3`. Details: [`tools/g2/restore`](../tools/g2/restore/README.md).
+
+### Before you start
+
+- Steps 1 and 2 done: a backup in two places (`~/.local/share/pr1sme/backups/ABCD-…` and
+  `~/Pr1sme-backups/ABCD-…`), both matching their `SHA256SUMS`.
+- The same set-up as the backup (case open, the pad short, the udev rules), battery above 50 %.
+- Nothing else connected that shows up as `15a2:0080` or `0525:a4a7`.
+
+### Steps
+
+1. **Build the restore kit** (in `~/.cache/prisme`, no sudo; the other kits are left as they are):
+   `tools/image/build.sh g2-restore`. It must end with `G2 kit check passed` and the kit's folder
+   (`~/.cache/prisme/image/out-g2-restore/kit`).
+2. **See the plan without the calculator**:
+   `tools/g2/restore/restore.sh --backup ~/.local/share/pr1sme/backups/ABCD-… --block 3 --dry-run`.
+   It checks the backup (its `SHA256SUMS`, then block 3 against `blocks.tsv`), checks the kit, and
+   prints what will happen. Only `--block 3` is accepted.
+3. **Enter Serial Download mode** as for the backup (short BOOT_MODE1, press RESET, remove the
+   short; `lsusb` shows `15a2:0080`).
+4. **Run it**: the same command without `--dry-run`. Type `RAM BOOT` when asked (the RAM boot, as
+   before). After about a minute it prints, for blocks 0, 1, 2 and 3, what the calculator holds now
+   next to the backup: **all four must say `same`**; if any differs it stops and writes nothing
+   (the calculator changed since the backup: take a new backup first).
+5. **Type `WRITE BLOCK 3`** when asked (anything else cancels; nothing is written). The restore takes
+   a few seconds.
+6. **Read the summary**: every line `ok`, and `RESTORE PROVEN`: block 3 erased (and read back
+   erased), its written pages programmed, the erased ones left, read back byte for byte equal to the
+   backup (on the calculator and again on this computer), blocks 0..2 unchanged.
+7. **Return to HP OS**: nothing shorts the pad, press RESET. HP OS starts as before.
+
+### What to send back
+
+The two log files written **next to** the backup folder (not inside it, so its `SHA256SUMS` still
+holds): `ABCD-…-restore-block3-<date>.log` (the calculator's report, the checks, the summary) and
+`ABCD-…-restore-block3-<date>-console.log` (the USB console: the kernel's `pr1sme: write window
+blocks 3..3 …, write-protect pin asserted` line). They hold block checksums and kernel messages,
+none of HP's bytes or your data. **Not** the backup.
+
+**If it fails** (any `FAIL` line): HP OS still starts from FCB copy 0, which the restore never
+touches (the log shows blocks 0..2 before and after). Press RESET without the short; HP OS should
+start as before. Do not go on to step 4; send the logs. If block 3 itself is left wrong (the
+summary says which pages differ), the calculator still boots; the same command can be run again,
+and the backup still holds the right bytes.
+
 ## Try it without a calculator
 
 Everything in Pr1sme today runs in the desktop simulator (Rust needed):
@@ -497,7 +564,7 @@ what QEMU does not model (the G2's own keypad, battery): [`tools/image/README.md
 |---|---|
 | Check / install / uninstall / recover commands | PrimeLink's Pr1sme backend (ADR-0012) and the installer (ADR-0013) |
 | How the installer reaches the boot area | Validating a route on real units (open question in `DECISIONS.md`) |
-| Boot menu key | Hardware bring-up (roadmap phase 4) |
+| Boot menu (RESET opens it; 1, 2 or 3 held while pressing RESET) | The design ([`pr1sme/install-design.md`](pr1sme/install-design.md) §8.2) and its hardware facts H1–H7 |
 | Supported HP OS builds | Validation on real units |
 | The first RAM boot on a real G2 | A volunteer with a G2 ([First test](#first-test-on-a-g2-ram-boot-nothing-written)) |
 | The first full backup of a G2's NAND | The owner's go, then [Backing up](#backing-up-the-calculators-storage-phase-1-read-only); then phases 2-4 (analysis, restore, install) |

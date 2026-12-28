@@ -1,5 +1,6 @@
 //! `prisme-g2-layout IMAGE [--manifest manifest.txt] [--linux-blocks N]`: the phase-2 report
-//! of a raw G2 NAND image. Read-only; prints the report on standard output.
+//! of a raw G2 NAND image. `prisme-g2-layout --diff A B [--above N]`: the blocks that changed
+//! between two backups (folders or images). Read-only; prints the report on standard output.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -11,12 +12,17 @@ use prisme_g2_layout::report::render;
 fn usage() -> ExitCode {
     eprintln!(
         "usage: prisme-g2-layout IMAGE [--manifest MANIFEST] [--linux-blocks N]\n\
+                prisme-g2-layout --diff A B [--above N]\n\
          \n\
          Reads a raw NAND image (2048 + 64 bytes per page, 64 pages per block, as the backup kit\n\
          writes nand-raw.bin) and prints the boot ROM's structures, the ECC of the boot area,\n\
          bad blocks and an erased/used map. Read-only. --manifest: the backup's manifest.txt,\n\
          for Linux's bad-block list. --linux-blocks: blocks to decode with Linux's layout too\n\
-         (default 32, as the backup)."
+         (default 32, as the backup).\n\
+         \n\
+         --diff: A and B are backup folders (their blocks.tsv) or raw images; prints the blocks\n\
+         that changed (erased -> written, written -> erased, rewritten), the highest written block\n\
+         of each, and every change above block N (default 1178)."
     );
     ExitCode::from(2)
 }
@@ -31,8 +37,36 @@ fn manifest_bad(text: &str) -> Option<Vec<u32>> {
     inner.split(',').map(|s| s.trim().parse().ok()).collect()
 }
 
+fn diff_main(args: &[String]) -> ExitCode {
+    use prisme_g2_layout::diff::{diff, load, render, DEFAULT_ABOVE};
+    let (a, b, above) = match args {
+        [a, b] => (a, b, DEFAULT_ABOVE),
+        [a, b, flag, n] if flag == "--above" => match n.parse() {
+            Ok(n) => (a, b, n),
+            Err(_) => return usage(),
+        },
+        _ => return usage(),
+    };
+    let sides = load(std::path::Path::new(a)).and_then(|x| load(std::path::Path::new(b)).map(|y| (x, y)));
+    match sides {
+        Ok((x, y)) => {
+            let d = diff(&x, &y, above);
+            print!("{}", render(&x, &y, &d, above));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("prisme-g2-layout: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    if all.first().map(String::as_str) == Some("--diff") {
+        return diff_main(&all[1..]);
+    }
+    let mut args = all.into_iter();
     let mut image: Option<PathBuf> = None;
     let mut manifest: Option<PathBuf> = None;
     let mut linux_blocks = 32u32;
