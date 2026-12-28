@@ -1,0 +1,69 @@
+// Test fixture for tools/g2/check (prisme-g2-check): dtb-snvs-good
+/dts-v1/;
+/ {
+	model = "fixture";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	reset-controller@20d8000 {
+		compatible = "fsl,imx6ul-src", "fsl,imx51-src";
+		reg = <0x020d8000 0x4000>;
+	};
+	watchdog@20bc000 {
+		compatible = "fsl,imx6ul-wdt", "fsl,imx21-wdt";
+		status = "okay";
+	};
+	soc {
+		
+		nand-controller@1806000 {
+			compatible = "fsl,imx6q-gpmi-nand";
+			status = "disabled";
+		};
+		efuse@21bc000 {
+			compatible = "fsl,imx6ull-ocotp", "syscon";
+			status = "disabled";
+		};
+		i2c@21a0000 {
+			compatible = "fsl,imx6ul-i2c", "fsl,imx21-i2c";
+			pmic@8 {
+				compatible = "nxp,pf1550";
+				status = "disabled";
+			};
+		};
+		spi-panel {
+			compatible = "spi-gpio";
+			panel@0 {
+				compatible = "hp,prime-g2-panel";
+				reg = <0>;
+			};
+		};
+		snvs: snvs@20cc000 {
+			compatible = "fsl,sec-v4.0-mon", "syscon", "simple-mfd";
+			reg = <0x020cc000 0x4000>;
+			snvs-rtc-lp {
+				compatible = "fsl,sec-v4.0-mon-rtc-lp";
+				regmap = <&snvs>;
+				offset = <0x34>;
+			};
+			snvs-poweroff {
+				compatible = "syscon-poweroff";
+				regmap = <&snvs>;
+				offset = <0x38>;
+				value = <0x60>;
+				mask = <0x60>;
+				status = "okay";
+			};
+			snvs-powerkey {
+				compatible = "fsl,sec-v4.0-pwrkey";
+				regmap = <&snvs>;
+				interrupts = <0 4 4>;
+				linux,keycode = <116>;
+				wakeup-source;
+				status = "okay";
+			};
+		};
+		keypad@20b8000 {
+			compatible = "fsl,imx6ul-kpp", "fsl,imx21-kpp";
+			
+		};
+	};
+};

@@ -59,7 +59,8 @@ confirmed), and `pr1sme-display` tunes it live.
 | Battery voltage | ADC1 channel 1 through IIO (reference assumed 3.3 V); divider ratio 1.378, calibrated on one unit (`rootfs-overlay/etc/default/pr1sme`, `docs/HARDWARE.md` §0) |
 | RTC | SNVS |
 | Display (LCDIF + ILI9322, 8-bit serial RGB) | **milestone 2, a picture on one unit (2026-12-27), timing being tuned** (`pr1sme-display`): DRM `mxsfb` with the serial-RGB patch, `panel-hp-prime-g2` on a bit-banged, write-only SPI bus (`spi-gpio`), `/dev/fb0` 320×240 XRGB8888. The panel's 3.3 V (PF1550 LDO1) is assumed on: Linux does not touch the PMIC |
-| On key, charger (PF1550) | **off** (see rule 4); milestone 2, after review |
+| On key, Off | the SNVS's own: `snvs-pwrkey` (On, `KEY_POWER`; writes `SNVS_LPCR` DP_EN and `SNVS_LPSR` SPO) and `syscon-poweroff` (Off: `SNVS_LPCR` DP_EN\|TOP, which drops PMIC_ON_REQ); no PMIC driver. To be confirmed on hardware (`docs/HARDWARE.md` §1.4); `tools/g2/check` allows exactly these two nodes |
+| Charger (PF1550) | **off** (see rule 4); after review |
 | Backlight (PWM7) | `pwm-backlight`, 200 Hz, enable GPIO2_IO21, 256 levels, half at boot; switched with the panel |
 | LED, suspend, cpufreq | off |
 | Network | none (no IP in the kernel; the ifupdown scripts are left out of the image) |

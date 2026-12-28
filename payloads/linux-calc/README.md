@@ -59,6 +59,11 @@ pr1sme [--root DIR] --python CODE
   | **10** | **restart to HP OS**: the user chose Settings > System > Restart to HP OS and confirmed; the console is back in text mode and the files are synced (`sync(2)`) | `reboot -h` |
   | **11** | **restart into USB loading mode**: Settings > System > USB loading mode, confirmed; the same, files synced | `reboot -s` |
 
+  There is no exit code for **Off** (Shift+On): `pr1sme` runs the power-off itself
+  (`PRISME_POWEROFF_CMD`, below), so that if the power stays on, the same process goes on with
+  the screen off, an exam still running (an exit and a restart would end it and bring hidden
+  files back). See *Power*.
+
   `pr1sme` never reboots by itself (nor do its tests); only the session script acts on 10 and
   11 (`EXIT_RESTART_HP_OS`, `EXIT_RESTART_USB_LOADING` in `device/src/main.rs`, tests keep them
   in step). `reboot` is Pr1sme's (`tools/image/external/package/pr1sme-reboot-usb`): `-h` is a
@@ -107,7 +112,9 @@ pr1sme [--root DIR] --python CODE
 | `PRISME_BATTERY_CURVE` | `3300:0,3500:5,3600:10,3700:30,3750:45,3800:55,3850:65,3900:72,4000:84,4100:94,4200:100` | cell `mV:%` points, linear between: **provisional**, generic Li-ion |
 | `PRISME_OFF` | `blank` | what the On key's "off" does: `blank` (backlight off, wait for a key or touch) or `mem` (suspend to RAM via `/sys/power/state`, blanking if refused) |
 | `PRISME_IDLE_OFF` | `15` | minutes without input (on or blanked) before `PRISME_IDLE_OFF_CMD` runs; `0`: never |
-| `PRISME_IDLE_OFF_CMD` | `poweroff` | run with `/bin/sh -c`; the panel is blanked first |
+| `PRISME_IDLE_OFF_CMD` | `pr1sme-poweroff` | run with `/bin/sh -c`; the panel is blanked first |
+| `PRISME_POWEROFF_CMD` | `pr1sme-poweroff` | Off (Shift+On, confirmed): run with `/bin/sh -c` after a `sync`; if it returns, the screen goes off instead |
+| `PRISME_OFF_WAIT` | `5` | `pr1sme-poweroff`: seconds to wait after the power-off request before deciding the power stayed on |
 | `PRISME_TRACE` | — | `1`: one timing line per frame on stderr (below); `killall -USR1 pr1sme` switches it on or off at any time |
 
 Suspend stays opt-in until suspend and wake-up are proven on a G2 (nobody has done it yet): a
@@ -182,14 +189,14 @@ every 2 s. A device is used as:
   P x^y, Q x², N (−), E EEX, X x,t,θ,n, A a b/c), Tab is Shift, Alt is Alpha, Delete is
   Shift+Backspace, Pause is On; the other keys as in the table below.
 - **G2 keypad** if it has any key of the table below and no letter keys (the matrix keypad, the
-  PMIC's on-key). Presses and releases pass through, so held keys work.
+  SNVS power key: On). Presses and releases pass through, so held keys work.
 
 #### Keymap for the device tree
 
 The G2 keypad is the i.MX keypad controller (`imx-keypad`, 8×8 matrix, 50 keys). Its node's
 `linux,keymap` must give each key the code below, `MATRIX_KEY(row, col, code)`; rows and columns
-come from the board. **On is not in the matrix**: it is the PF1550 on-key (`pf1550-onkey`), which
-sends `KEY_POWER`. The table lives in one place, `crates/hal-linux/src/keymap.rs` (`G2_KEYPAD`),
+come from the board. **On is not in the matrix**: it is the i.MX6ULL's ON/OFF button input, read
+by the SNVS (`snvs-pwrkey`), which sends `KEY_POWER` (no PMIC driver: docs/HARDWARE.md). The table lives in one place, `crates/hal-linux/src/keymap.rs` (`G2_KEYPAD`),
 with a test that every key has one code and no code two keys. Every code means the same on a PC
 keyboard (F1–F12 are the simulator's function keys; F13–F23 do not exist on PC keyboards).
 
@@ -211,7 +218,7 @@ keyboard (F1–F12 are the simulator's function keys; F13–F23 do not exist on 
 | Menu | 13 | `KEY_F8` | | Shift | 41 | `KEY_LEFTSHIFT` |
 | Vars | 14 | `KEY_F9` | | 1 2 3 | 42–44 | `KEY_KP1` `KEY_KP2` `KEY_KP3` |
 | Toolbox | 15 | `KEY_F10` | | − | 45 | `KEY_KPMINUS` |
-| Template | 16 | `KEY_F11` | | **On** | 46 | `KEY_POWER` (PF1550 on-key) |
+| Template | 16 | `KEY_F11` | | **On** | 46 | `KEY_POWER` (SNVS power key) |
 | x,t,θ,n | 17 | `KEY_F13` | | 0 | 47 | `KEY_KP0` |
 | a b/c | 18 | `KEY_F14` | | . | 48 | `KEY_KPDOT` |
 | Backspace | 19 | `KEY_BACKSPACE` | | Space | 49 | `KEY_SPACE` |
@@ -235,8 +242,24 @@ Also accepted from any keyboard: `KEY_KPENTER` (Enter), `KEY_HELP` (Help), `KEY_
   until the OS enables it. Read at most every 10 s.
 - Clock: local time from the system clock and `TZ`/`/etc/localtime`. `millis` (timers,
   animations): `CLOCK_MONOTONIC` since `pr1sme` started.
+- **On and Off**, as on HP OS: **On** turns the screen off (`PRISME_OFF`; any key or On wakes
+  it) or stops a running script; **Shift+On** asks *"Turn the calculator off? Pr1sme runs from
+  RAM: it and its files are lost, and the next On starts HP OS."* (Enter, OK or Shift+On again:
+  off; Esc, On or cancel: stay on). Off syncs the files and runs `PRISME_POWEROFF_CMD`,
+  `/usr/sbin/pr1sme-poweroff`:
+
+  | Case | What happens |
+  |---|---|
+  | a power-off driver is bound (`/sys/bus/platform/drivers/syscon-poweroff`: the G2's and QEMU's SNVS power-off) | `poweroff -f`: the kernel stops the devices and sets `SNVS_LPCR` DP_EN\|TOP, the SNVS drops PMIC_ON_REQ and the PMIC turns off. Pressing On later starts HP OS (Pr1sme was in RAM) |
+  | the power stayed on `PRISME_OFF_WAIT` s (5) later | logged (console, `dmesg`), then `reboot -h`: the kernel had already stopped the display and the USB port, so HP OS is started; it turns itself off when idle |
+  | no power-off driver | exit 3, nothing stopped: `pr1sme` logs `off: … still on` and turns the screen off as On does; a key wakes it |
+
+  Off is allowed during an exam, as on HP OS: the power-off ends Pr1sme and the exam with it.
+  If the power stays on without a restart (no driver), the exam goes on. The idle power-off
+  (`PRISME_IDLE_OFF_CMD`) is the same script.
 - Nothing here writes NAND, fuses or PMIC registers. The only writes are the backlight
-  `brightness`, `/sys/power/state` (with `PRISME_OFF=mem`) and the idle command.
+  `brightness`, `/sys/power/state` (with `PRISME_OFF=mem`) and the idle and power-off command
+  (the kernel's power-off writes one SNVS register, `SNVS_LPCR`, not the PMIC).
 
 ### Testing
 

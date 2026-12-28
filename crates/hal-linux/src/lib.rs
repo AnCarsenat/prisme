@@ -12,7 +12,8 @@
 //! | clock | `localtime_r` (`TZ`, else `/etc/localtime`) |
 //! | millis | `CLOCK_MONOTONIC` (through `std::time::Instant`), from the backend's creation |
 //! | off | blank and wait for a key, or suspend to RAM (`/sys/power/state`), opt-in |
-//! | idle | after N idle minutes, a command (`poweroff`): a RAM-booted G2 must not drain its cell |
+//! | idle | after N idle minutes, a command (`pr1sme-poweroff`): a RAM-booted G2 must not drain its cell |
+//! | power-off | Off (Shift+On): `sync`, then `pr1sme-poweroff` (the kernel's power-off); the screen off if it returns |
 //! | terminal | a login shell on a pseudo-terminal (`openpty`, [`pty`]), for the Shell app, once [`Device::enable_terminal`] |
 //!
 //! It is its own crate, not a `prisme-hal` feature, so `prisme-hal` stays `no_std` with no
@@ -46,6 +47,11 @@ macro_rules! log {
     ($($t:tt)*) => { eprintln!("pr1sme: {}", format_args!($($t)*)) };
 }
 
+/// The image's power-off (`/usr/sbin/pr1sme-poweroff`, tools/image board/common): sync, then
+/// the kernel's power-off if the board has one (the G2: the SNVS power-off request); exits 3
+/// without one, so the caller blanks the screen instead; never returns 0.
+pub const POWEROFF_CMD: &str = "pr1sme-poweroff";
+
 /// What "off" (the On key, ADR-0003) does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OffMode {
@@ -70,6 +76,9 @@ pub struct Config {
     /// Idle time before [`Config::idle_cmd`] runs; `None`: never.
     pub idle_off: Option<Duration>,
     pub idle_cmd: String,
+    /// Off (Shift+On, confirmed): run with `/bin/sh -c` after a `sync`; it does not return when
+    /// the power goes. If it does, the screen goes off instead ([`Platform::power_off`]).
+    pub poweroff_cmd: String,
     /// Log each frame's timings ([`Device`]'s trace): `PRISME_TRACE=1`, or SIGUSR1 at any time.
     pub trace: bool,
 }
@@ -101,7 +110,8 @@ impl Config {
     /// | `PRISME_BATTERY_CURVE` | [`Curve::DEFAULT`] | `mV:%` points (provisional) |
     /// | `PRISME_OFF` | `blank` | `blank` or `mem` (suspend to RAM) |
     /// | `PRISME_IDLE_OFF` | `15` | idle minutes before `PRISME_IDLE_OFF_CMD`; `0`: never |
-    /// | `PRISME_IDLE_OFF_CMD` | `poweroff` | run with `/bin/sh -c` |
+    /// | `PRISME_IDLE_OFF_CMD` | `pr1sme-poweroff` | run with `/bin/sh -c` |
+    /// | `PRISME_POWEROFF_CMD` | `pr1sme-poweroff` | Off (Shift+On), run with `/bin/sh -c` |
     /// | `PRISME_TRACE` | — | `1`: log each frame's timings (also toggled by SIGUSR1) |
     pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Config {
         let path = |k: &str, d: &str| PathBuf::from(get(k).unwrap_or_else(|| d.into()));
@@ -125,7 +135,8 @@ impl Config {
             },
             off: if get("PRISME_OFF").as_deref() == Some("mem") { OffMode::Mem } else { OffMode::Blank },
             idle_off: (minutes > 0.0).then(|| Duration::from_secs_f32(minutes * 60.0)),
-            idle_cmd: get("PRISME_IDLE_OFF_CMD").unwrap_or_else(|| "poweroff".into()),
+            idle_cmd: get("PRISME_IDLE_OFF_CMD").unwrap_or_else(|| POWEROFF_CMD.into()),
+            poweroff_cmd: get("PRISME_POWEROFF_CMD").unwrap_or_else(|| POWEROFF_CMD.into()),
             trace: get("PRISME_TRACE").is_some_and(|v| !matches!(v.trim(), "" | "0" | "off")),
         }
     }
@@ -534,6 +545,21 @@ mod device {
             self.write_backlight(level);
         }
 
+        fn power_off(&mut self) -> bool {
+            sync_files();
+            self.write_backlight(0);
+            log!("off: files synced; running {:?}", self.cfg.poweroff_cmd);
+            match std::process::Command::new("/bin/sh").arg("-c").arg(&self.cfg.poweroff_cmd).status() {
+                Ok(s) => log!("off: {:?} returned ({s}): the calculator is still on", self.cfg.poweroff_cmd),
+                Err(e) => log!("off: cannot run {:?}: {e}", self.cfg.poweroff_cmd),
+            }
+            // What came in meanwhile (the Enter's release, a key pressed in the dark) is not
+            // the key that wakes the screen.
+            let _ = self.pump(Some(0));
+            self.queue.clear();
+            false
+        }
+
         fn suspend(&mut self) {
             if self.cfg.off == OffMode::Mem {
                 let state = self.cfg.sys.join("power/state");
@@ -603,7 +629,8 @@ mod tests {
         assert_eq!(c.tty, Some(PathBuf::from("/dev/tty0")));
         assert_eq!(c.off, OffMode::Blank, "suspend is opt-in until proven on the G2");
         assert_eq!(c.idle_off, Some(Duration::from_secs(15 * 60)));
-        assert_eq!(c.idle_cmd, "poweroff");
+        assert_eq!(c.idle_cmd, "pr1sme-poweroff", "the image's power-off: the kernel's, or the screen off");
+        assert_eq!(c.poweroff_cmd, "pr1sme-poweroff");
         assert!(!c.battery.off);
     }
 
@@ -619,6 +646,7 @@ mod tests {
             ("PRISME_OFF", "mem"),
             ("PRISME_IDLE_OFF", "0"),
             ("PRISME_IDLE_OFF_CMD", "echo bye"),
+            ("PRISME_POWEROFF_CMD", "echo off"),
         ];
         let c = Config::from_vars(|k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()));
         assert_eq!(c.fb, PathBuf::from("/dev/fb1"));
@@ -630,6 +658,7 @@ mod tests {
         assert_eq!(c.off, OffMode::Mem);
         assert_eq!(c.idle_off, None);
         assert_eq!(c.idle_cmd, "echo bye");
+        assert_eq!(c.poweroff_cmd, "echo off");
         let half = Config::from_vars(|k| (k == "PRISME_IDLE_OFF").then(|| "0.5".into()));
         assert_eq!(half.idle_off, Some(Duration::from_secs(30)));
     }

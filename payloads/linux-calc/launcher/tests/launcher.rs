@@ -257,6 +257,87 @@ fn run_loop_suspends_with_backlight_off_and_on() {
     assert_eq!(p.backlight, Some(255), "backlight restored after resume");
 }
 
+// ---- Off: Shift+On, as on HP OS, after a question ----
+
+#[test]
+fn shift_on_asks_before_turning_the_calculator_off() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D2)); // Calc
+    h.take_log();
+    h.handle(key(Key::Shift));
+    assert_eq!(h.handle(key(Key::On)), HostAction::Redraw, "Shift+On asks first");
+    assert!(h.off_asked());
+    golden(&h, "off-question.png");
+    // While it asks, keys do nothing but answer: digits wait, Esc keeps the calculator on.
+    assert_eq!(h.handle(key(Key::D5)), HostAction::None);
+    assert!(h.off_asked());
+    assert_eq!(h.handle(key(Key::Esc)), HostAction::Redraw);
+    assert!(!h.off_asked() && h.app_name() == Some("Calc"), "cancelled, back in Calc");
+    assert!(h.take_log().is_empty(), "nothing requested");
+    // Plain On while it asks: cancel too (not the screen off).
+    h.handle(key(Key::Shift));
+    h.handle(key(Key::On));
+    assert_eq!(h.handle(key(Key::On)), HostAction::Redraw);
+    assert!(!h.off_asked());
+    // Enter, Shift+On again, or the OK soft key: off.
+    for answer in [&[Key::Enter][..], &[Key::Shift, Key::On][..]] {
+        h.handle(key(Key::Shift));
+        h.handle(key(Key::On));
+        let mut last = HostAction::None;
+        for &k in answer {
+            last = h.handle(key(k));
+        }
+        assert_eq!(last, HostAction::PowerOff, "{answer:?}");
+        assert!(!h.off_asked());
+    }
+    h.handle(key(Key::Shift));
+    h.handle(key(Key::On));
+    assert_eq!(h.handle(tap(4 * 53 + 20, 235)), HostAction::Redraw, "cancel soft key");
+    h.handle(key(Key::Shift));
+    h.handle(key(Key::On));
+    assert_eq!(h.handle(tap(5 * 53 + 20, 235)), HostAction::PowerOff, "OK soft key");
+    assert!(h.take_log().iter().all(|l| l == "off: power-off requested"));
+    // Plain On is still the screen off.
+    assert_eq!(h.handle(key(Key::On)), HostAction::Suspend);
+}
+
+/// HP OS turns off during an exam; so does Pr1sme: the power-off ends Pr1sme and the exam with
+/// it (both are in RAM), and the request says so in the log.
+#[test]
+fn off_is_allowed_during_an_exam() {
+    let mut h = host(LIGHT);
+    h.sys.exam = true;
+    h.tick();
+    h.take_log();
+    h.handle(key(Key::Shift));
+    h.handle(key(Key::On));
+    assert!(h.off_asked());
+    assert_eq!(h.handle(key(Key::Enter)), HostAction::PowerOff);
+    assert!(h.sys.exam, "the host does not end the exam itself");
+    assert!(h.take_log().iter().any(|l| l.contains("during an exam")), "logged");
+}
+
+/// The run loop asks the platform to power off; if the machine is still on, the screen goes
+/// off instead (as for On), and the loop goes on: the exam, the apps, the files as they were.
+#[test]
+fn run_loop_powers_off_and_blanks_if_still_on() {
+    let mut p = Headless::new();
+    p.tap_key(Key::Shift).tap_key(Key::On).tap_key(Key::Enter).tap_key(Key::D1).tap_key(Key::Esc);
+    let mut lines = Vec::new();
+    let ended = prisme_launcher::run_logged(&mut p, LIGHT, prisme_fs::shared(), &mut |l| lines.push(l.to_string()));
+    assert_eq!(ended, Ended::Closed);
+    assert_eq!(p.power_offs, 1);
+    assert_eq!(p.suspends, 1, "still on: the screen off instead");
+    assert_eq!(p.backlight, Some(255), "and back on after the wake");
+    assert!(lines.iter().any(|l| l == "off: power-off requested"), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("still on; screen off instead")), "{lines:?}");
+    // Cancelled: no power-off at all.
+    let mut p = Headless::new();
+    p.tap_key(Key::Shift).tap_key(Key::On).tap_key(Key::Esc).tap_key(Key::D1);
+    run(&mut p, LIGHT);
+    assert_eq!((p.power_offs, p.suspends), (0, 0));
+}
+
 // ---- golden images of every screen. Regenerate with `UPDATE_GOLDEN=1 cargo test`. ----
 
 fn golden(h: &Host, file: &str) {

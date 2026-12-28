@@ -90,7 +90,6 @@ CONFIG_UNIX=y
 # CONFIG_INPUT_MOUSE is not set
 # CONFIG_KEYBOARD_ATKBD is not set
 # CONFIG_KEYBOARD_GPIO is not set
-# CONFIG_KEYBOARD_SNVS_PWRKEY is not set
 # CONFIG_INPUT_MISC is not set
 # CONFIG_EXT2_FS is not set
 # CONFIG_EXT3_FS is not set
@@ -177,6 +176,12 @@ CONFIG_SERIAL_IMX_CONSOLE=y
 CONFIG_INPUT_EVDEV=y
 CONFIG_INPUT_KEYBOARD=y
 CONFIG_KEYBOARD_IMX=y
+# The On key: the SNVS ON/OFF button (KEY_POWER), no PMIC driver. Off: the SNVS power-off
+# (syscon-poweroff on SNVS_LPCR DP_EN|TOP). Both write only SNVS registers (the G2 DTS says
+# which); tools/g2/check requires both and allows exactly these two device-tree nodes.
+CONFIG_KEYBOARD_SNVS_PWRKEY=y
+CONFIG_POWER_RESET=y
+CONFIG_POWER_RESET_SYSCON_POWEROFF=y
 CONFIG_INPUT_TOUCHSCREEN=y
 CONFIG_TOUCHSCREEN_GOODIX=y
 CONFIG_I2C=y
