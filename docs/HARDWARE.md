@@ -41,6 +41,35 @@ console log; **H** for this unit.
 | RTC | SNVS RTC reads 1970 after the RAM boot: time is not kept (or HP OS does not set this clock) |
 | MicroPython, Landlock | work |
 | Display | dark, as expected in milestone 1 (no driver). Milestone 2 adds it (§1.1 "Display pixels") |
+| Display (milestone 2, kit of PR #74) | **Works**: backlight on, the launcher drawn sharply, layout and fonts intact, vertical position right. Three faults (photos, 2026-12-27): the picture **shifted left by about one launcher column** (the first column and the clock missing; on the right a dark, then a light band); **colours wrong** (the cream paper `#F4F2EC` lavender, the red accent `#E8483C` blue); **washed out**. Analysis below |
+
+**The display's offset and colours (analysis, to be confirmed).** PR #74 sent the first pixel 72
+dot clocks after the start of the line sync (zephray's back porch 71 + sync 1). On the 8-bit
+serial bus each pixel is three dot clocks, R, G, B. Both faults fit one cause: the panel takes
+its first dot later than that, at a distance that is **not a multiple of three** past our first
+pixel. If it starts at dot 241 (= 72 + 3 × 56 + 1), it shows our pixel 56 at its left edge
+(the shift: about 57 pixels, "one column" of 64) and reads each pixel as (G, B, R): cream
+(244, 242, 236) becomes (242, 236, 244), a lavender (green lowest), and red (232, 72, 60)
+becomes (72, 60, 232), blue — as photographed. A plain red/blue swap would give (236, 242, 244),
+a cyan tint, not lavender. Mainline's `panel-ilitek-ili9322` gives its serial-RGB
+modes a back porch of 241 dot clocks (with a 1-dot sync), which hints that the ILI9322 starts
+its line 241 dot clocks after the sync by default (its datasheet was not found). The Pr1sme kit therefore now sends the first
+pixel at **241** (the mode: sync 3, back porch 237, front porch 36, line 1236 dots, 55.2 Hz at
+18 MHz; `mxsfb.serial_hshift=1` adds the last dot), and keeps zephray's byte swizzle (1) and
+clock edge. Vertical: unchanged (18 lines from sync to the first line, as zephray and the
+ILI9322's timing table). Why zephray's 72 would have suited his unit is not known. **To be confirmed on hardware**; every value can be
+tuned live with `pr1sme-display` (`docs/GUIDE.md`, "Tuning the display"), and the right ones
+reported.
+
+**Washed out:** the panel driver writes exactly zephray's VCOM (0x01 = 0x14, 0x02 = 0x3a) and
+gamma (0x10–0x17) values, in his order, after the same reset, over the same SPI mode (3, 100 kHz,
+8-bit, register then value, bit 7 clear); nothing reads them back (no MISO). Whether they suit
+this panel is unknown: VCOM, VREG1OUT, contrast (0x0e) and brightness (0x0f) can now be tuned
+live. The two public register maps of the ILI9322 disagree below 0x10 (zephray's: power 0x05,
+contrast 0x0e, brightness 0x0f, display 0x30; mainline's: power 0x07, back porches 0x08/0x09,
+polarity 0x0a, interface 0x0b); the G2 answers zephray's power writes, so Pr1sme follows his
+map. Every register the driver may write is volatile (reset at each power-up and each panel
+reset); the OTP registers 0x42–0x44 are never writable (`tools/g2/check`).
 
 **Recalibrating the battery ratio:** with the calculator running Pr1sme, read
 `cat /sys/bus/iio/devices/iio:device0/in_voltage1_raw` and measure the cell with a multimeter at
@@ -61,7 +90,7 @@ the same time; ratio = cell volts ÷ (raw × 3.3 / 4095). Put it on the kernel c
 | NAND layout, prinux | `mtdparts=gpmi-nand:4m(boot),8m(kernel),1m(dtb),1m(misc),-(rootfs)`. This is **prinux's own** layout, written by `flash_linux_to_nand.uu`, not HP's. Linux writes a flash BBT in the last blocks (Lefony reserves the last 256 KiB as `nand_bbt`). | H | [zuboot], [lefony] |
 | NAND layout, **stock HP** | **Not publicly documented.** HP's bootloader must sit in the i.MX ROM boot area (FCB/DBBT plus bootstream at the start of NAND), because ROM boots it. HP OS (FreeRTOS) and its filesystem follow. | M (boot area), unknown (rest) | i.MX ROM behaviour; [wiki] FreeRTOS |
 | Display controller | **Ilitek ILI9322** driver IC. It is controlled over **bit-banged 3-wire SPI** (mode 3, 100 kHz): SCK GPIO4_IO21, CS GPIO4_IO22, MOSI GPIO4_IO23, reset GPIO3_IO04, **no MISO** (registers cannot be read back). | H | [zdts], [lefony] |
-| Display pixels | **LCDIF**, **8-bit serial RGB**: each pixel goes out as 3 transfers, so the physical horizontal count is 960 while the logical framebuffer is 320×240. Pixel clock 18 MHz, about 60.2 Hz. The Linux framebuffer was XRGB8888 at 1280-byte stride. zephray had to **patch mxsfb for "serial RGB mode"**; mainline DRM mxsfb probably lacks it. The panel supply is PF1550 **LDO1 3.3 V**, which must be enabled on a cold boot. **Pr1sme (milestone 2):** mainline DRM mxsfb indeed lacks the mode; Pr1sme's kernel patches add it (`MEDIA_BUS_FMT_RGB888_3X8`, zephray's register values) and a write-only ILI9322 panel driver with zephray's init sequence (`tools/image/external/board/g2/linux/patches`); LDO1 is assumed left on by the PMIC (Linux does not touch the PMIC). Untested on hardware. | H (timings, patch), M (mainline gap) | [zdts] commit "prime: modify mxsfb to support serial rgb mode" (2019-07-14), [lefony] |
+| Display pixels | **LCDIF**, **8-bit serial RGB**: each pixel goes out as 3 transfers, so the physical horizontal count is 960 while the logical framebuffer is 320×240. Pixel clock 18 MHz, about 60.2 Hz. The Linux framebuffer was XRGB8888 at 1280-byte stride. zephray had to **patch mxsfb for "serial RGB mode"**; mainline DRM mxsfb probably lacks it. The panel supply is PF1550 **LDO1 3.3 V**, which must be enabled on a cold boot. **Pr1sme (milestone 2):** mainline DRM mxsfb indeed lacks the mode; Pr1sme's kernel patches add it (`MEDIA_BUS_FMT_RGB888_3X8`, zephray's register values) and a write-only ILI9322 panel driver with zephray's init sequence (`tools/image/external/board/g2/linux/patches`); LDO1 is left on by the PMIC (Linux does not touch the PMIC): the first test showed a picture (§0), the horizontal start moved to 241 dot clocks, to be confirmed; timing and picture tunable live (`pr1sme-display`). | H (timings, patch), M (mainline gap) | [zdts] commit "prime: modify mxsfb to support serial rgb mode" (2019-07-14), [lefony] |
 | Backlight | PWM7 (pad CSI_VSYNC), enable GPIO2_IO21 | H | [zdts] |
 | Touch | **Goodix** on **I2C2 @ 0x14**, IRQ GPIO1_IO25 (falling edge), reset GPIO1_IO24. The DT says `goodix,gt928`, but a live unit reported product **5688** fw 0200, so the silicon is **GT5688**. Mainline `goodix.c` supports `"5688"` and `goodix,gt5688`. The newer port added an optional Ilitek at 0x26 for another variant, so **touch controllers differ between production lots**. | H (one unit), M (variants) | [zdts], [lefony], [mainline], [raymii] snippet |
 | Keyboard | **i.MX KPP** keypad controller at `0x020b8000`, 8×8 matrix with **50 keys populated**. Rows ROW1–7 and columns COL0–7 are on ENET1/ENET2 pads; the full pin list is in [zdts] `pinctrl_kpp_1`. A decoded keymap is in [lefony] `reference/keypad-matrix.csv`. **ON is not in the matrix**: it is the PF1550 on-key (and the SNVS power key). | H | [zdts], [lefony] |
@@ -157,7 +186,7 @@ the same time; ratio = cell volts ÷ (raw × 3.3 / 4095). Put it on the kernel c
 2. What are BOOT_CFG / eFuse values and BT_FUSE_SEL? Read OCOTP and SRC_SBMR1/2, read-only.
 3. What is the stock HP NAND layout? Read the ROM FCB/DBBT and the bootstream positions, read-only, using standard i.MX structures, without disassembling HP code. Is there a Linux-style BBT? Which ECC/OOB scheme does HP use?
 4. Does an HP firmware update rewrite the NAND boot area (FCB/bootstreams)? This decides whether a NAND-resident Pr1sme menu survives HP updates.
-5. Which touch controller and revision does each unit have (GT5688 vs others), and what is the panel glass / ILI9322 variant? *One unit: GT5688, firmware 0200 (§0).* Touch orientation against the screen: to check once the screen works.
+5. Which touch controller and revision does each unit have (GT5688 vs others), and what is the panel glass / ILI9322 variant? *One unit: GT5688, firmware 0200 (§0).* Touch orientation against the screen: to check now that the screen works.
 6. Is UART1 exposed on test pads?
 7. Does the SNVS RTC keep time with the battery in but the device "off", and through coma? *One unit: after a RAM boot it reads 1970 (§0): not kept, or never set by HP OS.*
 8. Is mainline DRM mxsfb usable for 8-bit serial RGB, or is a patch needed? *A patch is needed (the code has no such mode); Pr1sme's port (milestone 2) waits for the next RAM boot: colours, orientation, timings, and whether PF1550 LDO1 is on without Linux touching the PMIC.*

@@ -114,8 +114,8 @@ check (`tools/g2/check.sh`) refuses to run otherwise. Switch off or press RESET 
 stock HP Prime again.
 
 **What it does not do yet.** The On key is not read (its chip is deliberately left alone), the
-battery is not charged, and the display (milestone 2, since 2026-12-27) is untested on hardware:
-if the screen stays dark, everything still works in a terminal on the computer, over the same USB
+battery is not charged, and the display (milestone 2) showed its first picture on 2026-12-27 and
+is being tuned ([Tuning the display](#tuning-the-display)): if the screen stays dark, everything still works in a terminal on the computer, over the same USB
 cable.
 
 **Confirmed on one unit (2026-12-27):** U-Boot and Linux boot from RAM, the USB console, the
@@ -212,28 +212,90 @@ with a simulated calculator. The steps below are what it does, by hand.
    show `15a2:0080` in `lsusb` within a few seconds, press RESET: with the short it gives USB
    loading mode as before, without it HP OS.
 
-### What you should see now (milestone 2, untested on hardware)
+### What you should see now (milestone 2)
 
 About 3 seconds after `== booting Linux from RAM`, the backlight comes on (half brightness) and
 the **Pr1sme launcher** appears on the calculator's screen, as in QEMU (`tools/image/run-qemu.sh
 --gui`): the app grid, the status bar with the battery level. The keypad and touch drive it; the
 console stays usable. In the console:
 
-- `dmesg | grep -i -E 'panel|mxsfb|drm|backlight|spi'` should show `HP Prime G2 panel on` and
-  `[drm] Initialized mxsfb-drm`, then `fb0: mxsfb-drmdrmfb frame buffer device`;
+- `dmesg | grep -i -E 'panel|mxsfb|drm|backlight|spi|serial RGB'` should show `HP Prime G2 panel
+  on`, `[drm] Initialized mxsfb-drm`, `fb0: mxsfb-drmdrmfb frame buffer device`, and the timing
+  and panel values in use (`serial RGB: first pixel 241 clocks after hsync …`, `panel setup: …`);
 - `cat /sys/class/graphics/fb0/virtual_size` should read `320,240`;
 - `cat /sys/class/backlight/backlight/brightness` (0–255) can be changed with `echo 40 > …`.
+
+**The first test on a G2 (2026-12-27, with the kit of PR #74)** showed the launcher, sharp, but
+shifted about one column to the left (the left column and the clock missing, a dark then a light
+band on the right), with the colours wrong (the cream paper lavender, the red marks blue) and a
+washed-out look. The kit now starts the picture 241 dot clocks after the line sync instead of
+72: by our analysis (`docs/HARDWARE.md` §0) that one change fixes both the shift and the
+colours. It is still **to be confirmed**: if anything is still off, tune it live (next section)
+and report the values that look right.
 
 What to report about the screen: a photo, and which of these you see:
 
 | You see | Likely cause |
 |---|---|
-| The launcher, right colours, right way up | it works: say so |
-| The launcher with red and blue swapped, or mirrored or upside down | the byte order or the panel's scan direction: a one-line fix, say which |
-| A shifted, rolling, striped or noisy picture | the timings or the clock edge |
+| The launcher, right colours, right way up, nothing cut off | it works: say so (and run `pr1sme-display --save`, report its output) |
+| Cut off on one side, or a band at the edge | the horizontal or vertical start: `pr1sme-display left`/`right`/`up`/`down` (next section) |
+| Wrong colours (red shown blue, paper tinted) | the byte order: `pr1sme-display dot`, then `swizzle=` (next section) |
+| Washed out, too dark, banding in the grey steps | the panel's VCOM, contrast, brightness or gamma (next section) |
+| Mirrored or upside down | the panel's scan direction: report it (not tunable yet) |
+| Rolling, striped or noisy | the clock edge: `pr1sme-display clk=0`, then `clk=1` |
 | Backlight on, but white or black, no picture | the panel did not take its setup (SPI) or gets no 3.3 V (PMIC LDO1 off): send `dmesg` and, from U-Boot (press a key during its 5 seconds), `i2c dev 0; i2c md 0x08 0x4c 8` (read-only) |
 | Completely dark, backlight off | the backlight did not start: `dmesg`, `ls /sys/class/backlight` |
 | No `fb0` (`pr1sme-session: no /dev/fb0` in the console) | the display driver did not probe: `dmesg` |
+
+### Tuning the display
+
+`pr1sme-display` changes the screen's timing and the panel's picture settings **live**: no new
+kit, no new RAM boot. Run it as root in the USB console (step 7), or in Pr1sme's **Shell** app
+(key 5 in the launcher) if the console does not work for you. Each change turns the display off
+and on for about a second; Pr1sme keeps running. Nothing is kept: the next RAM boot starts from
+the kit's values (see "Keeping the values" below). It changes nothing but the display: the LCDIF's
+timing registers, and the panel's VCOM, contrast, brightness and gamma registers, within the
+panel driver's fixed list (never the panel's one-time-programmable registers; checked by
+`tools/g2/check`). Pressing RESET or switching off undoes everything.
+
+1. `pr1sme-display` shows the current values; `pr1sme-display --help` the commands.
+2. `pr1sme-display pattern` draws a test picture (until the next key press): red, green and blue
+   bands from the top, then 16 grey steps from black to white, a **white frame on all four
+   edges** and 8 black ticks along the top, every 40 pixels.
+3. **Position**: the white frame must be visible on all four sides.
+   - `pr1sme-display left` / `right` moves the picture one pixel (`right 10`: ten pixels);
+     `up` / `down` one line. Each prints the new values. Redraw the pattern after each move.
+4. **Colours**: the top band must be red, then green, then blue.
+   - If they are wrong but the frame is in place, try `pr1sme-display dot` (a third of a pixel,
+     which rotates the colours: each `dot` turns red into green, green into blue, blue into red) once, twice, then — if still wrong —
+     `pr1sme-display swizzle=0`, `swizzle=2`, `swizzle=3` (each again with `dot`). The default
+     is `swizzle=1`.
+   - Noise, flicker or stripes: `pr1sme-display clk=0`, then `clk=1` (default `-1`: as the
+     panel driver asks).
+5. **Picture** (washed out, too dark, grey steps merging): the panel's own settings, separate from
+   the backlight (Settings, or `/sys/class/backlight/backlight/brightness`):
+   - `vcom_amp=` (0–31, default 20) and `vcom_high=` (0–63, default 58): the panel's drive
+     voltages; a wrong VCOM gives a washed-out, low-contrast or flickering picture. Try steps of
+     2–4 around the defaults.
+   - `contrast=` and `brightness=` (0–255; default `-1`: not written, the chip's own value).
+     Start from 128 and move by 16.
+   - `vreg1out=` (0–24, i.e. 3.6–6.0 V; default `-1`, not written): the reference of the grey
+     levels; only if the others do not help.
+   - `gamma=167,85,113,113,115,85,24,98` (the default: 8 values 0–255, one per gamma register;
+     each holds two 4-bit steps). Leave it unless you want to experiment.
+   - `pr1sme-display --defaults` puts everything back.
+
+   Several at once: `pr1sme-display vcom_amp=24 contrast=144`. Judge with the grey steps of the
+   pattern: all 16 steps distinct, black black and white white.
+6. **Report** what looked right: run `pr1sme-display --save` and paste its output into the
+   issue (with a photo of the pattern, and of the launcher).
+
+**Keeping the values.** `--save` prints the values as `key=value` lines and as kernel
+command-line arguments. To build them into your next kit, put the lines in
+`~/.cache/prisme/g2-display.txt` on the computer (or name another file with
+`PRISME_G2_DISPLAY=…`) and run `tools/image/build.sh g2`: the kit applies them at boot, before
+Pr1sme starts (`/etc/pr1sme-display.conf`, `KIT-INFO` lists them). Once confirmed, they become
+the defaults in the repository.
 
 ### What to report
 
@@ -245,7 +307,7 @@ folder (`g2-ramboot-*.log`: the whole console), and in particular:
 - both `i2c probe` lists (expected: `08` on bus 0 for the PMIC; `14`, `5D` or `26` on bus 1 for
   the touch controller) and the PF1550 registers;
 - the Linux part: `dmesg`, whether the keypad (`imx-keypad`) and touch (`Goodix`) appeared;
-- the screen (the table above), with a photo;
+- the screen (the table above), with a photo, and the output of `pr1sme-display --save`;
 - the unit: serial number's first characters and date code from the back label, HP OS version.
 - if you tried `reboot -h` in the console (step 8): did HP OS start, or did `15a2:0080` come back?
 - if you tried `reboot` / `reboot -s` (step 9): did `15a2:0080` come back without the short (and

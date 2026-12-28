@@ -14,22 +14,40 @@ for this bus): the clock and the horizontal values are multiplied by three
 when programmed. Only XRGB8888 framebuffers are accepted on this bus. The
 parallel buses are unchanged (a factor of one).
 
+Root can tune this bus without a rebuild (module parameters, read at
+every mode set; a blank/unblank of fb0 applies them): serial_hshift (dot
+clocks added before the first pixel; 1 by default, for the G2's panel),
+serial_vshift (lines), serial_swizzle (CTRL.INPUT_DATA_SWIZZLE, 1 by
+default) and serial_clk (the dot clock polarity, -1: the panel's). They
+change only the LCDIF's timing and format registers, within their
+ranges, and only on this bus. The applied values are logged.
+
 The register settings are those of Wenting Zhang (zephray)'s serial RGB
 mode for the fbdev mxsfb driver (GPL-2.0-or-later), linux-imx-pne branch
 imx_4.14.98_2.0.0_ga, commit e066c6dbc9a3f4b281f82d4b8f94397d6412129f
 ("prime: modify mxsfb to support serial rgb mode").
 
-Pr1sme patch for Linux 6.18, not submitted upstream; untested on hardware.
+Pr1sme patch for Linux 6.18, not submitted upstream; the first hardware test
+(2026-12-27) showed a picture; the timing is being tuned.
 ---
- drivers/gpu/drm/mxsfb/mxsfb_kms.c  | 66 ++++++++++++++++++++++++++----
- drivers/gpu/drm/mxsfb/mxsfb_regs.h |  2 +
- 2 files changed, 59 insertions(+), 9 deletions(-)
+ drivers/gpu/drm/mxsfb/mxsfb_kms.c  | 154 ++++++++++++++++++++++++++---
+ drivers/gpu/drm/mxsfb/mxsfb_regs.h |   2 +
+ 2 files changed, 142 insertions(+), 14 deletions(-)
 
 diff --git a/drivers/gpu/drm/mxsfb/mxsfb_kms.c b/drivers/gpu/drm/mxsfb/mxsfb_kms.c
-index 7ed2516..aab9560 100644
+index 7ed2516..5fffc18 100644
 --- a/drivers/gpu/drm/mxsfb/mxsfb_kms.c
 +++ b/drivers/gpu/drm/mxsfb/mxsfb_kms.c
-@@ -44,6 +44,23 @@ static u32 set_hsync_pulse_width(struct mxsfb_drm_private *mxsfb, u32 val)
+@@ -12,6 +12,8 @@
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
+ #include <linux/media-bus-format.h>
++#include <linux/minmax.h>
++#include <linux/moduleparam.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/spinlock.h>
+ 
+@@ -44,6 +46,66 @@ static u32 set_hsync_pulse_width(struct mxsfb_drm_private *mxsfb, u32 val)
  		mxsfb->devdata->hs_wdth_shift;
  }
  
@@ -50,27 +68,70 @@ index 7ed2516..aab9560 100644
 +	return bus_format == MEDIA_BUS_FMT_RGB888_3X8 ? 3 : 1;
 +}
 +
++/*
++ * Tuning of the 8-bit serial RGB bus, for a panel whose exact timing is not
++ * documented (the HP Prime G2's): root may change these in
++ * /sys/module/mxsfb/parameters, or set them on the kernel command line
++ * (mxsfb.serial_hshift=...). They are read at every mode set, so turning the
++ * display off and on (fb0's blank attribute) applies them. They change only
++ * the LCDIF's own timing and format registers, and only on this bus.
++ *
++ * serial_hshift: dot clocks added to the mode's hsync-start-to-first-pixel
++ * distance (the G2 mode gives 240; its panel takes the first dot 241 dot
++ * clocks after the start of hsync, so 1 by default: three dots are one
++ * pixel, and a shift by one or two dots rotates the colours R->G->B).
++ */
++static int serial_hshift = 1;
++module_param(serial_hshift, int, 0644);
++MODULE_PARM_DESC(serial_hshift,
++		 "8-bit serial RGB: dot clocks added before the first pixel of a line (3 = one pixel; default 1)");
++
++/* serial_vshift: lines added to the vsync-start-to-first-line distance. */
++static int serial_vshift;
++module_param(serial_vshift, int, 0644);
++MODULE_PARM_DESC(serial_vshift,
++		 "8-bit serial RGB: lines added before the first line of a frame (default 0)");
++
++/*
++ * serial_swizzle: CTRL.INPUT_DATA_SWIZZLE, the byte order of each pixel word
++ * before it goes out (0 none, 1 big-endian: zephray's, 2 half-words swapped,
++ * 3 bytes swapped in each half-word).
++ */
++static int serial_swizzle = 1;
++module_param(serial_swizzle, int, 0644);
++MODULE_PARM_DESC(serial_swizzle,
++		 "8-bit serial RGB: input byte swizzle 0..3 (default 1, big-endian)");
++
++/*
++ * serial_clk: VDCTRL0.DOTCLK_POL, -1 as the panel asks (default), 0 clear,
++ * 1 set.
++ */
++static int serial_clk = -1;
++module_param(serial_clk, int, 0644);
++MODULE_PARM_DESC(serial_clk,
++		 "8-bit serial RGB: dot clock polarity bit, -1 from the panel (default), 0 or 1");
++
  /*
   * Setup the MXSFB registers for decoding the pixels out of the framebuffer and
   * outputting them on the bus.
-@@ -79,6 +96,16 @@ static void mxsfb_set_formats(struct mxsfb_drm_private *mxsfb,
+@@ -79,6 +141,16 @@ static void mxsfb_set_formats(struct mxsfb_drm_private *mxsfb,
  	}
  
  	switch (bus_format) {
 +	case MEDIA_BUS_FMT_RGB888_3X8:
 +		/*
 +		 * 8-bit serial RGB, from XRGB8888 only (atomic_check): bytes
-+		 * swapped on input, 8-bit words of the 3 valid bytes of each
++		 * swapped on input (serial_swizzle), 8-bit words of the 3 valid bytes of each
 +		 * pixel word (byte packaging 0x7), an 8-bit bus.
 +		 */
 +		ctrl &= ~CTRL_WORD_LENGTH_MASK;
-+		ctrl |= CTRL_WORD_LENGTH_8 | CTRL_INPUT_SWIZZLE_BIG_ENDIAN |
-+			CTRL_BUS_WIDTH_8;
++		ctrl |= CTRL_WORD_LENGTH_8 | CTRL_BUS_WIDTH_8 |
++			CTRL_INPUT_SWIZZLE(clamp(READ_ONCE(serial_swizzle), 0, 3));
 +		break;
  	case MEDIA_BUS_FMT_RGB565_1X16:
  		ctrl |= CTRL_BUS_WIDTH_16;
  		break;
-@@ -97,13 +124,15 @@ static void mxsfb_set_formats(struct mxsfb_drm_private *mxsfb,
+@@ -97,17 +169,54 @@ static void mxsfb_set_formats(struct mxsfb_drm_private *mxsfb,
  	writel(ctrl, mxsfb->base + LCDC_CTRL);
  }
  
@@ -81,27 +142,78 @@ index 7ed2516..aab9560 100644
  	struct drm_display_mode *m = &mxsfb->crtc.state->adjusted_mode;
 +	const unsigned int dots = mxsfb_dots_per_pixel(bus_format);
  	u32 vdctrl0, vsync_pulse_len, hsync_pulse_len;
++	u32 hstart, hperiod, vstart, vperiod;
++	bool falling;
++
++	vsync_pulse_len = m->crtc_vsync_end - m->crtc_vsync_start;
++	hsync_pulse_len = (m->crtc_hsync_end - m->crtc_hsync_start) * dots;
++	/* Sync start to first pixel, and the totals, in clocks and lines. */
++	hstart = (m->crtc_htotal - m->crtc_hsync_start) * dots;
++	hperiod = m->crtc_htotal * dots;
++	vstart = m->crtc_vtotal - m->crtc_vsync_start;
++	vperiod = m->crtc_vtotal;
++	/*
++	 * Display centric: DOTCLK_ACT_FALLING when the controller drives on
++	 * the positive edge (see below).
++	 */
++	falling = bus_flags & DRM_BUS_FLAG_PIXDATA_DRIVE_POSEDGE;
++
++	if (bus_format == MEDIA_BUS_FMT_RGB888_3X8) {
++		const int clk = READ_ONCE(serial_clk);
++
++		/*
++		 * The shifts move the first pixel and line, within the
++		 * register ranges; the line and frame grow if they must, at
++		 * least 3 clocks and 1 line of front porch.
++		 */
++		hstart = clamp((int)hstart + READ_ONCE(serial_hshift),
++			       (int)hsync_pulse_len + 1, 1023);
++		vstart = clamp((int)vstart + READ_ONCE(serial_vshift),
++			       (int)vsync_pulse_len + 1, 255);
++		hperiod = max(hperiod, hstart + m->crtc_hdisplay * dots + 3);
++		vperiod = max(vperiod, vstart + m->crtc_vdisplay + 1);
++		if (clk == 0 || clk == 1)
++			falling = clk;
++		dev_info(mxsfb->drm->dev,
++			 "serial RGB: first pixel %u clocks after hsync (line %u), first line %u after vsync (frame %u), swizzle %d, dotclk_pol %d\n",
++			 hstart, hperiod, vstart, vperiod,
++			 clamp(READ_ONCE(serial_swizzle), 0, 3), falling);
++	}
  
  	writel(TRANSFER_COUNT_SET_VCOUNT(m->crtc_vdisplay) |
 -	       TRANSFER_COUNT_SET_HCOUNT(m->crtc_hdisplay),
 +	       TRANSFER_COUNT_SET_HCOUNT(m->crtc_hdisplay * dots),
  	       mxsfb->base + mxsfb->devdata->transfer_count);
  
- 	vsync_pulse_len = m->crtc_vsync_end - m->crtc_vsync_start;
-@@ -134,16 +163,16 @@ static void mxsfb_set_mode(struct mxsfb_drm_private *mxsfb, u32 bus_flags)
- 	writel(m->crtc_vtotal, mxsfb->base + LCDC_VDCTRL1);
+-	vsync_pulse_len = m->crtc_vsync_end - m->crtc_vsync_start;
+-
+ 	vdctrl0 = VDCTRL0_ENABLE_PRESENT |	/* Always in DOTCLOCK mode */
+ 		  VDCTRL0_VSYNC_PERIOD_UNIT |
+ 		  VDCTRL0_VSYNC_PULSE_WIDTH_UNIT |
+@@ -125,25 +234,23 @@ static void mxsfb_set_mode(struct mxsfb_drm_private *mxsfb, u32 bus_flags)
+ 	 * Drive on positive edge       -> display samples on falling edge
+ 	 * DRM_BUS_FLAG_PIXDATA_DRIVE_POSEDGE -> VDCTRL0_DOTCLK_ACT_FALLING
+ 	 */
+-	if (bus_flags & DRM_BUS_FLAG_PIXDATA_DRIVE_POSEDGE)
++	if (falling)
+ 		vdctrl0 |= VDCTRL0_DOTCLK_ACT_FALLING;
+ 
+ 	writel(vdctrl0, mxsfb->base + LCDC_VDCTRL0);
+ 
+ 	/* Frame length in lines. */
+-	writel(m->crtc_vtotal, mxsfb->base + LCDC_VDCTRL1);
++	writel(vperiod, mxsfb->base + LCDC_VDCTRL1);
  
  	/* Line length in units of clocks or pixels. */
 -	hsync_pulse_len = m->crtc_hsync_end - m->crtc_hsync_start;
-+	hsync_pulse_len = (m->crtc_hsync_end - m->crtc_hsync_start) * dots;
  	writel(set_hsync_pulse_width(mxsfb, hsync_pulse_len) |
 -	       VDCTRL2_SET_HSYNC_PERIOD(m->crtc_htotal),
-+	       VDCTRL2_SET_HSYNC_PERIOD(m->crtc_htotal * dots),
++	       VDCTRL2_SET_HSYNC_PERIOD(hperiod),
  	       mxsfb->base + LCDC_VDCTRL2);
  
 -	writel(SET_HOR_WAIT_CNT(m->crtc_htotal - m->crtc_hsync_start) |
-+	writel(SET_HOR_WAIT_CNT((m->crtc_htotal - m->crtc_hsync_start) * dots) |
- 	       SET_VERT_WAIT_CNT(m->crtc_vtotal - m->crtc_vsync_start),
+-	       SET_VERT_WAIT_CNT(m->crtc_vtotal - m->crtc_vsync_start),
++	writel(SET_HOR_WAIT_CNT(hstart) | SET_VERT_WAIT_CNT(vstart),
  	       mxsfb->base + LCDC_VDCTRL3);
  
 -	writel(SET_DOTCLK_H_VALID_DATA_CNT(m->hdisplay),
@@ -109,7 +221,7 @@ index 7ed2516..aab9560 100644
  	       mxsfb->base + LCDC_VDCTRL4);
  
  }
-@@ -303,25 +332,44 @@ static void mxsfb_crtc_mode_set_nofb(struct mxsfb_drm_private *mxsfb,
+@@ -303,25 +410,44 @@ static void mxsfb_crtc_mode_set_nofb(struct mxsfb_drm_private *mxsfb,
  
  	mxsfb_set_formats(mxsfb, bus_format);
  
@@ -158,14 +270,14 @@ index 7ed2516..aab9560 100644
  
  static void mxsfb_crtc_atomic_flush(struct drm_crtc *crtc,
 diff --git a/drivers/gpu/drm/mxsfb/mxsfb_regs.h b/drivers/gpu/drm/mxsfb/mxsfb_regs.h
-index cf813a1..b2c6d68 100644
+index cf813a1..aae8deb 100644
 --- a/drivers/gpu/drm/mxsfb/mxsfb_regs.h
 +++ b/drivers/gpu/drm/mxsfb/mxsfb_regs.h
 @@ -41,6 +41,7 @@
  #define CTRL_VSYNC_MODE			BIT(18)
  #define CTRL_DOTCLK_MODE		BIT(17)
  #define CTRL_DATA_SELECT		BIT(16)
-+#define CTRL_INPUT_SWIZZLE_BIG_ENDIAN	(1 << 14)
++#define CTRL_INPUT_SWIZZLE(x)		(((x) & 0x3) << 14)
  #define CTRL_BUS_WIDTH_16		(0 << 10)
  #define CTRL_BUS_WIDTH_8		(1 << 10)
  #define CTRL_BUS_WIDTH_18		(2 << 10)
