@@ -6,6 +6,10 @@
 #   tools/image/build.sh            # = qemu: QEMU mcimx6ul-evk (i.MX6UL), see run-qemu.sh
 #   tools/image/build.sh g2         # HP Prime G2, milestone 1: the RAM-boot kit (tools/g2/ramboot),
 #                                   # checked by tools/g2/check.sh, deleted if a check fails
+#   tools/image/build.sh g2-backup  # HP Prime G2: the read-only NAND backup kit (tools/g2/backup,
+#                                   # phase 1), its own output (out-g2-backup/kit), checked the same
+#   tools/image/build.sh qemu-nandtest  # TEST image: the backup kit's read-only NAND layers on
+#                                   # QEMU with a simulated NAND (tools/g2/backup/tests)
 #   tools/image/build.sh qemu source  # only download every source and check its hash
 #
 # Environment:
@@ -45,9 +49,16 @@ JOBS=${PRISME_JOBS:-4}
 case $TARGET in
     qemu) DEFCONFIG=pr1sme_qemu_defconfig ;;
     g2) DEFCONFIG=pr1sme_g2_defconfig ;;
-    *) echo "usage: $0 [qemu|g2]" >&2; exit 2 ;;
+    g2-backup) DEFCONFIG=pr1sme_g2_backup_defconfig ;;
+    qemu-nandtest) DEFCONFIG=pr1sme_qemu_nandtest_defconfig ;;
+    *) echo "usage: $0 [qemu|g2|g2-backup|qemu-nandtest]" >&2; exit 2 ;;
 esac
 OUT=$IMG/out-$TARGET
+# The G2 kits (U-Boot, the display values, the kit and its check): the RAM-boot kit and the
+# NAND backup kit. The NAND reader (pr1sme-nanddump): the backup kit and its QEMU test.
+G2=0; NANDDUMP=0
+case $TARGET in g2|g2-backup) G2=1 ;; esac
+case $TARGET in g2-backup|qemu-nandtest) NANDDUMP=1 ;; esac
 
 # fetch URL FILE SHA256: download unless present and matching; refuse a mismatch.
 fetch() {
@@ -82,9 +93,12 @@ if ! command -v bc >/dev/null && [ ! -x "$HOSTTOOLS/bin/bc" ]; then
 fi
 
 # 3. MicroPython: the pinned, tested static ARM build (tools/micropython/build.sh, ADR-0015).
+#    (Not in the NAND test image.)
 MPY=$CACHE/micropython/ports/unix/build-arm/micropython
-echo "== MicroPython for ARM (tools/micropython/build.sh --arm)"
-"$ROOT/tools/micropython/build.sh" --arm
+if [ "$TARGET" != qemu-nandtest ]; then
+    echo "== MicroPython for ARM (tools/micropython/build.sh --arm)"
+    "$ROOT/tools/micropython/build.sh" --arm
+fi
 
 # Buildroot.
 (cd "$DL" && fetch "$BR_URL" "buildroot-$BR_VERSION.tar.xz" "$BR_SHA")
@@ -93,7 +107,7 @@ echo "== MicroPython for ARM (tools/micropython/build.sh --arm)"
 # G2: the display values to build in (pr1sme-display --save), checked here: only the known
 # settings, whole numbers (gamma: 8 of them). pr1sme-display checks the ranges again at boot.
 DISPLAY_CONF=
-if [ "$TARGET" = g2 ]; then
+if [ "$G2" = 1 ]; then
     DISPLAY_CONF=${PRISME_G2_DISPLAY:-$CACHE/g2-display.txt}
     if [ -f "$DISPLAY_CONF" ]; then
         DISPLAY_CONF=$(realpath "$DISPLAY_CONF")
@@ -110,10 +124,12 @@ fi
 
 # Buildroot, with a clean environment (it refuses some variables, and its PATH must be sane).
 BIN=
+NDUMP=
 br() {
     env -i HOME="$HOME" TERM="${TERM:-dumb}" LANG=C.UTF-8 \
         PATH="$HOSTTOOLS/bin:/usr/local/bin:/usr/bin:/bin" \
         PRISME_TC="$TC" PRISME_BIN="$BIN" PRISME_MICROPYTHON="$MPY" PRISME_G2_DISPLAY="$DISPLAY_CONF" BR2_DL_DIR="$DL" \
+        PRISME_NANDDUMP="$NDUMP" \
         make -C "$BR" O="$OUT" BR2_EXTERNAL="$HERE/external" BR2_JLEVEL="$JOBS" "$@"
 }
 if [ "$ACTION" = source ]; then
@@ -126,7 +142,10 @@ fi
 # 4. The pr1sme binary: PRISME_BIN if given, else prisme-device (payloads/linux-calc/device)
 #    built here, with Giac linked in unless PRISME_NO_GIAC is set. Stripped for the image.
 mkdir -p "$OUT/pr1sme-bin"
-if [ -n "${PRISME_BIN:-}" ]; then
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}
+if [ "$TARGET" = qemu-nandtest ]; then
+    : # the NAND test image has no pr1sme
+elif [ -n "${PRISME_BIN:-}" ]; then
     SRC_BIN=$(realpath "$PRISME_BIN")
     echo "== pr1sme: using $SRC_BIN"
 else
@@ -143,9 +162,18 @@ else
     fi
     SRC_BIN=$TD/$RUST_TARGET/release/pr1sme
 fi
-file "$SRC_BIN" | grep -q 'ARM' || { echo "$SRC_BIN is not an ARM binary" >&2; exit 1; }
-BIN=$OUT/pr1sme-bin/pr1sme
-"$TC/bin/arm-buildroot-linux-musleabihf-strip" -o "$BIN" "$SRC_BIN"
+if [ "$TARGET" != qemu-nandtest ]; then
+    file "$SRC_BIN" | grep -q 'ARM' || { echo "$SRC_BIN is not an ARM binary" >&2; exit 1; }
+    BIN=$OUT/pr1sme-bin/pr1sme
+    "$TC/bin/arm-buildroot-linux-musleabihf-strip" -o "$BIN" "$SRC_BIN"
+fi
+# The NAND reader (tools/g2/backup: opens the NAND read-only, refuses a writeable device).
+if [ "$NANDDUMP" = 1 ]; then
+    echo "== pr1sme-nanddump (tools/g2/backup)"
+    (cd "$ROOT" && cargo build --release --locked --target $RUST_TARGET -p prisme-g2-backup --bin pr1sme-nanddump)
+    NDUMP=$OUT/pr1sme-bin/pr1sme-nanddump
+    "$TC/bin/arm-buildroot-linux-musleabihf-strip" -o "$NDUMP" "$ROOT/target/$RUST_TARGET/release/pr1sme-nanddump"
+fi
 
 # 5. Buildroot. Buildroot does not notice a changed kernel fragment or patch by itself: rebuild
 #    the kernel when they differ from the ones last built (both images take the G2's patches).
@@ -154,38 +182,65 @@ br "$DEFCONFIG" > /dev/null
 FRAGMENT=$OUT/linux.fragment.current
 cat "$HERE/external/board/common/linux.fragment" "$HERE"/external/board/common/linux/patches/*.patch \
     "$HERE"/external/board/g2/linux/patches/*.patch > "$FRAGMENT"
-if [ "$TARGET" = g2 ]; then
+if [ "$G2" = 1 ]; then
     cat "$HERE/external/board/g2/linux/linux.fragment" \
         "$HERE/external/board/g2/linux/imx6ull-hp-prime-g2.dts" >> "$FRAGMENT"
 fi
+if [ "$NANDDUMP" = 1 ]; then
+    cat "$HERE/external/board/g2-backup/linux/linux.fragment" \
+        "$HERE/external/board/g2-backup/linux/imx6ull-hp-prime-g2-backup.dts" \
+        "$HERE"/external/board/g2-backup/linux/patches/*.patch >> "$FRAGMENT"
+fi
+[ "$TARGET" != qemu-nandtest ] || cat "$ROOT/tools/g2/backup/tests/qemu/nandtest.fragment" >> "$FRAGMENT"
 if [ -d "$OUT/build" ] && ! cmp -s "$FRAGMENT" "$OUT/linux.fragment.built"; then
     echo "== kernel fragment changed: rebuilding the kernel"
     br linux-dirclean
 fi
-if [ "$TARGET" = g2 ] && [ -d "$OUT/build" ] &&
+if [ "$G2" = 1 ] && [ -d "$OUT/build" ] &&
    ! cat "$HERE"/external/board/g2/uboot/*.patch | cmp -s - "$OUT/uboot.patches.built"; then
     echo "== U-Boot patches changed: rebuilding U-Boot"
     br uboot-dirclean
 fi
 br
 cp "$FRAGMENT" "$OUT/linux.fragment.built"
-[ "$TARGET" != g2 ] || cat "$HERE"/external/board/g2/uboot/*.patch > "$OUT/uboot.patches.built"
+[ "$G2" != 1 ] || cat "$HERE"/external/board/g2/uboot/*.patch > "$OUT/uboot.patches.built"
 
 # 6. G2: assemble the RAM-boot kit and check it; a kit that fails a check is deleted.
 I=$OUT/images
-if [ "$TARGET" = g2 ]; then
+if [ "$G2" = 1 ]; then
     KIT=$OUT/kit
     rm -rf "$KIT"
     mkdir -p "$KIT"
     UB=$(ls -d "$OUT"/build/uboot-*/ | head -1)
     LK=$(ls -d "$OUT"/build/linux-[0-9]*/ | head -1)
-    cp "$I/u-boot-dtb.imx" "$I/zImage" "$I/imx6ull-hp-prime-g2.dtb" "$I/rootfs.cpio.uboot" "$KIT/"
+    cp "$I/u-boot-dtb.imx" "$I/zImage" "$I/rootfs.cpio.uboot" "$KIT/"
     cp "$UB/u-boot.dtb" "$KIT/u-boot.dtb"
     cp "$UB/.config" "$KIT/u-boot.config"
     cp "$LK/.config" "$KIT/linux.config"
-    cp "$ROOT/tools/g2/ramboot/ramboot.uu" "$KIT/"
+    if [ "$TARGET" = g2 ]; then
+        KIND="RAM-boot kit (milestone 1)"
+        cp "$I/imx6ull-hp-prime-g2.dtb" "$KIT/"
+        cp "$ROOT/tools/g2/ramboot/ramboot.uu" "$KIT/"
+    else
+        KIND="NAND backup kit (phase 1, read-only)"
+        cp "$I/imx6ull-hp-prime-g2-backup.dtb" "$KIT/"
+        cp "$ROOT/tools/g2/backup/ramboot.uu" "$KIT/ramboot.uu"
+        cp "$(ls -d "$OUT"/build/busybox-*/ | head -1)/.config" "$KIT/busybox.config"
+        cp "$HERE"/external/board/g2-backup/linux/patches/0001-*.patch "$KIT/nand-readonly.patch"
+        # The patch is in the kernel that was built: every guard in the built source tree.
+        for f in drivers/mtd/mtdcore.c drivers/mtd/nand/raw/nand_base.c drivers/mtd/nand/raw/nand_bbt.c \
+                 drivers/mtd/nand/raw/internals.h drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c; do
+            want=$(awk -v f="b/$f" '$0 == "+++ " f {on=1; next} /^\+\+\+ / {on=0} on && /^\+.*CONFIG_PR1SME_NAND_READONLY/ {n++} END {print n+0}' "$KIT/nand-readonly.patch")
+            have=$(grep -c 'CONFIG_PR1SME_NAND_READONLY' "$LK/$f" || true)
+            if [ "$want" = 0 ] || [ "$have" != "$want" ]; then
+                rm -rf "$KIT"
+                echo "build.sh g2-backup: $f in the built kernel has $have read-only guards, the patch $want" >&2
+                exit 1
+            fi
+        done
+    fi
     {
-        echo "Pr1sme G2 RAM-boot kit (milestone 1), built $(date -u +%Y-%m-%dT%H:%MZ)"
+        echo "Pr1sme G2 $KIND, built $(date -u +%Y-%m-%dT%H:%MZ)"
         echo "source: $(cd "$ROOT" && git describe --always --dirty 2>/dev/null || echo unknown)"
         [ -z "$DISPLAY_CONF" ] || echo "display values:" $(grep -v '^[[:space:]]*#' "$DISPLAY_CONF")
         echo "U-Boot: $(basename "$UB")  Linux: $(basename "$LK")  Buildroot: $BR_VERSION"
@@ -194,7 +249,7 @@ if [ "$TARGET" = g2 ]; then
     echo "== safety check of the kit (tools/g2/check.sh)"
     if ! "$ROOT/tools/g2/check.sh" "$KIT"; then
         rm -rf "$KIT"
-        echo "build.sh g2: the kit FAILED its safety check and was deleted." >&2
+        echo "build.sh $TARGET: the kit FAILED its safety check and was deleted." >&2
         exit 1
     fi
 fi
@@ -203,15 +258,22 @@ fi
 echo
 echo "Pr1sme image ($TARGET) in $I, built in $(( ($(date +%s) - start) / 60 )) min:"
 case $TARGET in
-    qemu) FILES="zImage imx6ul-14x14-evk.dtb rootfs.cpio.gz" ;;
+    qemu|qemu-nandtest) FILES="zImage imx6ul-14x14-evk.dtb rootfs.cpio.gz" ;;
     g2) FILES="u-boot-dtb.imx zImage imx6ull-hp-prime-g2.dtb rootfs.cpio.uboot" ;;
+    g2-backup) FILES="u-boot-dtb.imx zImage imx6ull-hp-prime-g2-backup.dtb rootfs.cpio.uboot" ;;
 esac
 for f in $FILES; do
     printf '  %-24s %8s KiB\n' "$f" $(( $(stat -c %s "$I/$f") / 1024 ))
 done
 printf '  %-24s %8s KiB\n' "(rootfs unpacked)" "$(du -sk --apparent-size "$OUT/target" | cut -f1)"
-printf '  %-24s %8s KiB\n' "(/usr/bin/pr1sme)" $(( $(stat -c %s "$OUT/target/usr/bin/pr1sme") / 1024 ))
-if [ "$TARGET" = g2 ]; then
+[ ! -f "$OUT/target/usr/bin/pr1sme" ] ||
+    printf '  %-24s %8s KiB\n' "(/usr/bin/pr1sme)" $(( $(stat -c %s "$OUT/target/usr/bin/pr1sme") / 1024 ))
+if [ "$TARGET" = g2-backup ]; then
+    echo "The NAND backup kit (read-only), checked: $OUT/kit. A human step (reads the NAND, writes"
+    echo "nothing): docs/GUIDE.md, \"Backing up the calculator's storage\", then tools/g2/backup/backup.sh."
+elif [ "$TARGET" = qemu-nandtest ]; then
+    echo "The NAND test image: tools/g2/backup/tests/qemu-readonly-test.sh"
+elif [ "$TARGET" = g2 ]; then
     echo "The RAM-boot kit, checked: $OUT/kit. First test on a G2 (a human step, nothing written to"
     echo "the calculator): docs/GUIDE.md, then tools/g2/ramboot/ramboot.sh."
 else

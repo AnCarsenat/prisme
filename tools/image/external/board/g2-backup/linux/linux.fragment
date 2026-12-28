@@ -1,0 +1,75 @@
+# Pr1sme's read-only NAND backup kit for the HP Prime G2 (tools/g2/backup, phase 1). Applied
+# after board/common/linux.fragment and board/g2/linux/linux.fragment: the RAM-boot kit's
+# kernel, plus what READING the NAND needs, and nothing that can write it. tools/g2/check.sh
+# checks the built .config (and refuses the kit otherwise): the MTD options on are exactly the
+# ones below, CONFIG_PR1SME_NAND_READONLY=y (board/g2-backup/linux/patches/0001: every write,
+# erase and bad-block mark refused), and every other rule of the RAM-boot kit (no fuse, PMIC
+# or cpufreq path) still holds.
+
+# --- Reading the NAND: MTD (its character device, /dev/mtd0, is part of the core in 6.18), the
+# raw NAND core, the i.MX GPMI controller and its DMA --------------------------------------------
+CONFIG_MTD=y
+CONFIG_MTD_OF_PARTS=y
+CONFIG_MTD_RAW_NAND=y
+CONFIG_MTD_NAND_GPMI_NAND=y
+CONFIG_MXS_DMA=y
+CONFIG_PR1SME_NAND_READONLY=y
+
+# --- Nothing that writes, or offers a way to write, the NAND ---------------------------------
+# Only the device tree's read-only partition: no partitions from the command line, and the
+# whole chip is not registered a second time (as a writeable master).
+# CONFIG_MTD_CMDLINE_PARTS is not set
+# CONFIG_MTD_PARTITIONED_MASTER is not set
+# CONFIG_MTD_TESTS is not set
+# CONFIG_MTD_BLOCK is not set
+# CONFIG_MTD_BLOCK_RO is not set
+# CONFIG_MTD_OOPS is not set
+# CONFIG_MTD_PSTORE is not set
+# CONFIG_MTD_SWAP is not set
+# CONFIG_MTD_UBI is not set
+# CONFIG_UBIFS_FS is not set
+# CONFIG_JFFS2_FS is not set
+# CONFIG_MTD_NAND_NANDSIM is not set
+# CONFIG_MTD_NAND_DISKONCHIP is not set
+# CONFIG_MTD_SPI_NAND is not set
+# CONFIG_MTD_SPI_NOR is not set
+# CONFIG_MTD_ONENAND is not set
+# CONFIG_MTD_MTDRAM is not set
+# CONFIG_MTD_BLOCK2MTD is not set
+# imx_v6_v7_defconfig turns these on: none is the G2's NAND, several could write.
+# CONFIG_MTD_CFI is not set
+# CONFIG_MTD_CFI_INTELEXT is not set
+# CONFIG_MTD_CFI_AMDSTD is not set
+# CONFIG_MTD_CFI_STAA is not set
+# CONFIG_MTD_JEDECPROBE is not set
+# CONFIG_MTD_PHYSMAP is not set
+# CONFIG_MTD_PHYSMAP_OF is not set
+# CONFIG_MTD_DATAFLASH is not set
+# CONFIG_MTD_SST25L is not set
+# CONFIG_MTD_NAND_VF610_NFC is not set
+# CONFIG_MTD_NAND_MXC is not set
+# CONFIG_MTD_UBI_FASTMAP is not set
+# CONFIG_MTD_UBI_BLOCK is not set
+# CONFIG_MTD_SLRAM is not set
+# CONFIG_MTD_PHRAM is not set
+# CONFIG_MTD_AR7_PARTS is not set
+# CONFIG_MTD_REDBOOT_PARTS is not set
+# CONFIG_MTD_AFS_PARTS is not set
+# CONFIG_MTD_NAND_ECC_SW_BCH is not set
+# CONFIG_MTD_NAND_ECC_MXIC is not set
+# CONFIG_MTD_HYPERBUS is not set
+# CONFIG_MTD_LPDDR is not set
+# CONFIG_FTL is not set
+# CONFIG_NFTL is not set
+# CONFIG_INFTL is not set
+# CONFIG_RFD_FTL is not set
+# CONFIG_SSFDC is not set
+# CONFIG_SM_FTL is not set
+# CONFIG_PSTORE is not set
+
+# --- The data port: a second USB serial port (ttyGS1) beside the console (ttyGS0) -------------
+# U-Boot's bootargs come first; this is appended (g_serial is built in, so its n_ports is a
+# command-line parameter).
+CONFIG_CMDLINE="g_serial.n_ports=2"
+# CONFIG_CMDLINE_FROM_BOOTLOADER is not set
+CONFIG_CMDLINE_EXTEND=y

@@ -1,0 +1,417 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pr1sme <noreply@pr1sme.invalid>
+Date: Mon, 28 Dec 2026 13:28:09 +0100
+Subject: [PATCH] mtd: add PR1SME_NAND_READONLY, a read-only MTD and raw NAND
+ (Pr1sme backup)
+
+Pr1sme's NAND backup kit for the HP Prime G2 (tools/g2/backup) reads the
+whole NAND of a calculator whose storage holds HP's bootloader, HP OS and
+the owner's data. With CONFIG_PR1SME_NAND_READONLY=y nothing may be written
+to it, at several layers:
+
+- MTD core: mtd_erase, mtd_write_oob (so mtd_write), mtd_panic_write,
+  mtd_write/lock/erase_user_prot_reg, mtd_lock, mtd_unlock and
+  mtd_block_markbad return -EROFS.
+- Raw NAND core: nand_exec_op() refuses (-EROFS) any operation that sends
+  data to the chip or a command other than READ0, READSTART, READCACHESEQ,
+  READCACHEEND, RNDOUT, RNDOUTSTART, STATUS, READID, PARAM, GET_FEATURES
+  and RESET; a driver without ->exec_op() is refused at scan;
+  nand_setup_interface() stays in timing mode 0 (no SET_FEATURES);
+  nand_do_write_ops, nand_do_write_oob, nand_write_oob, panic_nand_write,
+  nand_erase_nand, nand_block_markbad, nand_block_markbad_lowlevel and
+  nand_markbad_bbm return -EROFS; nand_bbt's write_bbt and nand_update_bbt
+  too (no bad-block table is written, even with nand-on-flash-bbt).
+- GPMI: the write-protect pin is left asserted (BM_GPMI_CTRL1_DEV_RESET is
+  never set); gpmi_ecc_write_page, gpmi_ecc_write_oob,
+  gpmi_ecc_write_page_raw and gpmi_block_markbad return -EROFS; a raw page
+  read returns the bytes as stored on the chip (data area, then spare
+  area), without the block-mark swap or ECC de-interleaving; the probe logs
+  the chip's STATUS write-protect bit.
+
+Pr1sme (HP Prime G2): tools/image/external/board/g2-backup/linux/patches/,
+checked by tools/g2/check (check_nand_readonly_patch). Say N elsewhere.
+
+Signed-off-by: Pr1sme <noreply@pr1sme.invalid>
+---
+ drivers/mtd/Kconfig                        | 12 +++++++
+ drivers/mtd/mtdcore.c                      | 18 ++++++++++
+ drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c | 38 ++++++++++++++++++--
+ drivers/mtd/nand/raw/internals.h           | 40 ++++++++++++++++++++++
+ drivers/mtd/nand/raw/nand_base.c           | 22 ++++++++++++
+ drivers/mtd/nand/raw/nand_bbt.c            |  4 +++
+ 6 files changed, 132 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/mtd/Kconfig b/drivers/mtd/Kconfig
+index 796a2ec..4772f12 100644
+--- a/drivers/mtd/Kconfig
++++ b/drivers/mtd/Kconfig
+@@ -206,6 +206,18 @@ config MTD_PARTITIONED_MASTER
+ 	  the parent of the partition device be the master device, rather than
+ 	  what lies behind the master.
+ 
++config PR1SME_NAND_READONLY
++	bool "Refuse every write, erase and bad-block mark (Pr1sme NAND backup)"
++	help
++	  Pr1sme's read-only NAND backup kit for the HP Prime G2
++	  (tools/g2/backup). Every MTD write, erase, OTP write or lock, chip
++	  lock and bad-block mark returns -EROFS; the raw NAND core sends the
++	  chip only commands that read it (and RESET), never data, and leaves
++	  it in timing mode 0 (no SET_FEATURES); no bad-block table is ever
++	  written. The GPMI controller keeps the chip's write-protect pin
++	  asserted and returns raw pages as the bytes stored on the chip.
++	  Say N for anything but that backup kit.
++
+ source "drivers/mtd/chips/Kconfig"
+ 
+ source "drivers/mtd/maps/Kconfig"
+diff --git a/drivers/mtd/mtdcore.c b/drivers/mtd/mtdcore.c
+index 3bb86fd..120e836 100644
+--- a/drivers/mtd/mtdcore.c
++++ b/drivers/mtd/mtdcore.c
+@@ -1451,6 +1451,8 @@ int mtd_erase(struct mtd_info *mtd, struct erase_info *instr)
+ 	struct erase_info adjinstr;
+ 	int ret;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	instr->fail_addr = MTD_FAIL_ADDR_UNKNOWN;
+ 	adjinstr = *instr;
+ 
+@@ -1623,6 +1625,8 @@ int mtd_panic_write(struct mtd_info *mtd, loff_t to, size_t len, size_t *retlen,
+ 	struct mtd_info *master = mtd_get_master(mtd);
+ 
+ 	*retlen = 0;
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	if (!master->_panic_write)
+ 		return -EOPNOTSUPP;
+ 	if (to < 0 || to >= mtd->size || len > mtd->size - to)
+@@ -1818,6 +1822,8 @@ int mtd_write_oob(struct mtd_info *mtd, loff_t to,
+ 	int ret;
+ 
+ 	ops->retlen = ops->oobretlen = 0;
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 
+ 	if (!(mtd->flags & MTD_WRITEABLE))
+ 		return -EROFS;
+@@ -2269,6 +2275,8 @@ int mtd_write_user_prot_reg(struct mtd_info *mtd, loff_t to, size_t len,
+ 	int ret;
+ 
+ 	*retlen = 0;
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	if (!master->_write_user_prot_reg)
+ 		return -EOPNOTSUPP;
+ 	if (!len)
+@@ -2289,6 +2297,8 @@ int mtd_lock_user_prot_reg(struct mtd_info *mtd, loff_t from, size_t len)
+ {
+ 	struct mtd_info *master = mtd_get_master(mtd);
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	if (!master->_lock_user_prot_reg)
+ 		return -EOPNOTSUPP;
+ 	if (!len)
+@@ -2301,6 +2311,8 @@ int mtd_erase_user_prot_reg(struct mtd_info *mtd, loff_t from, size_t len)
+ {
+ 	struct mtd_info *master = mtd_get_master(mtd);
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	if (!master->_erase_user_prot_reg)
+ 		return -EOPNOTSUPP;
+ 	if (!len)
+@@ -2314,6 +2326,8 @@ int mtd_lock(struct mtd_info *mtd, loff_t ofs, uint64_t len)
+ {
+ 	struct mtd_info *master = mtd_get_master(mtd);
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	if (!master->_lock)
+ 		return -EOPNOTSUPP;
+ 	if (ofs < 0 || ofs >= mtd->size || len > mtd->size - ofs)
+@@ -2334,6 +2348,8 @@ int mtd_unlock(struct mtd_info *mtd, loff_t ofs, uint64_t len)
+ {
+ 	struct mtd_info *master = mtd_get_master(mtd);
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	if (!master->_unlock)
+ 		return -EOPNOTSUPP;
+ 	if (ofs < 0 || ofs >= mtd->size || len > mtd->size - ofs)
+@@ -2408,6 +2424,8 @@ int mtd_block_markbad(struct mtd_info *mtd, loff_t ofs)
+ 	loff_t moffs;
+ 	int ret;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	if (!master->_block_markbad)
+ 		return -EOPNOTSUPP;
+ 	if (ofs < 0 || ofs >= mtd->size)
+diff --git a/drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c b/drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c
+index a750f58..d3a7da9 100644
+--- a/drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c
++++ b/drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c
+@@ -176,8 +176,12 @@ static int gpmi_init(struct gpmi_nand_data *this)
+ 	writel(BM_GPMI_CTRL1_ATA_IRQRDY_POLARITY,
+ 				r->gpmi_regs + HW_GPMI_CTRL1_SET);
+ 
+-	/* Disable Write-Protection. */
+-	writel(BM_GPMI_CTRL1_DEV_RESET, r->gpmi_regs + HW_GPMI_CTRL1_SET);
++	/*
++	 * Disable Write-Protection. Pr1sme backup kit: never; the chip's WP#
++	 * pin stays asserted (DEV_RESET is 0 after the block reset above).
++	 */
++	if (!IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		writel(BM_GPMI_CTRL1_DEV_RESET, r->gpmi_regs + HW_GPMI_CTRL1_SET);
+ 
+ 	/* Select BCH ECC. */
+ 	writel(BM_GPMI_CTRL1_BCH_MODE, r->gpmi_regs + HW_GPMI_CTRL1_SET);
+@@ -1688,6 +1692,8 @@ static int gpmi_ecc_write_page(struct nand_chip *chip, const uint8_t *buf,
+ 	struct gpmi_nand_data *this = nand_get_controller_data(chip);
+ 	struct bch_geometry *nfc_geo = &this->bch_geometry;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	dev_dbg(this->dev, "ecc write page.\n");
+ 
+ 	gpmi_bch_layout_std(this);
+@@ -1804,6 +1810,8 @@ static int gpmi_ecc_write_oob(struct nand_chip *chip, int page)
+ 	struct mtd_info *mtd = nand_to_mtd(chip);
+ 	struct mtd_oob_region of = { };
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	/* Do we have available oob area? */
+ 	mtd_ooblayout_free(mtd, 0, &of);
+ 	if (!of.length)
+@@ -1849,6 +1857,15 @@ static int gpmi_ecc_read_page_raw(struct nand_chip *chip, uint8_t *buf,
+ 	if (ret)
+ 		return ret;
+ 
++	/* Pr1sme backup kit: the physical bytes, as stored on the chip. */
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY)) {
++		if (buf)
++			memcpy(buf, tmp_buf, mtd->writesize);
++		if (oob_required)
++			memcpy(oob, tmp_buf + mtd->writesize, mtd->oobsize);
++		return 0;
++	}
++
+ 	/*
+ 	 * If required, swap the bad block marker and the data stored in the
+ 	 * metadata section, so that we don't wrongly consider a block as bad.
+@@ -1928,6 +1945,8 @@ static int gpmi_ecc_write_page_raw(struct nand_chip *chip, const uint8_t *buf,
+ 	size_t oob_byte_off;
+ 	int step;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	/*
+ 	 * Initialize all bits to 1 in case we don't have a buffer for the
+ 	 * payload or oob data in order to leave unspecified bits of data
+@@ -1998,6 +2017,8 @@ static int gpmi_block_markbad(struct nand_chip *chip, loff_t ofs)
+ {
+ 	struct mtd_info *mtd = nand_to_mtd(chip);
+ 	struct gpmi_nand_data *this = nand_get_controller_data(chip);
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	int ret = 0;
+ 	uint8_t *block_mark;
+ 	int column, page, chipnr;
+@@ -2720,6 +2741,19 @@ static int gpmi_nand_init(struct gpmi_nand_data *this)
+ 	ret = nand_boot_init(this);
+ 	if (ret)
+ 		goto err_nand_cleanup;
++
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY)) {
++		u8 status = 0;
++		int sret;
++
++		nand_select_target(chip, 0);
++		sret = nand_status_op(chip, &status);
++		nand_deselect_target(chip);
++		dev_info(this->dev,
++			 "pr1sme: read-only (writes, erases, bad-block marks refused); status %d 0x%02x, write-protect pin %s\n",
++			 sret, status, (status & NAND_STATUS_WP) ? "NOT asserted" : "asserted");
++	}
++
+ 	ret = nand_create_bbt(chip);
+ 	if (ret)
+ 		goto err_nand_cleanup;
+diff --git a/drivers/mtd/nand/raw/internals.h b/drivers/mtd/nand/raw/internals.h
+index b7162ce..34a4070 100644
+--- a/drivers/mtd/nand/raw/internals.h
++++ b/drivers/mtd/nand/raw/internals.h
+@@ -130,12 +130,52 @@ static inline int nand_check_op(struct nand_chip *chip,
+ 	return chip->controller->ops->exec_op(chip, op, true);
+ }
+ 
++/*
++ * Pr1sme backup kit (CONFIG_PR1SME_NAND_READONLY): only the commands that read
++ * the chip, and RESET, may reach it, and no data may be sent to it (which also
++ * rules out every program, erase, SET_FEATURES, lock and OTP command).
++ */
++static inline bool pr1sme_nand_op_reads_only(const struct nand_operation *op)
++{
++	unsigned int i;
++
++	for (i = 0; i < op->ninstrs; i++) {
++		const struct nand_op_instr *instr = &op->instrs[i];
++
++		if (instr->type == NAND_OP_DATA_OUT_INSTR)
++			return false;
++		if (instr->type != NAND_OP_CMD_INSTR)
++			continue;
++		switch (instr->ctx.cmd.opcode) {
++		case NAND_CMD_READ0:
++		case NAND_CMD_READSTART:
++		case NAND_CMD_READCACHESEQ:
++		case NAND_CMD_READCACHEEND:
++		case NAND_CMD_RNDOUT:
++		case NAND_CMD_RNDOUTSTART:
++		case NAND_CMD_STATUS:
++		case NAND_CMD_READID:
++		case NAND_CMD_PARAM:
++		case NAND_CMD_GET_FEATURES:
++		case NAND_CMD_RESET:
++			break;
++		default:
++			return false;
++		}
++	}
++	return true;
++}
++
+ static inline int nand_exec_op(struct nand_chip *chip,
+ 			       const struct nand_operation *op)
+ {
+ 	if (!nand_has_exec_op(chip))
+ 		return -ENOTSUPP;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY) &&
++	    !pr1sme_nand_op_reads_only(op))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
++
+ 	if (WARN_ON(op->cs >= nanddev_ntargets(&chip->base)))
+ 		return -EINVAL;
+ 
+diff --git a/drivers/mtd/nand/raw/nand_base.c b/drivers/mtd/nand/raw/nand_base.c
+index 19b7e22..e002df7 100644
+--- a/drivers/mtd/nand/raw/nand_base.c
++++ b/drivers/mtd/nand/raw/nand_base.c
+@@ -430,6 +430,8 @@ static int nand_do_write_oob(struct nand_chip *chip, loff_t to,
+ 	struct mtd_info *mtd = nand_to_mtd(chip);
+ 	int chipnr, page, status, len, ret;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	pr_debug("%s: to = 0x%08x, len = %i\n",
+ 			 __func__, (unsigned int)to, (int)ops->ooblen);
+ 
+@@ -540,6 +542,8 @@ static int nand_default_block_markbad(struct nand_chip *chip, loff_t ofs)
+  */
+ int nand_markbad_bbm(struct nand_chip *chip, loff_t ofs)
+ {
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	if (chip->legacy.block_markbad)
+ 		return chip->legacy.block_markbad(chip, ofs);
+ 
+@@ -570,6 +574,8 @@ static int nand_block_markbad_lowlevel(struct nand_chip *chip, loff_t ofs)
+ 	struct mtd_info *mtd = nand_to_mtd(chip);
+ 	int res, ret = 0;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	if (!(chip->bbt_options & NAND_BBT_NO_OOB_BBM)) {
+ 		struct erase_info einfo;
+ 
+@@ -841,6 +847,9 @@ static int nand_setup_interface(struct nand_chip *chip, int chipnr)
+ 	u8 tmode_param[ONFI_SUBFEATURE_PARAM_LEN] = { }, request;
+ 	int ret;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return 0;	/* Pr1sme backup kit: timing mode 0, no SET_FEATURES */
++
+ 	if (!nand_controller_can_setup_interface(chip))
+ 		return 0;
+ 
+@@ -4319,6 +4328,8 @@ static int nand_do_write_ops(struct nand_chip *chip, loff_t to,
+ 	int ret;
+ 	int oob_required = oob ? 1 : 0;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	ops->retlen = 0;
+ 	if (!writelen)
+ 		return 0;
+@@ -4448,6 +4459,8 @@ static int panic_nand_write(struct mtd_info *mtd, loff_t to, size_t len,
+ 	struct mtd_oob_ops ops;
+ 	int ret;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	nand_select_target(chip, chipnr);
+ 
+ 	/* Wait for the device to get ready */
+@@ -4476,6 +4489,8 @@ static int nand_write_oob(struct mtd_info *mtd, loff_t to,
+ 	struct nand_chip *chip = mtd_to_nand(mtd);
+ 	int ret = 0;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	ops->retlen = 0;
+ 
+ 	nand_get_device(chip);
+@@ -4526,6 +4541,8 @@ int nand_erase_nand(struct nand_chip *chip, struct erase_info *instr,
+ 	int page, pages_per_block, ret, chipnr;
+ 	loff_t len;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	pr_debug("%s: start = 0x%012llx, len = %llu\n",
+ 			__func__, (unsigned long long)instr->addr,
+ 			(unsigned long long)instr->len);
+@@ -4664,6 +4681,8 @@ static int nand_block_markbad(struct mtd_info *mtd, loff_t ofs)
+ {
+ 	int ret;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	ret = nand_block_isbad(mtd, ofs);
+ 	if (ret) {
+ 		/* If it was bad already, return success and do nothing */
+@@ -6535,6 +6554,9 @@ int nand_scan_with_ids(struct nand_chip *chip, unsigned int maxchips,
+ 	if (!maxchips)
+ 		return -EINVAL;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY) && !nand_has_exec_op(chip))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
++
+ 	ret = nand_scan_ident(chip, maxchips, ids);
+ 	if (ret)
+ 		return ret;
+diff --git a/drivers/mtd/nand/raw/nand_bbt.c b/drivers/mtd/nand/raw/nand_bbt.c
+index a8fba5f..165bdc0 100644
+--- a/drivers/mtd/nand/raw/nand_bbt.c
++++ b/drivers/mtd/nand/raw/nand_bbt.c
+@@ -757,6 +757,8 @@ static int write_bbt(struct nand_chip *this, uint8_t *buf,
+ 	loff_t to;
+ 	struct mtd_oob_ops ops = { };
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	ops.ooblen = mtd->oobsize;
+ 	ops.ooboffs = 0;
+ 	ops.datbuf = NULL;
+@@ -1079,6 +1081,8 @@ static int nand_update_bbt(struct nand_chip *this, loff_t offs)
+ 	struct nand_bbt_descr *td = this->bbt_td;
+ 	struct nand_bbt_descr *md = this->bbt_md;
+ 
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_READONLY))
++		return -EROFS;	/* Pr1sme backup kit: read-only */
+ 	if (!this->bbt || !td)
+ 		return -EINVAL;
+ 

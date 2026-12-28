@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * HP Prime G2: the device tree of Pr1sme's read-only NAND backup kit (tools/g2/backup,
+ * phase 1). It is the RAM-boot kit's tree (imx6ull-hp-prime-g2.dts, included unchanged),
+ * with one difference: the NAND controller is enabled, so that Linux can READ the NAND.
+ *
+ * Pin multiplexing and pad settings of the NAND bus: zephray's
+ * arch/arm/boot/dts/imx6ull-14x14-prime.dts, GPL-2.0-only,
+ *   https://github.com/zephray/linux-imx-pne
+ *   branch imx_4.14.98_2.0.0_ga, commit 371433a62906e13328dd50818e5206cec6b33ce3
+ *   (sha256 d38f542cddb82fe37ed4bcb18b4311bc41f44afa1a3b83e1454c52a72a489af9),
+ * which also has nand-on-flash-bbt: NOT taken. Nothing here comes from HP's firmware.
+ *
+ * READ-ONLY (enforced by tools/g2/check.sh on the compiled DTB, the kernel configuration
+ * and the kernel patch; docs/GUIDE.md "Backing up the calculator's storage"):
+ *  - no nand-on-flash-bbt: Linux keeps its bad-block table in RAM only, built by reading
+ *    the factory bad-block markers, and never writes one;
+ *  - the whole chip is ONE partition marked read-only: /dev/mtd0 cannot be opened for
+ *    writing, and the MTD core refuses writes, erases and bad-block marks on it;
+ *  - under it, the kernel's CONFIG_PR1SME_NAND_READONLY refuses every write, erase and
+ *    bad-block mark at the MTD core, the raw NAND core (only read commands reach the chip)
+ *    and the GPMI driver, which keeps the chip's write-protect pin (NAND_WP_B) asserted.
+ *  - the kernel has no UBI, UBIFS, JFFS2, mtdblock, MTD tests or command-line partitions,
+ *    and the root filesystem no NAND writing tool.
+ */
+
+#include "imx6ull-hp-prime-g2.dts"
+
+/ {
+	model = "HP Prime G2 (Pr1sme NAND backup, read-only)";
+};
+
+/* NAND controller: on, read-only (see above). */
+&gpmi {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_gpmi_nand>;
+	status = "okay";
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		/* The whole 512 MiB chip, read-only. */
+		partition@0 {
+			label = "nand";
+			reg = <0x0 0x20000000>;
+			read-only;
+		};
+	};
+};
+
+&iomuxc {
+	/* zephray's NAND pins and pad settings (imx6ull-14x14-prime.dts, pinctrl_gpmi_nand_1). */
+	pinctrl_gpmi_nand: rawnandgrp {
+		fsl,pins = <
+			MX6UL_PAD_NAND_CLE__RAWNAND_CLE		0xb0b1
+			MX6UL_PAD_NAND_ALE__RAWNAND_ALE		0xb0b1
+			MX6UL_PAD_NAND_WP_B__RAWNAND_WP_B	0xb0b1
+			MX6UL_PAD_NAND_READY_B__RAWNAND_READY_B	0xb000
+			MX6UL_PAD_NAND_CE0_B__RAWNAND_CE0_B	0xb0b1
+			MX6UL_PAD_NAND_CE1_B__RAWNAND_CE1_B	0xb0b1
+			MX6UL_PAD_NAND_RE_B__RAWNAND_RE_B	0xb0b1
+			MX6UL_PAD_NAND_WE_B__RAWNAND_WE_B	0xb0b1
+			MX6UL_PAD_NAND_DATA00__RAWNAND_DATA00	0xb0b1
+			MX6UL_PAD_NAND_DATA01__RAWNAND_DATA01	0xb0b1
+			MX6UL_PAD_NAND_DATA02__RAWNAND_DATA02	0xb0b1
+			MX6UL_PAD_NAND_DATA03__RAWNAND_DATA03	0xb0b1
+			MX6UL_PAD_NAND_DATA04__RAWNAND_DATA04	0xb0b1
+			MX6UL_PAD_NAND_DATA05__RAWNAND_DATA05	0xb0b1
+			MX6UL_PAD_NAND_DATA06__RAWNAND_DATA06	0xb0b1
+			MX6UL_PAD_NAND_DATA07__RAWNAND_DATA07	0xb0b1
+		>;
+	};
+};
