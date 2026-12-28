@@ -271,6 +271,41 @@ pub fn local_time() -> Option<Clock> {
     })
 }
 
+/// A new pipe: (read end, write end), both close-on-exec (tests).
+#[cfg(test)]
+pub fn pipe() -> io::Result<(File, File)> {
+    use std::os::fd::FromRawFd;
+    let mut fds = [-1 as libc::c_int; 2];
+    // SAFETY: `fds` is a live array of two ints that `pipe2` fills in.
+    check(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) })?;
+    // SAFETY: pipe2 succeeded: two open descriptors that nothing else owns.
+    Ok(unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) })
+}
+
+/// Make writes to `f` fail with `WouldBlock` instead of waiting (`O_NONBLOCK` on its open file).
+pub fn set_nonblocking(f: &File) -> io::Result<()> {
+    // SAFETY: F_GETFL/F_SETFL on a live descriptor; no pointers.
+    unsafe {
+        let flags = check(libc::fcntl(f.as_raw_fd(), libc::F_GETFL))?;
+        check(libc::fcntl(f.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)).map(|_| ())
+    }
+}
+
+/// Ignore SIGHUP: the log forwarder must outlive a hang-up of the console it writes to (the
+/// USB serial port when its cable is pulled).
+pub fn ignore_hangup() {
+    // SAFETY: SIG_IGN is a valid disposition for SIGHUP; no handler code runs.
+    unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+}
+
+/// Point standard input at `/dev/null`: pr1sme never reads it, and the console (its stdin when
+/// started by init) is shared with the serial shell, which must get every character typed.
+pub fn detach_stdin() -> io::Result<()> {
+    let null = File::open("/dev/null")?;
+    // SAFETY: dup2 onto descriptor 0 from a live descriptor; `null` is closed after, 0 stays.
+    check(unsafe { libc::dup2(null.as_raw_fd(), 0) }).map(|_| ())
+}
+
 /// The virtual console put in graphics mode, so the kernel's text console (fbcon) stops
 /// drawing over the panel; back to text mode on drop.
 pub struct GraphicsConsole(File);

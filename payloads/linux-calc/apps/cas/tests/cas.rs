@@ -61,3 +61,42 @@ fn without_an_engine_the_app_says_so() {
     press(&mut app, &mut s, &[Key::D1, Key::Enter]);
     assert!(app.last().unwrap().as_ref().unwrap_err().contains("no CAS engine"));
 }
+
+/// Warns like Giac on `(x+1)(x-1)`: the warning is a note, never printed.
+struct Warns(Option<String>);
+
+impl Cas for Warns {
+    fn eval(&mut self, input: &str, _: Settings) -> Result<String, String> {
+        self.0 = (input == "(x+1)(x-1)").then(|| "Warning : using implicit multiplication for (x+1)(x-1)\n".into());
+        Ok("x^2-1".into())
+    }
+    fn take_notes(&mut self) -> String {
+        self.0.take().unwrap_or_default()
+    }
+    fn name(&self) -> String {
+        "warns".into()
+    }
+}
+
+/// Pixels of the muted colour once `input` was evaluated.
+fn grey_after(input: &str) -> (Option<String>, usize) {
+    use embedded_graphics::pixelcolor::raw::{RawData, RawU16};
+    let mut app = CasApp::new(Box::new(Warns(None)));
+    let mut s = System::default();
+    app.insert(input);
+    press(&mut app, &mut s, &[Key::Enter]);
+    assert_eq!(app.last(), Some(&Ok("x^2-1".into())));
+    let mut fb = prisme_hal::Framebuffer::new();
+    app.draw(&mut fb, &s);
+    let muted = RawU16::from(s.theme.muted).into_inner();
+    (app.last_note().map(String::from), fb.pixels().iter().filter(|&&p| p == muted).count())
+}
+
+#[test]
+fn engine_warnings_are_shown_under_the_answer() {
+    let (note, with_note) = grey_after("(x+1)(x-1)");
+    assert_eq!(note.as_deref(), Some("using implicit multiplication for (x+1)(x-1)"));
+    let (note, quiet) = grey_after("(x+1)*(x-1)");
+    assert_eq!(note, None, "a quiet answer has no note");
+    assert!(with_note > quiet + 20, "the note is drawn in the muted colour: {with_note} vs {quiet} pixels");
+}

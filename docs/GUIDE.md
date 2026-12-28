@@ -350,6 +350,12 @@ the defaults in the repository.
 Open an issue on the Pr1sme repository with **the log file** `ramboot.sh` wrote in the current
 folder (`g2-ramboot-*.log`: the whole console), and in particular:
 
+- **pr1sme's own log**, `/var/log/pr1sme.log` (and `/var/log/pr1sme.log.1` if there is one):
+  everything Pr1sme and its session printed, with the seconds since boot, even while the USB
+  console was not being read (the console only gets what it takes without waiting: look for
+  `pr1sme-log: [N lines dropped ...]`). In the USB console: `cat /var/log/pr1sme.log*`; or in
+  the Shell app. It is in RAM: copy it before RESET or Off;
+
 - the `hab_status` output (is secure boot open or closed on this unit?);
 - the fuse and boot-mode registers (`md.l 0x021bc400`, `SRC_SBMR1`, `SRC_SBMR2`);
 - both `i2c probe` lists (expected: `08` on bus 0 for the PMIC; `14`, `5D` or `26` on bus 1 for

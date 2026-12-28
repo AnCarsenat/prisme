@@ -8,7 +8,9 @@
 #   tools/image/run-qemu.sh --smoke    # smoke test: exits 0 if every check passes, else 1
 #
 # QEMU (11.1+) models the i.MX6UL LCDIF, so Linux has a framebuffer; a USB keyboard and a USB
-# tablet (touch) are plugged in. The smoke test waits for pr1sme's "started" line, checks the
+# tablet (touch) are plugged in. The smoke test waits for pr1sme's "started" line (it comes
+# through the log forwarder; pr1sme's descriptors 0-2 are checked not to be the console, and
+# /var/log/pr1sme.log to have its lines), checks the
 # screen shows the launcher and reacts to a key (screenshots through the QEMU monitor), runs
 # MicroPython from the serial shell (and has it read a file in the home folder), runs scripts
 # the way the apps do (pr1sme --python: a script's file is on the apps' disk; with an exam store
@@ -167,6 +169,20 @@ send "rm -rf /var/lib/pr1sme/var/exam-hidden; echo STORE-GONE"
 wait_for "^STORE-GONE"
 [ "$(grep -c SECRET-42 "$LOG" || true)" = 0 ] || fail "a script read the exam store"
 echo "run-qemu: Python shares the apps' files and cannot read the exam store"
+# pr1sme never has the console as stdin, stdout or stderr (a write to a console nobody reads
+# blocks: the G2's USB console froze it once): stdin /dev/null, stdout and stderr a pipe to
+# `pr1sme --log-forward`, which copies the lines to the console (they arrived above) and keeps
+# them in /var/log/pr1sme.log. (Patterns typed here never match the lines waited for: [t].)
+send "for p in \$(pidof pr1sme); do grep -q log-forward /proc/\$p/cmdline || P=\$p; done; echo FDS-\$((40+2)) \$(readlink /proc/\$P/fd/0) \$(readlink /proc/\$P/fd/1) \$(readlink /proc/\$P/fd/2)"
+wait_for "^FDS-42 "
+fds=$(grep -a "^FDS-42 " "$LOG" | tr -d '\r' | tail -n 1)
+case $fds in
+    "FDS-42 /dev/null pipe:"*" pipe:"*) ;;
+    *) fail "pr1sme's descriptors 0, 1, 2 must be /dev/null and the forwarder's pipe: $fds" ;;
+esac
+send "grep -q 'pr1sme: star[t]ed' /var/log/pr1sme.log && grep -q 'pr1sme-session: star[t]ing' /var/log/pr1sme.log && echo LOGFILE-\$((40+2))"
+wait_for "^LOGFILE-42"
+echo "run-qemu: pr1sme writes to the log forwarder, not the console ($fds); /var/log/pr1sme.log has its lines"
 send "killall pr1sme; echo KILLED"
 wait_for "^KILLED"
 wait_for "pr1sme: started" 2

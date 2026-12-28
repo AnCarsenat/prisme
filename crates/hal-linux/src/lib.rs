@@ -30,6 +30,8 @@ pub mod evdev;
 pub mod fbdev;
 pub mod keymap;
 #[cfg(target_os = "linux")]
+pub mod logfwd;
+#[cfg(target_os = "linux")]
 pub mod pty;
 #[cfg(target_os = "linux")]
 mod sys;
@@ -41,10 +43,26 @@ use std::time::{Duration, Instant};
 pub use evdev::Calibration;
 pub use sysfs::{BatteryConfig, Curve};
 
-/// Log a line to stderr, prefixed for the system log.
+/// Log a line to stderr, prefixed for the system log: [`log_line`].
 #[macro_export]
 macro_rules! log {
-    ($($t:tt)*) => { eprintln!("pr1sme: {}", format_args!($($t)*)) };
+    ($($t:tt)*) => { $crate::log_line(&format!("pr1sme: {}", format_args!($($t)*))) };
+}
+
+/// Write one line to stderr and ignore any error: a closed or full stderr never stops or
+/// kills pr1sme (`eprintln!` panics on a failed write, and the release build aborts on a
+/// panic). On the calculator stderr is a pipe to the log forwarder (`pr1sme --log-forward`,
+/// [`logfwd`]), never the console itself: a write to a console nobody reads blocks.
+pub fn log_line(line: &str) {
+    write_line(&mut std::io::stderr().lock(), line);
+}
+
+/// [`log_line`] to any writer: the line and its newline in one write, errors ignored.
+pub fn write_line(w: &mut impl std::io::Write, line: &str) {
+    let mut buf = String::with_capacity(line.len() + 1);
+    buf.push_str(line);
+    buf.push('\n');
+    let _ = w.write_all(buf.as_bytes());
 }
 
 /// The image's power-off (`/usr/sbin/pr1sme-poweroff`, tools/image board/common): sync, then
@@ -265,7 +283,7 @@ impl Trace {
 pub use device::Device;
 
 #[cfg(target_os = "linux")]
-pub use sys::{catch_termination, sync_files, terminated};
+pub use sys::{catch_termination, detach_stdin, sync_files, terminated};
 
 #[cfg(target_os = "linux")]
 mod device {
@@ -442,7 +460,12 @@ mod device {
             log!("idle: running {:?}", self.cfg.idle_cmd);
             self.write_backlight(0);
             self.idle_blanked = true;
-            match std::process::Command::new("/bin/sh").arg("-c").arg(&self.cfg.idle_cmd).status() {
+            match std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(&self.cfg.idle_cmd)
+                .stdin(std::process::Stdio::null())
+                .status()
+            {
                 Ok(s) if s.success() => {}
                 Ok(s) => log!("idle command failed: {s}"),
                 Err(e) => log!("idle command failed: {e}"),
@@ -549,7 +572,12 @@ mod device {
             sync_files();
             self.write_backlight(0);
             log!("off: files synced; running {:?}", self.cfg.poweroff_cmd);
-            match std::process::Command::new("/bin/sh").arg("-c").arg(&self.cfg.poweroff_cmd).status() {
+            match std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(&self.cfg.poweroff_cmd)
+                .stdin(std::process::Stdio::null())
+                .status()
+            {
                 Ok(s) => log!("off: {:?} returned ({s}): the calculator is still on", self.cfg.poweroff_cmd),
                 Err(e) => log!("off: cannot run {:?}: {e}", self.cfg.poweroff_cmd),
             }
