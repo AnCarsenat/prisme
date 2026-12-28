@@ -430,7 +430,10 @@ mod tests {
         let mut seen = Vec::new();
         let mut buf = [0u8; 4096];
         let t0 = Instant::now();
-        while !String::from_utf8_lossy(&seen).contains("lines dropped") && t0.elapsed() < Duration::from_secs(10) {
+        // Until the last notice is out (an earlier one may have gone out while feeding), then
+        // a little longer so the terminal passes it all on.
+        let mut quiet_since: Option<Instant> = None;
+        while t0.elapsed() < Duration::from_secs(10) {
             while let Ok(n) = m.read(&mut buf) {
                 if n == 0 {
                     break;
@@ -438,6 +441,12 @@ mod tests {
                 seen.extend_from_slice(&buf[..n]);
             }
             f.tick();
+            if f.dropped() == 0 {
+                let since = *quiet_since.get_or_insert_with(Instant::now);
+                if since.elapsed() > Duration::from_millis(300) {
+                    break;
+                }
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         let text = String::from_utf8_lossy(&seen);
