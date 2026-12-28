@@ -1,0 +1,13 @@
+[package]
+name = "prisme-g2-layout"
+description = "Read-only analysis of a raw HP Prime G2 NAND image: the i.MX boot ROM's documented structures (FCB, DBBT, IVT headers), its ECC, bad blocks and an erased/used map"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "prisme-g2-layout"
+path = "src/main.rs"

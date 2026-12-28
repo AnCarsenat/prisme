@@ -90,7 +90,7 @@ the same time; ratio = cell volts ÷ (raw × 3.3 / 4095). Put it on the kernel c
 | RAM | **256 MiB DDR3(L)** at `0x80000000–0x8FFFFFFF`, 16-bit MMDC. The DCD DRAM-init table is in `board/hp/mx6ull_prime/imximage.cfg` (plus `plugin.S`). | H | [zuboot] `PHYS_SDRAM_SIZE SZ_256M`, DCD; [lefony] observed |
 | NAND | **512 MiB raw SLC NAND** on GPMI: 2048-byte pages, 64-byte OOB, 128 KiB erase blocks (4096 blocks), BCH 8 bit/512 B. The chip part number is **not published**. | H (geometry), unknown (part) | [lefony] `nand_layout.json`; [prinux] backup offsets cover 0–512 MiB |
 | NAND layout, prinux | `mtdparts=gpmi-nand:4m(boot),8m(kernel),1m(dtb),1m(misc),-(rootfs)`. This is **prinux's own** layout, written by `flash_linux_to_nand.uu`, not HP's. Linux writes a flash BBT in the last blocks (Lefony reserves the last 256 KiB as `nand_bbt`). | H | [zuboot], [lefony] |
-| NAND layout, **stock HP** | **Not publicly documented.** HP's bootloader must sit in the i.MX ROM boot area (FCB/DBBT plus bootstream at the start of NAND), because ROM boots it. HP OS (FreeRTOS) and its filesystem follow. | M (boot area), unknown (rest) | i.MX ROM behaviour; [wiki] FreeRTOS |
+| NAND layout, **stock HP** | **Not publicly documented.** Read from one unit's backup ("NAND layout of the stock G2" below): FCB × 4 in blocks 0..3, DBBT × 4 in blocks 4..7, boot image 1 in blocks 12..73, a different, smaller boot image 2 in blocks 74..76, BCH4 with 36 metadata bytes; HP OS's storage follows (not interpreted). The chip is a Hynix H27U4G8F2DTR-BC. | H (one unit, boot area), unknown (rest) | `tools/g2/layout` on the backup |
 | Display controller | **Ilitek ILI9322** driver IC. It is controlled over **bit-banged 3-wire SPI** (mode 3, 100 kHz): SCK GPIO4_IO21, CS GPIO4_IO22, MOSI GPIO4_IO23, reset GPIO3_IO04, **no MISO** (registers cannot be read back). | H | [zdts], [lefony] |
 | Display pixels | **LCDIF**, **8-bit serial RGB**: each pixel goes out as 3 transfers, so the physical horizontal count is 960 while the logical framebuffer is 320×240. Pixel clock 18 MHz, about 60.2 Hz. The Linux framebuffer was XRGB8888 at 1280-byte stride. zephray had to **patch mxsfb for "serial RGB mode"**; mainline DRM mxsfb probably lacks it. The panel supply is PF1550 **LDO1 3.3 V**, which must be enabled on a cold boot. **Pr1sme (milestone 2):** mainline DRM mxsfb indeed lacks the mode; Pr1sme's kernel patches add it (`MEDIA_BUS_FMT_RGB888_3X8`, zephray's register values) and a write-only ILI9322 panel driver with zephray's init sequence (`tools/image/external/board/g2/linux/patches`); LDO1 is left on by the PMIC (Linux does not touch the PMIC): the first test showed a picture (§0), the horizontal start moved to 241 dot clocks, to be confirmed; timing and picture tunable live (`pr1sme-display`). | H (timings, patch), M (mainline gap) | [zdts] commit "prime: modify mxsfb to support serial rgb mode" (2019-07-14), [lefony] |
 | Backlight | PWM7 (pad CSI_VSYNC), enable GPIO2_IO21 | H | [zdts] |
@@ -257,32 +257,63 @@ the USB cable, RESET, or, last, the battery connector).
 
 ---
 
-## NAND facts to be filled from the backup (phase 2)
+## NAND layout of the stock G2 (phase 2, from the backup)
 
-The read-only backup (`tools/g2/backup`, docs/GUIDE.md "Backing up the calculator's storage")
-gives, per unit, the raw image (every page: 2048 data bytes then the 64-byte spare area, as stored)
-and the manifest. Phase 2 reads, on the computer, only the i.MX6UL/ULL boot ROM's **documented**
-NAND structures (reference manual, "NAND Flash boot"): no HP code is disassembled or run (ADR-0003).
-To fill in, with the unit's manifest as source:
+Read on the computer from one unit's read-only backup (`G2-20261228-1509`, 2026-12-28; both
+passes agree, 0 read errors) with `tools/g2/layout` (`prisme-g2-layout nand-raw.bin --manifest
+manifest.txt`; also run by `backup.sh` into `layout.txt`). Only the i.MX6UL/ULL boot ROM's
+**documented** structures were decoded (FCB, DBBT, IVT / boot data / DCD headers; field order
+from U-Boot `imx-nandbcb.h`, `cmd_nandbcb.c`, `mxs_nand.c`, `imximage.h`, the same as NXP
+imx-kobs); HP's code was not disassembled or read beyond those header fields, and none of its
+bytes is in the repository (ADR-0003). One unit: **H** for this unit; other lots may differ.
 
-| Fact | From | Value |
+| Fact | Value | From |
 |---|---|---|
-| NAND chip ID, maker, ONFI or not | the console's `nand:` lines (manifest `kmsg*`) | to fill |
-| Factory bad blocks (Linux's in-RAM table, from the markers) | manifest `bad_blocks` | to fill |
-| Write-protect pin seen asserted by the chip | the patch's probe line (`write-protect pin …`) | to fill |
-| FCB: where (search area, stride, copies), its ECC | the raw image, blocks 0.. (FCB fingerprint `FCB ` at its documented offset, its own BCH) | to fill |
-| FCB fields: page/block sizes, ECC type and strength per block, metadata size, `Firmware1_startingPage`, `Firmware2_startingPage`, `PagesInFirmware1/2`, DBBT search start, bad-block marker byte/bit and its swap | the decoded FCB | to fill |
-| DBBT: where, the bad blocks it lists | the raw image (DBBT fingerprint `DBBT`) | to fill |
-| Boot streams: first and second copy positions and lengths (HP's bootloader, as bytes only) | FCB fields | to fill |
-| ECC layout of the boot streams vs Linux's BCH geometry | `boot-ecc.tsv` (pages Linux's ECC could correct) vs the FCB | to fill |
-| Where HP's filesystem starts; is there a Linux-style BBT (`Bbt0`/`1tbB`) | the raw image | to fill |
-| Blocks that read differently between two passes | manifest `flaky_blocks` | to fill |
+| NAND chip | Hynix **H27U4G8F2DTR-BC** (maker 0xad, device 0xdc), 512 MiB SLC, 2048 + 64 bytes per page, 64 pages (128 KiB) per block, 4096 blocks | manifest `kmsg01..03` |
+| Write-protect pin | asserted by the read-only kit during the backup (`write-protect pin asserted`) | manifest `kmsg04` |
+| Blocks that read differently between the two passes | none | manifest `flaky_blocks` |
+| **FCB** | **4 copies**, page 0 of **blocks 0, 1, 2, 3** (64 pages apart); every copy ECC-clean with the ROM's FCB layout (32 metadata bytes, 8 × 128 bytes, BCH40 over GF(2^13), no randomizer), checksum right, all four **identical** | layout report |
+| FCB fields | fingerprint `FCB ` (0x20424346), version 0x01000000; timing data setup 80, hold 60, address setup 25, sample 6; PageDataSize 2048, TotalPageSize 2112, SectorsPerBlock 64; **EccBlock0EccType = EccBlockNEccType = 2 (BCH4)**, EccBlock0Size = EccBlockNSize = 512, **MetadataBytes 36**, NumEccBlocksPerPage 3 (+ block 0), BCH_Type 0 (GF(2^13)), EraseThreshold 0; BootPatch 0; **Firmware1_startingPage 768, PagesInFirmware1 3918; Firmware2_startingPage 4736, PagesInFirmware2 175; DBBTSearchAreaStartAddress 256**; BadBlockMarkerByte 1992, BadBlockMarkerStartBit 4, BBMarkerPhysicalOffset 2048, **DISBBM 0 (marker swap on)**, BBMarkerPhysicalOffsetInSpareData 34; TM timings, ONFI sync, DISBBM search, read retry all 0; every reserved word 0 | layout report |
+| Page layout of everything the ROM reads after the FCB | 36 metadata bytes, then 4 × (512 data bytes + 52 parity bits, BCH4): 2110 of the 2112 bytes. The swap position the FCB gives (byte 1992, bit 4) is exactly what Linux's `gpmi-nand` rule computes for this layout | FCB fields |
+| **DBBT** | 4 copies, page 0 of **blocks 4, 5, 6, 7** (from page 256, 64 pages apart), ECC-clean, version 0x01000000, DBBTNumOfPages 1; the bad-block page (4 pages after each header) lists **2018, 3707** | layout report |
+| **Firmware 1** (the image the ROM boots) | pages 768..4685 = **blocks 12..73** (block 73 up to its page 13); 3918 pages, all ECC-clean with the FCB's layout | FCB, layout report |
+| Firmware 1 headers | IVT at byte 0x400 of its first page: tag 0xd1, length 32, version 0x41; **entry 0x80002000**, DCD 0x80000440, boot data 0x80000420, self 0x80000400, **CSF 0 (not signed)**. Boot data: **start 0x80000000** (DRAM), length 8022918 bytes (3918 pages), plugin 0. DCD header: tag 0xd2, length 724 bytes, version 0x41 | layout report |
+| **Firmware 2** (the ROM's fallback) | pages 4736..4910 = **blocks 74..76** (block 76 up to its page 46); 175 pages, ECC-clean. **A different, smaller image**, not a copy of firmware 1 | FCB, layout report |
+| Firmware 2 headers | IVT at 0x400: version 0x41, entry 0x80002000, DCD 0x80000440, boot data 0x80000420, self 0x80000400, **CSF 0 (not signed)**; boot data start 0x80000000, length 358314 bytes (175 pages), plugin 0; DCD header length 724, version 0x41 | layout report |
+| Blocks 8..11 | written (11 pages each, the four blocks identical), ECC-clean with the FCB's layout, but **not referenced by the FCB or the DBBT**; not interpreted (HP's) | layout report, `blocks.tsv` |
+| Rest of the boot area | in blocks 0..7 only page 0 (FCB, DBBT) and page 4 (DBBT list) are written; the rest of those blocks is erased | layout report |
+| **Why Linux said "1332 not correctable"** | Linux's `gpmi-nand` reads this chip with its own layout (10 metadata bytes, **BCH8** per 512 bytes); HP's pages are written with **BCH4 and 36 metadata bytes**, so every written page of blocks 0..31 fails with Linux's layout: 1336 written pages − the 4 FCB copies = **1332**, exactly the backup's count. The FCB pages pass because BCH40's generator polynomial contains BCH8's (both GF(2^13)) and an FCB page is a run of BCH40 codewords followed by zeros. With the FCB's own layout the whole boot area (blocks 0..76) is clean: 0 corrected, 0 not correctable | layout report |
+| **True bad blocks** | **2018, 3707**: pages 0 and 1 all 0x00 (marker 0x00), the rest erased, and listed in the DBBT. Factory or marked later: not distinguishable | layout report |
+| Linux's "bad" blocks 0..3 | **not bad**: their marker byte (byte 2048 of page 0) is 0x00 because the FCB layout ends at byte 1576 and HP's writer programmed the rest of the page, the marker byte included, as 0x00. Their FCB copies read clean. (U-Boot's `nandbcb` writes 0xFF there for this reason.) Phase 3/4 must therefore never let a generic Linux/U-Boot bad-block scan decide anything about blocks 0..3 | layout report |
+| Linux-style flash BBT (`Bbt0`/`1tbB`) | none (last four blocks) | layout report |
+| Used / erased map (coarse: a block is "erased" only if every byte, spare included, is 0xFF) | **used 0..150**, erased 151..383, used 384, erased 385..391, **used 392..1178**, erased 1179..2017, bad 2018, erased 2019..3706, bad 3707, erased 3708..4095. Totals: 939 used, 3155 erased, 2 bad. **Erased blocks may still belong to HP OS's storage** (free space it manages, wear levelling, reserved areas): none of them may be assumed free. HP's own formats were not parsed | layout report |
+
+**Secure boot (HAB): open.** U-Boot's `hab_status` on this unit (console, 2026-12-27/28):
+`Secure boot disabled`, `HAB Configuration: 0xf0, HAB State: 0x66`. In U-Boot's
+`arch/arm/include/asm/mach-imx/hab.h`, configuration 0xf0 is `HAB_CFG_OPEN` ("Non-secure IC";
+closed would be 0xcc) and state 0x66 is `HAB_STATE_NONSECURE`. "Secure boot disabled" is U-Boot's
+`imx_hab_is_enabled()`: bit 1 (SEC_CONFIG[1]) of fuse bank 0 word 6 (i.MX6 series, `mx6/soc.c`
+`imx_sec_config_fuse`), whose shadow register (OCOTP 0x021bc460) the diagnostics read as
+0x00000000. Closing a part is programming exactly that bit (U-Boot
+`doc/imx/habv4/guides/mx6_mx7_secure_boot.txt` §1.7: "Once the fuse is programmed, the chip does
+not load an image that has not been signed"; NXP AN4581); it is not programmed. The six HAB events
+logged are the ROM failing to authenticate our unsigned SDP-loaded image, which an open part
+records and runs anyway (it did run). Both HP boot images carry **no CSF** (CSF pointer 0): HP's
+own boot does not use HAB either. **Consequence: an unsigned boot image of ours, placed where an
+FCB points, is booted by the ROM from NAND.** **H** for this unit (fuse read + `hab_status`).
+Other boot fuses read on the same boot: bank 0 word 5 (BOOT_CFG fuses) 0, BT_FUSE_SEL (word 6
+bit 4) 0, SRC_SBMR1 0 and SRC_SBMR2 0x00000001 (BMOD 00) — that boot was the pad-short Serial
+Download one, so the BOOT_CFG the ROM uses for a normal NAND boot (from the boot pins in internal
+boot mode, among them the FCB search stride and count) is **not** visible there; the image shows
+the copies 64 pages apart, which the ROM found (HP OS boots).
+
+The install design that follows from this layout: [`docs/pr1sme/install-design.md`](pr1sme/install-design.md).
 
 ## Open questions only hardware can answer
 
-1. Is HAB open on *our* units? Run `hab_status` from RAM-loaded U-Boot, or read OCOTP_CFG5 SEC_CONFIG read-only. Record the serial-number / date-code lot.
+1. Is HAB open on *our* units? Run `hab_status` from RAM-loaded U-Boot, or read OCOTP_CFG5 SEC_CONFIG read-only. Record the serial-number / date-code lot. *One unit: open (SEC_CONFIG[1] = 0, `HAB_CFG_OPEN`, `HAB_STATE_NONSECURE`), and HP's boot images are unsigned ("NAND layout of the stock G2").*
 2. What are BOOT_CFG / eFuse values and BT_FUSE_SEL? Read OCOTP and SRC_SBMR1/2, read-only.
-3. What is the stock HP NAND layout? Read the ROM FCB/DBBT and the bootstream positions, read-only, using standard i.MX structures, without disassembling HP code. Is there a Linux-style BBT? Which ECC/OOB scheme does HP use? *The read-only backup kit (`tools/g2/backup`) takes the raw copy this needs; "NAND facts to be filled from the backup" lists what to read from it.*
+3. What is the stock HP NAND layout? Read the ROM FCB/DBBT and the bootstream positions, read-only, using standard i.MX structures, without disassembling HP code. Is there a Linux-style BBT? Which ECC/OOB scheme does HP use? *One unit: answered in "NAND layout of the stock G2" (FCB/DBBT/boot images, BCH4 + 36 metadata bytes, no Linux BBT, true bad blocks 2018 and 3707).*
 4. Does an HP firmware update rewrite the NAND boot area (FCB/bootstreams)? This decides whether a NAND-resident Pr1sme menu survives HP updates.
 5. Which touch controller and revision does each unit have (GT5688 vs others), and what is the panel glass / ILI9322 variant? *One unit: GT5688, firmware 0200 (§0).* Touch orientation against the screen: to check now that the screen works.
 6. Is UART1 exposed on test pads?

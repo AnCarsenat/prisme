@@ -445,10 +445,18 @@ on your computer.
 
 ### What to send back
 
-From the backup folder: **`summary.txt`, `manifest.txt` and `console.log`** (an issue on the
-Pr1sme repository). **Not the image** (`nand-raw.bin`): it holds HP's firmware and your own data;
-nobody needs it but you. The analysis of the chip's layout (step 2) asks for specific facts from it
-later, read on your computer.
+From the backup folder: **`summary.txt`, `manifest.txt`, `layout.txt` and `console.log`** (an
+issue on the Pr1sme repository). **Not the image** (`nand-raw.bin`): it holds HP's firmware and your
+own data; nobody needs it but you.
+
+**Step 2, the layout, is read on your computer** from the image: `backup.sh` runs
+`tools/g2/layout` at the end and writes `layout.txt` (the boot ROM's FCB and DBBT, where HP's boot
+images are and their header fields, the true bad blocks, which blocks are used or erased). It
+contains field values and block numbers only, none of HP's bytes or your data. For a backup made
+before this step existed: `cargo run --release -p prisme-g2-layout --
+~/.local/share/pr1sme/backups/ABCD-…/nand-raw.bin --manifest …/manifest.txt > layout.txt`. The
+first unit's results are in `docs/HARDWARE.md` ("NAND layout of the stock G2"), and what they mean
+for the install in `docs/pr1sme/install-design.md`.
 
 If it fails (no data port, many damaged frames, a timeout): nothing was written to the calculator;
 press RESET without the short and HP OS starts as before. The partial download is left in a
