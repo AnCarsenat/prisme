@@ -1,0 +1,20 @@
+[package]
+name = "prisme-g2-install"
+description = "Phase 4a of writing Pr1sme to an HP Prime G2, the computer's side: the loader's boot image, the new FCB (HP's with four fields changed), the install images of blocks 0..3 checked by decoding them again, and the install/uninstall conversation with the calculator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+prisme-g2-backup = { path = "../backup" }
+prisme-g2-layout = { path = "../layout" }
+prisme-g2-loader = { path = "../../../platform/g2-loader" }
+prisme-g2-nandinstall = { path = "../../recovery/g2-install" }
+prisme-g2-restore = { path = "../../recovery/g2-restore" }
+
+[[bin]]
+name = "prisme-g2-install"
+path = "src/main.rs"

@@ -70,6 +70,17 @@
 //!
 //! The reader's MTD code itself (`tools/g2/backup/src/mtd.rs`) is held to read-only ioctls by a
 //! repository test ([`check_nanddump_source`]).
+//!
+//! **The NAND restore kit** ([`Kind::Restore`], phase 3) writes block 3 alone; **the NAND install
+//! kit** ([`Kind::Install`], phase 4a, the kit holding `imx6ull-hp-prime-g2-install.dtb`) writes
+//! blocks 0..3 alone: its tree adds one writeable partition of blocks 0..3
+//! ([`check_install_nand`]), its kernel has the window 0..3 ([`INSTALL_WINDOW_VALUES`]) from the
+//! restore kit's patch plus a second one that changes only the window's bounds
+//! ([`check_nand_install_patch`]), its root filesystem `pr1sme-nandinstall` alone
+//! ([`check_install_rootfs`]). The restore kit keeps 3..3 and refuses every install part; the
+//! backup and RAM-boot kits refuse both. Repository tests hold the install tool's MTD code
+//! ([`check_nandinstall_source`]) and the NAND chain-loader's hardware writes
+//! ([`check_loader_source`]) to their rules.
 
 pub mod fdt;
 
@@ -126,6 +137,9 @@ pub enum Dtb {
     /// The NAND restore kit's kernel tree (phase 3): as [`Dtb::LinuxBackup`], plus one writeable
     /// partition, block 3 alone ([`check_restore_nand`]).
     LinuxRestore,
+    /// The NAND install kit's kernel tree (phase 4a): as [`Dtb::LinuxBackup`], plus one writeable
+    /// partition, blocks 0..3 ([`check_install_nand`]).
+    LinuxInstall,
 }
 
 fn any_contains(list: &[String], needles: &[&str]) -> bool {
@@ -144,8 +158,9 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
         Dtb::UBoot => "U-Boot DTB",
         Dtb::LinuxBackup => "Linux DTB (backup)",
         Dtb::LinuxRestore => "Linux DTB (restore)",
+        Dtb::LinuxInstall => "Linux DTB (install)",
     };
-    let nand_kit = matches!(which, Dtb::LinuxBackup | Dtb::LinuxRestore);
+    let nand_kit = matches!(which, Dtb::LinuxBackup | Dtb::LinuxRestore | Dtb::LinuxInstall);
     let linux = which != Dtb::UBoot;
     let mut nand_enabled = 0;
     let root = match fdt::parse(blob) {
@@ -180,6 +195,8 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
                     nand_enabled += 1;
                     if which == Dtb::LinuxRestore {
                         check_restore_nand(&mut r, tag, path, node);
+                    } else if which == Dtb::LinuxInstall {
+                        check_install_nand(&mut r, tag, path, node);
                     } else {
                         check_backup_nand(&mut r, tag, path, node);
                     }
@@ -294,6 +311,10 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
         } else if which == Dtb::LinuxRestore {
             r.ok(format!(
                 "{tag}: the NAND controller alone, read-only but block 3; no flash, SD/eMMC or PMIC node, no nand-on-flash-bbt"
+            ));
+        } else if which == Dtb::LinuxInstall {
+            r.ok(format!(
+                "{tag}: the NAND controller alone, read-only but blocks 0..3; no flash, SD/eMMC or PMIC node, no nand-on-flash-bbt"
             ));
         } else {
             r.ok(format!("{tag}: no enabled NAND, flash, SD/eMMC or PMIC node, no nand-on-flash-bbt"));
@@ -820,6 +841,7 @@ pub fn check_kernel_config_of(text: &str, kind: Kind) -> Report {
             }
         }
         Kind::Restore => check_restore_kernel_config(&mut r, &cfg),
+        Kind::Install => check_install_kernel_config(&mut r, &cfg),
     }
     // Not a y/n option: 0 means fed until userspace opens it, however long that takes.
     match cfg.get("WATCHDOG_OPEN_TIMEOUT").map(String::as_str) {
@@ -1599,6 +1621,7 @@ pub const ROOTFS_FORBIDDEN: &[&str] = &[
     "mkfs.jffs2",
     "mtd-rotest",
     "mtd-windowtest",
+    "mtd-installtest",
 ];
 
 /// The files of a `newc` cpio archive: (name, data).
@@ -1669,6 +1692,9 @@ pub fn check_backup_rootfs(cpio: &[u8]) -> Report {
     if files.iter().any(|(n, _)| n.rsplit('/').next() == Some("pr1sme-nandrestore")) {
         r.fail(format!("{tag}: the restore kit's writer pr1sme-nandrestore in the read-only backup kit"));
     }
+    if files.iter().any(|(n, _)| n.rsplit('/').next() == Some("pr1sme-nandinstall")) {
+        r.fail(format!("{tag}: the install kit's writer pr1sme-nandinstall in the read-only backup kit"));
+    }
     let inittab = files.iter().find(|(n, _)| n == "etc/inittab").map(|(_, d)| String::from_utf8_lossy(d).into_owned());
     if !inittab
         .is_some_and(|t| t.lines().any(|l| l == "::respawn:/usr/sbin/pr1sme-nanddump serve /dev/ttyGS1 /dev/mtd0"))
@@ -1693,6 +1719,8 @@ pub enum Kind {
     Backup,
     /// The NAND restore kit (phase 3, `tools/recovery/g2-restore`): writes block 3 only.
     Restore,
+    /// The NAND install kit (phase 4a, `tools/recovery/g2-install`): writes blocks 0..3 only.
+    Install,
 }
 
 /// The RAM-boot kit's Linux device tree.
@@ -1703,9 +1731,15 @@ pub const BACKUP_DTB: &str = "imx6ull-hp-prime-g2-backup.dtb";
 /// The restore kit's.
 pub const RESTORE_DTB: &str = "imx6ull-hp-prime-g2-restore.dtb";
 
-/// The kind of the kit in `dir` (the restore kit's tree first: it can write).
+/// The install kit's.
+pub const INSTALL_DTB: &str = "imx6ull-hp-prime-g2-install.dtb";
+
+/// The kind of the kit in `dir` (the install kit's tree first, then the restore kit's: the ones
+/// that can write).
 pub fn kit_kind(dir: &Path) -> Kind {
-    if dir.join(RESTORE_DTB).exists() {
+    if dir.join(INSTALL_DTB).exists() {
+        Kind::Install
+    } else if dir.join(RESTORE_DTB).exists() {
         Kind::Restore
     } else if dir.join(BACKUP_DTB).exists() {
         Kind::Backup
@@ -1742,6 +1776,21 @@ pub const RESTORE_KIT_FILES: &[&str] = &[
     "nand-write-window.patch",
 ];
 
+/// The files of an install kit.
+pub const INSTALL_KIT_FILES: &[&str] = &[
+    "u-boot-dtb.imx",
+    "u-boot.dtb",
+    "u-boot.config",
+    "zImage",
+    INSTALL_DTB,
+    "linux.config",
+    "rootfs.cpio.uboot",
+    "ramboot.uu",
+    "busybox.config",
+    "nand-write-window.patch",
+    "nand-install-window.patch",
+];
+
 /// The files of a kit.
 pub const KIT_FILES: &[&str] = &[
     "u-boot-dtb.imx",
@@ -1769,19 +1818,28 @@ pub fn check_kit_with(dir: &Path, rootfs_cpio: Option<&[u8]>) -> Report {
         Kind::RamBoot => (KIT_FILES, LINUX_DTB),
         Kind::Backup => (BACKUP_KIT_FILES, BACKUP_DTB),
         Kind::Restore => (RESTORE_KIT_FILES, RESTORE_DTB),
+        Kind::Install => (INSTALL_KIT_FILES, INSTALL_DTB),
     };
     r.ok(match kind {
         Kind::RamBoot => "kit: the RAM-boot kit (no NAND access)".to_string(),
         Kind::Backup => "kit: the NAND backup kit (read-only)".to_string(),
         Kind::Restore => "kit: the NAND restore kit (phase 3: writes block 3 only)".to_string(),
+        Kind::Install => "kit: the NAND install kit (phase 4a: writes blocks 0..3 only)".to_string(),
     });
     if kind == Kind::Backup && dir.join(LINUX_DTB).exists() {
         r.fail(format!("kit: a backup kit with the RAM-boot kit's {LINUX_DTB} too: one tree per kit"));
     }
     if kind == Kind::Restore {
-        for other in [LINUX_DTB, BACKUP_DTB, "nand-readonly.patch"] {
+        for other in [LINUX_DTB, BACKUP_DTB, INSTALL_DTB, "nand-readonly.patch", "nand-install-window.patch"] {
             if dir.join(other).exists() {
                 r.fail(format!("kit: a restore kit with {other} too: one tree and one NAND patch per kit"));
+            }
+        }
+    }
+    if kind == Kind::Install {
+        for other in [LINUX_DTB, BACKUP_DTB, RESTORE_DTB, "nand-readonly.patch"] {
+            if dir.join(other).exists() {
+                r.fail(format!("kit: an install kit with {other} too: one tree and one set of NAND patches per kit"));
             }
         }
     }
@@ -1819,6 +1877,18 @@ pub fn check_kit_with(dir: &Path, rootfs_cpio: Option<&[u8]>) -> Report {
                 Some(c) => r.merge(check_restore_rootfs(c)),
                 None => {
                     r.fail("rootfs: a restore kit's root filesystem must be checked (check.sh unpacks it)".to_string())
+                }
+            }
+        }
+        Kind::Install => {
+            r.merge(check_dtb(&data[dtb], Dtb::LinuxInstall));
+            r.merge(check_nand_window_patch(&text("nand-write-window.patch")));
+            r.merge(check_nand_install_patch(&text("nand-install-window.patch")));
+            r.merge(check_busybox_config(&text("busybox.config")));
+            match rootfs_cpio {
+                Some(c) => r.merge(check_install_rootfs(c)),
+                None => {
+                    r.fail("rootfs: an install kit's root filesystem must be checked (check.sh unpacks it)".to_string())
                 }
             }
         }
@@ -2470,6 +2540,9 @@ pub fn check_restore_rootfs(cpio: &[u8]) -> Report {
     if !files.iter().any(|(n, d)| n == "usr/sbin/pr1sme-nandrestore" && d.starts_with(b"\x7fELF")) {
         r.fail(format!("{tag}: no /usr/sbin/pr1sme-nandrestore"));
     }
+    if files.iter().any(|(n, _)| n.rsplit('/').next() == Some("pr1sme-nandinstall")) {
+        r.fail(format!("{tag}: the install kit's writer pr1sme-nandinstall in the restore kit (block 3 only)"));
+    }
     let inittab = files.iter().find(|(n, _)| n == "etc/inittab").map(|(_, d)| String::from_utf8_lossy(d).into_owned());
     let want = "::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1";
     match inittab {
@@ -2594,6 +2667,456 @@ pub fn check_nandrestore_source(src: &str) -> Report {
             "{tag}: whole chip read-only, window block 3 checked (label, offset, size); {} ioctl calls, MEMERASE and \
              MEMWRITE once each, on the window, after the window test",
             calls.len()
+        ));
+    }
+    r
+}
+
+// --- The NAND install kit (phase 4a: blocks 0..3) ------------------------------------------------
+
+/// The blocks the install kit may write: 0..3, the four FCB blocks of the boot area.
+pub const INSTALL_WINDOW: std::ops::RangeInclusive<u32> = 0..=3;
+/// The install window partition's label in the install tree (`/dev/mtd1`).
+pub const INSTALL_LABEL: &str = "fcb0-3";
+
+/// The install kit's enabled NAND controller: as [`check_restore_nand`], but the second
+/// partition holds blocks 0..3 (`reg = <0x0 0x80000>`, label [`INSTALL_LABEL`]).
+pub fn check_install_nand(r: &mut Report, tag: &str, path: &str, node: &fdt::Node) {
+    let before = r.failures.len();
+    let compat = node.strings("compatible");
+    if compat != ["fsl,imx6q-gpmi-nand"] {
+        r.fail(format!("{tag}: NAND controller {path} is {compat:?}, not the i.MX6 GPMI (fsl,imx6q-gpmi-nand)"));
+    }
+    if node.prop("reg").and_then(|v| be32(v, 0)) != Some(0x0180_6000) {
+        r.fail(format!("{tag}: NAND controller {path} is not at 0x01806000"));
+    }
+    let names: Vec<&str> = node.children.iter().map(|c| c.name.as_str()).collect();
+    if names != ["partitions"] {
+        r.fail(format!(
+            "{tag}: NAND controller {path} has children {names:?}: exactly one, `partitions`, is allowed \
+             (without it Linux registers the whole chip writeable)"
+        ));
+        return;
+    }
+    let parts = &node.children[0];
+    if parts.strings("compatible") != ["fixed-partitions"] {
+        r.fail(format!("{tag}: {path}/partitions is not compatible = \"fixed-partitions\""));
+    }
+    let cells = |n: &str| parts.prop(n).and_then(|v| be32(v, 0));
+    if cells("#address-cells") != Some(1) || cells("#size-cells") != Some(1) {
+        r.fail(format!("{tag}: {path}/partitions needs #address-cells = <1> and #size-cells = <1>"));
+    }
+    if parts.children.len() != 2 {
+        r.fail(format!(
+            "{tag}: {path}/partitions has {} partitions: exactly two, the whole chip read-only, then blocks 0..3",
+            parts.children.len()
+        ));
+        return;
+    }
+    let reg = |p: &fdt::Node| {
+        let v = p.prop("reg")?;
+        (v.len() == 8).then(|| (be32(v, 0), be32(v, 4)))
+    };
+    let whole = &parts.children[0];
+    if reg(whole) != Some((Some(0), Some(NAND_SIZE))) {
+        r.fail(format!(
+            "{tag}: {path}/partitions/{}: the first partition must be reg = <0x0 {NAND_SIZE:#x}> (the whole chip)",
+            whole.name
+        ));
+    }
+    if whole.prop("read-only").is_none() {
+        r.fail(format!("{tag}: {path}/partitions/{} (the whole chip) is not read-only", whole.name));
+    }
+    let win = &parts.children[1];
+    let start = INSTALL_WINDOW.start() * NAND_BLOCK;
+    let size = (INSTALL_WINDOW.end() - INSTALL_WINDOW.start() + 1) * NAND_BLOCK;
+    if reg(win) != Some((Some(start), Some(size))) {
+        r.fail(format!(
+            "{tag}: {path}/partitions/{}: the install window must be reg = <{start:#x} {size:#x}> (blocks 0..3)",
+            win.name
+        ));
+    }
+    if win.strings("label") != [INSTALL_LABEL] {
+        r.fail(format!(
+            "{tag}: {path}/partitions/{}: the install window must be labelled \"{INSTALL_LABEL}\"",
+            win.name
+        ));
+    }
+    if win.prop("read-only").is_some() {
+        r.fail(format!("{tag}: {path}/partitions/{}: the install window is read-only: nothing to install", win.name));
+    }
+    for p in [whole, win] {
+        if !p.children.is_empty() {
+            r.fail(format!("{tag}: {path}/partitions/{} has sub-partitions", p.name));
+        }
+    }
+    if r.failures.len() == before {
+        r.ok(format!(
+            "{tag}: NAND controller {path} enabled with two partitions: {}, the whole chip, read-only; {}, blocks 0..3 \
+             ({start:#x}..{:#x}), the only writeable one",
+            whole.name,
+            win.name,
+            start + size - 1
+        ));
+    }
+}
+
+/// The install window's integer options and the only value each may have.
+pub const INSTALL_WINDOW_VALUES: &[(&str, &str)] =
+    &[("PR1SME_NAND_WINDOW_FIRST", "0"), ("PR1SME_NAND_WINDOW_LAST", "3")];
+
+fn check_install_kernel_config(r: &mut Report, cfg: &BTreeMap<String, String>) {
+    let forbidden: Vec<(&str, &str)> = KERNEL_FORBIDDEN
+        .iter()
+        .copied()
+        .filter(|(s, _)| *s != "MTD" && *s != "MTD_*")
+        .chain(BACKUP_KERNEL_FORBIDDEN.iter().copied().filter(|(s, _)| *s != "PR1SME_NAND_WRITE_WINDOW"))
+        .chain([("PR1SME_NAND_READONLY", "the backup kit's read-only patch: not in the install kernel")])
+        .collect();
+    let required: Vec<(&str, &str)> = KERNEL_REQUIRED
+        .iter()
+        .copied()
+        .chain(RESTORE_KERNEL_REQUIRED.iter().copied().filter(|(s, _)| *s != "PR1SME_NAND_WRITE_WINDOW"))
+        .chain([(
+            "PR1SME_NAND_WRITE_WINDOW",
+            "every erase and program outside blocks 0..3 refused (nand-write-window.patch, nand-install-window.patch)",
+        )])
+        .collect();
+    check_config(r, "linux.config", cfg, &forbidden, &required);
+    for (sym, want) in INSTALL_WINDOW_VALUES {
+        match cfg.get(*sym).map(String::as_str) {
+            Some(v) if v == *want => r.ok(format!("linux.config: CONFIG_{sym}={v} (the window is blocks 0..3)")),
+            v => r.fail(format!(
+                "linux.config: CONFIG_{sym}={} must be {want}: the install window is blocks 0..3",
+                v.unwrap_or("(unset)")
+            )),
+        }
+    }
+    let extra: Vec<&String> = cfg
+        .keys()
+        .filter(|k| k.starts_with("MTD") && on(cfg, k) && !BACKUP_MTD_ALLOWED.contains(&k.as_str()))
+        .collect();
+    if extra.is_empty() {
+        r.ok(format!("linux.config: the MTD options on are only {}", BACKUP_MTD_ALLOWED.join(", ")));
+    }
+    for k in extra {
+        r.fail(format!("linux.config: CONFIG_{k}={} is not one of the install kit's MTD options", cfg[k]));
+    }
+}
+
+/// The lines the install window patch removes and adds (trimmed), in order: nothing but the
+/// window's bounds (and the comment above the `static_assert`).
+pub const INSTALL_PATCH_REMOVED: &[&str] = &[
+    "range 3 3",
+    "default 3",
+    "range 3 3",
+    "* Pr1sme restore kit (CONFIG_PR1SME_NAND_WRITE_WINDOW): the only blocks of the",
+    "* chip that may be erased or programmed. Phase 3: block 3 alone, the fourth",
+    "* FCB copy of the HP Prime G2 (tools/g2/check holds the kit to it).",
+    "static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 3 &&",
+    "\"Pr1sme phase 3: the write window is block 3 alone\");",
+];
+/// See [`INSTALL_PATCH_REMOVED`].
+pub const INSTALL_PATCH_ADDED: &[&str] = &[
+    "range 0 3",
+    "default 0",
+    "range 0 3",
+    "* Pr1sme install kit (CONFIG_PR1SME_NAND_WRITE_WINDOW): the only blocks of the",
+    "* chip that may be erased or programmed. Phase 4a: blocks 0..3, the four FCB",
+    "* blocks of the HP Prime G2's boot area (tools/g2/check holds the kit to it).",
+    "static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 0 &&",
+    "\"Pr1sme phase 4a: the write window is blocks 0..3\");",
+];
+
+/// Check the install kit's second kernel patch (`nand-install-window.patch`,
+/// `platform/nand/g2-write-window/linux/install/0001-…`): it changes `drivers/mtd/Kconfig` and
+/// `include/linux/mtd/mtd.h` only, and only the window's bounds: exactly
+/// [`INSTALL_PATCH_REMOVED`] replaced by [`INSTALL_PATCH_ADDED`] (Kconfig `range 0 3` for both
+/// integers, `FIRST` defaulting to 0, the `static_assert` pinned to 0 and 3). Every layer of the
+/// window (the first patch, checked by [`check_nand_window_patch`]) takes its bounds from these.
+pub fn check_nand_install_patch(patch: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "nand-install-window.patch";
+    let files: Vec<&str> = patch.lines().filter_map(|l| l.strip_prefix("+++ b/")).collect();
+    if files != ["drivers/mtd/Kconfig", "include/linux/mtd/mtd.h"] {
+        r.fail(format!("{tag}: changes {files:?}: only drivers/mtd/Kconfig and include/linux/mtd/mtd.h are allowed"));
+    }
+    if patch.lines().any(|l| l.starts_with("--- ") && !l.starts_with("--- a/") && l != "--- ") {
+        r.fail(format!("{tag}: a file without an a/ path"));
+    }
+    // The diff, up to the signature line ("-- ") git puts after it.
+    let body: Vec<&str> =
+        patch.lines().skip_while(|l| !l.starts_with("diff --git ")).take_while(|l| *l != "-- ").collect();
+    let removed: Vec<&str> =
+        body.iter().filter(|l| l.starts_with('-') && !l.starts_with("---")).map(|l| l[1..].trim()).collect();
+    let added: Vec<&str> =
+        body.iter().filter(|l| l.starts_with('+') && !l.starts_with("+++")).map(|l| l[1..].trim()).collect();
+    if removed != INSTALL_PATCH_REMOVED {
+        r.fail(format!("{tag}: removes {removed:?}, expected exactly {INSTALL_PATCH_REMOVED:?}"));
+    }
+    if added != INSTALL_PATCH_ADDED {
+        r.fail(format!("{tag}: adds {added:?}, expected exactly {INSTALL_PATCH_ADDED:?}"));
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: the window's bounds only: Kconfig range 0 3 (FIRST default 0, LAST default 3), static_assert FIRST == 0 \
+             && LAST == 3; {} lines replaced, nothing else",
+            added.len()
+        ));
+    }
+    r
+}
+
+/// Check the install kit's root filesystem: no NAND writing tool but the install tool, which is
+/// there and started by init with the whole chip read-only and the blocks 0..3 partition; not
+/// the backup kit's reader nor the restore kit's tool, no module.
+pub fn check_install_rootfs(cpio: &[u8]) -> Report {
+    let mut r = Report::default();
+    let tag = "rootfs";
+    let files = match parse_cpio(cpio) {
+        Ok(f) => f,
+        Err(e) => {
+            r.fail(format!("{tag}: {e}"));
+            return r;
+        }
+    };
+    for (name, _) in &files {
+        let base = name.rsplit('/').next().unwrap_or(name);
+        if ROOTFS_FORBIDDEN.contains(&base) || base.starts_with("flash_") || base.starts_with("ubi") {
+            r.fail(format!("{tag}: /{name}: a NAND, MTD or UBI writing tool"));
+        }
+        if base == "pr1sme-nanddump" || base == "pr1sme-nandrestore" {
+            r.fail(format!("{tag}: /{name}: another kit's NAND program (the install kit runs one on the data port)"));
+        }
+        if base.ends_with(".ko") {
+            r.fail(format!("{tag}: /{name}: a kernel module"));
+        }
+    }
+    match files.iter().find(|(n, _)| n == "bin/busybox") {
+        None => r.fail(format!("{tag}: no /bin/busybox")),
+        Some((_, bb)) => {
+            if !find(bb, b"\0getty\0") {
+                r.fail(format!("{tag}: BusyBox's applet table not found"));
+            }
+            for a in ROOTFS_FORBIDDEN {
+                if find(bb, format!("\0{a}\0").as_bytes()) {
+                    r.fail(format!("{tag}: BusyBox has the applet {a}"));
+                }
+            }
+        }
+    }
+    if !files.iter().any(|(n, d)| n == "usr/sbin/pr1sme-nandinstall" && d.starts_with(b"\x7fELF")) {
+        r.fail(format!("{tag}: no /usr/sbin/pr1sme-nandinstall"));
+    }
+    let inittab = files.iter().find(|(n, _)| n == "etc/inittab").map(|(_, d)| String::from_utf8_lossy(d).into_owned());
+    let want = "::respawn:/usr/sbin/pr1sme-nandinstall serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1";
+    match inittab {
+        Some(t) if t.lines().any(|l| l == want) => {
+            if t.lines().filter(|l| !l.trim_start().starts_with('#') && l.contains("pr1sme-nand")).count() != 1 {
+                r.fail(format!("{tag}: /etc/inittab starts pr1sme-nand* more than once"));
+            }
+        }
+        _ => r.fail(format!(
+            "{tag}: /etc/inittab does not start pr1sme-nandinstall on ttyGS1 with /dev/mtd0 (read-only) and /dev/mtd1"
+        )),
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: {} files, no NAND/MTD/UBI writing tool or applet but pr1sme-nandinstall, on ttyGS1; no module",
+            files.len()
+        ));
+    }
+    r
+}
+
+/// Check the install tool's MTD code (`tools/recovery/g2-install/src/mtd.rs`): the restore
+/// tool's rules ([`check_nandrestore_source`]: only [`NANDRESTORE_IOCTLS`], the whole chip
+/// read-only, `MEMERASE` and `MEMWRITE` once each on the window device, raw), with the window
+/// blocks 0..3: `MEMERASE` in `erase_block` after `if !block_in_window(block)` refuses, the window
+/// device refused unless labelled [`INSTALL_LABEL`], at block 0, four blocks.
+pub fn check_nandinstall_source(src: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "pr1sme-nandinstall (mtd.rs)";
+    let code: Vec<&str> = src.lines().map(str::trim).filter(|l| !l.starts_with("//")).collect();
+    let mut calls: Vec<(usize, String, String)> = Vec::new();
+    for (n, l) in code.iter().enumerate() {
+        for (i, _) in l.match_indices("ioctl(") {
+            if l[..i].ends_with("libc::") || l[..i].ends_with("fn ") {
+                continue;
+            }
+            let args: Vec<&str> = l[i + 6..].split(',').map(str::trim).collect();
+            let fd = args.first().copied().unwrap_or("").to_string();
+            let req = args.get(1).copied().unwrap_or("").to_string();
+            if !NANDRESTORE_IOCTLS.contains(&req.as_str()) {
+                r.fail(format!("{tag}: `{l}` makes the ioctl {req:?}: only {NANDRESTORE_IOCTLS:?}"));
+            }
+            calls.push((n, fd, req));
+        }
+        for w in NANDRESTORE_FORBIDDEN {
+            if l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|t| t == *w) {
+                r.fail(format!("{tag}: `{l}` names {w}"));
+            }
+        }
+    }
+    let of = |req: &str| calls.iter().filter(|(_, _, q)| q == req).collect::<Vec<_>>();
+    let erase = of("MEMERASE");
+    let write = of("MEMWRITE");
+    if erase.len() != 1 || erase[0].1 != "self.rw.as_raw_fd()" {
+        r.fail(format!("{tag}: MEMERASE must be made exactly once, on the window device: {erase:?}"));
+    }
+    if write.len() != 1 || write[0].1 != "self.rw.as_raw_fd()" {
+        r.fail(format!("{tag}: MEMWRITE must be made exactly once, on the window device: {write:?}"));
+    }
+    for (_, fd, req) in &calls {
+        if (req == "MEMREAD" || req == "MEMGETBADBLOCK") && fd != "self.ro.as_raw_fd()" {
+            r.fail(format!("{tag}: {req} must go to the read-only device, not {fd}"));
+        }
+    }
+    let fn_before =
+        |n: usize| code[..n].iter().rev().find(|l| l.starts_with("fn ") || l.starts_with("pub fn ")).copied();
+    if let Some((n, ..)) = erase.first() {
+        let body: Vec<&str> = code[..*n].iter().rev().take_while(|l| !l.starts_with("fn ")).copied().collect();
+        if fn_before(*n) != Some("fn erase_block(&mut self, block: u32) -> Result<(), i32> {")
+            || !body.contains(&"if !block_in_window(block) {")
+        {
+            r.fail(format!("{tag}: MEMERASE is not in erase_block() after `if !block_in_window(block)` refuses"));
+        }
+    }
+    if let Some((n, ..)) = write.first() {
+        let body: Vec<&str> = code[..*n].iter().rev().take_while(|l| !l.starts_with("fn ")).copied().collect();
+        if fn_before(*n) != Some("fn program_raw(&mut self, page: u32, raw: &[u8]) -> Result<(), i32> {")
+            || !body.contains(&"if !in_window(&self.geo, page) || raw.len() != self.geo.raw_page() {")
+            || !body.contains(&"mode: MTD_OPS_RAW,")
+        {
+            r.fail(format!("{tag}: MEMWRITE is not in program_raw() after the window test, raw"));
+        }
+    }
+    let must = [
+        ("the whole-chip device opened read-only", "let ro = OpenOptions::new().read(true).open(ro_path)?;"),
+        ("a writeable whole-chip device refused", "if ri.flags & MTD_WRITEABLE != 0 {"),
+        ("the window's label checked", "if label != WINDOW_LABEL {"),
+        ("the window's offset checked", "if offset.parse::<u64>().ok() != Some(want_offset) {"),
+        ("the window must be blocks 0..3", "if u64::from(wi.size) != want_size"),
+        (
+            "the window's size is blocks WINDOW_FIRST..=WINDOW_LAST",
+            "let want_size = u64::from(WINDOW_LAST - WINDOW_FIRST + 1) * u64::from(geo.erasesize);",
+        ),
+    ];
+    for (what, line) in must {
+        if !code.iter().any(|l| l.starts_with(line)) {
+            r.fail(format!("{tag}: {what}: `{line}` not found"));
+        }
+    }
+    if !src.contains("use crate::window::{") {
+        r.fail(format!("{tag}: the window not taken from the window module"));
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: whole chip read-only, window blocks 0..3 checked (label, offset, size); {} ioctl calls, MEMERASE \
+             and MEMWRITE once each, on the window, after the window test",
+            calls.len()
+        ));
+    }
+    r
+}
+
+/// The functions of the loader's `hw.rs` that may contain `write_volatile`: the two register
+/// writers (whose addresses are the documented list, `Reg`), the breadcrumb, HP's DCD (only at
+/// `dcd::allowed` addresses) and the copy of HP's image (only inside DRAM).
+pub const LOADER_WRITERS: &[&str] = &["w32", "w16", "crumb", "dcd_write", "dram_copy"];
+
+/// Check the NAND chain-loader's firmware sources (`platform/g2-loader/firmware/src`): `hw` is
+/// its file of hardware access, `main` its start-up, `regs` the library's register list.
+/// - `write_volatile` only in [`LOADER_WRITERS`]; none in `main`;
+/// - `dcd_write` and `dram_copy` start by refusing an address outside their range;
+/// - the `Reg` enum's addresses are all `regs::` constants;
+/// - the NAND commands: an enum of exactly `READ0` and `READSTART` (`regs::NAND_READ0` = 0x00,
+///   `regs::NAND_READSTART` = 0x30); the data register written only by `cmd` and `addr`;
+/// - no watchdog timeout armed (`WCR` written only with `regs::WCR_RESET_NOW`), no I2C, no
+///   OCOTP, no SNVS register named.
+pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "loader (firmware/src)";
+    let code: Vec<&str> = hw.lines().map(str::trim).filter(|l| !l.starts_with("//")).collect();
+    let fn_name = |l: &str| {
+        let l = l.strip_prefix("pub ").unwrap_or(l);
+        l.strip_prefix("fn ").map(|rest| rest.split(['(', '<']).next().unwrap_or("").to_string())
+    };
+    let mut current = String::new();
+    let mut writers = Vec::new();
+    for l in &code {
+        if let Some(n) = fn_name(l) {
+            current = n;
+        }
+        if l.contains("write_volatile(") && !l.starts_with("use ") {
+            if !LOADER_WRITERS.contains(&current.as_str()) {
+                r.fail(format!("{tag}: hw.rs: `write_volatile` in {current}(): only in {LOADER_WRITERS:?}"));
+            }
+            writers.push(current.clone());
+        }
+    }
+    for w in LOADER_WRITERS {
+        if !writers.iter().any(|x| x == w) {
+            r.fail(format!("{tag}: hw.rs: no write in {w}() (the checker's list is out of date)"));
+        }
+    }
+    if main.contains("write_volatile") {
+        r.fail(format!("{tag}: main.rs writes memory directly (`write_volatile`)"));
+    }
+    let body_of = |name: &str| -> Vec<&str> {
+        code.iter()
+            .skip_while(|l| fn_name(l).as_deref() != Some(name))
+            .skip(1)
+            .take_while(|l| fn_name(l).is_none())
+            .copied()
+            .collect()
+    };
+    if body_of("dcd_write").first() != Some(&"if !dcd::allowed(addr, width) {") {
+        r.fail(format!("{tag}: dcd_write() does not start by refusing an address outside the DCD's ranges"));
+    }
+    if body_of("dram_copy").first() != Some(&"if addr < DRAM_START || u64::from(addr) + data.len() as u64 > DRAM_END {")
+    {
+        r.fail(format!("{tag}: dram_copy() does not start by refusing anything outside DRAM"));
+    }
+    let reg_addr: Vec<&str> = code
+        .iter()
+        .skip_while(|l| !l.starts_with("(match self {"))
+        .skip(1)
+        .take_while(|l| !l.starts_with("})"))
+        .copied()
+        .collect();
+    if reg_addr.is_empty() || !reg_addr.iter().all(|l| l.contains("=> regs::")) {
+        r.fail(format!("{tag}: the Reg enum's addresses are not all regs:: constants: {reg_addr:?}"));
+    }
+    let cmds: Vec<&str> =
+        code.iter().skip_while(|l| **l != "enum NandCmd {").skip(1).take_while(|l| **l != "}").copied().collect();
+    if cmds != ["Read0 = regs::NAND_READ0 as isize,", "ReadStart = regs::NAND_READSTART as isize,"] {
+        r.fail(format!("{tag}: the NAND commands are {cmds:?}: only READ0 and READSTART"));
+    }
+    if !regs.contains("pub const NAND_READ0: u8 = 0x00;") || !regs.contains("pub const NAND_READSTART: u8 = 0x30;") {
+        r.fail(format!("{tag}: regs.rs: NAND_READ0 must be 0x00 and NAND_READSTART 0x30"));
+    }
+    let mut cur = String::new();
+    for l in &code {
+        if let Some(n) = fn_name(l) {
+            cur = n;
+        }
+        if l.contains("Reg::GpmiData") && !l.starts_with("Reg::GpmiData =>") && cur != "cmd" && cur != "addr" {
+            r.fail(format!("{tag}: the NAND data register written in {cur}(): only cmd() and addr()"));
+        }
+        if l.contains("Reg::Wdog1Wcr") && !l.starts_with("Reg::Wdog1Wcr =>") && !l.contains("regs::WCR_RESET_NOW") {
+            r.fail(format!("{tag}: WDOG1_WCR written otherwise than with WCR_RESET_NOW: `{l}`"));
+        }
+    }
+    for (what, needle) in [("I2C", "I2C"), ("the fuses (OCOTP)", "OCOTP"), ("the SNVS", "SNVS_")] {
+        if code.iter().any(|l| l.contains(needle)) || main.contains(needle) {
+            r.fail(format!("{tag}: names {what} ({needle})"));
+        }
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: memory written only by {LOADER_WRITERS:?}; registers from the documented list; NAND commands READ0 and \
+             READSTART only; no watchdog timeout, I2C, fuse or SNVS access"
         ));
     }
     r

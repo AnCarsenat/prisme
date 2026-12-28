@@ -1336,3 +1336,340 @@ fn the_repository_restore_sources_follow_the_rules() {
         "MTD_NAND_NANDSIM",
     );
 }
+
+// --- The NAND install kit (phase 4a: blocks 0..3) -------------------------------------------------
+
+const INSTALL_PATCH: &str =
+    "platform/nand/g2-write-window/linux/install/0001-mtd-PR1SME_NAND_WRITE_WINDOW-blocks-0-3-install-kit.patch";
+
+#[test]
+fn the_install_tree_writes_blocks_0_to_3_and_the_other_kits_refuse_it() {
+    let good = check_dtb(&read("dtb-install-good.dtb"), Dtb::LinuxInstall);
+    assert!(good.is_ok(), "{good:#?}");
+    assert!(good.passed.iter().any(|p| p.contains("partition-fcb@0, blocks 0..3 (0x0..0x7ffff)")), "{good:#?}");
+    // The install tree in the restore, backup or RAM-boot kit: refused.
+    refused(&check_dtb(&read("dtb-install-good.dtb"), Dtb::LinuxRestore), "must be reg = <0x60000 0x20000>");
+    refused(&check_dtb(&read("dtb-install-good.dtb"), Dtb::LinuxBackup), "has 2 partitions");
+    refused(&check_dtb(&read("dtb-install-good.dtb"), Dtb::Linux), "is enabled");
+    // The restore tree is not an install tree; nor the backup tree.
+    refused(&check_dtb(&read("dtb-restore-good.dtb"), Dtb::LinuxInstall), "must be reg = <0x0 0x80000> (blocks 0..3)");
+    refused(&check_dtb(&read("dtb-backup-good.dtb"), Dtb::LinuxInstall), "has 1 partitions");
+    for (f, needle) in [
+        ("dtb-install-wide.dtb", "must be reg = <0x0 0x80000> (blocks 0..3)"),
+        ("dtb-install-moved.dtb", "must be reg = <0x0 0x80000> (blocks 0..3)"),
+        ("dtb-install-label.dtb", "must be labelled \"fcb0-3\""),
+        ("dtb-install-ro.dtb", "the install window is read-only"),
+        ("dtb-install-three.dtb", "has 3 partitions"),
+        ("dtb-install-whole.dtb", "(the whole chip) is not read-only"),
+        ("dtb-backup-bbt.dtb", "nand-on-flash-bbt"),
+        ("dtb-pmic-okay.dtb", "PMIC node"),
+    ] {
+        refused(&check_dtb(&read(f), Dtb::LinuxInstall), needle);
+    }
+}
+
+#[test]
+fn the_install_kernel_has_the_window_of_blocks_0_to_3() {
+    let good = text("kernel-install-good.config");
+    let r = check_kernel_config_of(&good, Kind::Install);
+    assert!(r.is_ok(), "{r:#?}");
+    // The restore kit's rules refuse it (block 3 alone), the backup's and the RAM-boot kit's too.
+    refused(&check_kernel_config_of(&good, Kind::Restore), "CONFIG_PR1SME_NAND_WINDOW_FIRST=0 must be 3");
+    refused(&check_kernel_config_of(&good, Kind::Backup), "CONFIG_PR1SME_NAND_WRITE_WINDOW=y is forbidden");
+    refused(&check_kernel_config(&good), "CONFIG_MTD=y is forbidden");
+    // And the install rules refuse a restore kernel, a wider window, the read-only option.
+    refused(
+        &check_kernel_config_of(&text("kernel-restore-good.config"), Kind::Install),
+        "CONFIG_PR1SME_NAND_WINDOW_FIRST=3 must be 0",
+    );
+    refused(
+        &check_kernel_config_of(&good.replace("WINDOW_LAST=3", "WINDOW_LAST=4"), Kind::Install),
+        "CONFIG_PR1SME_NAND_WINDOW_LAST=4 must be 3",
+    );
+    refused(
+        &check_kernel_config_of(&good.replace("CONFIG_PR1SME_NAND_WRITE_WINDOW=y", "# none"), Kind::Install),
+        "PR1SME_NAND_WRITE_WINDOW",
+    );
+    refused(
+        &check_kernel_config_of(&format!("{good}CONFIG_PR1SME_NAND_READONLY=y\n"), Kind::Install),
+        "PR1SME_NAND_READONLY",
+    );
+    refused(&check_kernel_config_of(&format!("{good}CONFIG_MTD_UBI=y\n"), Kind::Install), "MTD_UBI");
+}
+
+#[test]
+fn the_install_patch_changes_the_window_bounds_and_nothing_else() {
+    let p = repo(INSTALL_PATCH);
+    let r = check_nand_install_patch(&p);
+    assert!(r.is_ok(), "{r:#?}");
+    // The first patch is still block 3 alone (both kits carry it unchanged).
+    assert!(check_nand_window_patch(&repo(WINDOW_PATCH)).is_ok());
+    let swap = |from: &str, to: &str| {
+        assert!(p.contains(from), "{from}");
+        check_nand_install_patch(&p.replacen(from, to, 1))
+    };
+    refused(&swap("+\trange 0 3\n+\tdefault 0\n", "+\trange 0 7\n+\tdefault 0\n"), "adds");
+    refused(&swap("+static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 0 &&", "+static_assert(1 ||"), "adds");
+    refused(
+        &swap(
+            " \t      CONFIG_PR1SME_NAND_WINDOW_LAST == 3,",
+            "-\t      CONFIG_PR1SME_NAND_WINDOW_LAST == 3,\n+\t      CONFIG_PR1SME_NAND_WINDOW_LAST <= 9,",
+        ),
+        "removes",
+    );
+    refused(
+        &check_nand_install_patch(&format!(
+            "{p}diff --git a/drivers/mtd/mtdcore.c b/drivers/mtd/mtdcore.c\n--- a/drivers/mtd/mtdcore.c\n+++ b/drivers/mtd/mtdcore.c\n@@ -1 +1 @@\n-x\n+y\n"
+        )),
+        "only drivers/mtd/Kconfig and include/linux/mtd/mtd.h",
+    );
+    refused(&check_nand_install_patch(&repo(WINDOW_PATCH)), "nand-install-window.patch");
+}
+
+const INSTALL_INITTAB: &[u8] = b"::respawn:/usr/sbin/pr1sme-nandinstall serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
+
+fn install_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut files: Vec<(&str, &[u8])> = vec![
+        ("bin/busybox", BUSYBOX),
+        ("usr/sbin/pr1sme-nandinstall", b"\x7fELF install"),
+        ("etc/inittab", INSTALL_INITTAB),
+    ];
+    files.extend_from_slice(extra);
+    cpio(&files)
+}
+
+#[test]
+fn the_install_root_filesystem_has_one_nand_writer_the_install_tool() {
+    let r = check_install_rootfs(&install_rootfs(&[]));
+    assert!(r.is_ok(), "{r:#?}");
+    for name in ["usr/sbin/nandwrite", "usr/sbin/flash_erase", "usr/sbin/mtd-installtest", "usr/sbin/kobs-ng"] {
+        refused(&check_install_rootfs(&install_rootfs(&[(name, b"x")])), "a NAND, MTD or UBI writing tool");
+    }
+    for name in ["usr/sbin/pr1sme-nanddump", "usr/sbin/pr1sme-nandrestore"] {
+        refused(&check_install_rootfs(&install_rootfs(&[(name, b"\x7fELF")])), "another kit's NAND program");
+    }
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("etc/inittab", INSTALL_INITTAB)]);
+    refused(&check_install_rootfs(&c), "no /usr/sbin/pr1sme-nandinstall");
+    let wrong = b"::respawn:/usr/sbin/pr1sme-nandinstall serve /dev/ttyGS1 /dev/mtd2 /dev/mtd1\n".as_slice();
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nandinstall", b"\x7fELF"), ("etc/inittab", wrong)]);
+    refused(&check_install_rootfs(&c), "/etc/inittab does not start pr1sme-nandinstall");
+    // The restore and backup kits never carry the install tool or its window test.
+    refused(
+        &check_restore_rootfs(&restore_rootfs(&[("usr/sbin/pr1sme-nandinstall", b"\x7fELF")])),
+        "pr1sme-nandinstall",
+    );
+    refused(&check_restore_rootfs(&restore_rootfs(&[("usr/sbin/mtd-installtest", b"x")])), "writing tool");
+    refused(&check_backup_rootfs(&rootfs(&[("usr/sbin/pr1sme-nandinstall", b"\x7fELF")])), "pr1sme-nandinstall");
+}
+
+/// A fake install kit: the restore fake kit with the install tree, kernel and both patches.
+fn install_kit(name: &str) -> PathBuf {
+    let dir = restore_kit(name);
+    fs::remove_file(dir.join(RESTORE_DTB)).unwrap();
+    fs::write(dir.join(INSTALL_DTB), read("dtb-install-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-install-good.config")).unwrap();
+    fs::write(dir.join("nand-install-window.patch"), repo(INSTALL_PATCH)).unwrap();
+    fs::write(dir.join("ramboot.uu"), repo("tools/g2/install/ramboot.uu")).unwrap();
+    dir
+}
+
+#[test]
+fn a_good_install_kit_passes_and_its_parts_are_each_required() {
+    let dir = install_kit("install-good");
+    assert_eq!(kit_kind(&dir), Kind::Install);
+    let r = check_kit_with(&dir, Some(&install_rootfs(&[])));
+    assert!(r.is_ok(), "{r:#?}");
+    refused(&check_kit_with(&dir, None), "must be checked");
+    refused(&check_kit_with(&dir, Some(&restore_rootfs(&[]))), "no /usr/sbin/pr1sme-nandinstall");
+    fs::write(dir.join(INSTALL_DTB), read("dtb-install-wide.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "blocks 0..3");
+    fs::write(dir.join(INSTALL_DTB), read("dtb-install-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-restore-good.config")).unwrap();
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "must be 0");
+    fs::write(dir.join("linux.config"), read("kernel-install-good.config")).unwrap();
+    fs::remove_file(dir.join("nand-install-window.patch")).unwrap();
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "nand-install-window.patch: cannot read");
+    fs::write(dir.join("nand-install-window.patch"), repo(INSTALL_PATCH).replace("+\trange 0 3\n", "+\trange 0 9\n"))
+        .unwrap();
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "nand-install-window.patch");
+    fs::write(dir.join("nand-install-window.patch"), repo(INSTALL_PATCH)).unwrap();
+    fs::write(dir.join(RESTORE_DTB), read("dtb-restore-good.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "one tree and one set of NAND patches per kit");
+    fs::remove_file(dir.join(RESTORE_DTB)).unwrap();
+    let uu = repo("tools/g2/install/ramboot.uu").replace(INSTALL_DTB, RESTORE_DTB);
+    fs::write(dir.join("ramboot.uu"), uu).unwrap();
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "which is not a kit image");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_restore_backup_and_ram_boot_kits_refuse_every_install_part() {
+    let dir = restore_kit("restore-with-install-parts");
+    fs::write(dir.join("linux.config"), read("kernel-install-good.config")).unwrap();
+    refused(&check_kit_with(&dir, Some(&restore_rootfs(&[]))), "must be 3");
+    fs::write(dir.join("linux.config"), read("kernel-restore-good.config")).unwrap();
+    fs::write(dir.join(RESTORE_DTB), read("dtb-install-good.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&restore_rootfs(&[]))), "block 3 alone");
+    fs::write(dir.join(RESTORE_DTB), read("dtb-restore-good.dtb")).unwrap();
+    fs::write(dir.join("nand-install-window.patch"), repo(INSTALL_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&restore_rootfs(&[]))), "one tree and one NAND patch per kit");
+    fs::remove_file(dir.join("nand-install-window.patch")).unwrap();
+    assert!(check_kit_with(&dir, Some(&restore_rootfs(&[]))).is_ok());
+    fs::remove_dir_all(dir).unwrap();
+    let dir = backup_kit("backup-with-install-parts");
+    fs::write(dir.join("linux.config"), read("kernel-install-good.config")).unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "CONFIG_PR1SME_NAND_WRITE_WINDOW=y is forbidden");
+    fs::write(dir.join("linux.config"), read("kernel-backup-good.config")).unwrap();
+    fs::write(dir.join(BACKUP_DTB), read("dtb-install-good.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "has 2 partitions");
+    fs::remove_dir_all(dir).unwrap();
+    let dir = kit("ramboot-with-install", 0x021B_0000, &real_script());
+    fs::write(dir.join("linux.config"), read("kernel-install-good.config")).unwrap();
+    refused(&check_kit(&dir), "CONFIG_MTD=y is forbidden");
+    fs::write(dir.join("linux.config"), read("kernel-good.config")).unwrap();
+    fs::write(dir.join(LINUX_DTB), read("dtb-install-good.dtb")).unwrap();
+    refused(&check_kit(&dir), "is enabled");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The repository's install sources follow the rules: the tree, the kernel fragment, the
+/// script, init, the install tool's MTD code and window, and the loader's firmware.
+#[test]
+fn the_repository_install_sources_follow_the_rules() {
+    let dts = repo("platform/nand/g2-write-window/linux/imx6ull-hp-prime-g2-install.dts");
+    assert!(dts.contains("#include \"imx6ull-hp-prime-g2-backup.dts\""), "the backup kit's tree, unchanged");
+    assert!(dts.contains("\t\tpartition-fcb@0 {\n\t\t\tlabel = \"fcb0-3\";\n\t\t\treg = <0x0 0x80000>;\n\t\t};\n"));
+    assert!(!dts.contains("\t\tpartition@0 {"), "never the whole chip's node name: dtc would merge them");
+    assert!(!dts.lines().any(|l| l.trim_start().starts_with("nand-on-flash-bbt")));
+    let frag = repo("tools/image/external/board/g2-install/linux/linux.fragment");
+    let cfg = parse_config(&frag);
+    for (sym, v) in INSTALL_WINDOW_VALUES {
+        assert_eq!(cfg.get(*sym).map(String::as_str), Some(*v), "{sym}");
+    }
+    assert_eq!(cfg.get("PR1SME_NAND_WRITE_WINDOW").map(String::as_str), Some("y"));
+    assert!(!cfg.contains_key("PR1SME_NAND_READONLY"));
+    for k in cfg.keys().filter(|k| k.starts_with("MTD") && cfg[*k] == "y") {
+        assert!(BACKUP_MTD_ALLOWED.contains(&k.as_str()), "{k}");
+    }
+    // The restore kit's fragment and defconfig keep block 3 alone and never take the install patch.
+    let rfrag = parse_config(&repo("tools/image/external/board/g2-restore/linux/linux.fragment"));
+    assert_eq!(rfrag.get("PR1SME_NAND_WINDOW_FIRST").map(String::as_str), Some("3"));
+    let rdef = repo("tools/image/external/configs/pr1sme_g2_restore_defconfig");
+    assert!(!rdef.contains("g2-write-window/linux/install"), "the restore kit takes no install patch");
+    let idef = repo("tools/image/external/configs/pr1sme_g2_install_defconfig");
+    assert!(idef.contains("g2-write-window/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/../../../platform/nand/g2-write-window/linux/install\""));
+    let (r, cmds) = parse_uuu(&repo("tools/g2/install/ramboot.uu"));
+    assert!(r.is_ok(), "{r:#?}");
+    let (_, normal) = parse_uuu(&real_script());
+    let swapped: Vec<Sdp> = normal
+        .into_iter()
+        .map(|c| match c {
+            Sdp::Write(f, a) if f == LINUX_DTB => Sdp::Write(INSTALL_DTB.into(), a),
+            c => c,
+        })
+        .collect();
+    assert_eq!(cmds, swapped, "the same RAM loads as the RAM-boot kit's, but the tree");
+    let inittab = repo("tools/image/external/board/g2-install/rootfs-overlay/etc/inittab");
+    assert!(inittab
+        .lines()
+        .any(|l| l == "::respawn:/usr/sbin/pr1sme-nandinstall serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1"));
+    assert!(!inittab.contains("pr1sme-nanddump") && !inittab.contains("pr1sme-nandrestore"));
+    let window = repo("tools/recovery/g2-install/src/window.rs");
+    assert!(window.contains("pub const WINDOW_FIRST: u32 = 0;") && window.contains("pub const WINDOW_LAST: u32 = 3;"));
+    assert!(window.contains(&format!("pub const WINDOW_LABEL: &str = \"{INSTALL_LABEL}\";")));
+    let src = repo("tools/recovery/g2-install/src/mtd.rs");
+    let r = check_nandinstall_source(&src);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(src.contains(from), "{from}");
+        check_nandinstall_source(&src.replacen(from, to, 1))
+    };
+    refused(
+        &swap("ioctl(self.ro.as_raw_fd(), MEMREAD, &mut req)", "ioctl(self.rw.as_raw_fd(), MEMREAD, &mut req)"),
+        "read-only device",
+    );
+    refused(
+        &swap(
+            "if !block_in_window(block) {\n            return Err(libc::EROFS);",
+            "if false {\n            return Err(libc::EROFS);",
+        ),
+        "MEMERASE is not in erase_block()",
+    );
+    refused(
+        &swap("if !in_window(&self.geo, page) || raw.len() != self.geo.raw_page() {", "if raw.is_empty() {"),
+        "after the window test",
+    );
+    refused(&swap("if u64::from(wi.size) != want_size", "if false"), "blocks 0..3");
+    refused(&swap("if label != WINDOW_LABEL {", "if false {"), "label");
+    refused(
+        &swap(
+            "ioctl(self.ro.as_raw_fd(), MEMGETBADBLOCK, &mut ofs)",
+            "ioctl(self.rw.as_raw_fd(), MEMSETBADBLOCK, &mut ofs)",
+        ),
+        "MEMSETBADBLOCK",
+    );
+    // The QEMU test image is never a kit.
+    let test = repo("tools/g2/install/tests/qemu/nandinstall.fragment") + &frag;
+    refused(
+        &check_kernel_config_of(&format!("CONFIG_ARM=y\nCONFIG_SOC_IMX6UL=y\n{test}"), Kind::Install),
+        "MTD_NAND_NANDSIM",
+    );
+}
+
+#[test]
+fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
+    let hw = repo("platform/g2-loader/firmware/src/hw.rs");
+    let main = repo("platform/g2-loader/firmware/src/main.rs");
+    let regs = repo("platform/g2-loader/src/regs.rs");
+    let r = check_loader_source(&hw, &main, &regs);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(hw.contains(from), "{from}");
+        check_loader_source(&hw.replacen(from, to, 1), &main, &regs)
+    };
+    refused(
+        &swap(
+            "    Read0 = regs::NAND_READ0 as isize,\n",
+            "    Read0 = regs::NAND_READ0 as isize,\n    Program = 0x80,\n",
+        ),
+        "only READ0 and READSTART",
+    );
+    refused(
+        &swap(
+            "if !dcd::allowed(addr, width) {\n        return;\n    }\n    // SAFETY: an allowed DCD address, aligned",
+            "{\n    }\n    // SAFETY: an allowed DCD address, aligned",
+        ),
+        "dcd_write()",
+    );
+    refused(
+        &swap(
+            "pub fn spin(n: u32) {",
+            "pub fn spin(n: u32) {\n    unsafe { core::ptr::write_volatile(0x0180_6000 as *mut u32, 0) };",
+        ),
+        "`write_volatile` in spin()",
+    );
+    refused(&swap("Reg::Wdog1Wcr => regs::WDOG1_WCR,", "Reg::Wdog1Wcr => 0x020B_C000,"), "regs:: constants");
+    refused(
+        &swap("        w16(Reg::Wdog1Wcr, regs::WCR_RESET_NOW);", "        w16(Reg::Wdog1Wcr, 0x0004);"),
+        "WCR_RESET_NOW",
+    );
+    refused(
+        &swap(
+            "    fn read_page(&mut self, page: u32, raw: &mut [u8; RAW]) -> bool {",
+            "    fn read_page(&mut self, page: u32, raw: &mut [u8; RAW]) -> bool {\n        w32(Reg::GpmiData, 0x80);",
+        ),
+        "only cmd() and addr()",
+    );
+    refused(
+        &check_loader_source(
+            &hw,
+            &format!("{main}\nfn x() {{ unsafe {{ core::ptr::write_volatile(0 as *mut u8, 0) }} }}\n"),
+            &regs,
+        ),
+        "main.rs",
+    );
+    refused(
+        &check_loader_source(&hw, &main, &regs.replace("NAND_READSTART: u8 = 0x30", "NAND_READSTART: u8 = 0x10")),
+        "0x30",
+    );
+}

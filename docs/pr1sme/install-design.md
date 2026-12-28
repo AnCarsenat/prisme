@@ -1,12 +1,13 @@
 # Installing Pr1sme on the G2: chain-load design (phase 4 input)
 
-> Status: **phase 3 (prove a restore, block 3 only) implemented, awaiting the owner's run on the
-> calculator** (`tools/g2/restore`, `docs/GUIDE.md` "Phase 3: proving a restore (block 3 only)");
-> **phase 4 (install): design, nothing implemented** (sections 2, 4, 6 and 8). Nothing has been written
-> to any calculator yet. Input for "Writing Pr1sme to the calculator" (`docs/ROADMAP.md`).
-> Every fact about the stock layout comes from one unit's backup, read with `tools/g2/layout`
-> (`docs/HARDWARE.md`, "NAND layout of the stock G2"). The code that would write belongs in
-> `tools/flash` / `tools/recovery` and `platform/nand` (critical paths, human review, ADR-0007).
+> Status: **phase 3 (prove a restore, block 3 only) proven on the owner's G2 (2026-12-28)**;
+> **phase 4a (the NAND chain-loader and its install/uninstall) implemented, untested on hardware,
+> awaiting the owner's review** (`platform/g2-loader`, `tools/g2/install`, `tools/recovery/g2-install`,
+> `docs/GUIDE.md` "Phase 4a: installing the loader"; section 4.1 below); **phase 4b (the boot menu)
+> next**, after the read-only facts H1..H7 (`tools/g2/facts`, section 8.2). Every fact about the
+> stock layout comes from one unit's backup, read with `tools/g2/layout` (`docs/HARDWARE.md`, "NAND
+> layout of the stock G2"). The code that writes is in `tools/recovery` and `platform/nand`
+> (critical paths, human review, ADR-0007).
 
 Route chosen by the owner (2026-12-28): **chain-load, HP untouched** — a loader of ours, started
 by the boot ROM, starts HP's original bootloader unchanged (or Pr1sme, or USB mode); uninstalling
@@ -149,6 +150,49 @@ layout).
   SNVS general-purpose register and starts HP directly after two unfinished attempts; a watchdog
   armed by the loader turns a hang into such an attempt.
 
+### 4.1 Phase 4a as implemented (untested on hardware)
+
+The loader is `platform/g2-loader` (Rust `no_std`: the logic is a host-tested library, the firmware
+adds start-up, hardware access and the hand-over). Its image: IVT at `0x400`, boot data start
+`0x00907000` in OCRAM, entry `0x00907800`, no DCD, no CSF, a configuration block at `0x440` (HP's FCB
+geometry and HP's two images, written by the installer), about 9 pages of the 32-page budget. What
+it does at every power-on/RESET:
+
+1. If `SRC_GPR10` bit 30 (the ROM's persistent secondary boot) is set, the ROM came back to the
+   loader after a secondary boot: remember it, clear it (never a reset loop).
+2. Keys (KPP, debounced, KPP/pads/clock put back): **exactly one key down**: `2` → USB loading mode,
+   `3` → USB loading mode (menu in 4b), `1` → HP once released; anything else (no key, several keys,
+   HP's own power-on keys) → HP at once.
+3. HP, as the ROM would (section 4), with two additions: the NAND reader **proves itself first**
+   (page 1 of one of blocks 0..3 must decode to the loader's own first page as the ROM loaded it;
+   the GPMI is read by programmed I/O and software BCH, with the write-protect pin asserted and
+   the BCH engine off, both put back); HP's DCD is **validated in full before any of it runs**
+   (write data, check data, NOP; addresses only in CCM, CCM analog, IOMUXC, MMDC, DRAM: the ROM's
+   documented ranges minus the on-chip RAM and the EIM). Then the copy, bad blocks skipped, and the
+   jump: IRQ/FIQ masked, SVC, MMU and data cache as the ROM left them (off), instruction cache and
+   branch predictor invalidated, VBAR/SCTLR put back, r0..r3 = 0.
+4. If anything fails (configuration, self-test, DBBT, both of HP's images, or any CPU exception: the
+   loader installs its own vectors): the **ROM's own secondary boot** (`SRC_GPR10` bit 30 and a
+   warm reset by WDOG1's software reset; the ROM then boots the new FCB's Firmware 2, HP's firmware
+   1, with its own driver and DCD handling; U-Boot `bmode secondary`). If that already came back
+   (step 1), the **USB loading mode**, so that the computer can always uninstall.
+
+**Not done in 4a, by choice:** no watchdog (WDOG's enable bit is write-once and HP's firmware would
+not feed a watchdog it did not start; every loop of the loader is bounded instead); no SNVS
+boot-attempt counter (H7 first); no menu. `--hp-start rom` (an installer option) makes step 3 the
+ROM's secondary boot directly, a one-line change of the configuration block, for the case the
+loader's own start of HP misbehaves on hardware.
+
+**Checked against the owner's backup on the computer** (`prisme-g2-install images`, nothing
+written; hashes only in the report): re-encoding HP's FCB with the installer's BCH40 encoder gives
+HP's stored bytes; the new FCB differs from HP's in the four words and the checksum only; the whole
+chip after the install decodes with `tools/g2/layout` as intended (four FCB copies, Firmware 1 = the
+loader, Firmware 2 = HP's firmware 1 exactly as before, DBBT unchanged, blocks 0..3 no longer
+"bad" to Linux); HP's DCD (60 write-data commands, all with the SET flag and no MASK flag, which the
+reference manual's table defines as a plain write) lies entirely inside the loader's ranges; and
+the loader's own logic over that chip reads HP's firmware 1 (8 022 918 bytes) **byte for byte** as
+the layout crate does.
+
 Not known until tried on hardware: whether HP's bootloader relies on state the ROM leaves beyond
 the IVT/DCD contract (ROM API tables, boot-device information in OCRAM). It is only learned by
 running it (with the backup ready), never by reading HP's code.
@@ -223,12 +267,12 @@ Open questions for the owner:
 - **Q2** Which key, held at power-on, chooses Pr1sme (and is there a key HP OS already uses at
   power-on that must be avoided, e.g. the recovery keys HARDWARE.md lists)?
 - **Q3** Running HP's DCD in our loader as the ROM would (opaque, documented commands, ROM's
-  address rules): acceptable under ADR-0003? (The alternative is the ROM plugin route, to be
-  researched.)
-- **Q4** Accept losing the ROM's own fallback to HP's firmware 2 (our loader still falls back to
-  it), in exchange for the ROM falling back to HP's firmware 1 when our loader is unreadable?
-- **Q5** Write 0xFF at byte 2048 of the new FCB pages (so generic tools stop calling blocks 0..3
-  bad), or keep HP's 0x00?
+  address rules): implemented so in 4a (section 4.1), the values never stored or reported; the
+  alternative that never touches HP's DCD is the ROM's secondary boot (`--hp-start rom`), kept as
+  the fallback. For the owner's review.
+- ~~**Q4**~~ Accepted (2026-12-28): the new FCB's Firmware 2 is HP's firmware 1; the loader falls
+  back to HP's firmware 2 itself.
+- ~~**Q5**~~ Decided (2026-12-28): 0xFF at byte 2048 (and everything after the FCB layout).
 - ~~**Q6**~~ Decided (2026-12-28): phase 3 restores block 3 only, with a kit whose only writable
   region is block 3. Implemented (section 3).
 - ~~**Q1**~~ Decided (2026-12-28): Pr1sme **fully on the calculator, after evidence** (option 2 of
@@ -238,8 +282,9 @@ Open questions for the owner:
 
 ## 8. Phase 4: open design work from the owner's decisions (2026-12-28)
 
-Design only, nothing implemented (but the read-only diff mode of 8.1). Each item names what needs a
-hardware fact.
+Design, but for the read-only diff mode of 8.1, phase 4a's subset of 8.2 (1 = HP, 2 = USB loading
+mode, 3 = USB loading mode until the menu; section 4.1) and the read-only facts script
+(`tools/g2/facts`, for H1..H3, H6, H7). Each item names what needs a hardware fact.
 
 ### 8.1 Pr1sme fully on the calculator: the evidence first
 

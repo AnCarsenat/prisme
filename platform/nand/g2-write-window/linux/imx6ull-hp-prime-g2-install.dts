@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * HP Prime G2: the device tree of Pr1sme's NAND install kit (phase 4a: install or uninstall the
+ * chain-loader in the boot area). It is the read-only backup kit's tree
+ * (imx6ull-hp-prime-g2-backup.dts, included unchanged: the NAND controller with zephray's pins,
+ * no nand-on-flash-bbt, the whole chip one read-only partition, /dev/mtd0) with exactly one
+ * addition: a second partition holding blocks 0..3 (bytes 0x0..0x7ffff, the four copies of the
+ * boot ROM's FCB), writeable, /dev/mtd1.
+ *
+ * Why two overlapping partitions: every byte of the chip keeps a read-only view (mtd0: the
+ * install tool reads blocks 0..3 back through it, a path independent of the one it writes
+ * through), and the only writeable view is blocks 0..3. Under it, the kernel's
+ * CONFIG_PR1SME_NAND_WRITE_WINDOW (blocks 0..3 in this kit only: the window patch plus
+ * platform/nand/g2-write-window/linux/install) refuses any erase or program outside blocks 0..3
+ * whatever partition it comes through, and the GPMI driver keeps the chip's write-protect pin
+ * asserted except during an erase or program of those blocks. tools/g2/check.sh refuses the kit
+ * unless all of this holds.
+ */
+
+#include "imx6ull-hp-prime-g2-backup.dts"
+
+/ {
+	model = "HP Prime G2 (Pr1sme NAND install, blocks 0..3 only)";
+};
+
+&gpmi {
+	partitions {
+		/*
+		 * Blocks 0..3, the four FCB copies: the only writeable partition. NOT named
+		 * "partition@0": that is the whole chip's node in the included tree, and dtc would
+		 * merge the two (the whole chip would become this window).
+		 */
+		partition-fcb@0 {
+			label = "fcb0-3";
+			reg = <0x0 0x80000>;
+		};
+	};
+};

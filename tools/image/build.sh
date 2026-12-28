@@ -14,6 +14,10 @@
 #                                   # tools/recovery/g2-restore), its own output (out-g2-restore/kit)
 #   tools/image/build.sh qemu-nandrestore  # TEST image: the restore kit's write window on QEMU with
 #                                   # a simulated NAND (tools/g2/restore/tests)
+#   tools/image/build.sh g2-install # HP Prime G2: the NAND install kit (phase 4a: blocks 0..3,
+#                                   # tools/recovery/g2-install), its own output (out-g2-install/kit)
+#   tools/image/build.sh qemu-nandinstall  # TEST image: the install kit's write window on QEMU with
+#                                   # a simulated NAND (tools/g2/install/tests)
 #   tools/image/build.sh qemu source  # only download every source and check its hash
 #
 # Environment:
@@ -57,18 +61,22 @@ case $TARGET in
     qemu-nandtest) DEFCONFIG=pr1sme_qemu_nandtest_defconfig ;;
     g2-restore) DEFCONFIG=pr1sme_g2_restore_defconfig ;;
     qemu-nandrestore) DEFCONFIG=pr1sme_qemu_nandrestore_defconfig ;;
-    *) echo "usage: $0 [qemu|g2|g2-backup|qemu-nandtest|g2-restore|qemu-nandrestore]" >&2; exit 2 ;;
+    g2-install) DEFCONFIG=pr1sme_g2_install_defconfig ;;
+    qemu-nandinstall) DEFCONFIG=pr1sme_qemu_nandinstall_defconfig ;;
+    *) echo "usage: $0 [qemu|g2|g2-backup|qemu-nandtest|g2-restore|qemu-nandrestore|g2-install|qemu-nandinstall]" >&2; exit 2 ;;
 esac
 OUT=$IMG/out-$TARGET
 # The G2 kits (U-Boot, the display values, the kit and its check): the RAM-boot kit, the NAND
 # backup kit and the NAND restore kit. The NAND reader (pr1sme-nanddump): the backup kit and its
 # QEMU test. The block-3 restore tool (pr1sme-nandrestore): the restore kit and its QEMU test.
+# The install tool (pr1sme-nandinstall, blocks 0..3): the install kit and its QEMU test.
 # The QEMU test images have no pr1sme and no MicroPython.
-G2=0; NANDDUMP=0; NANDRESTORE=0; TESTIMG=0
-case $TARGET in g2|g2-backup|g2-restore) G2=1 ;; esac
+G2=0; NANDDUMP=0; NANDRESTORE=0; NANDINSTALL=0; TESTIMG=0
+case $TARGET in g2|g2-backup|g2-restore|g2-install) G2=1 ;; esac
 case $TARGET in g2-backup|qemu-nandtest) NANDDUMP=1 ;; esac
 case $TARGET in g2-restore|qemu-nandrestore) NANDRESTORE=1 ;; esac
-case $TARGET in qemu-nandtest|qemu-nandrestore) TESTIMG=1 ;; esac
+case $TARGET in g2-install|qemu-nandinstall) NANDINSTALL=1 ;; esac
+case $TARGET in qemu-nandtest|qemu-nandrestore|qemu-nandinstall) TESTIMG=1 ;; esac
 
 # fetch URL FILE SHA256: download unless present and matching; refuse a mismatch.
 fetch() {
@@ -136,11 +144,12 @@ fi
 BIN=
 NDUMP=
 NRESTORE=
+NINSTALL=
 br() {
     env -i HOME="$HOME" TERM="${TERM:-dumb}" LANG=C.UTF-8 \
         PATH="$HOSTTOOLS/bin:/usr/local/bin:/usr/bin:/bin" \
         PRISME_TC="$TC" PRISME_BIN="$BIN" PRISME_MICROPYTHON="$MPY" PRISME_G2_DISPLAY="$DISPLAY_CONF" BR2_DL_DIR="$DL" \
-        PRISME_NANDDUMP="$NDUMP" PRISME_NANDRESTORE="$NRESTORE" \
+        PRISME_NANDDUMP="$NDUMP" PRISME_NANDRESTORE="$NRESTORE" PRISME_NANDINSTALL="$NINSTALL" \
         make -C "$BR" O="$OUT" BR2_EXTERNAL="$HERE/external" BR2_JLEVEL="$JOBS" "$@"
 }
 if [ "$ACTION" = source ]; then
@@ -193,6 +202,14 @@ if [ "$NANDRESTORE" = 1 ]; then
     NRESTORE=$OUT/pr1sme-bin/pr1sme-nandrestore
     "$TC/bin/arm-buildroot-linux-musleabihf-strip" -o "$NRESTORE" "$ROOT/target/$RUST_TARGET/release/pr1sme-nandrestore"
 fi
+# The install tool (tools/recovery/g2-install: reads blocks 0..3 through the read-only whole-chip
+# partition, writes only the blocks 0..3 partition, in a declared descending plan).
+if [ "$NANDINSTALL" = 1 ]; then
+    echo "== pr1sme-nandinstall (tools/recovery/g2-install)"
+    (cd "$ROOT" && cargo build --release --locked --target $RUST_TARGET -p prisme-g2-nandinstall --bin pr1sme-nandinstall)
+    NINSTALL=$OUT/pr1sme-bin/pr1sme-nandinstall
+    "$TC/bin/arm-buildroot-linux-musleabihf-strip" -o "$NINSTALL" "$ROOT/target/$RUST_TARGET/release/pr1sme-nandinstall"
+fi
 WINDOW=$ROOT/platform/nand/g2-write-window/linux
 
 # 5. Buildroot. Buildroot does not notice a changed kernel fragment or patch by itself: rebuild
@@ -215,8 +232,13 @@ if [ "$NANDRESTORE" = 1 ]; then
     cat "$HERE/external/board/g2-restore/linux/linux.fragment" >> "$FRAGMENT"
     cat "$WINDOW/imx6ull-hp-prime-g2-restore.dts" "$WINDOW"/patches/*.patch >> "$FRAGMENT"
 fi
+if [ "$NANDINSTALL" = 1 ]; then
+    cat "$HERE/external/board/g2-install/linux/linux.fragment" >> "$FRAGMENT"
+    cat "$WINDOW/imx6ull-hp-prime-g2-install.dts" "$WINDOW"/patches/*.patch "$WINDOW"/install/*.patch >> "$FRAGMENT"
+fi
 [ "$TARGET" != qemu-nandtest ] || cat "$ROOT/tools/g2/backup/tests/qemu/nandtest.fragment" >> "$FRAGMENT"
 [ "$TARGET" != qemu-nandrestore ] || cat "$ROOT/tools/g2/restore/tests/qemu/nandrestore.fragment" >> "$FRAGMENT"
+[ "$TARGET" != qemu-nandinstall ] || cat "$ROOT/tools/g2/install/tests/qemu/nandinstall.fragment" >> "$FRAGMENT"
 if [ -d "$OUT/build" ] && ! cmp -s "$FRAGMENT" "$OUT/linux.fragment.built"; then
     echo "== kernel fragment changed: rebuilding the kernel"
     br linux-dirclean
@@ -266,6 +288,34 @@ if [ "$G2" = 1 ]; then
         done
         grep -q '^CONFIG_PR1SME_NAND_READONLY=y' "$KIT/linux.config" &&
             { rm -rf "$KIT"; echo "build.sh g2-restore: the read-only patch is in the restore kernel" >&2; exit 1; }
+    elif [ "$TARGET" = g2-install ]; then
+        KIND="NAND install kit (phase 4a, writes blocks 0..3 only)"
+        cp "$I/imx6ull-hp-prime-g2-install.dtb" "$KIT/"
+        cp "$ROOT/tools/g2/install/ramboot.uu" "$KIT/ramboot.uu"
+        cp "$(ls -d "$OUT"/build/busybox-*/ | head -1)/.config" "$KIT/busybox.config"
+        cp "$WINDOW"/patches/0001-*.patch "$KIT/nand-write-window.patch"
+        cp "$WINDOW"/install/0001-*.patch "$KIT/nand-install-window.patch"
+        # Both patches are in the kernel that was built: every window line of the first in the built
+        # source tree, and the install window's bounds (Kconfig and static_assert) of the second.
+        for f in drivers/mtd/mtdcore.c drivers/mtd/nand/raw/nand_base.c drivers/mtd/nand/raw/nand_bbt.c \
+                 drivers/mtd/nand/raw/internals.h drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c \
+                 include/linux/mtd/mtd.h include/linux/mtd/rawnand.h; do
+            want=$(awk -v f="b/$f" '$0 == "+++ " f {on=1; next} /^\+\+\+ / {on=0} on && /^\+.*CONFIG_PR1SME_NAND_WRITE_WINDOW/ {n++} END {print n+0}' "$KIT/nand-write-window.patch")
+            have=$(grep -c 'CONFIG_PR1SME_NAND_WRITE_WINDOW' "$LK/$f" || true)
+            if [ "$want" = 0 ] || [ "$have" != "$want" ]; then
+                rm -rf "$KIT"
+                echo "build.sh g2-install: $f in the built kernel has $have window lines, the patch $want" >&2
+                exit 1
+            fi
+        done
+        if ! grep -q 'static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 0 &&' "$LK/include/linux/mtd/mtd.h" ||
+           [ "$(awk '/^config PR1SME_NAND_WINDOW_(FIRST|LAST)$/{on=1} on && /range/{print; on=0}' "$LK/drivers/mtd/Kconfig" | tr -d '\t' | tr '\n' ' ')" != "range 0 3 range 0 3 " ]; then
+            rm -rf "$KIT"
+            echo "build.sh g2-install: the built kernel does not have the install window (blocks 0..3)" >&2
+            exit 1
+        fi
+        grep -q '^CONFIG_PR1SME_NAND_READONLY=y' "$KIT/linux.config" &&
+            { rm -rf "$KIT"; echo "build.sh g2-install: the read-only patch is in the install kernel" >&2; exit 1; }
     else
         KIND="NAND backup kit (phase 1, read-only)"
         cp "$I/imx6ull-hp-prime-g2-backup.dtb" "$KIT/"
@@ -307,7 +357,8 @@ case $TARGET in
     g2) FILES="u-boot-dtb.imx zImage imx6ull-hp-prime-g2.dtb rootfs.cpio.uboot" ;;
     g2-backup) FILES="u-boot-dtb.imx zImage imx6ull-hp-prime-g2-backup.dtb rootfs.cpio.uboot" ;;
     g2-restore) FILES="u-boot-dtb.imx zImage imx6ull-hp-prime-g2-restore.dtb rootfs.cpio.uboot" ;;
-    qemu-nandrestore) FILES="zImage imx6ul-14x14-evk.dtb rootfs.cpio.gz" ;;
+    g2-install) FILES="u-boot-dtb.imx zImage imx6ull-hp-prime-g2-install.dtb rootfs.cpio.uboot" ;;
+    qemu-nandrestore|qemu-nandinstall) FILES="zImage imx6ul-14x14-evk.dtb rootfs.cpio.gz" ;;
 esac
 for f in $FILES; do
     printf '  %-24s %8s KiB\n' "$f" $(( $(stat -c %s "$I/$f") / 1024 ))
@@ -321,6 +372,11 @@ if [ "$TARGET" = g2-backup ]; then
 elif [ "$TARGET" = g2-restore ]; then
     echo "The NAND restore kit (writes block 3 only), checked: $OUT/kit. A human step (the first NAND"
     echo "write): docs/GUIDE.md, \"Phase 3: proving a restore (block 3 only)\", then tools/g2/restore/restore.sh."
+elif [ "$TARGET" = g2-install ]; then
+    echo "The NAND install kit (writes blocks 0..3 only), checked: $OUT/kit. A human step: docs/GUIDE.md,"
+    echo "\"Phase 4a: installing the loader\", then tools/g2/install/install.sh (uninstall.sh to undo)."
+elif [ "$TARGET" = qemu-nandinstall ]; then
+    echo "The NAND install test image: tools/g2/install/tests/qemu-install-test.sh"
 elif [ "$TARGET" = qemu-nandrestore ]; then
     echo "The NAND restore test image: tools/g2/restore/tests/qemu-restore-test.sh"
 elif [ "$TARGET" = qemu-nandtest ]; then

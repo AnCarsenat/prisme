@@ -1,15 +1,19 @@
-# platform/nand/g2-write-window — the restore kit's NAND write window (phase 3)
+# platform/nand/g2-write-window — the NAND write windows of the restore kit (phase 3) and the install kit (phase 4a)
 
-**Critical path (CODEOWNERS). Untested on hardware.** The only NAND write path in Pr1sme today: the
-kernel side of phase 3 ([`tools/g2/restore`](../../../tools/g2/restore/README.md)), used only by the
-restore kit (`tools/image/build.sh g2-restore`) and its QEMU test image.
+**Critical path (CODEOWNERS). Untested on hardware** (phase 3's window was run once on the owner's
+G2, 2026-12-28: block 3 restored byte for byte). The only NAND write paths in Pr1sme: the kernel
+side of phase 3 ([`tools/g2/restore`](../../../tools/g2/restore/README.md)) and of phase 4a
+([`tools/g2/install`](../../../tools/g2/install/README.md)), used only by the restore kit
+(`tools/image/build.sh g2-restore`), the install kit (`g2-install`) and their QEMU test images.
 
 | | |
 |---|---|
-| `linux/patches/0001-mtd-add-PR1SME_NAND_WRITE_WINDOW-…` | `CONFIG_PR1SME_NAND_WRITE_WINDOW`, against Linux 6.18.66: nothing outside blocks `CONFIG_PR1SME_NAND_WINDOW_FIRST..LAST` (Kconfig `range 3 3`, `static_assert`) may be erased or programmed, raw only; the layers are listed in the patch's message and in [`tools/g2/restore/README.md`](../../../tools/g2/restore/README.md). Applied **instead of** the backup kit's read-only patch (both change the same functions). New code, GPL-2.0 (the files it patches) |
+| `linux/patches/0001-mtd-add-PR1SME_NAND_WRITE_WINDOW-…` | `CONFIG_PR1SME_NAND_WRITE_WINDOW`, against Linux 6.18.66: nothing outside blocks `CONFIG_PR1SME_NAND_WINDOW_FIRST..LAST` (Kconfig `range 3 3`, `static_assert`) may be erased or programmed, raw only; the layers are listed in the patch's message and in [`tools/g2/restore/README.md`](../../../tools/g2/restore/README.md). Applied **instead of** the backup kit's read-only patch (both change the same functions). New code, GPL-2.0 (the files it patches). Both kits |
+| `linux/install/0001-mtd-PR1SME_NAND_WRITE_WINDOW-blocks-0-3-install-kit.patch` | **the install kit only**, on top of the above: the window's bounds become blocks **0..3** (Kconfig `range 0 3`, defaults 0 and 3, the `static_assert` pinned to exactly 0 and 3); no other line changes |
 | `linux/imx6ull-hp-prime-g2-restore.dts` | the backup kit's tree (included unchanged) plus one partition, `fcb3`, block 3 alone, writeable |
+| `linux/imx6ull-hp-prime-g2-install.dts` | the backup kit's tree plus one partition, `fcb0-3`, blocks 0..3 (`reg = <0x0 0x80000>`), writeable |
 
-`tools/g2/check` holds the built kit to all of it (`check_restore_nand`,
-`check_nand_window_patch`, the kernel configuration), and refuses any of it in the RAM-boot and
-backup kits. Widening the window (phase 4 writes blocks 0..3) is a new, reviewed change to the
-Kconfig range, the `static_assert`, the device tree and the checker together.
+`tools/g2/check` holds the built kits to all of it (`check_restore_nand`, `check_install_nand`,
+`check_nand_window_patch`, `check_nand_install_patch`, the kernel configurations: 3..3 in the
+restore kit, 0..3 in the install kit), and refuses any of it in the RAM-boot and backup kits, the
+install patch and tree in the restore kit, and the restore tree in the install kit.

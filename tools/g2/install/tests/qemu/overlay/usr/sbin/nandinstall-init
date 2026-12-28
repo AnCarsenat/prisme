@@ -1,0 +1,23 @@
+#!/bin/sh
+# The QEMU test of the NAND install kit's write window (tools/g2/install/tests/qemu-install-test.sh
+# reads these lines on the console). A simulated 128 MiB NAND, split like the install kit:
+# /dev/mtd0 the whole chip read-only, /dev/mtd1 blocks 0..3 (writeable), plus /dev/mtd2 blocks
+# 0..7 writeable, where only CONFIG_PR1SME_NAND_WRITE_WINDOW stands in the way.
+echo "INSTTEST: begin"
+cat /proc/mtd
+for m in mtd0 mtd1 mtd2; do
+    echo "INSTTEST: $m name=$(cat /sys/class/mtd/$m/name) flags=$(cat /sys/class/mtd/$m/flags) offset=$(cat /sys/class/mtd/$m/offset) size=$(cat /sys/class/mtd/$m/size)"
+done
+/usr/sbin/mtd-installtest /dev/mtd0 /dev/mtd1 /dev/mtd2
+# The install tool refuses any other layout.
+/usr/sbin/pr1sme-nandinstall info /dev/mtd2 /dev/mtd1 > /tmp/i1 2>&1 &&
+    echo "INSTTEST: FAIL pr1sme-nandinstall accepted a writeable whole-chip device" ||
+    { grep -q "writeable" /tmp/i1 && echo "INSTTEST: ok pr1sme-nandinstall refuses a writeable read device"; }
+/usr/sbin/pr1sme-nandinstall info /dev/mtd0 /dev/mtd2 > /tmp/i2 2>&1 &&
+    echo "INSTTEST: FAIL pr1sme-nandinstall accepted a window that is not blocks 0..3" ||
+    { grep -q "not \"fcb0-3\"" /tmp/i2 && echo "INSTTEST: ok pr1sme-nandinstall refuses a window device that is not blocks 0..3"; }
+/usr/sbin/pr1sme-nandinstall info /dev/mtd0 /dev/mtd1 > /tmp/i0 2>&1 && grep -q "window_first=0" /tmp/i0 &&
+    grep -q "window_last=3" /tmp/i0 && echo "INSTTEST: ok pr1sme-nandinstall accepts mtd0 (read-only) and mtd1 (blocks 0..3)"
+dmesg | grep -i "nand\|mtd\|pr1sme" | sed 's/^/INSTTEST: kmsg /'
+/usr/sbin/pr1sme-nandinstall serve /dev/ttymxc1 /dev/mtd0 /dev/mtd1 &
+echo "INSTTEST: serving"
