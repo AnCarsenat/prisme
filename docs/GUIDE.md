@@ -227,6 +227,11 @@ console stays usable. In the console:
 - `cat /sys/class/graphics/fb0/virtual_size` should read `320,240`;
 - `cat /sys/class/backlight/backlight/brightness` (0–255) can be changed with `echo 40 > …`.
 
+**If Pr1sme hangs**, from the console: `killall pr1sme`. Init starts it again a second later
+(`pr1sme-session: pr1sme exited …; restarting`), your files are kept; `killall -9 pr1sme` if it
+does not stop. From the screen, **Settings > System > Restart Pr1sme** does the same (it asks
+first; not during an exam).
+
 **The first test on a G2 (2026-12-27, with the kit of PR #74)** showed the launcher, sharp, but
 shifted about one column to the left (the left column and the clock missing, a dark then a light
 band on the right), with the colours wrong (the cream paper lavender, the red marks blue) and a
