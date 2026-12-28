@@ -93,7 +93,7 @@ the same time; ratio = cell volts ÷ (raw × 3.3 / 4095). Put it on the kernel c
 | Display pixels | **LCDIF**, **8-bit serial RGB**: each pixel goes out as 3 transfers, so the physical horizontal count is 960 while the logical framebuffer is 320×240. Pixel clock 18 MHz, about 60.2 Hz. The Linux framebuffer was XRGB8888 at 1280-byte stride. zephray had to **patch mxsfb for "serial RGB mode"**; mainline DRM mxsfb probably lacks it. The panel supply is PF1550 **LDO1 3.3 V**, which must be enabled on a cold boot. **Pr1sme (milestone 2):** mainline DRM mxsfb indeed lacks the mode; Pr1sme's kernel patches add it (`MEDIA_BUS_FMT_RGB888_3X8`, zephray's register values) and a write-only ILI9322 panel driver with zephray's init sequence (`tools/image/external/board/g2/linux/patches`); LDO1 is left on by the PMIC (Linux does not touch the PMIC): the first test showed a picture (§0), the horizontal start moved to 241 dot clocks, to be confirmed; timing and picture tunable live (`pr1sme-display`). | H (timings, patch), M (mainline gap) | [zdts] commit "prime: modify mxsfb to support serial rgb mode" (2019-07-14), [lefony] |
 | Backlight | PWM7 (pad CSI_VSYNC), enable GPIO2_IO21 | H | [zdts] |
 | Touch | **Goodix** on **I2C2 @ 0x14**, IRQ GPIO1_IO25 (falling edge), reset GPIO1_IO24. The DT says `goodix,gt928`, but a live unit reported product **5688** fw 0200, so the silicon is **GT5688**. Mainline `goodix.c` supports `"5688"` and `goodix,gt5688`. The newer port added an optional Ilitek at 0x26 for another variant, so **touch controllers differ between production lots**. | H (one unit), M (variants) | [zdts], [lefony], [mainline], [raymii] snippet |
-| Keyboard | **i.MX KPP** keypad controller at `0x020b8000`, 8×8 matrix with **50 keys populated**. Rows ROW1–7 and columns COL0–7 are on ENET1/ENET2 pads; the full pin list is in [zdts] `pinctrl_kpp_1`. A decoded keymap is in [lefony] `reference/keypad-matrix.csv`. **ON is not in the matrix**: it is the PF1550 on-key (and the SNVS power key). | H | [zdts], [lefony] |
+| Keyboard | **i.MX KPP** keypad controller at `0x020b8000`, 8×8 matrix with **50 keys populated**. Rows ROW1–7 and columns COL0–7 are on ENET1/ENET2 pads; the full pin list is in [zdts] `pinctrl_kpp_1`. A decoded keymap is in [lefony] `reference/keypad-matrix.csv`. **ON is not in the matrix**: it reaches the SoC's **ONOFF** pad, read through the SNVS (`SNVS_HPSR` BTN), and probably the PF1550's ONKEY pin too (zephray used the PF1550 on-key). §1.4. | H (matrix), M (ONOFF) | [zdts], [lefony] |
 | PMIC / charger | **NXP PF1550** on **I2C1 @ 0x08**, IRQ GPIO5_IO04 (SNVS_TAMPER4). It provides SW1–3, VREFDDR, LDO1–3, the charger and the on-key. **Charger op-mode resets to mode 1 (system powered from VBUS, battery NOT charged)**: an OS must write `CHG_OPER=BAT_ON`. HP's OTP charge limits stay in force. There is **no fuel gauge**: the battery level comes from i.MX **ADC1 ch1** (GPIO1_IO01) voltage. Mainline has `pf1550` MFD, regulator, charger and onkey drivers. | H | [zdts], [lefony] BATTERY-CHARGER.md, [mainline] tree |
 | USB | **USB OTG1** micro-B, used as peripheral (`dr_mode="peripheral"`). Linux exposes `g_serial` (`ttyGS0`) as the console. Host mode works only with external VBUS. | H | [zdts], [prinux], [uefi] |
 | RTC | Only the on-SoC **SNVS_LP SRTC** (PF1550 has no RTC). Whether time survives "coma"/battery removal is **unknown**. | M | i.MX6ULL RM; [lefony] SNVS notes |
@@ -144,6 +144,47 @@ falls behind and the delay grows, holding up the keys pressed after it), and a p
 conversion of the whole screen for every frame. The run loop now draws once for all waiting
 moves; the backend writes only changed rows, through a 512-byte table.
 `payloads/linux-calc/README.md` "Frame timing" has `PRISME_TRACE`, the on-device numbers.
+
+### 1.4 On key and power-off (Pr1sme: SNVS power key and SNVS power-off)
+
+Pr1sme loads no PMIC driver (the mainline PF1550 driver unlocks the PMIC's OTP/test registers at
+probe), so the PF1550's on-key cannot be used. The i.MX6ULL has its own ON/OFF button input and
+power-off request, in the SNVS (secure non-volatile storage, `0x020cc000`, the RTC's block):
+
+| Fact | Conf. | Source |
+|---|---|---|
+| The G2's On key reaches the SoC's **ONOFF** pad: Lefony reads On on the real G2 only from `SNVS_HPSR` bit 6 (BTN), and takes its wake-up from `SNVS_LPSR` bit 18 (SPO, the SNVS power-key interrupt). zephray's kernel had the SNVS power key enabled too (NXP's `imx6ull.dtsi` of 4.14 enables `snvs-powerkey` by default), besides the PF1550 on-key | M (code that runs on G2s; not a schematic) | [lefony] `ports/lefony-prime-g2/ion/src/prime_g2/services.cpp` (`onKeyPressed`), `keyboard.cpp`; [zdts] `imx6ull.dtsi` |
+| `SNVS_LPCR` (offset 0x38): bit 5 **DP_EN** ("dumb PMIC": the SNVS drives PMIC_ON_REQ as a level, software can turn the power off), bit 6 **TOP** (turn off system power: drops PMIC_ON_REQ when DP_EN is set), bits 17:16 BTN_PRESS_TIME (the button's long-press power-off, 5 s after reset). Pressing ONOFF while off raises PMIC_ON_REQ again | M | i.MX6ULL RM, SNVS chapter; mainline `snvs_pwrkey.c`, `imx6ul.dtsi` (`snvs-poweroff`: offset 0x38, mask and value 0x60) |
+| Setting DP_EN on the G2 is harmless: zephray's kernel (vendor `snvs_pwrkey.c`, probe) and Lefony (`Services::init`) both set it at every start, and both ran on G2s | M | [zdts] `drivers/input/keyboard/snvs_pwrkey.c`; [lefony] `services.cpp` |
+| The G2 wires PMIC_ON_REQ to the PF1550's **PWRON** input: Lefony powers off with LPCR DP_EN\|TOP and notes that the PMIC then sees "SNVS drops PMIC_ON_REQ"; NXP's PF1550 guidelines connect PWRON to the processor's PMIC_ON_REQ | M | [lefony] `services.cpp` (`powerOff`, `configurePF1550ForPowerOff`); NXP AN12055 (PF1550 schematic guidelines) |
+| PF1550 PWRON: **level-sensitive** in the i.MX6ULL OTP versions (A1–A7, A9; only A8 is edge-sensitive): PWRON low is a turn-off event (RUN → REGS_DISABLE: all regulators off, VSNVS stays for the SNVS and RTC); PWRON high turns it on again. In REGS_DISABLE the PF1550's own ONKEY does not turn it on; SHIP mode (needs a charger to leave) is entered only if software sets GOTO_SHIP | H (datasheet), M (which OTP version the G2 has) | NXP PF1550 data sheet rev. 7, §9.1, §10.2–10.4, table 83, table 85 (`OTP_PWRON_CFG`) |
+
+**What Pr1sme does** (`tools/image/external/board/g2/linux/imx6ull-hp-prime-g2.dts`):
+
+- **On**: `snvs-pwrkey` (mainline `drivers/input/keyboard/snvs_pwrkey.c`), `KEY_POWER`. Register
+  writes: at probe, `SNVS_LPCR` |= DP_EN (bit 5, read-modify-write) and `SNVS_LPSR` = SPO
+  (bit 18, write-1-to-clear: its own interrupt flag); at each button interrupt, `SNVS_LPSR` = SPO
+  again. It reads `SNVS_HPVIDR1` (version), `SNVS_HPSR` (BTN), `SNVS_LPSR`. No
+  `power-off-time-sec` (it would rewrite LPCR's BTN_PRESS_TIME).
+- **Off** (Shift+On, the idle power-off): `syscon-poweroff` on the SNVS (mainline
+  `drivers/power/reset/syscon-poweroff.c`): at power-off only, `SNVS_LPCR` |= DP_EN|TOP (mask and
+  value 0x60, read-modify-write), then 1 s of waiting and "Unable to poweroff system" if the
+  power is still there. Not zephray's vendor value 0x61, which would also rewrite LPCR bit 0.
+- Nothing writes the PMIC (no PMIC driver, no I2C userspace), the NAND or the fuses.
+  `tools/g2/check` allows exactly these two SNVS nodes and requires both drivers.
+- Expected: Off drops PMIC_ON_REQ, the PF1550 turns its regulators off; On raises PMIC_ON_REQ,
+  the PF1550 turns on and the boot ROM starts HP OS from the NAND (the RAM-booted Pr1sme is
+  gone). With DP_EN set, holding On for 5 s probably cuts the power too (BTN_PRESS_TIME's reset
+  value, unless HP OS changed it).
+- If the power stays on (PWRON not wired, or edge-sensitive), the kernel has already stopped
+  the devices: `pr1sme-poweroff` waits 5 s, says so, and restarts to HP OS (`reboot -h`), which
+  manages its own power. Without a power-off driver at all, Linux would only halt the CPU in a
+  busy loop with the power on (until RESET): `pr1sme-poweroff` then does nothing and Pr1sme
+  turns the screen off instead.
+
+**Open** (§ Open questions, 10): does On arrive (the `snvs-pwrkey` input device and its
+interrupt), does Off cut the power, and does On start the calculator again afterwards (if not:
+the USB cable, RESET, or, last, the battery connector).
 
 ---
 
@@ -225,7 +266,7 @@ moves; the backend writes only changed rows, through a 512-byte table.
 7. Does the SNVS RTC keep time with the battery in but the device "off", and through coma? *One unit: after a RAM boot it reads 1970 (§0): not kept, or never set by HP OS.*
 8. Is mainline DRM mxsfb usable for 8-bit serial RGB, or is a patch needed? *A patch is needed (the code has no such mode); Pr1sme's port (milestone 2) waits for the next RAM boot: colours, orientation, timings, and whether PF1550 LDO1 is on without Linux touching the PMIC.*
 9. Does U-Boot SDP or `bmode usb` (software entry to SDP) work reliably on our units? This would remove the case-opening step after first install.
-10. What are real power draw and idle drain with our payload, and does PF1550 power-off / ON-key wake work?
+10. What are real power draw and idle drain with our payload, and does PF1550 power-off / ON-key wake work? *Pr1sme now reads On through the SNVS power key and turns off through the SNVS power-off request (§1.4), without a PMIC driver: to confirm that On arrives, that Off cuts the power, and that On starts the calculator again (HP OS) afterwards.*
 11. After a RAM boot over SDP, does a watchdog reset (Linux `reboot`, Pr1sme's Settings > System > Restart to HP OS) start HP OS from NAND, or does the ROM keep the Serial Download boot mode latched when RESET was pressed with the short (SRC_SBMR2 BMOD) and come back as `15a2:0080`? Is the RESET button POR_B? Read-only to find out: `reboot -h` from the console, with the short removed.
 12. Does `reboot -s` (Pr1sme's `pr1sme-reboot-usb`: `SRC_GPR9 = 0x20`, `SRC_GPR10` bit 28, `SRC_SCR` warm-reset enable, then the WDOG1 software reset) bring the ROM back as `15a2:0080` without the short? With `warm_reset=0` (a cold reset, Linux's default `SRC_SCR`) too? (§1, route (b), "reported unreliable after a watchdog reset".)
 13. Battery: is the ADC-to-cell line straight (more calibration points than the one in §0), and what reference does ADC1 really use?

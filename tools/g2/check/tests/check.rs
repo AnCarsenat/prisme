@@ -411,8 +411,12 @@ fn the_repository_kit_sources_follow_the_rules() {
         + &repo("tools/image/external/board/g2/linux/linux.fragment");
     let cfg = parse_config(&frags);
     for (pat, _) in KERNEL_FORBIDDEN {
-        let pat = pat.trim_end_matches('*');
-        assert!(!cfg.iter().any(|(k, v)| k.starts_with(pat) && (v == "y" || v == "m")), "a fragment turns {pat} on");
+        // `X*` is a prefix, anything else one symbol (POWER_RESET_SYSCON, not _POWEROFF).
+        let hit = |k: &str| match pat.strip_suffix('*') {
+            Some(prefix) => k.starts_with(prefix),
+            None => k == *pat,
+        };
+        assert!(!cfg.iter().any(|(k, v)| hit(k) && (v == "y" || v == "m")), "a fragment turns {pat} on");
     }
     for sym in ["MTD", "NVMEM_IMX_OCOTP", "CPU_FREQ", "DEVMEM", "I2C_CHARDEV", "MMC", "MODULES"] {
         assert!(frags.contains(&format!("# CONFIG_{sym} is not set")), "the fragments do not turn {sym} off");
@@ -509,4 +513,42 @@ fn the_mxsfb_tuning_writes_only_lcdif_registers() {
         "writel_relaxed",
     );
     refused(&check_mxsfb_patch("+int x;\n"), "no tuning parameter");
+}
+
+/// On and Off: only the SNVS's own power key and power-off, exactly as mainline describes them
+/// (LPCR DP_EN|TOP, KEY_POWER, no long-press rewrite); no other power-off; the PMIC stays off.
+#[test]
+fn only_the_snvs_power_key_and_power_off_are_allowed() {
+    let good = check_dtb(&read("dtb-snvs-good.dtb"), Dtb::Linux);
+    assert!(good.is_ok(), "{good:#?}");
+    assert!(good.passed.iter().any(|p| p.contains("SNVS power key /soc/snvs@20cc000/snvs-powerkey")), "{good:#?}");
+    assert!(good.passed.iter().any(|p| p.contains("sets only SNVS_LPCR DP_EN|TOP")), "{good:#?}");
+    // The vendor tree's 0x61 also sets LPCR bit 0 (the RTC enable): refused.
+    refused(&check_dtb(&read("dtb-snvs-poweroff-mask.dtb"), Dtb::Linux), "must set exactly SNVS_LPCR DP_EN|TOP");
+    refused(&check_dtb(&read("dtb-snvs-bpt.dtb"), Dtb::Linux), "property power-off-time-sec is not allowed");
+    refused(&check_dtb(&read("dtb-snvs-moved.dtb"), Dtb::Linux), "the SNVS is not at 0x020cc000");
+    refused(&check_dtb(&read("dtb-gpio-poweroff.dtb"), Dtb::Linux), "power-off node /soc/gpio-poweroff is enabled");
+    // The PMIC's own on-key never: its node stays disabled.
+    refused(&check_dtb(&read("dtb-pmic-okay.dtb"), Dtb::Linux), "PMIC node");
+
+    let cfg = text("kernel-good.config");
+    for sym in ["KEYBOARD_SNVS_PWRKEY", "POWER_RESET_SYSCON_POWEROFF"] {
+        let off = cfg.replace(&format!("CONFIG_{sym}=y"), &format!("# CONFIG_{sym} is not set"));
+        refused(&check_kernel_config(&off), &format!("CONFIG_{sym}=y is required"));
+    }
+}
+
+/// The shipped G2 device tree enables exactly the two SNVS nodes the check allows.
+#[test]
+fn the_g2_device_tree_enables_the_snvs_power_key_and_power_off() {
+    let dts = repo("tools/image/external/board/g2/linux/imx6ull-hp-prime-g2.dts");
+    for node in ["&snvs_pwrkey {\n\tstatus = \"okay\";\n};", "&snvs_poweroff {\n\tstatus = \"okay\";\n};"] {
+        assert!(dts.contains(node), "{node}");
+    }
+    let code = dts.lines().filter(|l| !l.trim_start().starts_with('*') && !l.trim_start().starts_with("/*"));
+    assert!(!code.into_iter().any(|l| l.contains("power-off-time-sec")), "no long-press time rewrite");
+    let frag = repo("tools/image/external/board/g2/linux/linux.fragment");
+    for sym in ["KEYBOARD_SNVS_PWRKEY", "POWER_RESET_SYSCON_POWEROFF"] {
+        assert!(frag.contains(&format!("\nCONFIG_{sym}=y\n")), "{sym}");
+    }
 }

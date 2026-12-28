@@ -18,6 +18,8 @@ pub struct Headless {
     pub presents: usize,
     /// Number of [`Platform::suspend`] calls.
     pub suspends: usize,
+    /// Number of [`Platform::power_off`] calls (each returns `false`: the machine stays on).
+    pub power_offs: usize,
     /// Last backlight level set.
     pub backlight: Option<u8>,
     /// Battery state to report.
@@ -104,6 +106,11 @@ impl Platform for Headless {
 
     fn suspend(&mut self) {
         self.suspends += 1;
+    }
+
+    fn power_off(&mut self) -> bool {
+        self.power_offs += 1;
+        false
     }
 
     fn battery(&self) -> Option<Battery> {

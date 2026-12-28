@@ -24,8 +24,15 @@
  *    nand-on-flash-bbt, which makes Linux WRITE a bad-block table into HP's NAND.
  *  - The PF1550 PMIC is described but disabled: the mainline driver (6.19+, not in 6.18)
  *    unlocks the PMIC's OTP/test registers at probe, more than a read; no regulator is
- *    described, so Linux can never change a PMIC voltage. The On key (KEY_POWER from the
- *    PF1550 on-key) therefore waits for milestone 2.
+ *    described, so Linux can never change a PMIC voltage. The PF1550 on-key goes with it.
+ *  - The On key and Off (docs/HARDWARE.md, "On key and power-off"): the On key reaches the
+ *    SoC's ONOFF pad, read by the SNVS (Lefony reads it from SNVS_HPSR on the G2), so
+ *    snvs-pwrkey gives KEY_POWER without any PMIC driver. Off is snvs-poweroff: SNVS_LPCR
+ *    DP_EN|TOP, which drops PMIC_ON_REQ (to the PF1550's PWRON input). Both write only SNVS
+ *    registers, never the PMIC: snvs_pwrkey sets LPCR DP_EN at probe and clears LPSR SPO (its
+ *    own interrupt flag, write-1-to-clear); syscon-poweroff sets LPCR DP_EN|TOP once, at
+ *    power-off. No power-off-time-sec (it would rewrite LPCR's long-press time).
+ *    tools/g2/check allows exactly these two nodes.
  *  - No OCOTP (fuse) consumer, no cpufreq operating points (they change core voltages).
  *  - The display (milestone 2): LCDIF in 8-bit serial RGB (board/g2/linux/patches/0001)
  *    and the ILI9322 through panel-hp-prime-g2 (patches/0002), which only writes a fixed
@@ -283,6 +290,26 @@
  * disabled (imx6ul.dtsi).
  */
 &wdog1 {
+	status = "okay";
+};
+
+/*
+ * The On key: the SNVS ON/OFF button (the ONOFF pad), KEY_POWER, read from SNVS_HPSR BTN.
+ * snvs_pwrkey writes SNVS_LPCR DP_EN (bit 5, "dumb PMIC": the SNVS drives PMIC_ON_REQ as a
+ * level, as zephray's and Lefony's systems did on the G2) and SNVS_LPSR SPO (bit 18, its own
+ * write-1-to-clear button flag). Nothing else.
+ */
+&snvs_pwrkey {
+	status = "okay";
+};
+
+/*
+ * Off (Shift+On, the idle power-off): syscon-poweroff sets SNVS_LPCR DP_EN|TOP (bits 5 and
+ * 6, read-modify-write, imx6ul.dtsi: offset 0x38, mask and value 0x60). The SNVS then drops
+ * PMIC_ON_REQ; the PF1550 (PWRON level-sensitive in its i.MX6ULL OTP versions) turns its
+ * regulators off. The On key turns it on again (HP OS: the RAM-booted Pr1sme is gone).
+ */
+&snvs_poweroff {
 	status = "okay";
 };
 
