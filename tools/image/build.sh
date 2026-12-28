@@ -11,6 +11,9 @@
 # Environment:
 #   PRISME_BIN=path     use this ARM binary as /usr/bin/pr1sme instead of building prisme-device
 #   PRISME_NO_GIAC=1    build pr1sme without Giac
+#   PRISME_G2_DISPLAY=file  g2: display values to build into the kit (default
+#                       $PRISME_CACHE/g2-display.txt if it exists; lines KEY=VALUE as printed by
+#                       pr1sme-display --save on the calculator; applied at boot)
 #
 # Downloads, each checked before use: Buildroot (pinned SHA-256, from buildroot.org), GNU bc if
 # the system has none (pinned SHA-256, from ftp.gnu.org; the kernel build needs it), and what
@@ -87,12 +90,30 @@ echo "== MicroPython for ARM (tools/micropython/build.sh --arm)"
 (cd "$DL" && fetch "$BR_URL" "buildroot-$BR_VERSION.tar.xz" "$BR_SHA")
 [ -d "$BR" ] || tar xJf "$DL/buildroot-$BR_VERSION.tar.xz" -C "$IMG"
 
+# G2: the display values to build in (pr1sme-display --save), checked here: only the known
+# settings, whole numbers (gamma: 8 of them). pr1sme-display checks the ranges again at boot.
+DISPLAY_CONF=
+if [ "$TARGET" = g2 ]; then
+    DISPLAY_CONF=${PRISME_G2_DISPLAY:-$CACHE/g2-display.txt}
+    if [ -f "$DISPLAY_CONF" ]; then
+        DISPLAY_CONF=$(realpath "$DISPLAY_CONF")
+        bad=$(grep -vE '^[[:space:]]*(#.*)?$|^(hshift|vshift|swizzle|clk|vcom_amp|vcom_high|vreg1out|contrast|brightness)=-?[0-9]{1,3}$|^gamma=[0-9]{1,3}(,[0-9]{1,3}){7}$' "$DISPLAY_CONF" || true)
+        [ -z "$bad" ] || { echo "$DISPLAY_CONF: not a display setting: $bad" >&2; exit 1; }
+        echo "== display values from $DISPLAY_CONF:" $(grep -v '^[[:space:]]*#' "$DISPLAY_CONF")
+    elif [ -n "${PRISME_G2_DISPLAY:-}" ]; then
+        echo "PRISME_G2_DISPLAY=$PRISME_G2_DISPLAY: no such file" >&2
+        exit 1
+    else
+        DISPLAY_CONF=
+    fi
+fi
+
 # Buildroot, with a clean environment (it refuses some variables, and its PATH must be sane).
 BIN=
 br() {
     env -i HOME="$HOME" TERM="${TERM:-dumb}" LANG=C.UTF-8 \
         PATH="$HOSTTOOLS/bin:/usr/local/bin:/usr/bin:/bin" \
-        PRISME_TC="$TC" PRISME_BIN="$BIN" PRISME_MICROPYTHON="$MPY" BR2_DL_DIR="$DL" \
+        PRISME_TC="$TC" PRISME_BIN="$BIN" PRISME_MICROPYTHON="$MPY" PRISME_G2_DISPLAY="$DISPLAY_CONF" BR2_DL_DIR="$DL" \
         make -C "$BR" O="$OUT" BR2_EXTERNAL="$HERE/external" BR2_JLEVEL="$JOBS" "$@"
 }
 if [ "$ACTION" = source ]; then
@@ -166,6 +187,7 @@ if [ "$TARGET" = g2 ]; then
     {
         echo "Pr1sme G2 RAM-boot kit (milestone 1), built $(date -u +%Y-%m-%dT%H:%MZ)"
         echo "source: $(cd "$ROOT" && git describe --always --dirty 2>/dev/null || echo unknown)"
+        [ -z "$DISPLAY_CONF" ] || echo "display values:" $(grep -v '^[[:space:]]*#' "$DISPLAY_CONF")
         echo "U-Boot: $(basename "$UB")  Linux: $(basename "$LK")  Buildroot: $BR_VERSION"
     } > "$KIT/KIT-INFO"
     (cd "$KIT" && sha256sum -- * > SHA256SUMS)

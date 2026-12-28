@@ -1,0 +1,6 @@
+#!/bin/sh
+# The display values built into this kit (tools/image/build.sh g2 with a g2-display.txt), if
+# any: applied before Pr1sme starts. Without /etc/pr1sme-display.conf, nothing happens.
+case ${1:-start} in
+    start) [ ! -f /etc/pr1sme-display.conf ] || /usr/sbin/pr1sme-display --boot ;;
+esac

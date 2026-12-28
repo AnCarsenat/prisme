@@ -12,19 +12,23 @@ write-only driver with the sequence proven on the G2: reset, VCOM, gamma,
 power on and off.
 
 It writes only a fixed list of registers: never the panel's OTP
-registers (0x42-0x44), which would program it permanently.
+registers (0x42-0x44), which would program it permanently. Root can tune
+the picture (module parameters, written at every prepare): VCOM amplitude
+and high level, VREG1OUT, contrast, brightness and the eight gamma
+registers, all within that list; by default exactly zephray's writes.
 
 Adapted from Wenting Zhang (zephray)'s ili9322 LCD driver (GPLv2 or
 later), linux-imx-pne branch imx_4.14.98_2.0.0_ga, commit
 371433a62906e13328dd50818e5206cec6b33ce3, drivers/video/backlight/ili9322.c;
 timings from imx6ull-14x14-prime-nobbt.dts in the same tree.
 
-Pr1sme patch for Linux 6.18, not submitted upstream; untested on hardware.
+Pr1sme patch for Linux 6.18, not submitted upstream; the first hardware test
+(2026-12-27) showed a picture; the timing is being tuned.
 ---
  drivers/gpu/drm/panel/Kconfig             |  11 +
  drivers/gpu/drm/panel/Makefile            |   1 +
- drivers/gpu/drm/panel/panel-hp-prime-g2.c | 289 ++++++++++++++++++++++
- 3 files changed, 301 insertions(+)
+ drivers/gpu/drm/panel/panel-hp-prime-g2.c | 358 ++++++++++++++++++++++
+ 3 files changed, 370 insertions(+)
  create mode 100644 drivers/gpu/drm/panel/panel-hp-prime-g2.c
 
 diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
@@ -63,10 +67,10 @@ index 3615a76..ef92c0c 100644
  obj-$(CONFIG_DRM_PANEL_ILITEK_ILI9341) += panel-ilitek-ili9341.o
 diff --git a/drivers/gpu/drm/panel/panel-hp-prime-g2.c b/drivers/gpu/drm/panel/panel-hp-prime-g2.c
 new file mode 100644
-index 0000000..53c2d8f
+index 0000000..4f3e6cf
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-hp-prime-g2.c
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,358 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
 + * The HP Prime G2 calculator's LCD: an Ilitek ILI9322 driver IC, 320x240,
@@ -81,20 +85,22 @@ index 0000000..53c2d8f
 + * register writes (VCOM, gamma, power on and off), unchanged. Its timings
 + * (18 MHz dot clock, porches 100/71/1 dots and 6/17/1 lines, hsync and vsync
 + * low, data enable high) come from the same tree's
-+ * arch/arm/boot/dts/imx6ull-14x14-prime-nobbt.dts, expressed in pixels below.
++ * arch/arm/boot/dts/imx6ull-14x14-prime-nobbt.dts; the horizontal ones were
++ * changed after the first test on a G2 (see g2_mode).
 + *
 + * Mainline's panel-ilitek-ili9322 does not fit: it needs to read the chip ID
 + * back, has no serial-RGB-through mode, and its register map differs from
 + * the one proven on the G2 (power control at 0x07 there, 0x05 here).
 + *
 + * Safety: the panel's OTP registers (0x42-0x44) can program it permanently.
-+ * This driver writes only the registers in ALLOWED below and refuses any
++ * This driver writes only the registers in g2_panel_allowed_regs and refuses any
 + * other.
 + */
 +
 +#include <linux/delay.h>
 +#include <linux/gpio/consumer.h>
 +#include <linux/media-bus-format.h>
++#include <linux/minmax.h>
 +#include <linux/module.h>
 +#include <linux/of.h>
 +#include <linux/regulator/consumer.h>
@@ -106,9 +112,63 @@ index 0000000..53c2d8f
 +
 +#define G2_VCOM_AMP	0x01
 +#define G2_VCOM_HIGH	0x02
++#define G2_VREG1OUT	0x03
 +#define G2_POWER	0x05
++#define G2_CONTRAST	0x0e
++#define G2_BRIGHTNESS	0x0f
 +#define G2_GAMMA1	0x10
 +#define G2_DISPLAY	0x30
++
++/*
++ * The only registers this driver ever writes: g2_panel_write() refuses any
++ * other. Never the OTP registers 0x42-0x44 (programming, status, key), whose
++ * writes would change the panel for good. Every register below is volatile:
++ * the reset at each prepare puts it back to the chip's default.
++ * (tools/g2/check tests this list.)
++ */
++static const u8 g2_panel_allowed_regs[] = {
++	0x01,	/* VCOM amplitude (both register maps) */
++	0x02,	/* VCOM high level (both maps) */
++	0x03,	/* VREG1OUT, reference of the VCOM and grey levels (both maps) */
++	0x05,	/* power control (zephray's map) */
++	0x0e,	/* contrast (zephray's map) */
++	0x0f,	/* brightness (zephray's map) */
++	0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,	/* gamma V1-V8 */
++	0x30,	/* display on/off (zephray's map) */
++};
++
++/*
++ * Live tuning of the picture, root only (/sys/module/panel_hp_prime_g2/
++ * parameters, or panel_hp_prime_g2.<name>= on the kernel command line). Read
++ * at every prepare: turning the display off and on (fb0's blank attribute)
++ * resets the panel and writes them. Out-of-range values are clamped; -1 leaves
++ * the register at the chip's own default (not written).
++ */
++static int vcom_amp = 0x14;
++module_param(vcom_amp, int, 0644);
++MODULE_PARM_DESC(vcom_amp, "VCOM amplitude, register 0x01, 0..31 (zephray's 0x14 = 20)");
++
++static int vcom_high = 0x3a;
++module_param(vcom_high, int, 0644);
++MODULE_PARM_DESC(vcom_high, "VCOM high level, register 0x02, 0..63 (zephray's 0x3a = 58)");
++
++static int vreg1out = -1;
++module_param(vreg1out, int, 0644);
++MODULE_PARM_DESC(vreg1out, "VREG1OUT, register 0x03, 0..24 (3.6-6.0 V); -1: the chip's default");
++
++static int contrast = -1;
++module_param(contrast, int, 0644);
++MODULE_PARM_DESC(contrast, "contrast, register 0x0e, 0..255; -1: the chip's default");
++
++static int brightness = -1;
++module_param(brightness, int, 0644);
++MODULE_PARM_DESC(brightness, "brightness, register 0x0f, 0..255; -1: the chip's default (the backlight is separate)");
++
++/* Gamma V1-V8, registers 0x10-0x17: negative in the high nibble, positive in the low. */
++static int gamma[8] = { 0xa7, 0x55, 0x71, 0x71, 0x73, 0x55, 0x18, 0x62 };
++static int gamma_n = ARRAY_SIZE(gamma);
++module_param_array(gamma, int, &gamma_n, 0644);
++MODULE_PARM_DESC(gamma, "gamma V1-V8, registers 0x10-0x17, 8 values 0..255 (zephray's 167,85,113,113,115,85,24,98)");
 +
 +struct g2_panel {
 +	struct drm_panel panel;
@@ -124,8 +184,12 @@ index 0000000..53c2d8f
 +
 +static bool g2_panel_allowed(u8 reg)
 +{
-+	return reg == G2_VCOM_AMP || reg == G2_VCOM_HIGH || reg == G2_POWER ||
-+	       (reg >= G2_GAMMA1 && reg <= G2_GAMMA1 + 7) || reg == G2_DISPLAY;
++	size_t i;
++
++	for (i = 0; i < ARRAY_SIZE(g2_panel_allowed_regs); i++)
++		if (g2_panel_allowed_regs[i] == reg)
++			return true;
++	return false;
 +}
 +
 +/* One register write: the register (bit 7 clear: write), then the value. */
@@ -138,34 +202,41 @@ index 0000000..53c2d8f
 +	return spi_write(g2->spi, buf, sizeof(buf));
 +}
 +
-+static int g2_panel_write_seq(struct g2_panel *g2, const u8 *seq, size_t len)
++/* One tuning value: clamped to 0..max, or nothing written for -1. */
++static int g2_panel_write_param(struct g2_panel *g2, u8 reg, int val, int max)
 +{
-+	size_t i;
-+	int ret;
-+
-+	for (i = 0; i + 1 < len; i += 2) {
-+		ret = g2_panel_write(g2, seq[i], seq[i + 1]);
-+		if (ret)
-+			return ret;
-+	}
-+	return 0;
++	if (val < 0)
++		return 0;
++	return g2_panel_write(g2, reg, min(val, max));
 +}
 +
-+static const u8 g2_vcom[] = {
-+	G2_VCOM_AMP, 0x14,
-+	G2_VCOM_HIGH, 0x3a,
-+};
++/*
++ * zephray's setup (VCOM, then gamma), with the tuning values: by default
++ * exactly his writes, and nothing to VREG1OUT, contrast or brightness.
++ */
++static int g2_panel_setup(struct g2_panel *g2)
++{
++	int i, ret;
 +
-+static const u8 g2_gamma[] = {
-+	G2_GAMMA1 + 0, 0xa7,
-+	G2_GAMMA1 + 1, 0x55,
-+	G2_GAMMA1 + 2, 0x71,
-+	G2_GAMMA1 + 3, 0x71,
-+	G2_GAMMA1 + 4, 0x73,
-+	G2_GAMMA1 + 5, 0x55,
-+	G2_GAMMA1 + 6, 0x18,
-+	G2_GAMMA1 + 7, 0x62,
-+};
++	ret = g2_panel_write_param(g2, G2_VREG1OUT, READ_ONCE(vreg1out), 24);
++	if (!ret)
++		ret = g2_panel_write_param(g2, G2_VCOM_AMP, READ_ONCE(vcom_amp), 31);
++	if (!ret)
++		ret = g2_panel_write_param(g2, G2_VCOM_HIGH, READ_ONCE(vcom_high), 63);
++	for (i = 0; i < ARRAY_SIZE(gamma) && !ret; i++)
++		ret = g2_panel_write_param(g2, G2_GAMMA1 + i, READ_ONCE(gamma[i]), 255);
++	if (!ret)
++		ret = g2_panel_write_param(g2, G2_CONTRAST, READ_ONCE(contrast), 255);
++	if (!ret)
++		ret = g2_panel_write_param(g2, G2_BRIGHTNESS, READ_ONCE(brightness), 255);
++	if (!ret)
++		dev_info(g2->panel.dev,
++			 "panel setup: vreg1out %d vcom_amp %d vcom_high %d contrast %d brightness %d gamma %d,%d,%d,%d,%d,%d,%d,%d\n",
++			 vreg1out, vcom_amp, vcom_high, contrast, brightness,
++			 gamma[0], gamma[1], gamma[2], gamma[3], gamma[4],
++			 gamma[5], gamma[6], gamma[7]);
++	return ret;
++}
 +
 +static int g2_panel_prepare(struct drm_panel *panel)
 +{
@@ -182,9 +253,7 @@ index 0000000..53c2d8f
 +	gpiod_set_value_cansleep(g2->reset, 0);
 +	msleep(120);
 +
-+	ret = g2_panel_write_seq(g2, g2_vcom, ARRAY_SIZE(g2_vcom));
-+	if (!ret)
-+		ret = g2_panel_write_seq(g2, g2_gamma, ARRAY_SIZE(g2_gamma));
++	ret = g2_panel_setup(g2);
 +	if (ret) {
 +		dev_err(panel->dev, "panel setup failed: %d\n", ret);
 +		regulator_disable(g2->supply);
@@ -233,15 +302,19 @@ index 0000000..53c2d8f
 +/*
 + * In pixels at a 6 MHz pixel clock; the LCDIF multiplies the clock and every
 + * horizontal value by three for the RGB888_3X8 bus. In dot clocks: 960
-+ * active, front porch 99, sync 3, back porch 69 (sync start to first data:
-+ * 72, as on zephray's tree), line 1131, 18 MHz, 60.3 Hz.
++ * active, front porch 36, sync 3, back porch 237: sync start to first data
++ * 240, and mxsfb.serial_hshift (default 1) makes it 241, where the G2's
++ * panel takes its first dot (the first hardware test, with zephray's 72,
++ * showed the picture ~57 pixels to the left and the colours rotated, R G B
++ * shown as G B R: 241 = 72 + 3 * 56 + 1). Line 1236 dots, 18 MHz, 55.2 Hz.
++ * Vertical: sync start to first line 18, as zephray's (right on the G2).
 + */
 +static const struct drm_display_mode g2_mode = {
 +	.clock = 6000,
 +	.hdisplay = 320,
-+	.hsync_start = 320 + 33,
-+	.hsync_end = 320 + 33 + 1,
-+	.htotal = 320 + 33 + 1 + 23,
++	.hsync_start = 320 + 12,
++	.hsync_end = 320 + 12 + 1,
++	.htotal = 320 + 12 + 1 + 79,
 +	.vdisplay = 240,
 +	.vsync_start = 240 + 6,
 +	.vsync_end = 240 + 6 + 1,

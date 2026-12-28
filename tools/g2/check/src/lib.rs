@@ -35,6 +35,14 @@
 //! kernel options refused). [`check_reboot_usb_patch`] holds the driver to exactly those
 //! writes (a repository test runs it on the shipped patch).
 //!
+//! **The display and its tuning.** `panel-hp-prime-g2` writes the panel over SPI, and root may
+//! tune it live (VCOM, VREG1OUT, contrast, brightness, gamma) and the LCDIF's serial timing
+//! (`mxsfb.serial_*`). [`check_panel_patch`] holds the panel driver to one literal list of
+//! registers without the OTP ones (0x42-0x44) nor anything from 0x40 up, and to a single bus
+//! write behind that list; [`check_mxsfb_patch`] holds the timing parameters to LCDIF registers.
+//! Repository tests run both on the shipped patches (`tools/image/external/board/g2/linux/
+//! patches`).
+//!
 //! | `u-boot-dtb.imx` | an i.MX IVT without plugin; its DCD (run by the ROM) writes only the clock, pin and DRAM controllers; no help text of a command `PRISME_READONLY` compiles out |
 //! | `ramboot.uu` | only `SDP: boot -nojump`, `SDP: write -addr` and `SDP: jump -ivt` lines (no `FB:`, `ucmd`, flash, NAND, fuse, burn, erase…); every write inside DRAM, below U-Boot's relocation area, overlapping neither U-Boot nor another write, at the address U-Boot's environment boots from |
 //! | `zImage`, `rootfs.cpio.uboot` | a zImage within the size budget; a U-Boot ramdisk image whose CRC32 matches |
@@ -402,6 +410,147 @@ pub fn check_reboot_usb_patch(patch: &str) -> Report {
         r.ok(format!(
             "{tag}: writes only SRC_GPR9 = 0x20, SRC_GPR10 bit 28 and SRC_SCR bit 0 (\"usb\"), clears bit 28 otherwise"
         ));
+    }
+    r
+}
+
+/// The panel's OTP registers (programming, status, key): a write could change the panel for
+/// good. `panel-hp-prime-g2` must never be able to write them.
+pub const PANEL_OTP_REGS: std::ops::RangeInclusive<u8> = 0x42..=0x44;
+
+/// The added C code of a kernel patch: `+` lines, without comments.
+fn added_code(patch: &str) -> Vec<&str> {
+    patch
+        .lines()
+        .filter_map(|l| l.strip_prefix('+'))
+        .filter(|l| !l.starts_with("++"))
+        .map(str::trim)
+        .filter(|l| !l.starts_with('*') && !l.starts_with("/*") && !l.starts_with("//"))
+        .collect()
+}
+
+/// Check the patch adding `panel-hp-prime-g2` (its added lines): the registers it may write
+/// are one literal list, `g2_panel_allowed_regs`, without the OTP registers
+/// ([`PANEL_OTP_REGS`]) nor anything at or above 0x40; its only bus write is the one in
+/// `g2_panel_write`, after the list check; no other SPI or register primitive. Its tuning
+/// parameters only feed values: no register number comes from them (the list check refuses
+/// any register outside the list anyway).
+pub fn check_panel_patch(patch: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "panel-hp-prime-g2";
+    let code = added_code(patch);
+    let Some(start) = code.iter().position(|l| l.starts_with("static const u8 g2_panel_allowed_regs[] = {")) else {
+        r.fail(format!("{tag}: no g2_panel_allowed_regs list found: is this the panel's patch?"));
+        return r;
+    };
+    let mut regs = Vec::new();
+    let mut closed = false;
+    for l in &code[start + 1..] {
+        if *l == "};" {
+            closed = true;
+            break;
+        }
+        // Drop a trailing comment, then every entry must be a hex literal.
+        let body = l.split("/*").next().unwrap_or("");
+        for item in body.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+            match item.strip_prefix("0x").and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                Some(v) => regs.push(v),
+                None => r.fail(format!("{tag}: allowed register `{item}` is not a hex literal")),
+            }
+        }
+    }
+    if !closed || regs.is_empty() {
+        r.fail(format!("{tag}: the g2_panel_allowed_regs list is empty or not closed"));
+    }
+    for v in &regs {
+        if PANEL_OTP_REGS.contains(v) {
+            r.fail(format!("{tag}: register 0x{v:02x} is an OTP register: never writable"));
+        } else if *v >= 0x40 {
+            r.fail(format!("{tag}: register 0x{v:02x} is at or above 0x40, next to the OTP registers"));
+        }
+    }
+    if !code.iter().any(|l| l.contains("if (g2_panel_allowed_regs[i] == reg)")) {
+        r.fail(format!("{tag}: g2_panel_allowed() does not compare with g2_panel_allowed_regs"));
+    }
+    if !code.iter().any(|l| l.contains("if (WARN_ON(!g2_panel_allowed(reg)))")) {
+        r.fail(format!("{tag}: g2_panel_write() does not refuse a register outside the list"));
+    }
+    let writes = code.iter().filter(|l| l.contains("spi_write(")).count();
+    if writes != 1 || !code.contains(&"return spi_write(g2->spi, buf, sizeof(buf));") {
+        r.fail(format!("{tag}: expected exactly one bus write, g2_panel_write's, found {writes}"));
+    }
+    for prim in
+        ["spi_sync", "spi_async", "spi_write_then_read", "spi_w8r8", "spi_w8r16", "regmap_", "writel", "ioremap"]
+    {
+        if let Some(l) = code.iter().find(|l| l.contains(prim)) {
+            r.fail(format!("{tag}: `{l}` uses {prim}: only g2_panel_write() may reach the panel"));
+        }
+    }
+    if r.is_ok() {
+        let list: Vec<String> = regs.iter().map(|v| format!("0x{v:02x}")).collect();
+        r.ok(format!("{tag}: writes only registers {} (never the OTP 0x42-0x44)", list.join(" ")));
+    }
+    r
+}
+
+/// Check the mxsfb serial-RGB patch (its added lines): its tuning parameters are only the
+/// `serial_*` ones, and every register it writes is the LCDIF's own (`mxsfb->base + ...`),
+/// through no other primitive.
+pub fn check_mxsfb_patch(patch: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "mxsfb serial RGB";
+    let code = added_code(patch);
+    let params: Vec<&str> = code
+        .iter()
+        .filter_map(|l| l.strip_prefix("module_param("))
+        .map(|l| l.split(',').next().unwrap_or("").trim())
+        .collect();
+    if params.is_empty() {
+        r.fail(format!("{tag}: no tuning parameter found: is this the mxsfb patch?"));
+    }
+    for p in &params {
+        if !p.starts_with("serial_") {
+            r.fail(format!("{tag}: parameter `{p}` is not a serial_* timing parameter"));
+        }
+    }
+    if code.iter().any(|l| l.contains("module_param_")) {
+        r.fail(format!("{tag}: only plain module_param() timing values are allowed"));
+    }
+    // Every write statement an added line starts (read on to its `;` in the patched file:
+    // added and context lines) targets the LCDIF: `mxsfb->base + ...`.
+    let post: Vec<(bool, &str)> = patch
+        .lines()
+        .filter(|l| !l.starts_with("+++"))
+        .filter_map(|l| l.strip_prefix('+').map(|t| (true, t)).or_else(|| l.strip_prefix(' ').map(|t| (false, t))))
+        .collect();
+    let mut writes = 0;
+    for (i, (added, l)) in post.iter().enumerate() {
+        if !added || !l.contains("writel(") {
+            continue;
+        }
+        writes += 1;
+        let mut stmt = String::new();
+        for (_, t) in &post[i..] {
+            stmt.push_str(t.trim());
+            stmt.push(' ');
+            if t.trim_end().ends_with(';') {
+                break;
+            }
+        }
+        if !stmt.contains("mxsfb->base + ") {
+            r.fail(format!("{tag}: `{}` does not write an LCDIF register", stmt.trim()));
+        }
+    }
+    if writes == 0 {
+        r.fail(format!("{tag}: no register write found: is this the mxsfb patch?"));
+    }
+    for prim in ["writel_relaxed", "writew", "writeb", "iowrite", "__raw_write", "regmap_", "syscon_", "ioremap"] {
+        if let Some(l) = code.iter().find(|l| l.contains(prim)) {
+            r.fail(format!("{tag}: `{l}` uses {prim}"));
+        }
+    }
+    if r.is_ok() {
+        r.ok(format!("{tag}: tuning parameters {} change only LCDIF registers", params.join(", ")));
     }
     r
 }

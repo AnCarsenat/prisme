@@ -1,11 +1,12 @@
-# HP Prime G2 board support — milestone 1 (RAM boot, works on one unit) and 2 (display, untested)
+# HP Prime G2 board support — milestone 1 (RAM boot, works on one unit) and 2 (display, being tuned)
 
 `tools/image/build.sh g2` builds everything the first device test needs and assembles the kit
 for [`tools/g2/ramboot`](../../../../g2/ramboot) (human procedure:
 [`docs/GUIDE.md`](../../../../../docs/GUIDE.md#first-test-on-a-g2-ram-boot-nothing-written)).
 Milestone 1 booted on a real G2 on 2026-12-27 (console, keypad, touch, battery ADC:
-[`docs/HARDWARE.md`](../../../../../docs/HARDWARE.md) §0). The display (milestone 2) has not run
-on a G2 yet.
+[`docs/HARDWARE.md`](../../../../../docs/HARDWARE.md) §0). The display (milestone 2) showed the launcher on
+2026-12-27, shifted and with wrong colours: the horizontal start is now 241 dot clocks (to be
+confirmed), and `pr1sme-display` tunes it live.
 
 | Here | What |
 |---|---|
@@ -16,6 +17,8 @@ on a G2 yet.
 | `linux/patches/` | Linux patches: DRM `mxsfb` 8-bit serial RGB, the `panel-hp-prime-g2` driver ([README](linux/patches/README.md)); applied to the QEMU kernel too |
 | `rootfs-overlay/etc/inittab` | the root shell on the USB serial port (`ttyGS0`) |
 | `rootfs-overlay/etc/default/pr1sme` | pr1sme's G2 settings (battery ratio 1.378), read by `pr1sme-session` |
+| `rootfs-overlay/usr/sbin/pr1sme-display` | live display tuning (root): timing, colour order, panel VCOM/contrast/brightness/gamma; `--save` for the next kit ([GUIDE](../../../../../docs/GUIDE.md#tuning-the-display)) |
+| `rootfs-overlay/etc/init.d/S05pr1sme-display` | applies `/etc/pr1sme-display.conf` at boot, present only when `build.sh g2` found a `g2-display.txt` (`PRISME_G2_DISPLAY`) |
 
 ## Safety rules (enforced on the built files by `tools/g2/check.sh`, not by these comments)
 
@@ -39,7 +42,9 @@ on a G2 yet.
    (`CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y`, `CONFIG_WATCHDOG_OPEN_TIMEOUT=0`: forever), and
    `CONFIG_WATCHDOG_NOWAYOUT` is off.
 7. **The panel is configured, never programmed.** `panel-hp-prime-g2` writes a fixed list of
-   ILI9322 registers and refuses the rest, so never its OTP registers; the SPI bus carries the
+   ILI9322 registers (zephray's, plus VREG1OUT, contrast and brightness for live tuning) and
+   refuses the rest, so never its OTP registers (a repository test, `check_panel_patch`, holds
+   the list to that); the SPI bus carries the
    panel alone (no `spidev`, no other device; checked on the DTB), and mainline's ILI9322
    driver, which may write any register, is refused in the kernel.
 
@@ -53,7 +58,7 @@ on a G2 yet.
 | Touch | Goodix `gt5688` on I2C2 0x14 (other lots may carry another controller) |
 | Battery voltage | ADC1 channel 1 through IIO (reference assumed 3.3 V); divider ratio 1.378, calibrated on one unit (`rootfs-overlay/etc/default/pr1sme`, `docs/HARDWARE.md` §0) |
 | RTC | SNVS |
-| Display (LCDIF + ILI9322, 8-bit serial RGB) | **milestone 2, untested on hardware**: DRM `mxsfb` with the serial-RGB patch, `panel-hp-prime-g2` on a bit-banged, write-only SPI bus (`spi-gpio`), `/dev/fb0` 320×240 XRGB8888. The panel's 3.3 V (PF1550 LDO1) is assumed on: Linux does not touch the PMIC |
+| Display (LCDIF + ILI9322, 8-bit serial RGB) | **milestone 2, a picture on one unit (2026-12-27), timing being tuned** (`pr1sme-display`): DRM `mxsfb` with the serial-RGB patch, `panel-hp-prime-g2` on a bit-banged, write-only SPI bus (`spi-gpio`), `/dev/fb0` 320×240 XRGB8888. The panel's 3.3 V (PF1550 LDO1) is assumed on: Linux does not touch the PMIC |
 | On key, charger (PF1550) | **off** (see rule 4); milestone 2, after review |
 | Backlight (PWM7) | `pwm-backlight`, 200 Hz, enable GPIO2_IO21, 256 levels, half at boot; switched with the panel |
 | LED, suspend, cpufreq | off |
