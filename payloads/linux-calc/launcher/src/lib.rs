@@ -519,6 +519,9 @@ pub enum HostAction {
     None,
     Redraw,
     Suspend,
+    /// Close Pr1sme and start it again (the calculator stays on): the run loop returns
+    /// [`Ended::RestartPr1sme`].
+    RestartPr1sme,
     /// Close Pr1sme and restart the calculator into HP OS: the run loop returns
     /// [`Ended::RestartToHpOs`].
     RestartToHpOs,
@@ -535,6 +538,10 @@ pub enum HostAction {
 pub enum Ended {
     /// The platform closed (SIGTERM, the simulator's window).
     Closed,
+    /// The user chose Settings > System > Restart Pr1sme and confirmed. The device program syncs
+    /// the files and exits with its own code, and the session script starts it again at once;
+    /// the simulator starts the launcher again in-process. Nothing reboots.
+    RestartPr1sme,
     /// The user chose Settings > System > Restart to HP OS and confirmed. The caller restarts
     /// the calculator (the device program exits with its restart code, the session script
     /// reboots); the launcher itself never reboots anything.
@@ -614,7 +621,7 @@ impl Host {
         dropped
     }
 
-    /// The user asked to restart (into HP OS or into USB loading mode) and it was allowed: the
+    /// The user asked to restart (Pr1sme, into HP OS or into USB loading mode) and it was allowed: the
     /// run loop stops.
     pub fn restart_requested(&self) -> bool {
         self.restart.is_some()
@@ -1038,6 +1045,17 @@ impl Host {
                 self.leave();
                 HostAction::Redraw
             }
+            // Never during an exam either: a restart would end it, and the next start's recovery
+            // would bring hidden files back.
+            AppAction::RestartPr1sme if self.sys.exam => {
+                self.log.push("restart of Pr1sme refused: exam mode is on".into());
+                HostAction::Redraw
+            }
+            AppAction::RestartPr1sme => {
+                self.restart = Some(Ended::RestartPr1sme);
+                self.log.push("restart of Pr1sme requested".into());
+                HostAction::RestartPr1sme
+            }
             // Never during an exam: leaving early goes through Settings > Exam (and its
             // password), which brings hidden files back first. Settings does not offer it
             // then; this guards against any other app asking.
@@ -1362,6 +1380,7 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
                     dirty = true;
                     break;
                 }
+                HostAction::RestartPr1sme => return Ended::RestartPr1sme,
                 HostAction::RestartToHpOs => return Ended::RestartToHpOs,
                 HostAction::RestartToUsbLoading => return Ended::RestartToUsbLoading,
             }

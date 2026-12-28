@@ -98,9 +98,16 @@ The values are shared by every app, like the Home variables A..Z:
 
 Shift+Home, as on HP OS. Four pages (←→ or 1–4, or the **Page** soft key): **Calc** (angle,
 CAS results, entry, number format, textbook display), **Display** (theme, brightness),
-**System** (date, time, battery, CAS engine, build; reset settings, restart to HP OS, USB
-loading mode) and
+**System** (date, time, battery, CAS engine, build; reset settings, restart Pr1sme, restart to
+HP OS, USB loading mode) and
 **Exam** (exam mode and its settings). ↑↓ choose a field, Enter (or **Edit**) changes it.
+
+**Restart Pr1sme** (System; help line *Close Pr1sme and start it again; files kept*) closes
+Pr1sme and starts it again; the calculator stays on. It asks first: *Restart Pr1sme? Your files
+are kept (saved first); settings and open apps start fresh. The calculator stays on.* The same
+keys and the same exam rule as Restart to HP OS (a restart would end the exam). How it works:
+`pr1sme` syncs its files and exits with status 12, and the session script starts it again at
+once, without a reboot; the simulator starts the launcher again in its window.
 
 **Restart to HP OS** (System) closes Pr1sme and restarts the calculator into HP's own system.
 It asks first: *Restart into HP OS? Pr1sme closes; unsaved work is lost. Remove any short on the

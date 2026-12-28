@@ -41,5 +41,13 @@ if [ "$status" -eq 11 ]; then
     echo "pr1sme-session: restart into USB loading mode requested; rebooting"
     exec reboot -s
 fi
+# 12: Settings > System > Restart Pr1sme, confirmed (files synced). No reboot and no pause: end
+# here and init (respawn) starts this script, and pr1sme, again at once. The files under
+# /var/lib/pr1sme are kept (a process restart, the RAM file system stays). Keep it in step with
+# EXIT_RESTART_PRISME in payloads/linux-calc/device/src/main.rs.
+if [ "$status" -eq 12 ]; then
+    echo "pr1sme-session: restart of Pr1sme requested; starting it again"
+    exit 0
+fi
 echo "pr1sme-session: pr1sme exited with status $status; restarting"
 sleep 1

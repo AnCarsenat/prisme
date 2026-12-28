@@ -383,13 +383,22 @@ fn main() {
     }
     let quit = event_loop.create_proxy();
     let calc = std::thread::spawn(move || {
-        let ended = prisme_launcher::run_logged(&mut sim, theme, files(mem), &mut |line| eprintln!("{line}"));
+        // One filesystem for every start: Restart Pr1sme keeps the files, as on the device.
+        let fs = files(mem);
+        let ended = loop {
+            match prisme_launcher::run_logged(&mut sim, theme, fs.clone(), &mut |line| eprintln!("{line}")) {
+                // The device's session script starts pr1sme again; here the launcher starts
+                // again in-process, on the same files (settings and apps start fresh).
+                prisme_launcher::Ended::RestartPr1sme => eprintln!("Simulator: restarting Pr1sme (files kept)."),
+                ended => break ended,
+            }
+        };
         // There is no HP OS or boot ROM here: say what the calculator would do, and close like
         // Pr1sme.
         let what = match ended {
             prisme_launcher::Ended::RestartToHpOs => Some("restart the calculator into HP OS"),
             prisme_launcher::Ended::RestartToUsbLoading => Some("restart the calculator into USB loading mode"),
-            prisme_launcher::Ended::Closed => None,
+            prisme_launcher::Ended::Closed | prisme_launcher::Ended::RestartPr1sme => None,
         };
         if let Some(what) = what {
             eprintln!("Simulator: this would {what}. Closing the simulator.");
