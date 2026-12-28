@@ -317,7 +317,7 @@ panel driver's fixed list (never the panel's one-time-programmable registers; ch
    - `vcom_amp=` (0–31, default 20) and `vcom_high=` (0–63, default 58): the panel's drive
      voltages; a wrong VCOM gives a washed-out, low-contrast or flickering picture. Try steps of
      2–4 around the defaults.
-   - `contrast=` and `brightness=` (0–255; default `-1`: not written, the chip's own value).
+   - `contrast=` and `brightness=` (0–255; default 128, chosen on a real G2 where the chip's own values looked washed out; `-1` leaves the chip's value).
      Start from 128 and move by 16.
    - `vreg1out=` (0–24, i.e. 3.6–6.0 V; default `-1`, not written): the reference of the grey
      levels; only if the others do not help.

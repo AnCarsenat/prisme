@@ -156,13 +156,13 @@ index 0000000..4f3e6cf
 +module_param(vreg1out, int, 0644);
 +MODULE_PARM_DESC(vreg1out, "VREG1OUT, register 0x03, 0..24 (3.6-6.0 V); -1: the chip's default");
 +
-+static int contrast = -1;
++static int contrast = 128;
 +module_param(contrast, int, 0644);
-+MODULE_PARM_DESC(contrast, "contrast, register 0x0e, 0..255; -1: the chip's default");
++MODULE_PARM_DESC(contrast, "contrast, register 0x0e, 0..255 (128, chosen on a real G2); -1: the chip's default");
 +
-+static int brightness = -1;
++static int brightness = 128;
 +module_param(brightness, int, 0644);
-+MODULE_PARM_DESC(brightness, "brightness, register 0x0f, 0..255; -1: the chip's default (the backlight is separate)");
++MODULE_PARM_DESC(brightness, "brightness, register 0x0f, 0..255 (128, chosen on a real G2); -1: the chip's default (the backlight is separate)");
 +
 +/* Gamma V1-V8, registers 0x10-0x17: negative in the high nibble, positive in the low. */
 +static int gamma[8] = { 0xa7, 0x55, 0x71, 0x71, 0x73, 0x55, 0x18, 0x62 };
