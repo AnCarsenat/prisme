@@ -176,7 +176,7 @@ fn main() -> ExitCode {
         kv(&info, "window_first").unwrap_or("?"),
         kv(&info, "window_last").unwrap_or("?")
     );
-    for (k, v) in info.iter().filter(|(k, v)| k.starts_with("kmsg") && v.contains("pr1sme")) {
+    for (k, v) in info.iter().filter(|(k, v)| k.starts_with("kmsg") && v.contains("write window")) {
         println!("  kernel ({k}): {v}");
     }
     log.push_str(&format!("\n== before\n{before}"));

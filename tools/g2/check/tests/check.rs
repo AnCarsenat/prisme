@@ -1156,6 +1156,12 @@ fn the_restore_root_filesystem_has_one_nand_writer_the_restore_tool() {
     let wrong = b"::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd2 /dev/mtd1\n".as_slice();
     let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nandrestore", b"\x7fELF"), ("etc/inittab", wrong)]);
     refused(&check_restore_rootfs(&c), "/etc/inittab does not start pr1sme-nandrestore");
+    let twice = b"# pr1sme-nandrestore: the restore tool\n::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS0 /dev/mtd0 /dev/mtd1\n".as_slice();
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nandrestore", b"\x7fELF"), ("etc/inittab", twice)]);
+    refused(&check_restore_rootfs(&c), "more than once");
+    let commented = b"# pr1sme-nandrestore: the restore tool\n::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n".as_slice();
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nandrestore", b"\x7fELF"), ("etc/inittab", commented)]);
+    assert!(check_restore_rootfs(&c).is_ok());
     // The backup kit's root filesystem must never carry the restore tool or the window test.
     refused(&check_backup_rootfs(&rootfs(&[("usr/sbin/pr1sme-nandrestore", b"\x7fELF")])), "pr1sme-nandrestore");
     refused(&check_backup_rootfs(&rootfs(&[("usr/sbin/mtd-windowtest", b"x")])), "writing tool");

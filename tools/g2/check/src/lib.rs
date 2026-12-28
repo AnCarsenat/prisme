@@ -2474,7 +2474,7 @@ pub fn check_restore_rootfs(cpio: &[u8]) -> Report {
     let want = "::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1";
     match inittab {
         Some(t) if t.lines().any(|l| l == want) => {
-            if t.lines().filter(|l| l.contains("pr1sme-nand")).count() != 1 {
+            if t.lines().filter(|l| !l.trim_start().starts_with('#') && l.contains("pr1sme-nand")).count() != 1 {
                 r.fail(format!("{tag}: /etc/inittab starts pr1sme-nand* more than once"));
             }
         }
