@@ -14,7 +14,7 @@
 #   reset     with RESET (short held, or holding 2 once the loader is installed)
 #   reset-1   RESET while holding 1 (and the short): is 1 still read as held? (H6)
 #   reset-2   RESET while holding 2 (H6; with the loader installed: the USB mode itself)
-#   reset-3   RESET while holding 3 (H6)
+#   reset-3   RESET while holding 3 (H6; with the 4b loader installed, 3 opens the boot menu: use the short)
 #   watchdog  after `reboot -s` in Pr1sme (a watchdog reset into the USB loading mode)
 #   after-hp  after HP OS ran for a while, then RESET + short (H7: which SNVS registers HP uses)
 # The procedure (H1..H7) and what to send back: docs/GUIDE.md, "Phase 4b facts".

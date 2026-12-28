@@ -559,7 +559,7 @@ bootloader itself (its Firmware 2).
 | no key | HP OS starts, as before (the loader reads HP's bootloader from NAND as the ROM did and starts it) |
 | **1** held | HP OS, once you let go of 1 |
 | **2** held | **USB loading mode**: the computer shows `15a2:0080`; RAM-boot any kit as usual, **without opening the case** |
-| **3** held | reserved for the boot menu (phase 4b); USB loading mode for now |
+| **3** held | the **boot menu** (phase 4b, [below](#phase-4b-the-boot-menu)); with a 4a loader: USB loading mode |
 | any other key (HP's Symb, C+F+O...), or several keys | HP OS at once, the keys still held for HP |
 
 If the loader cannot start HP itself (it checks its own NAND reader first, then every page and
@@ -604,7 +604,8 @@ untouched copy. Details: [`tools/g2/install`](../tools/g2/install/README.md).
 7. **First start**: remove the short, press **RESET with no key held**: HP OS should start as before
    (perhaps half a second later). Then **hold 2, press RESET, keep 2 held a second**: `lsusb` shows
    `15a2:0080`; `tools/g2/ramboot/ramboot.sh` RAM-boots Pr1sme as usual, case closed.
-8. Try **1** + RESET (HP once you let go) and **3** + RESET (USB mode too, for now).
+8. Try **1** + RESET (HP once you let go) and **3** + RESET (USB mode with the 4a loader; the boot
+   menu with the 4b one).
 
 ### Uninstalling (the undo)
 
@@ -633,6 +634,68 @@ The logs next to the backup folder: `ABCD-…-install-<date>.log` (and `.log.hel
 (the kernel's `pr1sme: write window blocks 0..3 …` line), the same for an uninstall. Block checksums
 and kernel messages only. **Not** the backup, **not** the `-loader-images` folder (it holds HP's FCB).
 
+## Phase 4b: the boot menu
+
+> **UNTESTED ON HARDWARE.** The phase 4a loader with a boot menu. Installing it is the same
+> procedure as phase 4a (the install rewrites blocks 0..3 with the new loader; the uninstall puts
+> the backup back). What 4a does is unchanged: no key starts HP OS, 1 HP OS once let go, 2 the USB
+> loading mode, any other key HP OS at once.
+
+**Opening the menu**: hold **3** and press **RESET**, keep 3 held about a second, let go. (A plain
+RESET opens it too only if you install with `--menu-on-reset`, below; by default a plain RESET and
+On start HP OS.)
+
+![The boot menu](../platform/g2-loader/tests/golden/menu.png)
+
+| Key | What |
+|---|---|
+| **Up**, **Down**, then **Enter** | choose the highlighted line |
+| **1** | HP OS: the screen goes dark, the calculator resets once, HP OS starts as at power-on |
+| **2** | Pr1sme: the USB loading mode (`lsusb` shows `15a2:0080`; `tools/g2/ramboot/ramboot.sh` sends Pr1sme), until Pr1sme lives in the calculator |
+| **3** | USB loading mode, the same, for the computer's tools (backup, install, uninstall) |
+| **4** | Power off (On starts HP OS again). On USB power the calculator may stay on: the menu then says so |
+
+The menu waits as long as you like (no timeout) and remembers nothing yet: On always starts HP OS.
+
+**Installing it**: the installer writes only over blocks 0..3 that are exactly your backup's, so
+first **uninstall the 4a loader** (`uninstall.sh --backup …`, 2 + RESET for the USB loading mode;
+it ends with `UNINSTALLED`), then, with the install kit still running (no RESET in between),
+`install.sh --backup … --no-ramboot` (it builds the loader with the menu; its summary shows
+`loader: 13 pages`). If the calculator was reset in between, blocks 0..3 are HP's again: the USB
+loading mode then needs the pad short, as for the first install.
+
+**What to test, in this order** (case still open, the backup at hand; each step can be undone by
+holding 2 at RESET, or the pad short, then `uninstall.sh`):
+
+1. **No key + RESET**, **1 + RESET**, **2 + RESET**: exactly as with 4a.
+2. **3 + RESET**: the menu appears (cream background, red digits). Report: is it shown at all
+   (backlight on? the picture where it should be, colours right, sharp?), how long after RESET.
+   If the screen stays dark, the keys still work blind: 1 starts HP OS, 3 the USB loading mode.
+3. **Down, Down, Up, Enter** on "Pr1sme": `15a2:0080` on the computer, then a RAM boot as usual.
+4. **3 + RESET, then 1**: the screen goes dark, HP OS starts (one extra reset, under a second).
+5. **3 + RESET, then 4** on battery (USB unplugged): the calculator turns off; On starts HP OS.
+6. **On from off**: HP OS, never the menu.
+
+**Turning on "RESET opens the menu" (`--menu-on-reset`)**: needs the facts H1/H2 below. The
+loader would read the reset status at its start; the facts read the same registers when the ROM
+goes straight to its serial downloader, so take them **with the pad short** (not with 2 + RESET,
+which adds the loader's own watchdog reset to the reading):
+
+| Label | Just before |
+|---|---|
+| `on` | off, then On with the short held |
+| `reset` | RESET with the short held |
+| `watchdog` | in Pr1sme, `reboot -s` (a watchdog reset into the USB loading mode) |
+| `reset` again | right after the `watchdog` one, RESET with the short |
+
+Send the logs back. If a bit of `SRC_SRSR`, `SNVS_HPSR` or `SNVS_LPSR` is set after every RESET and
+clear after On and after the watchdog reset, the rule is `REG:MASK:VALUE` for it (e.g.
+`srsr:0x18:0x08`), and the install becomes `install.sh --backup … --menu-on-reset srsr:0x18:0x08`
+(the summary prints the rule). Without such a bit it stays off: the menu is 3 + RESET.
+
+**What to send back**: photos of the menu on the screen (and of anything wrong), what each test
+step did, the install logs, and the facts logs.
+
 ## Phase 4b facts (read-only)
 
 The boot menu (RESET opens it, `install-design.md` §8.2) needs facts only the calculator can give
@@ -646,7 +709,7 @@ Serial Download mode the way the label says (pad short, or after the install by 
 |---|---|---|
 | `on` | from off, with On | H1, H2, H3 |
 | `reset` | with RESET | H1, H2, H3 |
-| `reset-1`, `reset-2`, `reset-3` | RESET while holding 1, 2 or 3 (and the short) | H6: is the key still read as held? |
+| `reset-1`, `reset-2`, `reset-3` | RESET while holding 1, 2 or 3 (and the short) | H6: is the key still read as held? (with the 4b loader installed, 3 opens the menu: use the short) |
 | `watchdog` | `reboot -s` in Pr1sme | H2 |
 | `after-hp` | after HP OS ran a while (then RESET + short) | H7: SNVS registers HP uses |
 
@@ -687,7 +750,7 @@ what QEMU does not model (the G2's own keypad, battery): [`tools/image/README.md
 |---|---|
 | Check / install / uninstall / recover commands | PrimeLink's Pr1sme backend (ADR-0012) and the installer (ADR-0013) |
 | How the installer reaches the boot area | Validating a route on real units (open question in `DECISIONS.md`) |
-| Boot menu (RESET opens it; 1, 2 or 3 held while pressing RESET) | Phase 4a (the loader: 1 = HP, 2 = USB mode, 3 = USB mode for now) is [implemented, untested](#phase-4a-installing-the-loader); the menu (4b) needs the [hardware facts H1–H7](#phase-4b-facts-read-only) |
+| Boot menu (RESET opens it; 1, 2 or 3 held while pressing RESET) | Phase 4a (the loader: 1 = HP, 2 = USB mode) [works on the owner's G2](#phase-4a-installing-the-loader); the [menu (4b)](#phase-4b-the-boot-menu) with 3 + RESET is implemented, untested on hardware; RESET alone opening it waits for the [facts H1/H2](#phase-4b-facts-read-only), remembering the last choice for H7 |
 | Supported HP OS builds | Validation on real units |
 | The first RAM boot on a real G2 | A volunteer with a G2 ([First test](#first-test-on-a-g2-ram-boot-nothing-written)) |
 | The first full backup of a G2's NAND | The owner's go, then [Backing up](#backing-up-the-calculators-storage-phase-1-read-only); then phases 2-4 (analysis, restore, install) |

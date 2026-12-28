@@ -58,6 +58,10 @@ images A iA "$D/p1ld-test.elf" || exit 1
 images B iB "$D/p1ld-test.elf" || exit 1
 images C iC "$D/p1ld-test.elf" || exit 1
 images A iR "$D/p1ld-test.elf" --hp-start rom || exit 1
+# --menu-on-reset: QEMU's SRC_SRSR reads 0x1 after its reset (ipp_reset_b, as a power-on): a rule
+# that matches it stands for "RESET was pressed", one that does not for "On".
+images A iM "$D/p1ld-test.elf" --menu-on-reset srsr:1:1 || exit 1
+images A iN "$D/p1ld-test.elf" --menu-on-reset srsr:1:0 || exit 1
 images A iH "$D/p1ld-hw.elf" --allow-test-loader || exit 1
 grep -q "the loader's own logic over that chip.*= tools/g2/layout's reading: yes" "$D/iA.images.txt" &&
     ok "the installer's checks of the installed chip pass (and the loader's logic, on the host, reads HP's image as the layout crate)" ||
@@ -87,15 +91,20 @@ for n, p in enumerate(pages):
 open(sys.argv[2], 'wb').write(b)
 EOF
 
-# run NAME CHIP LOADER_IMG MATRIX_HEX STAYS FLAGS: QEMU, its console, then the monitor reads GPR9,
-# GPR10 and the breadcrumb (if the guest reset instead of exiting).
+# run NAME CHIP LOADER_IMG MATRIX_HEX STAYS FLAGS [SCRIPT [DUMP]]: QEMU, its console, then
+# the monitor reads GPR9, GPR10, the breadcrumb and SNVS_LPCR (if the guest reset or powered off
+# instead of exiting). SCRIPT: the boot menu's keys after the first matrix (comma-separated words,
+# column | row << 8). DUMP=1: once the menu is shown, the monitor saves the framebuffer (DRAM
+# 0x8f000000, 300 KiB) to NAME.fb and QEMU's own screen to NAME.ppm, and the run ends there.
 run() {
-    local name=$1 chipf=$2 img=$3 matrix=$4 stays=$5 flags=$6
-    python3 -I - "$D" "$name" "$chipf" "$img" "$matrix" "$stays" "$flags" <<'EOF'
+    local name=$1 chipf=$2 img=$3 matrix=$4 stays=$5 flags=$6 script=${7:-} dump=${8:-0}
+    python3 -I - "$D" "$name" "$chipf" "$img" "$matrix" "$stays" "$flags" "$script" "$dump" <<'EOF'
 import os, re, socket, struct, subprocess, sys, time
-d, name, chipf, img, matrix, stays, flags = sys.argv[1:8]
+d, name, chipf, img, matrix, stays, flags, script, dump = sys.argv[1:10]
 mb = os.path.join(d, name + '.mb')
-open(mb, 'wb').write(b'KEYS' + bytes.fromhex(matrix) + struct.pack('<III', int(stays), int(flags), 80 * 64))
+keys = [int(k, 0) for k in script.split(',') if k]
+open(mb, 'wb').write(b'KEYS' + bytes.fromhex(matrix) + struct.pack('<III', int(stays), int(flags), 80 * 64)
+                     + struct.pack('<I', len(keys)) + b''.join(struct.pack('<I', k) for k in keys))
 mon = os.path.join(d, name + '.mon')
 log = open(os.path.join(d, name + '.console'), 'wb')
 args = ['qemu-system-arm', '-M', 'mcimx6ul-evk', '-m', '512M', '-display', 'none', '-serial', 'stdio',
@@ -128,7 +137,18 @@ def monitor(cmds):
     return out.decode(errors='replace')
 t0 = time.time()
 state = 'timeout'
-while time.time() - t0 < 30:
+if dump == '1':
+    while time.time() - t0 < 60 and p.poll() is None:
+        log.flush()
+        if b'menu shown' in open(os.path.join(d, name + '.console'), 'rb').read():
+            time.sleep(1)
+            monitor(['pmemsave 0x8f000000 307200 "%s"' % os.path.join(d, name + '.fb'),
+                     'screendump "%s"' % os.path.join(d, name + '.ppm')])
+            time.sleep(0.5)
+            state = 'dumped'
+            break
+        time.sleep(0.3)
+while state == 'timeout' and time.time() - t0 < 60:
     if p.poll() is not None:
         state = 'exited'
         break
@@ -144,12 +164,14 @@ while time.time() - t0 < 30:
 res = open(os.path.join(d, name + '.result'), 'w')
 res.write('state=%s\n' % state)
 if state == 'reset':
-    out = monitor(['xp /1wx 0x020d8040', 'xp /1wx 0x020d8044', 'xp /8wx 0x00918000'])
+    out = monitor(['xp /1wx 0x020d8040', 'xp /1wx 0x020d8044', 'xp /8wx 0x00918000', 'xp /1wx 0x020cc038',
+                   'xp /1wx 0x020d8000'])
     words = []
     for line in re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', out).splitlines():
         if re.match(r'^[0-9a-f]{8,16}: 0x', line):
             words += line.split(':', 1)[1].split()
     res.write('words=%s\n' % ' '.join(words))
+if state in ('reset', 'dumped'):
     try:
         monitor(['quit'])
     except OSError:
@@ -160,7 +182,7 @@ p.wait()
 EOF
 }
 res() { grep "^$2=" "$D/$1.result" | cut -d= -f2-; }
-word() { res "$1" words | awk -v i="$2" '{print $i}'; } # 1: GPR9, 2: GPR10, 3..10: breadcrumb
+word() { res "$1" words | awk -v i="$2" '{print $i}'; } # 1: GPR9, 2: GPR10, 3..10: breadcrumb, 11: SNVS_LPCR, 12: SRC_SCR
 console() { tr -d '\r' < "$D/$1.console"; }
 
 # Matrices: per column (0..7), the rows down. 1 = row 5 col 5, 2 = row 6 col 7, 3 = row 6 col 6.
@@ -169,6 +191,8 @@ K1=$(python3 -I -c "m=[0]*8; m[5]|=1<<5; print(bytes(m).hex())")
 K2=$(python3 -I -c "m=[0]*8; m[7]|=1<<6; print(bytes(m).hex())")
 K3=$(python3 -I -c "m=[0]*8; m[6]|=1<<6; print(bytes(m).hex())")
 SYMB=$(python3 -I -c "m=[0]*8; m[2]|=1<<4; print(bytes(m).hex())")
+# The menu's keys, as script words (column | row << 8).
+S_UP=0x504; S_DOWN=0x405; S_ENTER=0x700; S_1=0x505; S_2=0x607; S_3=0x606; S_4=0x605
 NONE=0000000000000000
 
 echo "== HP's start"
@@ -195,8 +219,8 @@ run t6 "$D/iA.chip" "$D/iA/loader.img" "$SYMB" 0 0
 console t6 | grep -q "FAKE-HP: .* sum=$(sum A fw1)" && ok "another key (Symb, HP's recovery key): HP at once, the key still down" || bad "Symb"
 
 echo "== USB loading mode"
-for k in 2 3; do
-    m=$K2; [ $k = 3 ] && m=$K3
+for k in 2; do
+    m=$K2
     run "u$k" "$D/iA.chip" "$D/iA/loader.img" "$m" 0 0
     g9=$(word "u$k" 1); g10=$(word "u$k" 2); step=$(word "u$k" 4); choice=$(word "u$k" 5)
     [ "$(res "u$k" state)" = reset ] && [ "$g9" = 0x00000020 ] && [ $((g10 & (1 << 28))) != 0 ] && [ $((g10 & (1 << 30))) = 0 ] &&
@@ -204,6 +228,46 @@ for k in 2 3; do
         { bad "key $k: state $(res "u$k" state) GPR9 $g9 GPR10 $g10"; console "u$k"; }
     [ "$step" = 0x00000003 ] && ! console "u$k" | grep -q "self-test" && ok "key $k: no NAND read before the USB mode (breadcrumb step $step, choice $choice)" || bad "key $k breadcrumb $step"
 done
+
+echo "== the boot menu (phase 4b)"
+GOLDEN=$ROOT/platform/g2-loader/tests/golden/menu.png
+run mshow "$D/iA.chip" "$D/iA/loader.img" "$K3" 4 0 "" 1
+[ "$(res mshow state)" = dumped ] && console mshow | grep -q "key 3: the boot menu" && ! console mshow | grep -q "self-test" &&
+    ok "key 3: the boot menu shown (Pr1sme's DRAM set-up, the display), no NAND read" || { bad "menu shown: $(res mshow state)"; console mshow; }
+d=$(python3 -I "$ROOT/tools/g2/install/tests/fb-vs-png.py" "$D/mshow.fb" "$GOLDEN") &&
+    ok "the framebuffer the loader drew on QEMU is the golden image, pixel for pixel (platform/g2-loader/tests/golden/menu.png)" ||
+    bad "framebuffer vs golden: $d"
+[ -s "$D/mshow.ppm" ] && ok "QEMU's screen dump taken ($(head -c 15 "$D/mshow.ppm" | tr '\n' ' '))" || echo "note  no QEMU screen dump"
+
+run mhp "$D/iA.chip" "$D/iA/loader.img" "$K3" 4 0 "$S_1"
+g9=$(word mhp 1); g10=$(word mhp 2); scr=$(word mhp 12)
+[ "$(res mhp state)" = reset ] && [ "$g9" = 0x50483150 ] && [ $((g10 & (5 << 28))) = 0 ] && [ $((scr & 1)) = 0 ] &&
+    ok "menu, 1 (the 3 held at RESET ignored): HP once in SRC_GPR9 ($g9), GPR10 bits 28/30 clear, a cold reset (SRC_SCR $scr)" ||
+    { bad "menu 1: state $(res mhp state) GPR9 $g9 GPR10 $g10 SCR $scr"; console mhp; }
+console mhp | grep -q "menu: HP OS" && ! console mhp | grep -q "self-test" && ok "  no NAND read and no HP DCD before that reset" || bad "menu 1 console"
+run mhp2 "$D/iA.chip" "$D/iA/loader.img" "$K3" 0 8
+console mhp2 | grep -q "HP once (chosen in the menu)" && console mhp2 | grep -q "FAKE-HP: .* sum=$(sum A fw1)" && ! console mhp2 | grep -q "boot menu" &&
+    ok "after that reset (\"HP once\" in GPR9, 3 still held): HP at once, the keys and the menu not consulted" || { bad "HP once"; console mhp2; }
+run mu "$D/iA.chip" "$D/iA/loader.img" "$K3" 4 0 "$S_DOWN,$S_DOWN,$S_ENTER"
+g9=$(word mu 1); g10=$(word mu 2)
+[ "$(res mu state)" = reset ] && [ "$g9" = 0x00000020 ] && [ $((g10 & (1 << 28))) != 0 ] && console mu | grep -q "menu: USB loading mode" &&
+    ok "menu, Down Down Enter: USB loading mode (GPR9 $g9, GPR10 $g10)" || { bad "menu USB: $(res mu state) $g9 $g10"; console mu; }
+run mp "$D/iA.chip" "$D/iA/loader.img" "$K3" 4 0 "$S_UP,$S_UP,$S_DOWN,$S_2"
+[ "$(res mp state)" = reset ] && [ "$(word mp 1)" = 0x00000020 ] && ok "menu, Up Up Down then 2 (Pr1sme): USB loading mode, Pr1sme comes from the computer" ||
+    { bad "menu Pr1sme"; console mp; }
+run moff "$D/iA.chip" "$D/iA/loader.img" "$K3" 4 0 "$S_4"
+lpcr=$(word moff 11)
+console moff | grep -q "menu: power off" && [ $((lpcr & 0x60)) = $((0x60)) ] &&
+    ok "menu, 4: power off, SNVS_LPCR = $lpcr (DP_EN | TOP), QEMU state $(res moff state)" || { bad "power off: LPCR $lpcr state $(res moff state)"; console moff; }
+run mo "$D/iM.chip" "$D/iM/loader.img" $NONE 1 0 "$S_ENTER"
+console mo | grep -q "RESET pressed (--menu-on-reset)" && [ "$(word mo 1)" = 0x50483150 ] &&
+    ok "--menu-on-reset srsr:1:1 (the rule matches): no key opens the menu; Enter chooses HP OS" || { bad "menu on reset"; console mo; }
+run mn "$D/iN.chip" "$D/iN/loader.img" $NONE 0 0
+console mn | grep -q "FAKE-HP: .* sum=$(sum A fw1)" && ! console mn | grep -q "menu" &&
+    ok "--menu-on-reset srsr:1:0 (the rule does not match): HP as in 4a" || { bad "menu on reset, no match"; console mn; }
+run ms "$D/iM.chip" "$D/iM/loader.img" "$SYMB" 0 0
+console ms | grep -q "FAKE-HP: .* sum=$(sum A fw1)" && ! console ms | grep -q "menu" &&
+    ok "--menu-on-reset, Symb held (HP's own key): HP at once, never the menu" || { bad "menu on reset, Symb"; console ms; }
 
 echo "== fallbacks"
 run f1 "$D/iB.chip" "$D/iB/loader.img" $NONE 0 0

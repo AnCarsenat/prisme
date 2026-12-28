@@ -20,7 +20,7 @@
 //! | nothing | [`Choice::Hp`] at once |
 //! | `1` alone | [`Choice::HpAfterRelease`]: HP once the key is up (HP's bootloader never sees it) |
 //! | `2` alone | [`Choice::Usb`]: the ROM's USB loading mode (Pr1sme from the computer) |
-//! | `3` alone | [`Choice::Menu`]: reserved for the boot menu (4b); USB loading mode for now |
+//! | `3` alone | [`Choice::Menu`]: the boot menu (phase 4b, [`crate::menu`]) |
 //! | any other key or keys (HP's own power-on combinations: Symb, C+F+O...) | [`Choice::Hp`] at once, the keys still down for HP |
 //! | more than one key | [`Choice::Hp`] at once (a misread matrix never leaves HP) |
 
@@ -37,6 +37,14 @@ pub const KEY_1: Key = Key { row: 5, col: 5 };
 pub const KEY_2: Key = Key { row: 6, col: 7 };
 /// The digit 3.
 pub const KEY_3: Key = Key { row: 6, col: 6 };
+
+/// The digit 4 (the menu's fourth entry).
+pub const KEY_4: Key = Key { row: 6, col: 5 };
+/// Up, Down, Enter (the menu; positions from the same keymap: `MATRIX_KEY(5, 4, KEY_UP)`,
+/// `MATRIX_KEY(4, 5, KEY_DOWN)`, `MATRIX_KEY(7, 0, KEY_ENTER)`).
+pub const KEY_UP: Key = Key { row: 5, col: 4 };
+pub const KEY_DOWN: Key = Key { row: 4, col: 5 };
+pub const KEY_ENTER: Key = Key { row: 7, col: 0 };
 
 /// Rows the G2 uses (ROW1..ROW7): the mask of a column's state.
 pub const ROWS: u8 = 0xfe;

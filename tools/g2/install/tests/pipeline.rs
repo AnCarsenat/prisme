@@ -277,3 +277,24 @@ fn an_uninstall_right_after_an_interrupted_install_needs_no_restart() {
     let f = h.join().unwrap();
     assert_eq!(f.raw, c.raw);
 }
+
+/// `--menu-on-reset` (phase 4b) changes the configuration block's words 19..21 only: without it,
+/// the images are the 4a images byte for byte.
+#[test]
+fn menu_on_reset_changes_only_the_configuration_block() {
+    use prisme_g2_loader::config::{Config, ResetRule, LEN, OFFSET};
+    let c = chip();
+    let backup = boot_blocks(&c.raw);
+    let plain = images::build(&backup, &elf(), HpStart::Loader, false).unwrap();
+    let off = images::build_with(&backup, &elf(), HpStart::Loader, None, false).unwrap();
+    assert_eq!(plain.blocks, off.blocks);
+    assert_eq!(plain.loader.bytes, off.loader.bytes);
+    let rule = ResetRule::parse("srsr:8:8").unwrap();
+    let on = images::build_with(&backup, &elf(), HpStart::Loader, Some(rule), false).unwrap();
+    assert_eq!(on.config.menu_on_reset, Some(rule));
+    let (a, b) = (&plain.loader.bytes, &on.loader.bytes);
+    assert_eq!(a.len(), b.len());
+    let differ: Vec<usize> = (0..a.len()).filter(|i| a[*i] != b[*i]).collect();
+    assert!(!differ.is_empty() && differ.iter().all(|i| (OFFSET + 19 * 4..OFFSET + LEN).contains(i)), "{differ:?}");
+    assert_eq!(Config::decode(&b[OFFSET..OFFSET + LEN]).unwrap().menu_on_reset, Some(rule));
+}

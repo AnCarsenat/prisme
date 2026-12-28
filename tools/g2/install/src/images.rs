@@ -23,7 +23,7 @@ use prisme_g2_layout::analysis::{analyse, Analysis};
 use prisme_g2_layout::flash::{Chip, Flash};
 use prisme_g2_layout::geometry::{decode_page, encode_page, Geometry};
 use prisme_g2_layout::structs::Fcb;
-use prisme_g2_loader::config::{Config, FwRef, HpStart};
+use prisme_g2_loader::config::{Config, FwRef, HpStart, ResetRule};
 use prisme_g2_loader::dcd;
 
 use crate::fcb::{decode_hp, new_fcb_page, HpFcb};
@@ -66,6 +66,7 @@ pub fn config_from(fcb: &Fcb, copies: u32, stride: u32, hp_start: HpStart) -> Re
         dbbt_stride: stride,
         hp_start,
         own_pages: 1,
+        menu_on_reset: None,
     };
     cfg.check().map_err(|e| format!("the loader cannot read this chip's layout: {e:?}"))?;
     Ok(cfg)
@@ -93,6 +94,17 @@ pub fn build(
     hp_start: HpStart,
     allow_test: bool,
 ) -> Result<Images, String> {
+    build_with(backup_blocks, elf, hp_start, None, allow_test)
+}
+
+/// [`build`], with `--menu-on-reset`'s rule (phase 4b; `None`: a plain RESET starts HP as in 4a).
+pub fn build_with(
+    backup_blocks: &[Vec<u8>],
+    elf: &crate::elf::Elf,
+    hp_start: HpStart,
+    menu_on_reset: Option<ResetRule>,
+    allow_test: bool,
+) -> Result<Images, String> {
     if backup_blocks.len() != BLOCKS as usize || backup_blocks.iter().any(|b| b.len() != PPB * RAW) {
         return Err("four raw blocks of the backup are needed".into());
     }
@@ -113,7 +125,7 @@ pub fn build(
         hp = Some(h);
     }
     let hp = hp.expect("four blocks");
-    let cfg = config_from(&hp.fcb, BLOCKS, PPB as u32, hp_start)?;
+    let cfg = Config { menu_on_reset, ..config_from(&hp.fcb, BLOCKS, PPB as u32, hp_start)? };
     let (img, cfg) = loader::build(elf, cfg, allow_test)?;
     let g = fw_geometry(&hp.fcb);
     let codes = g.codes().map_err(|e| e.0)?;

@@ -1672,4 +1672,63 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
         &check_loader_source(&hw, &main, &regs.replace("NAND_READSTART: u8 = 0x30", "NAND_READSTART: u8 = 0x10")),
         "0x30",
     );
+    // Phase 4b: the SNVS and the panel's bus.
+    refused(
+        &swap(
+            "w32(Reg::SnvsLpcr, r32(regs::SNVS_LPCR) | regs::LPCR_DP_EN | regs::LPCR_TOP);",
+            "w32(Reg::SnvsLpcr, 0);",
+        ),
+        "the SNVS named outside",
+    );
+    refused(
+        &swap(
+            "pub fn display_off() {",
+            "pub fn display_off() {\n    w32(Reg::SnvsLpcr, r32(regs::SNVS_LPCR) | regs::LPCR_DP_EN | regs::LPCR_TOP);",
+        ),
+        "only power_off()",
+    );
+    refused(&swap("Reg::SnvsLpcr => regs::SNVS_LPCR,", "Reg::SnvsLpcr => regs::SNVS_LPGPR,"), "the SNVS named outside");
+    refused(
+        &check_loader_source(
+            &hw,
+            &main,
+            &regs.replace("pub const LPCR_TOP: u32 = 1 << 6;", "pub const LPCR_TOP: u32 = 1 << 7;"),
+        ),
+        "LPCR_TOP",
+    );
+    refused(
+        &swap(
+            "pub fn display_off() {",
+            "pub fn display_off() {\n    gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, 21, false);",
+        ),
+        "GPIO4_DR",
+    );
+    refused(
+        &swap("pub fn display_off() {", "pub fn display_off() {\n    let _ = panel::write(&mut PanelBus, 0x42, 1);"),
+        "panel::write",
+    );
+    refused(&swap("        dcd_write(addr, 4, value);\n", "        w32(Reg::SrcGpr9, value);\n"), "dram_init()");
+    refused(&swap("display::FB >= DRAM_START", "display::FB >= 0"), "framebuffer()");
+}
+
+#[test]
+fn the_loaders_menu_writes_only_the_panels_allowed_registers() {
+    let display = repo("platform/g2-loader/src/display.rs");
+    let patch = repo(
+        "tools/image/external/board/g2/linux/patches/0002-drm-panel-add-the-HP-Prime-G2-LCD-ILI9322-8-bit-seri.patch",
+    );
+    let r = check_loader_display(&display, &patch);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(display.contains(from), "{from}");
+        check_loader_display(&display.replacen(from, to, 1), &patch)
+    };
+    refused(&swap("Write(0x0e, 128),", "Write(0x42, 1),"), "0x42");
+    refused(&swap("Write(0x30, 0x0d)", "Write(0x07, 0x0d)"), "0x07");
+    refused(&swap("0x16, 0x17, 0x30];", "0x16, 0x17, 0x30, 0x43];"), "kernel driver's list");
+    refused(&swap("        if !allowed(reg) {\n            return false;\n        }\n", ""), "refusing");
+    refused(
+        &check_loader_display(&display, &patch.replace("\t0x30,\t/* display on/off", "\t0x31,\t/* display on/off")),
+        "kernel driver's list",
+    );
 }

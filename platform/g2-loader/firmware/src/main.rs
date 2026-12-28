@@ -3,10 +3,14 @@
 //! ```text
 //! ROM ──> _start (SVC, IRQ/FIQ masked, own stack, .bss zeroed, own exception vectors)
 //!         │ SRC_GPR10 bit 30 set? (the ROM's secondary boot came back here) -> remember, clear it
-//!         │ keys (KPP, debounced; KPP, pads and clock put back)
-//!         ├─ 2 or 3 alone ───────────────────────────────> USB loading mode (GPR9/GPR10, warm reset)
+//!         │ "HP once" in SRC_GPR9 (the menu chose HP before this reset)? -> clear it, HP ─────┐
+//!         │ keys (KPP, debounced; KPP, pads and clock put back)                              │
+//!         ├─ 2 alone ────────────────────────────────────> USB loading mode (GPR9/GPR10, warm reset)
+//!         ├─ 3 alone, or no key and the --menu-on-reset rule says RESET (off by default) ─> the
+//!         │    boot menu (phase 4b): Pr1sme's DCD, the display; HP OS ("HP once", cold reset),
+//!         │    Pr1sme / USB loading mode (as 2), Power off (SNVS_LPCR DP_EN|TOP)            │
 //!         ├─ 1 alone: wait until it is up (at most ~10 s) ─┐
-//!         └─ nothing / anything else ──────────────────────┤
+//!         └─ nothing / anything else ──────────────────────┤ <────────────────────────────┘
 //!                                                          v
 //!            HP: the configuration block (from HP's FCB, written by the installer) checked;
 //!            [config: ROM start] -> the ROM's secondary boot
@@ -16,8 +20,9 @@
 //!            USB loading mode: never a hang, never HP half-started
 //! ```
 //!
-//! Any CPU exception lands in the same fallback. The loader writes no NAND, fuse, PMIC or SNVS
-//! register ([`prisme_g2_loader::regs`]).
+//! Any CPU exception lands in the same fallback. The loader writes no NAND, fuse or PMIC
+//! register, and of the SNVS only `SNVS_LPCR` DP_EN|TOP for the menu's "Power off"
+//! ([`prisme_g2_loader::regs`]). The 4a paths (no key, 1, 2, other keys) are unchanged by 4b.
 
 #![no_std]
 #![no_main]
@@ -34,6 +39,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use prisme_g2_loader::boot::{self, Reader};
 use prisme_g2_loader::config::{self, Config, HpStart};
 use prisme_g2_loader::keys::{self, Choice, KEY_1};
+use prisme_g2_loader::menu::{self, Entry, Event, Menu};
 use prisme_g2_loader::page::DATA;
 
 global_asm!(
@@ -118,6 +124,9 @@ mod step {
     pub const JUMP: u32 = 9;
     pub const SECONDARY: u32 = 10;
     pub const EXCEPTION: u32 = 11;
+    pub const MENU: u32 = 12;
+    pub const HP_ONCE: u32 = 13;
+    pub const POWER_OFF: u32 = 14;
 }
 
 /// Whether the ROM's secondary boot already came back to the loader (see [`fallback`]).
@@ -200,6 +209,15 @@ extern "C" fn loader_main() -> ! {
     }
     platform::trap_test();
 
+    platform::hp_once_preset();
+    if hw::take_hp_once() {
+        // The menu chose HP and reset the chip (cold): HP now, keys and the menu-on-reset rule
+        // not consulted.
+        hw::crumb(hw::crumb::STEP, step::HP_ONCE);
+        platform::log("P1LD: HP once (chosen in the menu)\n");
+        start_hp()
+    }
+
     let m = platform::keys();
     let choice = keys::decide(&m);
     hw::crumb(hw::crumb::STEP, step::KEYS);
@@ -214,15 +232,15 @@ extern "C" fn loader_main() -> ! {
         },
     );
     match choice {
-        Choice::Usb | Choice::Menu => {
-            platform::log(if choice == Choice::Usb {
-                "P1LD: key 2: USB loading mode\n"
-            } else {
-                "P1LD: key 3: USB loading mode (menu: 4b)\n"
-            });
+        Choice::Usb => {
+            platform::log("P1LD: key 2: USB loading mode\n");
             hw::crumb(hw::crumb::STEP, step::USB);
             rom_cpu_state();
             hw::usb_mode()
+        }
+        Choice::Menu => {
+            platform::log("P1LD: key 3: the boot menu\n");
+            boot_menu()
         }
         Choice::HpAfterRelease => {
             platform::log("P1LD: key 1: HP once it is up\n");
@@ -235,7 +253,80 @@ extern "C" fn loader_main() -> ! {
             }
             start_hp()
         }
+        Choice::Hp if keys::count(&m) == 0 && reset_pressed() => {
+            hw::crumb(hw::crumb::CHOICE, 6);
+            platform::log("P1LD: RESET pressed (--menu-on-reset): the boot menu\n");
+            boot_menu()
+        }
         Choice::Hp => start_hp(),
+    }
+}
+
+/// `--menu-on-reset`: whether the installer's rule (off unless given; the configuration block)
+/// says this start came from the RESET button. Only reads.
+fn reset_pressed() -> bool {
+    // SAFETY: the loader's own first page, as the ROM loaded it (never written at run time).
+    let own: &[u8; DATA] = unsafe { &*(IMAGE_BASE as *const [u8; DATA]) };
+    match Config::decode(&own[config::OFFSET..config::OFFSET + config::LEN]) {
+        Ok(Config { menu_on_reset: Some(rule), .. }) => rule.matches(hw::reset_reading(rule.source)),
+        _ => false,
+    }
+}
+
+/// Keys up (at most about ten seconds), so the next system never sees one held.
+fn wait_release() {
+    for _ in 0..1000 {
+        if keys::count(&platform::keys()) == 0 {
+            return;
+        }
+        hw::spin(40_000);
+    }
+}
+
+/// The boot menu (phase 4b, `prisme_g2_loader::menu`): Pr1sme's DRAM set-up, the picture, the
+/// display, then the keys until a choice. Never returns.
+fn boot_menu() -> ! {
+    hw::crumb(hw::crumb::STEP, step::MENU);
+    hw::dram_init();
+    let fb = hw::framebuffer();
+    let mut m = Menu::new();
+    menu::render(fb, &m);
+    hw::display_on();
+    platform::log("P1LD: menu shown\n");
+    loop {
+        match m.scan(&platform::keys()) {
+            Event::None => {}
+            Event::Moved => menu::render(fb, &m),
+            Event::Chosen(e) => {
+                wait_release();
+                match e {
+                    Entry::Hp => {
+                        platform::log("P1LD: menu: HP OS (HP once, cold reset)\n");
+                        hw::display_off();
+                        rom_cpu_state();
+                        hw::hp_once_reset()
+                    }
+                    Entry::Pr1sme | Entry::Usb => {
+                        platform::log("P1LD: menu: USB loading mode\n");
+                        hw::crumb(hw::crumb::STEP, step::USB);
+                        hw::display_off();
+                        rom_cpu_state();
+                        hw::usb_mode()
+                    }
+                    Entry::PowerOff => {
+                        platform::log("P1LD: menu: power off\n");
+                        hw::crumb(hw::crumb::STEP, step::POWER_OFF);
+                        hw::power_off();
+                        hw::ms(3000);
+                        // Still running (on USB power, the PMIC keeps the rails on): say so.
+                        platform::log("P1LD: still on after the power-off\n");
+                        m.note = Some("Power off did not happen (on USB power?): choose again.");
+                        menu::render(fb, &m);
+                    }
+                }
+            }
+        }
+        hw::spin(40_000);
     }
 }
 
@@ -334,6 +425,7 @@ mod platform {
         false
     }
     pub fn trap_test() {}
+    pub fn hp_once_preset() {}
     pub fn keys() -> Matrix {
         hw::keys_now()
     }
@@ -356,7 +448,7 @@ mod platform {
 
 #[cfg(feature = "qemu-test")]
 mod platform {
-    pub use crate::qemu::{end, keys, log, nand, other_packing, secondary_preset, trap_test};
+    pub use crate::qemu::{end, hp_once_preset, keys, log, nand, other_packing, secondary_preset, trap_test};
 }
 
 #[panic_handler]
