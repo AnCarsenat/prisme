@@ -448,6 +448,19 @@ impl MathInput {
                 }
             }
             Key::Backspace => self.backspace(),
+            // At the end of a non-empty bracket, the bracket key closes it (leaves it).
+            Key::Paren
+                if !shift
+                    && self.alpha == Alpha::Off
+                    && self.pos == self.row().len()
+                    && matches!(self.parent(), Some((Item::Paren(_), _)))
+                    && crate::input::ends_with_value(self.row()[..self.pos].iter().rev().map(|it| match it {
+                        Item::Ch(c) => *c,
+                        _ => ')',
+                    })) =>
+            {
+                self.right()
+            }
             _ => {
                 self.shift = shift;
                 match typed_text(key, &mut self.alpha, &mut self.shift) {
@@ -742,5 +755,15 @@ mod tests {
         let (_, u1, d1) = typed(&[Key::D1]).metrics();
         let (_, u2, d2) = typed(&[Key::D1, Key::Divide, Key::D2]).metrics();
         assert!(u2 + d2 > u1 + d1 + 8);
+    }
+
+    #[test]
+    fn the_bracket_key_closes_a_bracket_at_its_end() {
+        let m = typed(&[Key::Paren, Key::D1, Key::Plus, Key::D2, Key::Paren, Key::Multiply, Key::D3]);
+        assert_eq!(m.to_linear(), "(1+2)*3");
+        let m = typed(&[Key::Paren, Key::Paren, Key::D1]);
+        assert_eq!(m.to_linear(), "((1))", "an empty bracket opens another");
+        let m = typed(&[Key::Paren, Key::D2, Key::Plus, Key::Paren, Key::D1]);
+        assert_eq!(m.to_linear(), "(2+(1))", "after an operator: a group");
     }
 }
