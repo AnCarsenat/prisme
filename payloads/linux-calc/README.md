@@ -128,7 +128,7 @@ tables (512 bytes, exactly the per-pixel formula) into a row buffer in cached me
 copied to the framebuffer in one go: the mapping is uncached, write-combined memory. Under the
 G2's Linux (DRM `mxsfb`, fbdev emulation `drm_fbdev_dma`), `/dev/fb0` *is* the scanout buffer:
 the driver's framebuffer has no `dirty` hook, so there is no shadow copy and no deferred-I/O
-delay, and a write is on the panel at the next refresh (60 Hz).
+delay, and a write is on the panel at the next refresh (about 55 Hz).
 
 ### Frame timing (`PRISME_TRACE`)
 
