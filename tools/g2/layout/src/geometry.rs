@@ -260,9 +260,9 @@ pub fn swap_bbm(payload: &mut [u8], meta: &mut [u8], byte: usize, sbit: u32) {
 }
 
 /// Builds a raw page from metadata and payload with a layout (the swap applied, parity
-/// computed); the rest of the page is 0xFF. For synthetic test images only: it builds bytes
-/// in memory and never reaches a device.
-#[cfg(test)]
+/// computed); the rest of the page is 0xFF. It builds bytes in memory and never reaches a
+/// device: synthetic test images, and the phase-4 installer's FCB and loader pages
+/// (`tools/g2/install`), which are checked by decoding them again with [`decode_page`].
 pub fn encode_page(g: &Geometry, codes: &Codes, meta: &[u8], payload: &[u8], page_bytes: usize) -> Vec<u8> {
     use crate::bch::set_bit;
     let mut meta = meta.to_vec();

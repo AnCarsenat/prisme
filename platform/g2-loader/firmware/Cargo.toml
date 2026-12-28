@@ -1,0 +1,43 @@
+# Pr1sme's NAND chain-loader for the HP Prime G2 (phase 4a), the bare-metal program: started by
+# the i.MX boot ROM from the boot area (Firmware 1 of the new FCB) in the on-chip RAM. The boot
+# logic is the `prisme-g2-loader` library (../, tested on the host); this crate adds the start-up,
+# the hardware (KPP, GPMI reads, SRC/WDOG reset) and the hand-over to HP. Built for
+# armv7a-none-eabi, so it is kept out of the host workspace (as the boot probe). Build:
+# tools/g2/install/build-loader.sh (the image and its size budget); QEMU test:
+# tools/g2/install/tests/qemu-loader-test.sh (feature qemu-test: RAM-backed NAND and keys, UART).
+[package]
+name = "prisme-g2-loader-fw"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "p1ld"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "fake-hp"
+path = "src/fake_hp.rs"
+test = false
+bench = false
+required-features = ["qemu-test"]
+
+[features]
+# TEST ONLY, never installed: the NAND is a raw image in DRAM, the keys a word in DRAM, progress
+# on UART1 (QEMU mcimx6ul-evk). tools/g2/install refuses to build install images from it.
+qemu-test = []
+
+[dependencies]
+prisme-g2-loader = { path = ".." }
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+debug = false
+lto = true
+codegen-units = 1

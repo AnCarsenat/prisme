@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The safety check of an HP Prime G2 kit: the RAM-boot kit (milestone 1), the read-only NAND
 # backup kit (tools/g2/backup, phase 1: the kit with imx6ull-hp-prime-g2-backup.dtb) or the NAND
-# restore kit (phase 3, writes block 3 only: the kit with imx6ull-hp-prime-g2-restore.dtb). Exit 0 only
+# restore kit (phase 3, writes block 3 only: the kit with imx6ull-hp-prime-g2-restore.dtb) or the
+# NAND install kit (phase 4a, writes blocks 0..3 only). Exit 0 only
 # if every check passes; tools/image/build.sh deletes a kit that fails, tools/g2/ramboot/ramboot.sh
 # and tools/g2/backup/backup.sh refuse it.
 #
@@ -18,6 +19,9 @@
 #    The restore kit: the backup kit's rules, but a second partition, block 3 alone, writeable,
 #    and the kernel's CONFIG_PR1SME_NAND_WRITE_WINDOW = 3..3 with its patch instead of the
 #    read-only one; pr1sme-nandrestore the only NAND writing tool.
+#    The install kit (phase 4a, the kit with imx6ull-hp-prime-g2-install.dtb): as the restore kit,
+#    but the second partition is blocks 0..3, the window 0..3 (the window patch plus the install
+#    patch that changes its bounds only), pr1sme-nandinstall the only NAND writing tool.
 # 3. A second opinion on the Linux device tree with dtc, if installed: decompiled, the NAND
 #    controller must read status = "disabled" (the backup kit: "okay", with read-only; the
 #    restore kit: "okay", two partitions, only block 3's not read-only).
@@ -40,8 +44,12 @@ echo "  ok    every file matches SHA256SUMS"
 
 DTB=imx6ull-hp-prime-g2.dtb
 ARGS=()
-if [ -f "$KIT/imx6ull-hp-prime-g2-restore.dtb" ] || [ -f "$KIT/imx6ull-hp-prime-g2-backup.dtb" ]; then
-    if [ -f "$KIT/imx6ull-hp-prime-g2-restore.dtb" ]; then
+if [ -f "$KIT/imx6ull-hp-prime-g2-install.dtb" ] || [ -f "$KIT/imx6ull-hp-prime-g2-restore.dtb" ] ||
+   [ -f "$KIT/imx6ull-hp-prime-g2-backup.dtb" ]; then
+    if [ -f "$KIT/imx6ull-hp-prime-g2-install.dtb" ]; then
+        DTB=imx6ull-hp-prime-g2-install.dtb
+        echo "== the NAND install kit (writes blocks 0..3 only): unpacking its root filesystem for the check"
+    elif [ -f "$KIT/imx6ull-hp-prime-g2-restore.dtb" ]; then
         DTB=imx6ull-hp-prime-g2-restore.dtb
         echo "== the NAND restore kit (writes block 3 only): unpacking its root filesystem for the check"
     else
@@ -72,6 +80,15 @@ if command -v dtc >/dev/null; then
         [ "$(printf '%s\n' "$gpmi" | grep -c 'read-only;')" = 1 ] || fail "dtc: the NAND partition is not read-only"
         [ "$(printf '%s\n' "$gpmi" | grep -c 'reg = <')" = 2 ] || fail "dtc: the NAND controller has more than one partition"
         echo "  ok    dtc: nand-controller@1806000 \"okay\", one read-only partition, no nand-on-flash-bbt"
+    elif [ "$DTB" = imx6ull-hp-prime-g2-install.dtb ]; then
+        printf '%s\n' "$gpmi" | grep -q 'status = "okay";' || fail "dtc: the install kit's NAND controller is not enabled"
+        [ "$(printf '%s\n' "$gpmi" | grep -c 'read-only;')" = 1 ] || fail "dtc: not exactly one read-only partition"
+        [ "$(printf '%s\n' "$gpmi" | grep -c 'reg = <')" = 3 ] || fail "dtc: the NAND controller does not have exactly two partitions"
+        printf '%s\n' "$gpmi" | grep -q 'reg = <0x00 0x20000000>;' || fail "dtc: no whole-chip partition"
+        printf '%s\n' "$gpmi" | grep -q 'reg = <0x00 0x80000>;' || fail "dtc: no blocks 0..3 partition (0x0, 0x80000)"
+        printf '%s\n' "$gpmi" | grep -A1 'reg = <0x00 0x20000000>;' | grep -q 'read-only;' ||
+            fail "dtc: the whole-chip partition is not the read-only one"
+        echo "  ok    dtc: nand-controller@1806000 \"okay\", the whole chip read-only, blocks 0..3 writeable, no nand-on-flash-bbt"
     else
         printf '%s\n' "$gpmi" | grep -q 'status = "okay";' || fail "dtc: the restore kit's NAND controller is not enabled"
         [ "$(printf '%s\n' "$gpmi" | grep -c 'read-only;')" = 1 ] || fail "dtc: not exactly one read-only partition"

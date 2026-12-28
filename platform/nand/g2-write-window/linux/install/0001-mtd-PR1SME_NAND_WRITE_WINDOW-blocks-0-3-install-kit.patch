@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pr1sme <noreply@pr1sme.invalid>
+Date: Mon, 28 Dec 2026 20:00:00 +0100
+Subject: [PATCH] mtd: PR1SME_NAND_WRITE_WINDOW: blocks 0..3 (Pr1sme install
+ kit only)
+
+Pr1sme's NAND install kit for the HP Prime G2 (phase 4a, tools/recovery/
+g2-install) writes the boot area's four FCB blocks: blocks 0..3. Applied
+on top of 0001-mtd-add-PR1SME_NAND_WRITE_WINDOW (platform/nand/g2-write-
+window/linux/patches), in the install kit and its QEMU test image only;
+the restore kit keeps block 3 alone (it does not take this patch).
+
+It changes nothing but the window's bounds: Kconfig range 0..3 for
+PR1SME_NAND_WINDOW_FIRST (default 0) and PR1SME_NAND_WINDOW_LAST (default
+3), and the static_assert pins them to exactly 0 and 3. Every layer of
+0001 (MTD core, the raw NAND core's command filter on the row address,
+the GPMI driver's write-protect pin) takes the window from these two
+values, unchanged.
+
+Pr1sme (HP Prime G2): platform/nand/g2-write-window/linux/install/,
+checked by tools/g2/check (check_nand_install_patch). Say N elsewhere.
+
+Signed-off-by: Pr1sme <noreply@pr1sme.invalid>
+---
+ drivers/mtd/Kconfig     | 6 +++---
+ include/linux/mtd/mtd.h | 8 ++++----
+ 2 files changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/mtd/Kconfig b/drivers/mtd/Kconfig
+--- a/drivers/mtd/Kconfig
++++ b/drivers/mtd/Kconfig
+@@ -227,13 +227,13 @@
+ config PR1SME_NAND_WINDOW_FIRST
+ 	int "First block of the Pr1sme write window"
+ 	depends on PR1SME_NAND_WRITE_WINDOW
+-	range 3 3
+-	default 3
++	range 0 3
++	default 0
+ 
+ config PR1SME_NAND_WINDOW_LAST
+ 	int "Last block of the Pr1sme write window"
+ 	depends on PR1SME_NAND_WRITE_WINDOW
+-	range 3 3
++	range 0 3
+ 	default 3
+ 
+ source "drivers/mtd/chips/Kconfig"
+diff --git a/include/linux/mtd/mtd.h b/include/linux/mtd/mtd.h
+--- a/include/linux/mtd/mtd.h
++++ b/include/linux/mtd/mtd.h
+@@ -723,13 +723,13 @@
+ 
+ #ifdef CONFIG_PR1SME_NAND_WRITE_WINDOW
+ /*
+- * Pr1sme restore kit (CONFIG_PR1SME_NAND_WRITE_WINDOW): the only blocks of the
+- * chip that may be erased or programmed. Phase 3: block 3 alone, the fourth
+- * FCB copy of the HP Prime G2 (tools/g2/check holds the kit to it).
++ * Pr1sme install kit (CONFIG_PR1SME_NAND_WRITE_WINDOW): the only blocks of the
++ * chip that may be erased or programmed. Phase 4a: blocks 0..3, the four FCB
++ * blocks of the HP Prime G2's boot area (tools/g2/check holds the kit to it).
+  */
+-static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 3 &&
++static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 0 &&
+ 	      CONFIG_PR1SME_NAND_WINDOW_LAST == 3,
+-	      "Pr1sme phase 3: the write window is block 3 alone");
++	      "Pr1sme phase 4a: the write window is blocks 0..3");
+ #define PR1SME_NAND_WINDOW_FIRST	CONFIG_PR1SME_NAND_WINDOW_FIRST
+ #define PR1SME_NAND_WINDOW_LAST		CONFIG_PR1SME_NAND_WINDOW_LAST
+ 
+-- 
+2.47.0

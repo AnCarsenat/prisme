@@ -1,0 +1,17 @@
+[package]
+name = "prisme-g2-nandinstall"
+description = "Phase 4a of writing Pr1sme to an HP Prime G2: the calculator's side of installing and uninstalling the NAND chain-loader (blocks 0..3 only, in the order 3, 2, 1, 0, each erased, programmed raw and read back)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+libc = "0.2.191"
+prisme-g2-backup = { path = "../../g2/backup" }
+
+[[bin]]
+name = "pr1sme-nandinstall"
+path = "src/bin/pr1sme-nandinstall.rs"

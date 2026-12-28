@@ -24,7 +24,10 @@ members = [
     "templates/app",
     "tools/g2/backup",
     "tools/g2/check",
+    "tools/g2/install",
     "tools/g2/layout",
+    "platform/g2-loader",
+    "tools/recovery/g2-install",
     "tools/recovery/g2-restore",
     "tools/sim",
 ]

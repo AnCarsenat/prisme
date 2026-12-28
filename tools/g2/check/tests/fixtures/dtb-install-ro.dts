@@ -1,0 +1,60 @@
+// Test fixture for tools/g2/check (prisme-g2-check): dtb-install-ro (the window read-only)
+/dts-v1/;
+/ {
+	model = "fixture";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	reset-controller@20d8000 {
+		compatible = "fsl,imx6ul-src", "fsl,imx51-src";
+		reg = <0x020d8000 0x4000>;
+	};
+	watchdog@20bc000 {
+		compatible = "fsl,imx6ul-wdt", "fsl,imx21-wdt";
+		status = "okay";
+	};
+	soc {
+		
+		nand-controller@1806000 {
+			compatible = "fsl,imx6q-gpmi-nand";
+			reg = <0x01806000 0x2000>, <0x01808000 0x2000>;
+			status = "okay";
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+				partition@0 {
+					label = "nand";
+					reg = <0x0 0x20000000>;
+					read-only;
+				};
+				partition-fcb@0 {
+					label = "fcb0-3";
+					reg = <0x0 0x80000>;
+					read-only;
+				};
+			};
+		};
+		efuse@21bc000 {
+			compatible = "fsl,imx6ull-ocotp", "syscon";
+			status = "disabled";
+		};
+		i2c@21a0000 {
+			compatible = "fsl,imx6ul-i2c", "fsl,imx21-i2c";
+			pmic@8 {
+				compatible = "nxp,pf1550";
+				status = "disabled";
+			};
+		};
+		spi-panel {
+			compatible = "spi-gpio";
+			panel@0 {
+				compatible = "hp,prime-g2-panel";
+				reg = <0>;
+			};
+		};
+		keypad@20b8000 {
+			compatible = "fsl,imx6ul-kpp", "fsl,imx21-kpp";
+			
+		};
+	};
+};

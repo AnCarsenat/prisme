@@ -1,0 +1,433 @@
+//! Starting HP's boot image the way the boot ROM does, from NAND, with the FCB's page layout.
+//!
+//! For one of HP's images ([`crate::config::FwRef`]: first page and pages, from HP's FCB):
+//!
+//! 1. the DBBT's bad blocks ([`load_dbbt`]: the first copy of the search area that decodes;
+//!    none found = no bad block, as the ROM);
+//! 2. the image's first page (bad blocks skipped), which must decode, and its headers
+//!    ([`crate::image::plan`]);
+//! 3. its DCD validated in full, then run ([`crate::dcd`]): the DRAM controller is set up by
+//!    HP's own commands, as the ROM would;
+//! 4. `length` bytes copied to `start`, page by page, skipping the DBBT's bad blocks; every page
+//!    must decode (an erased page reads 0xFF, as from the BCH engine);
+//! 5. the entry, for the firmware to jump to in the ROM's CPU state.
+//!
+//! Any failure returns an error before the jump; the caller tries HP's other image, then lets
+//! the ROM boot it ([`crate::config::HpStart`]). Nothing here writes NAND: the [`Nand`] trait
+//! has one method, a raw page read.
+
+use crate::bch::Bch;
+use crate::config::{Config, FwRef, CHIP_PAGES};
+use crate::dcd::{self, Bus, DcdError};
+use crate::image::{self, ImageError};
+use crate::page::{self, Layout, Status, DATA, META_MAX, RAW};
+
+/// A NAND that can be read, raw: data then spare, as stored. Nothing else.
+pub trait Nand {
+    /// Reads raw page `page` into `raw`; `false` when the controller did not deliver it.
+    fn read_raw(&mut self, page: u32, raw: &mut [u8; RAW]) -> bool;
+}
+
+/// Where the image is copied (DRAM).
+pub trait Memory {
+    /// Copies `data` to `addr` (inside the plan's destination, checked by the caller).
+    fn copy_to(&mut self, addr: u32, data: &[u8]);
+}
+
+/// Bad blocks listed by the DBBT, at most this many.
+pub const MAX_BAD: usize = 32;
+
+/// The DBBT's bad blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadBlocks {
+    pub n: usize,
+    pub list: [u32; MAX_BAD],
+}
+
+impl BadBlocks {
+    /// None.
+    pub const NONE: BadBlocks = BadBlocks { n: 0, list: [0; MAX_BAD] };
+    /// `block` is listed.
+    pub fn contains(&self, block: u32) -> bool {
+        self.list[..self.n].contains(&block)
+    }
+}
+
+/// Why HP's image could not be started from NAND by the loader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootError {
+    /// The controller did not deliver a page.
+    Read(u32),
+    /// A page did not decode.
+    Uncorrectable(u32),
+    /// The DBBT lists more bad blocks than the loader keeps.
+    Dbbt,
+    /// The image runs past the chip.
+    Range,
+    Image(ImageError),
+    Dcd(DcdError),
+}
+
+/// A page reader with its buffers.
+pub struct Reader {
+    pub layout: Layout,
+    pub bch: Bch,
+    pub raw: [u8; RAW],
+    pub payload: [u8; DATA],
+    pub meta: [u8; META_MAX],
+    pub ppb: u32,
+}
+
+impl Reader {
+    /// A reader for `cfg`'s layout (the configuration was checked: t ≤ 4).
+    pub fn new(cfg: &Config) -> Option<Reader> {
+        Some(Reader {
+            layout: cfg.layout(),
+            bch: Bch::new(cfg.ecc_t)?,
+            raw: [0; RAW],
+            payload: [0; DATA],
+            meta: [0; META_MAX],
+            ppb: cfg.pages_per_block,
+        })
+    }
+
+    /// Reads and decodes `page` into `self.payload`.
+    pub fn read<N: Nand>(&mut self, nand: &mut N, page: u32) -> Result<Status, BootError> {
+        if page >= CHIP_PAGES {
+            return Err(BootError::Range);
+        }
+        if !nand.read_raw(page, &mut self.raw) {
+            return Err(BootError::Read(page));
+        }
+        let st = page::decode(&self.layout, &self.bch, &mut self.raw, &mut self.payload, &mut self.meta);
+        if st.usable() {
+            Ok(st)
+        } else {
+            Err(BootError::Uncorrectable(page))
+        }
+    }
+
+    /// The first page at or after `page` that is not in a bad block.
+    pub fn next_good(&self, mut page: u32, bad: &BadBlocks) -> u32 {
+        while page < CHIP_PAGES && bad.contains(page / self.ppb) {
+            page = (page / self.ppb + 1) * self.ppb;
+        }
+        page
+    }
+}
+
+fn le32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+/// `"DBBT"` as a little-endian word.
+pub const DBBT_FINGERPRINT: u32 = 0x5442_4244;
+
+/// The DBBT's bad-block list: the first copy in the search area whose header decodes (its list
+/// 4 pages after it, U-Boot `fill_dbbt_data`); no copy = no bad block.
+pub fn load_dbbt<N: Nand>(cfg: &Config, r: &mut Reader, nand: &mut N) -> Result<BadBlocks, BootError> {
+    for k in 0..cfg.dbbt_copies {
+        let page = cfg.dbbt_start + k * cfg.dbbt_stride;
+        match r.read(nand, page) {
+            Ok(Status::Erased) | Err(_) => continue,
+            Ok(_) => {}
+        }
+        if le32(&r.payload, 4) != DBBT_FINGERPRINT {
+            continue;
+        }
+        if le32(&r.payload, 16) == 0 {
+            return Ok(BadBlocks::NONE);
+        }
+        match r.read(nand, page + 4) {
+            Ok(Status::Erased) | Err(_) => continue,
+            Ok(_) => {}
+        }
+        let n = le32(&r.payload, 4) as usize;
+        if n > MAX_BAD {
+            return Err(BootError::Dbbt);
+        }
+        let mut bad = BadBlocks::NONE;
+        for (i, b) in bad.list.iter_mut().take(n).enumerate() {
+            *b = le32(&r.payload, 8 + 4 * i);
+        }
+        bad.n = n;
+        return Ok(bad);
+    }
+    Ok(BadBlocks::NONE)
+}
+
+/// Reads the first page of HP's image `fw` (bad blocks skipped) and checks its headers and its
+/// DCD's commands (not run): the plan, and the DCD's counts (`None`: no DCD).
+pub fn first_page<N: Nand>(
+    fw: FwRef,
+    r: &mut Reader,
+    nand: &mut N,
+    bad: &BadBlocks,
+) -> Result<(image::Plan, Option<dcd::Summary>), BootError> {
+    let p = r.next_good(fw.start, bad);
+    r.read(nand, p)?;
+    let plan = image::plan(&r.payload, fw.pages).map_err(BootError::Image)?;
+    let summary = match plan.dcd {
+        Some((at, len)) => Some(dcd::validate(&r.payload[at..at + len]).map_err(BootError::Dcd)?),
+        None => None,
+    };
+    Ok((plan, summary))
+}
+
+/// Copies HP's image `fw` (`plan` from [`first_page`]) to `plan.start`, page by page from its
+/// first, skipping bad blocks; every page must decode. Returns the entry.
+pub fn copy<N: Nand, M: Memory>(
+    fw: FwRef,
+    plan: &image::Plan,
+    r: &mut Reader,
+    nand: &mut N,
+    mem: &mut M,
+    bad: &BadBlocks,
+) -> Result<u32, BootError> {
+    let pages = image::pages_of(plan.length, DATA);
+    let mut left = plan.length as usize;
+    let mut addr = plan.start;
+    let mut p = r.next_good(fw.start, bad);
+    for k in 0..pages {
+        if k > 0 {
+            p = r.next_good(p + 1, bad);
+        }
+        r.read(nand, p)?;
+        let n = left.min(DATA);
+        mem.copy_to(addr, &r.payload[..n]);
+        left -= n;
+        addr = addr.wrapping_add(n as u32);
+    }
+    Ok(plan.entry)
+}
+
+/// Loads HP's image `fw` as the ROM would (steps 2 to 4 of the module docs) and returns its
+/// entry: [`first_page`], the DCD run on `bus` (polls of a check without a count bounded by
+/// `limit`), [`copy`].
+pub fn load<N: Nand, B: Bus + Memory>(
+    fw: FwRef,
+    r: &mut Reader,
+    nand: &mut N,
+    bus: &mut B,
+    bad: &BadBlocks,
+    limit: u32,
+) -> Result<u32, BootError> {
+    let (plan, _) = first_page(fw, r, nand, bad)?;
+    if let Some((at, len)) = plan.dcd {
+        // The first page is still in the reader's buffer.
+        dcd::execute(&r.payload[at..at + len], bus, limit).map_err(BootError::Dcd)?;
+    }
+    copy(fw, &plan, r, nand, bus, bad)
+}
+
+/// The NAND reader's proof on the device: page 1 of one of the four FCB blocks (where the ROM
+/// found the loader) decodes to the loader's own first page, as loaded by the ROM. Returns that
+/// block. Run before any of HP's pages is trusted.
+pub fn self_test<N: Nand>(cfg: &Config, r: &mut Reader, nand: &mut N, own: &[u8; DATA]) -> Option<u32> {
+    (0..4u32).find(|&k| {
+        matches!(r.read(nand, k * cfg.pages_per_block + 1), Ok(Status::Clean | Status::Corrected(_)))
+            && r.payload == *own
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::config::tests::g2;
+    use crate::dcd::tests::{dcd as mkdcd, Rec};
+    use crate::image::tests::first_page;
+    use prisme_g2_layout::geometry::{encode_page, Geometry};
+    use std::collections::BTreeMap;
+
+    /// A chip in memory (raw pages; missing pages read erased), counting reads.
+    #[derive(Default)]
+    pub struct Chip {
+        pub pages: BTreeMap<u32, Vec<u8>>,
+        pub reads: Vec<u32>,
+        pub dead: bool,
+    }
+    impl Nand for Chip {
+        fn read_raw(&mut self, page: u32, raw: &mut [u8; RAW]) -> bool {
+            self.reads.push(page);
+            if self.dead {
+                return false;
+            }
+            match self.pages.get(&page) {
+                Some(p) => raw.copy_from_slice(p),
+                None => raw.fill(0xff),
+            }
+            true
+        }
+    }
+
+    pub fn geo() -> Geometry {
+        Geometry { meta: 36, data0: 512, datan: 512, ecc0: 4, eccn: 4, nblocks: 3, gf: 13, bbm_swap: Some((1992, 4)) }
+    }
+
+    /// Encodes a payload page with HP's layout (metadata 0xFF).
+    pub fn enc(payload: &[u8]) -> Vec<u8> {
+        let g = geo();
+        let mut p = payload.to_vec();
+        p.resize(2048, 0xff);
+        encode_page(&g, &g.codes().unwrap(), &[0xff; 36], &p, RAW)
+    }
+
+    /// Puts an image (bytes) at `start`, skipping `bad` blocks; returns the pages used.
+    pub fn put_image(chip: &mut Chip, start: u32, img: &[u8], bad: &[u32]) -> Vec<u32> {
+        let mut used = vec![];
+        let mut p = start;
+        for chunk in img.chunks(2048) {
+            while bad.contains(&(p / 64)) {
+                p = (p / 64 + 1) * 64;
+            }
+            chip.pages.insert(p, enc(chunk));
+            used.push(p);
+            p += 1;
+        }
+        used
+    }
+
+    /// The DBBT at page 256 listing `bad`.
+    pub fn put_dbbt(chip: &mut Chip, bad: &[u32]) {
+        let mut h = vec![0u8; 2048];
+        h[4..8].copy_from_slice(&DBBT_FINGERPRINT.to_le_bytes());
+        h[8..12].copy_from_slice(&0x0100_0000u32.to_le_bytes());
+        h[16..20].copy_from_slice(&u32::from(!bad.is_empty()).to_le_bytes());
+        chip.pages.insert(256, enc(&h));
+        let mut l = vec![0u8; 2048];
+        l[4..8].copy_from_slice(&(bad.len() as u32).to_le_bytes());
+        for (i, b) in bad.iter().enumerate() {
+            l[8 + 4 * i..12 + 4 * i].copy_from_slice(&b.to_le_bytes());
+        }
+        chip.pages.insert(260, enc(&l));
+    }
+
+    /// An HP-shaped image of `len` bytes with `dcd`, the rest a pattern.
+    pub fn hp_image(len: usize, dcd: &[u8], seed: u8) -> Vec<u8> {
+        let mut img = first_page(len as u32, dcd);
+        img.resize(len, 0);
+        for (i, b) in img.iter_mut().enumerate().skip(2048) {
+            *b = (i as u8).wrapping_mul(seed) ^ (i >> 11) as u8;
+        }
+        img
+    }
+
+    struct Ram {
+        bus: Rec,
+        mem: BTreeMap<u32, u8>,
+    }
+    impl Bus for Ram {
+        fn read(&mut self, a: u32, w: u8) -> u32 {
+            self.bus.read(a, w)
+        }
+        fn write(&mut self, a: u32, w: u8, v: u32) {
+            self.bus.write(a, w, v)
+        }
+    }
+    impl Memory for Ram {
+        fn copy_to(&mut self, addr: u32, data: &[u8]) {
+            for (i, b) in data.iter().enumerate() {
+                self.mem.insert(addr + i as u32, *b);
+            }
+        }
+    }
+    fn ram() -> Ram {
+        Ram { bus: Rec::default(), mem: BTreeMap::new() }
+    }
+    fn copied(r: &Ram, start: u32, len: usize) -> Vec<u8> {
+        (0..len).map(|i| *r.mem.get(&(start + i as u32)).unwrap_or(&0xEE)).collect()
+    }
+
+    #[test]
+    fn loads_an_image_across_a_bad_block_with_bit_errors() {
+        let cfg = g2();
+        let d = mkdcd(&[(0xCC, 4, &[0x020C_4068, 0xffff_ffff]), (0xCF, 4, &[0x021B_001C, 0x4000])]);
+        let img = hp_image(100 * 2048 + 777, &d, 3);
+        let mut chip = Chip::default();
+        put_dbbt(&mut chip, &[13, 2018]);
+        let used = put_image(&mut chip, 768, &img, &[13]);
+        assert!(used.contains(&(14 * 64)) && !used.iter().any(|p| p / 64 == 13));
+        // Bit errors in two pages (≤ 4 per block).
+        for (p, b) in [(used[0], 5usize), (used[70], 1000), (used[70], 2070)] {
+            chip.pages.get_mut(&p).unwrap()[b] ^= 0x41;
+        }
+        let mut r = Reader::new(&cfg).unwrap();
+        let bad = load_dbbt(&cfg, &mut r, &mut chip).unwrap();
+        assert_eq!(&bad.list[..bad.n], &[13, 2018]);
+        let mut m = ram();
+        let entry = load(cfg.fw[0], &mut r, &mut chip, &mut m, &bad, 100).unwrap();
+        assert_eq!(entry, 0x8000_0800);
+        assert_eq!(copied(&m, 0x8000_0000, img.len()), img);
+        assert!(!m.mem.contains_key(&(0x8000_0000 + img.len() as u32)), "nothing past the length");
+        assert_eq!(m.bus.writes, vec![(0x020C_4068, 4, 0xffff_ffff)], "the DCD ran");
+        assert!(!chip.reads.iter().any(|p| p / 64 == 13), "the bad block was never read");
+    }
+
+    #[test]
+    fn every_failure_stops_before_the_jump() {
+        let cfg = g2();
+        let good_dcd = mkdcd(&[(0xCC, 4, &[0x020C_4068, 1])]);
+        let mut r = Reader::new(&cfg).unwrap();
+        // A DCD writing the SRC (the boot-mode registers): refused, nothing ran, nothing copied.
+        let bad_dcd = mkdcd(&[(0xCC, 4, &[0x020C_4068, 1]), (0xCC, 4, &[0x020D_8044, 1 << 30])]);
+        let mut chip = Chip::default();
+        put_image(&mut chip, 768, &hp_image(4 * 2048, &bad_dcd, 1), &[]);
+        let mut m = ram();
+        let e = load(cfg.fw[0], &mut r, &mut chip, &mut m, &BadBlocks::NONE, 10);
+        assert_eq!(e, Err(BootError::Dcd(DcdError::Address)));
+        assert!(m.bus.writes.is_empty() && m.mem.is_empty());
+        // An uncorrectable page in the middle.
+        let mut chip = Chip::default();
+        let used = put_image(&mut chip, 768, &hp_image(10 * 2048, &good_dcd, 2), &[]);
+        for b in [100usize, 200, 300, 400, 500] {
+            chip.pages.get_mut(&used[5]).unwrap()[b] ^= 1;
+        }
+        let mut m = ram();
+        assert_eq!(
+            load(cfg.fw[0], &mut r, &mut chip, &mut m, &BadBlocks::NONE, 10),
+            Err(BootError::Uncorrectable(used[5]))
+        );
+        // An image longer than the FCB says.
+        let mut chip = Chip::default();
+        put_image(&mut chip, 4736, &hp_image(176 * 2048, &good_dcd, 2), &[]);
+        let mut m = ram();
+        assert_eq!(
+            load(cfg.fw[1], &mut r, &mut chip, &mut m, &BadBlocks::NONE, 10),
+            Err(BootError::Image(ImageError::Length))
+        );
+        // Nothing there (erased), and a controller that does not answer.
+        let mut chip = Chip::default();
+        let mut m = ram();
+        assert_eq!(
+            load(cfg.fw[0], &mut r, &mut chip, &mut m, &BadBlocks::NONE, 10),
+            Err(BootError::Image(ImageError::NoIvt))
+        );
+        chip.dead = true;
+        assert_eq!(load(cfg.fw[0], &mut r, &mut chip, &mut m, &BadBlocks::NONE, 10), Err(BootError::Read(768)));
+        // A DBBT listing too many blocks.
+        let mut chip = Chip::default();
+        put_dbbt(&mut chip, &(100..140).collect::<Vec<u32>>());
+        assert_eq!(load_dbbt(&cfg, &mut r, &mut chip), Err(BootError::Dbbt));
+        // No DBBT at all: no bad block.
+        let mut chip = Chip::default();
+        assert_eq!(load_dbbt(&cfg, &mut r, &mut chip), Ok(BadBlocks::NONE));
+    }
+
+    #[test]
+    fn the_self_test_finds_the_loader_and_rejects_a_mismatch() {
+        let cfg = g2();
+        let mut r = Reader::new(&cfg).unwrap();
+        let own: Vec<u8> = (0..2048).map(|i| (i % 253) as u8).collect();
+        let own_arr: [u8; 2048] = own.clone().try_into().unwrap();
+        let mut chip = Chip::default();
+        chip.pages.insert(2 * 64 + 1, enc(&own));
+        assert_eq!(self_test(&cfg, &mut r, &mut chip, &own_arr), Some(2));
+        let mut other = own.clone();
+        other[100] ^= 1;
+        let mut chip = Chip::default();
+        chip.pages.insert(1, enc(&other));
+        assert_eq!(self_test(&cfg, &mut r, &mut chip, &own_arr), None);
+        let mut chip = Chip { dead: true, ..Default::default() };
+        assert_eq!(self_test(&cfg, &mut r, &mut chip, &own_arr), None);
+    }
+}

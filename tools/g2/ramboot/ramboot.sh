@@ -19,7 +19,9 @@
 # --no-console stops after step 6, U-Boot up (tools/g2/backup/backup.sh opens the console and
 # the data port itself). The kit may be the read-only NAND backup kit (tools/g2/backup): the
 # same RAM boot, its Linux reads the NAND (and writes nothing); or the NAND restore kit (phase 3,
-# tools/g2/restore): its Linux can write block 3 alone, when restore.sh asks; the plan says so.
+# tools/g2/restore): its Linux can write block 3 alone, when restore.sh asks; or the NAND install
+# kit (phase 4a, tools/g2/install): blocks 0..3, when install.sh or uninstall.sh asks; the plan
+# says so.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
@@ -31,7 +33,7 @@ while [ $# -gt 0 ]; do
         --kit) KIT=$2; shift 2 ;;
         --dry-run) DRY=1; shift ;;
         --no-console) CONSOLE=0; shift ;;
-        -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -59,7 +61,14 @@ DTB=imx6ull-hp-prime-g2.dtb
 DTB_WHAT="device tree (NAND controller disabled)"
 LINUX_WHAT="Linux then gives a root shell on the same USB cable, and the Pr1sme launcher appears on the
   screen. Nothing is written to the NAND, the fuses or the PMIC."
-if [ -f "$KIT/imx6ull-hp-prime-g2-restore.dtb" ]; then
+if [ -f "$KIT/imx6ull-hp-prime-g2-install.dtb" ]; then
+    DTB=imx6ull-hp-prime-g2-install.dtb
+    DTB_WHAT="device tree (NAND read-only but blocks 0..3)"
+    LINUX_WHAT="THE NAND INSTALL KIT (phase 4a): Linux reads the calculator's NAND and can write FOUR blocks,
+  0..3 (the boot ROM's four FCB copies), and only when tools/g2/install/install.sh or uninstall.sh
+  sends them after you type INSTALL LOADER or UNINSTALL LOADER. The kernel refuses every other
+  write, erase and bad-block mark (tools/g2/check). Nothing is written to the fuses or the PMIC."
+elif [ -f "$KIT/imx6ull-hp-prime-g2-restore.dtb" ]; then
     DTB=imx6ull-hp-prime-g2-restore.dtb
     DTB_WHAT="device tree (NAND read-only but block 3)"
     LINUX_WHAT="THE NAND RESTORE KIT (phase 3): Linux reads the calculator's NAND and can write ONE block,
