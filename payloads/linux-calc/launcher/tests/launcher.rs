@@ -877,12 +877,123 @@ fn exam_mode_drops_kept_apps_it_blocks() {
     assert_eq!(h.kept(), 1, "Shell is blocked in exams: its state is dropped; Calc stays");
 }
 
-// ---- restart to HP OS ----
+// ---- restart Pr1sme ----
 
-/// Settings > System, the selection on "Restart to HP OS" (under "Reset settings").
-fn restart_row(h: &mut Host) {
+/// Settings > System, the selection on "Restart Pr1sme" (under "Reset settings").
+fn prisme_row(h: &mut Host) {
     pinned_settings(h);
     h.handle(key(Key::D3));
+    h.handle(key(Key::Down));
+}
+
+#[test]
+fn golden_restart_prisme_asks_first() {
+    for (theme, name) in [(LIGHT, "light"), (DARK, "dark")] {
+        let mut h = host(theme);
+        prisme_row(&mut h);
+        golden(&h, &format!("settings-prisme-{name}.png"));
+        assert_eq!(h.handle(key(Key::Enter)), HostAction::Redraw, "Enter only asks");
+        assert!(!h.restart_requested());
+        golden(&h, &format!("settings-prisme-ask-{name}.png"));
+        assert_eq!(h.handle(key(Key::Esc)), HostAction::Redraw, "Esc cancels");
+        assert!(!h.restart_requested());
+        assert_eq!(h.app_name(), Some("Settings"), "still in Settings");
+        h.handle(key(Key::Enter));
+        h.take_log();
+        assert_eq!(h.handle(key(Key::Enter)), HostAction::RestartPr1sme, "Enter confirms");
+        assert_eq!(h.restart(), Some(Ended::RestartPr1sme), "not a restart of the calculator");
+        assert!(h.take_log().iter().any(|l| l == "restart of Pr1sme requested"), "logged");
+    }
+}
+
+#[test]
+fn restart_prisme_soft_keys_cancel_and_ok() {
+    let mut h = host(LIGHT);
+    prisme_row(&mut h);
+    h.handle(key(Key::Enter));
+    h.handle(tap(4 * 53 + 20, 235)); // "cancel"
+    assert!(!h.restart_requested());
+    h.handle(key(Key::Enter));
+    assert_eq!(h.handle(tap(5 * 53 + 20, 235)), HostAction::RestartPr1sme, "OK");
+}
+
+#[test]
+fn restart_prisme_is_not_offered_during_an_exam() {
+    let mut h = host(LIGHT);
+    h.sys.exam_cfg.data = prisme_ui::system::ExamData::Hide;
+    h.sys.exam = true;
+    h.tick(); // the exam starts: files hidden
+    prisme_row(&mut h);
+    for k in [Key::Enter, Key::Enter, Key::Down, Key::Enter, Key::Enter, Key::Down, Key::Enter, Key::Enter] {
+        let a = h.handle(key(k));
+        assert!(!matches!(a, HostAction::RestartPr1sme | HostAction::RestartToHpOs | HostAction::RestartToUsbLoading));
+    }
+    assert!(!h.restart_requested(), "the row is information, not a choice");
+    assert!(h.sys.exam && !h.fs().borrow().exists("/home/user/notes.txt"), "the exam goes on, files stay hidden");
+}
+
+/// An app asking anyway (not Settings) is refused during an exam: a restart would end it and
+/// the next start would bring hidden files back. The refusal is logged.
+#[test]
+fn the_host_refuses_a_restart_of_prisme_during_an_exam() {
+    struct Restarter;
+    impl prisme_ui::App for Restarter {
+        fn name(&self) -> &str {
+            "Restarter"
+        }
+        fn softkeys(&self, _: &System) -> [&str; 6] {
+            [""; 6]
+        }
+        fn handle(&mut self, _: Event, _: &mut System) -> prisme_ui::AppAction {
+            prisme_ui::AppAction::RestartPr1sme
+        }
+        fn softkey(&mut self, _: usize, _: &mut System) -> prisme_ui::AppAction {
+            prisme_ui::AppAction::None
+        }
+        fn draw(&self, _: &mut Framebuffer, _: &System) {}
+    }
+    let mut h = host(LIGHT);
+    h.sys.exam_cfg.data = prisme_ui::system::ExamData::Hide;
+    h.sys.exam = true;
+    h.tick();
+    h.take_log();
+    h.open_app(Box::new(Restarter));
+    assert_eq!(h.handle(key(Key::D1)), HostAction::Redraw);
+    assert!(!h.restart_requested());
+    assert!(h.take_log().iter().any(|l| l == "restart of Pr1sme refused: exam mode is on"), "logged");
+    assert!(h.sys.exam && !h.fs().borrow().exists("/home/user/notes.txt"), "the exam goes on, files stay hidden");
+}
+
+#[test]
+fn run_loop_returns_restart_prisme_and_stops_reading_events() {
+    let mut p = Headless::new();
+    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Enter).tap_key(Key::Enter);
+    p.tap_key(Key::D1); // never read: the loop has returned
+    assert_eq!(run(&mut p, LIGHT), Ended::RestartPr1sme);
+    let mut p = Headless::new();
+    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Enter).tap_key(Key::Esc);
+    assert_eq!(run(&mut p, LIGHT), Ended::Closed, "cancelled: the loop ends when the platform closes");
+}
+
+/// The files outlive the restart: the next run on the same filesystem sees what the first
+/// wrote, as the device's next `pr1sme` does on `/var/lib/pr1sme`.
+#[test]
+fn files_survive_a_restart_of_prisme() {
+    let fs = prisme_fs::shared();
+    fs.borrow_mut().write("/home/user/kept.txt", "kept", false).unwrap();
+    let mut p = Headless::new();
+    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Enter).tap_key(Key::Enter);
+    assert_eq!(prisme_launcher::run_with_fs(&mut p, LIGHT, fs.clone()), Ended::RestartPr1sme);
+    let mut p = Headless::new();
+    assert_eq!(prisme_launcher::run_with_fs(&mut p, LIGHT, fs.clone()), Ended::Closed);
+    assert_eq!(fs.borrow().read("/home/user/kept.txt").unwrap(), "kept");
+}
+
+// ---- restart to HP OS ----
+
+/// Settings > System, the selection on "Restart to HP OS" (under "Restart Pr1sme").
+fn restart_row(h: &mut Host) {
+    prisme_row(h);
     h.handle(key(Key::Down));
 }
 
@@ -965,11 +1076,13 @@ fn the_host_refuses_a_restart_during_an_exam() {
 #[test]
 fn run_loop_returns_restart_and_stops_reading_events() {
     let mut p = Headless::new();
-    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Enter).tap_key(Key::Enter);
+    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Down);
+    p.tap_key(Key::Enter).tap_key(Key::Enter);
     p.tap_key(Key::D1); // never read: the loop has returned
     assert_eq!(run(&mut p, LIGHT), Ended::RestartToHpOs);
     let mut p = Headless::new();
-    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Enter).tap_key(Key::Esc);
+    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Down);
+    p.tap_key(Key::Enter).tap_key(Key::Esc);
     assert_eq!(run(&mut p, LIGHT), Ended::Closed, "cancelled: the loop ends when the platform closes");
 }
 
@@ -1061,12 +1174,12 @@ fn the_host_refuses_usb_loading_during_an_exam() {
 #[test]
 fn run_loop_returns_usb_loading_and_stops_reading_events() {
     let mut p = Headless::new();
-    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Down);
+    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Down).tap_key(Key::Down);
     p.tap_key(Key::Enter).tap_key(Key::Enter);
     p.tap_key(Key::D1); // never read: the loop has returned
     assert_eq!(run(&mut p, LIGHT), Ended::RestartToUsbLoading);
     let mut p = Headless::new();
-    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Down);
+    p.tap_key(Key::D8).tap_key(Key::D3).tap_key(Key::Down).tap_key(Key::Down).tap_key(Key::Down);
     p.tap_key(Key::Enter).tap_key(Key::Esc);
     assert_eq!(run(&mut p, LIGHT), Ended::Closed, "cancelled: the loop ends when the platform closes");
 }

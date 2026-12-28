@@ -46,6 +46,9 @@ The simulator is for speed, not fidelity. These are checked on the emulator (tie
 - Touch: the mouse is precise and noiseless; a finger is not.
 - Timing: the PC is much faster. Don't judge performance here.
 - Suspend: shown as a black screen until a key; no real power state.
+- Settings > System > Restart Pr1sme: the launcher starts again inside the simulator (it prints
+  `Simulator: restarting Pr1sme (files kept).`), on the same files; settings and apps start
+  fresh, as on the device.
 - Settings > System > Restart to HP OS: there is no HP OS here; the simulator prints
   `Simulator: this would restart the calculator into HP OS` and closes, as Pr1sme would.
 - Settings > System > USB loading mode: no boot ROM here either; the simulator prints

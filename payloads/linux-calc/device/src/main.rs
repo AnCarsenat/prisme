@@ -3,7 +3,9 @@
 //! launcher until SIGTERM or SIGINT, or until the user asks to restart into HP OS (Settings >
 //! System): then it syncs the files and exits with [`EXIT_RESTART_HP_OS`], which the session
 //! script (`/usr/sbin/pr1sme-session`) turns into a reboot. Restart into USB loading mode is the
-//! same with [`EXIT_RESTART_USB_LOADING`] (the script runs `reboot -s`). See
+//! same with [`EXIT_RESTART_USB_LOADING`] (the script runs `reboot -s`). Restart Pr1sme exits
+//! with [`EXIT_RESTART_PRISME`] after the same sync: the script starts `pr1sme` again at once,
+//! no reboot. See
 //! `payloads/linux-calc/README.md`.
 //!
 //! ```text
@@ -33,6 +35,11 @@ pub const EXIT_RESTART_HP_OS: u8 = 10;
 /// `pr1sme-reboot-usb` driver sets the chip's boot-mode override and the watchdog resets it.
 /// Keep both in step.
 pub const EXIT_RESTART_USB_LOADING: u8 = 11;
+
+/// Exit status meaning "start Pr1sme again" (Settings > System > Restart Pr1sme). The session
+/// script reboots nothing on it: it logs the request and exits at once, and init starts it (and
+/// `pr1sme`) again. The files stay where they are (`/var/lib/pr1sme`). Keep both in step.
+pub const EXIT_RESTART_PRISME: u8 = 12;
 
 struct Args {
     dark: bool,
@@ -119,6 +126,11 @@ fn main() -> ExitCode {
         prisme_launcher::Ended::Closed => {
             log!("stopped");
             ExitCode::SUCCESS
+        }
+        prisme_launcher::Ended::RestartPr1sme => {
+            sync_files();
+            log!("restart of Pr1sme: files synced, exit {EXIT_RESTART_PRISME}");
+            ExitCode::from(EXIT_RESTART_PRISME)
         }
         prisme_launcher::Ended::RestartToHpOs => {
             sync_files();
@@ -278,5 +290,84 @@ mod tests {
         let branch = &script[at..at + script[at..].find("\nfi").expect("its branch ends")];
         assert!(branch.contains("exec reboot -h"), "HP OS: `reboot -h`, never the USB loading mode: {branch}");
         assert!(![0, 1, 2, EXIT_RESTART_HP_OS].contains(&EXIT_RESTART_USB_LOADING));
+    }
+
+    /// Runs the image's `pr1sme-session` with a stand-in `pr1sme` that exits with `status`,
+    /// and stand-ins for `reboot` and `sleep` (they only record their arguments), on a fake
+    /// framebuffer. Returns the script's exit status, the commands it ran and what it printed.
+    #[cfg(unix)]
+    fn session_script(status: u8) -> (Option<i32>, Vec<String>, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tools/image/external/board/common/rootfs-overlay/usr/sbin/pr1sme-session"
+        );
+        let dir = std::env::temp_dir().join(format!("pr1sme-session-{}-{status}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(dir.join("fb0"), b"").unwrap();
+        let calls = dir.join("calls");
+        let stub = |name: &str, body: String| {
+            let p = bin.join(name);
+            std::fs::write(
+                &p,
+                format!(
+                    "#!/bin/sh
+{body}
+"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        for name in ["reboot", "sleep"] {
+            stub(name, format!("echo \"{name} $*\" >> '{}'", calls.display()));
+        }
+        stub("pr1sme", format!("echo \"pr1sme $*\" >> '{}'; exit {status}", calls.display()));
+        // The script sets its own PATH and runs /usr/bin/pr1sme: a copy that finds the
+        // stand-ins first (never this machine's `reboot`) and reads no /etc/default/pr1sme.
+        let text = std::fs::read_to_string(script).unwrap();
+        let path_line = "export PATH=/usr/bin:/bin:/usr/sbin:/sbin";
+        assert!(text.contains(path_line), "the stand-ins must come first in the script's PATH");
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let text = text
+            .replace(path_line, &format!("export PATH='{path}'"))
+            .replace("/usr/bin/pr1sme", &bin.join("pr1sme").display().to_string())
+            .replace("/etc/default/pr1sme", &dir.join("none").display().to_string())
+            .replace("exec reboot ", &format!("exec '{}' ", bin.join("reboot").display()));
+        let copy = dir.join("pr1sme-session");
+        std::fs::write(&copy, text).unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .arg(&copy)
+            .env("PRISME_FB", dir.join("fb0"))
+            .env("HOME", &dir)
+            .output()
+            .unwrap();
+        let ran = std::fs::read_to_string(&calls).unwrap_or_default().lines().map(String::from).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        (out.status.code(), ran, String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Each status does what the README's table says: 10 and 11 reboot (HP OS, USB loading
+    /// mode), 12 restarts Pr1sme at once (no reboot, no pause), anything else restarts it after
+    /// a second.
+    #[cfg(unix)]
+    #[test]
+    fn the_session_script_acts_on_each_exit_status() {
+        let (code, ran, out) = session_script(EXIT_RESTART_PRISME);
+        assert_eq!(code, Some(0));
+        assert_eq!(ran, ["pr1sme "], "no reboot, no pause: init starts it again at once");
+        assert!(out.contains("restart of Pr1sme requested"), "{out}");
+        let (_, ran, _) = session_script(EXIT_RESTART_HP_OS);
+        assert_eq!(ran, ["pr1sme ", "reboot -h"]);
+        let (_, ran, _) = session_script(EXIT_RESTART_USB_LOADING);
+        assert_eq!(ran, ["pr1sme ", "reboot -s"]);
+        for status in [0, 1, 2] {
+            let (_, ran, out) = session_script(status);
+            assert_eq!(ran, ["pr1sme ", "sleep 1"], "status {status}: a pause, never a reboot");
+            assert!(out.contains(&format!("exited with status {status}; restarting")), "{out}");
+        }
+        assert!(![0, 1, 2, EXIT_RESTART_HP_OS, EXIT_RESTART_USB_LOADING].contains(&EXIT_RESTART_PRISME));
     }
 }

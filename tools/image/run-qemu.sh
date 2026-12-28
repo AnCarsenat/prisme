@@ -15,8 +15,10 @@
 # present, neither the driver nor a script going round it can read it: Landlock), kills pr1sme
 # and waits for init to start it again. It opens the Shell app (key 5), whose real shell runs a
 # command typed on the keyboard (`expr 6 "*" 7`, `pwd`) into a file the serial shell reads
-# back. Then it chooses Settings > System > Restart to HP OS
-# with the keyboard (Shift+Home, 3, Down, Enter, Enter): pr1sme exits 10, pr1sme-session
+# back. Then it chooses Settings > System > Restart Pr1sme with the keyboard (Shift+Home, 3,
+# Down, Enter, Enter): pr1sme exits 12 and pr1sme-session starts it again, without a reboot (a
+# file in /tmp and the apps' files are kept). Then Settings > System > Restart to HP OS
+# (Shift+Home, 3, Down, Down, Enter, Enter): pr1sme exits 10, pr1sme-session
 # reboots, the i.MX watchdog resets the emulated chip and QEMU boots the image again (a
 # fresh initramfs: a file left in /tmp is gone). Then Settings > System > USB loading mode
 # (pr1sme exits 11, `reboot -s`): the kernel logs SRC_GPR9 = 0x20 and SRC_GPR10 bit 28 read back
@@ -186,16 +188,36 @@ send "echo SHELL-\$(head -n 1 /tmp/shell-out) \$(tail -n 1 /tmp/shell-out)"
 wait_for "^SHELL-42 /var/lib/pr1sme/home/user"
 echo "run-qemu: the Shell app ran a real shell (typed on the keyboard, in the home folder)"
 
-# Restart to HP OS, through the real UI: the PC keyboard's Tab is Shift (Shift+Home: Settings).
+# Restart Pr1sme, through the real UI: the PC keyboard's Tab is Shift (Shift+Home: Settings;
+# 3, Down: System > Restart Pr1sme). pr1sme syncs and exits 12, pr1sme-session starts it again
+# at once: no reboot, so /tmp and the apps' files are still there.
+send "echo before > /tmp/restart-marker; echo kept > /var/lib/pr1sme/home/user/restart.txt; echo MARKED0"
+wait_for "^MARKED0"
+for k in tab home 3 down ret; do monitor "sendkey $k"; done
+sleep 1
+grep -q "restart of Pr1sme requested" "$LOG" && fail "the restart of Pr1sme did not ask first"
+monitor "sendkey ret"
+wait_for "pr1sme: restart of Pr1sme: files synced, exit 12"
+wait_for "pr1sme-session: restart of Pr1sme requested; starting it again"
+wait_for "pr1sme: started" 3
+grep -q "reboot: Restarting" "$LOG" && fail "the restart of Pr1sme rebooted the machine"
+send "test -e /tmp/restart-marker && grep -q kept /var/lib/pr1sme/home/user/restart.txt && echo KEPT-\$((40+2))"
+wait_for "^KEPT-42"
+send "rm /var/lib/pr1sme/home/user/restart.txt; echo CLEANED"
+wait_for "^CLEANED"
+sleep 2   # the launcher's first frame
+echo "run-qemu: Settings > Restart Pr1sme started it again (no reboot, files kept)"
+
+# Restart to HP OS, through the real UI (Shift+Home, 3, Down, Down, Enter, Enter).
 send "echo before > /tmp/restart-marker; echo MARKED"
 wait_for "^MARKED"
-for k in tab home 3 down ret; do monitor "sendkey $k"; done
+for k in tab home 3 down down ret; do monitor "sendkey $k"; done
 sleep 1
 grep -q "restart to HP OS requested" "$LOG" && fail "the restart did not ask first"
 monitor "sendkey ret"
 wait_for "pr1sme: restart to HP OS: files synced, exit 10"
 wait_for "pr1sme-session: restart to HP OS requested; rebooting"
-wait_for "pr1sme: started" 3
+wait_for "pr1sme: started" 4
 send ""   # the serial shell of the new boot (askfirst)
 sleep 1
 send "test -e /tmp/restart-marker || echo FRESH-\$((40+2))"
@@ -203,7 +225,7 @@ wait_for "^FRESH-42"
 echo "run-qemu: Settings > Restart to HP OS rebooted the machine (watchdog reset, fresh boot)"
 grep -a -E "restart to HP OS|reboot: Restarting" "$LOG" | tr -d '\r' | sed 's/^/  /'
 
-# Restart into USB loading mode, through the real UI (Shift+Home, 3, Down, Down, Enter, Enter):
+# Restart into USB loading mode, through the real UI (Shift+Home, 3, Down x3, Enter, Enter):
 # pr1sme exits 11, pr1sme-session runs `reboot -s`, the kernel's pr1sme-reboot-usb sets the SRC
 # boot-mode override (its line shows the registers read back) and the watchdog resets the chip.
 # QEMU has no boot ROM: it boots the image again, which proves the normal restart still works.
@@ -213,7 +235,7 @@ send "dmesg | grep -q 'pr1sme-reboot-usb: restart command .usb. (reboot -s) ente
 wait_for "^USB-DRIVER-OK"
 send "echo before > /tmp/restart-marker; echo MARKED2"
 wait_for "^MARKED2"
-for k in tab home 3 down down ret; do monitor "sendkey $k"; done
+for k in tab home 3 down down down ret; do monitor "sendkey $k"; done
 sleep 1
 grep -q "restart into USB loading mode requested" "$LOG" && fail "the USB loading restart did not ask first"
 monitor "sendkey ret"
@@ -222,7 +244,7 @@ wait_for "pr1sme-session: restart into USB loading mode requested; rebooting"
 wait_for "pr1sme-reboot-usb: restarting into USB loading mode (SRC_GPR9=0x00000020 SRC_GPR10=0x1"
 grep -a "pr1sme-reboot-usb: restarting" "$LOG" | grep -q "SRC_SCR=0x[0-9a-f]*[13579bdf])" ||
     fail "SRC_SCR warm_rst_enable (bit 0) not set before the reset"
-wait_for "pr1sme: started" 4
+wait_for "pr1sme: started" 5
 send ""
 sleep 1
 send "test -e /tmp/restart-marker || echo FRESH2-\$((40+2))"
@@ -248,13 +270,13 @@ echo "run-qemu: reboot --help works; -x, -s -h, usb and -f are refused"
 send "reboot"
 wait_for "^reboot: restarting into USB loading mode"
 wait_for "pr1sme-reboot-usb: restarting into USB loading mode (SRC_GPR9=0x00000020" 2
-wait_for "pr1sme: started" 5
+wait_for "pr1sme: started" 6
 echo "run-qemu: reboot (no option = -s) restarted through the USB loading mode"
 send ""
 sleep 1
 send "reboot -h"
 wait_for "^reboot: restarting to HP OS"
-wait_for "pr1sme: started" 6
+wait_for "pr1sme: started" 7
 [ "$(grep -c "pr1sme-reboot-usb: restarting" "$LOG" || true)" = 2 ] || fail "reboot -h set the USB loading mode"
 echo "run-qemu: reboot -h restarted the machine without the boot-mode override"
 
@@ -266,14 +288,14 @@ sleep 2
 type_keys 'reboot'
 monitor "sendkey ret"
 wait_for "pr1sme-reboot-usb: restarting into USB loading mode (SRC_GPR9=0x00000020" 3
-wait_for "pr1sme: started" 7
+wait_for "pr1sme: started" 8
 sleep 3
 monitor "sendkey 5"
 wait_for "pr1sme: shell: started (pid" 3
 sleep 2
 type_keys 'reboot -h'
 monitor "sendkey ret"
-wait_for "pr1sme: started" 8
+wait_for "pr1sme: started" 9
 [ "$(grep -c "pr1sme-reboot-usb: restarting" "$LOG" || true)" = 3 ] || fail "reboot -h from the Shell app set the USB loading mode"
 echo "run-qemu: reboot and reboot -h work from the Shell app's real shell"
 
@@ -304,7 +326,7 @@ wait_for "pr1sme-poweroff: no power-off driver"
 wait_for "pr1sme: off: the calculator is still on; screen off instead"
 monitor "sendkey right"   # wakes the screen
 sleep 2
-[ "$(grep -c "pr1sme: started" "$LOG" || true)" = 8 ] || fail "pr1sme restarted after the failed power-off"
+[ "$(grep -c "pr1sme: started" "$LOG" || true)" = 9 ] || fail "pr1sme restarted after the failed power-off"
 send "pidof pr1sme > /dev/null && echo STILL-ON-\$((40+2))"
 wait_for "^STILL-ON-42"
 echo "run-qemu: Shift+On asks first; without a power-off driver pr1sme stays on (screen off, a key wakes it)"

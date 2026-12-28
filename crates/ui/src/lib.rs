@@ -66,6 +66,11 @@ pub enum AppAction {
     Exit,
     /// Open the Toolbox over the app (a soft key standing in for the Toolbox key).
     Toolbox,
+    /// Close Pr1sme and start it again, the calculator staying on (Settings > System > Restart
+    /// Pr1sme, after the user confirmed). Refused during exam mode, like
+    /// [`AppAction::RestartToHpOs`]: on the device `pr1sme` syncs the files and exits with its
+    /// own code, and the session script starts it again at once (no reboot).
+    RestartPr1sme,
     /// Close Pr1sme and restart the calculator into HP OS (Settings > System, after the user
     /// confirmed). The host refuses it during exam mode. On the device the launcher returns,
     /// `pr1sme` syncs the files and exits with its restart code, and the session script
