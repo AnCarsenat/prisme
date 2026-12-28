@@ -1,6 +1,17 @@
 #!/bin/sh
-# The display values built into this kit (tools/image/build.sh g2 with a g2-display.txt), if
-# any: applied before Pr1sme starts. Without /etc/pr1sme-display.conf, nothing happens.
+# The display at boot, before Pr1sme starts:
+# - with /etc/pr1sme-display.conf (tools/image/build.sh g2 with a g2-display.txt): its values,
+#   applied with one display off/on cycle;
+# - without it: one display off/on cycle with the kernel's defaults. On the user's G2 the
+#   panel stayed white after the very first setup following RESET (contrast and brightness
+#   128 written at power-up, 2026-12-28), and the same values were shown correctly after an
+#   off/on cycle (`pr1sme-display apply`); so the boot always does that cycle once.
 case ${1:-start} in
-    start) [ ! -f /etc/pr1sme-display.conf ] || /usr/sbin/pr1sme-display --boot ;;
+    start)
+        if [ -f /etc/pr1sme-display.conf ]; then
+            /usr/sbin/pr1sme-display --boot
+        else
+            /usr/sbin/pr1sme-display apply > /dev/null 2>&1 || true
+        fi
+        ;;
 esac
