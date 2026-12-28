@@ -50,7 +50,7 @@ for sym in MTD_UBI UBIFS_FS JFFS2_FS MTD_BLOCK MTD_TESTS MTD_CMDLINE_PARTS MTD_P
     expect "kernel with $sym: refused" 1 "CONFIG_$sym=y is forbidden" -- "$BK" "${B[@]}" --dry-run --kit "$T/k$sym"
 done
 
-mk patch; sed -i '0,/return -EROFS;/s//return 0;/' "$T/patch/nand-readonly.patch"; reseal patch
+mk patch; sed -i '0,/^+\t\treturn -EROFS;/s//+\t\treturn 0;/' "$T/patch/nand-readonly.patch"; reseal patch
 expect "patch with a guard weakened: refused" 1 "does not start by returning -EROFS" -- "$BK" "${B[@]}" --dry-run --kit "$T/patch"
 
 mk bb; echo "CONFIG_NANDWRITE=y" >> "$T/bb/busybox.config"; reseal bb
