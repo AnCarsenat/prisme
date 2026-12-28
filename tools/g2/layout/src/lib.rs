@@ -16,10 +16,12 @@
 //! - bad blocks: marker bytes explained (an FCB copy, a written page) or not (bad);
 //! - a coarse erased/used map of every block.
 //!
-//! The tool opens the image read-only and writes nothing but its report.
+//! The tool opens the image read-only and writes nothing but its report. `--diff A B`
+//! ([`diff`]) compares two backups block by block (phase 4 evidence).
 
 pub mod analysis;
 pub mod bch;
+pub mod diff;
 pub mod flash;
 pub mod geometry;
 pub mod report;

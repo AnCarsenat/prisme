@@ -25,6 +25,7 @@ members = [
     "tools/g2/backup",
     "tools/g2/check",
     "tools/g2/layout",
+    "tools/recovery/g2-restore",
     "tools/sim",
 ]
 

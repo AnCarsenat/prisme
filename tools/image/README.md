@@ -144,6 +144,23 @@ the backup kit's MTD options and patch plus `nandsim` (a simulated NAND), BusyBo
 a write prober; [`tools/g2/backup/tests/qemu-readonly-test.sh`](../g2/backup/tests/qemu-readonly-test.sh)
 boots it and proves the read-only layers on a running kernel and the whole backup pipeline.
 
+### The NAND restore kit (phase 3, writes block 3 only)
+
+`tools/image/build.sh g2-restore` builds the **NAND restore kit** in its own output,
+`~/.cache/prisme/image/out-g2-restore/kit` (the RAM-boot and backup kits are untouched): the backup
+kit with one change, a write window of block 3 (the fourth FCB copy):
+[`external/board/g2-restore`](external/board/g2-restore) and the kernel patch and tree in
+[`platform/nand/g2-write-window`](../../platform/nand/g2-write-window) (applied instead of the
+read-only patch), and `pr1sme-nandrestore` ([`tools/recovery/g2-restore`](../recovery/g2-restore))
+on the data port. The kit adds `busybox.config` and `nand-write-window.patch`; `build.sh` checks
+every window line of the patch is in the built kernel and that the read-only patch is not, then
+`tools/g2/check.sh` the whole kit ([`tools/g2/restore`](../g2/restore)).
+
+`tools/image/build.sh qemu-nandrestore` builds a **test image, never a kit**: the QEMU kernel with
+the restore kit's MTD options and window patch plus `nandsim`, BusyBox, the restore tool and a
+window prober; [`tools/g2/restore/tests/qemu-restore-test.sh`](../g2/restore/tests/qemu-restore-test.sh)
+boots it and proves the window on a running kernel and the whole restore pipeline.
+
 ## For CI (advice, not wired in)
 
 A full build is too slow for every pull request. Suggested: a separate workflow (nightly and on

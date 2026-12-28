@@ -1,7 +1,9 @@
 # Installing Pr1sme on the G2: chain-load design (phase 4 input)
 
-> Status: **design, nothing implemented, nothing written to any calculator.** Input for phases 3
-> (prove a restore) and 4 (install) of "Writing Pr1sme to the calculator" (`docs/ROADMAP.md`).
+> Status: **phase 3 (prove a restore, block 3 only) implemented, awaiting the owner's run on the
+> calculator** (`tools/g2/restore`, `docs/GUIDE.md` "Phase 3: proving a restore (block 3 only)");
+> **phase 4 (install): design, nothing implemented** (sections 2, 4, 6 and 8). Nothing has been written
+> to any calculator yet. Input for "Writing Pr1sme to the calculator" (`docs/ROADMAP.md`).
 > Every fact about the stock layout comes from one unit's backup, read with `tools/g2/layout`
 > (`docs/HARDWARE.md`, "NAND layout of the stock G2"). The code that would write belongs in
 > `tools/flash` / `tools/recovery` and `platform/nand` (critical paths, human review, ADR-0007).
@@ -89,14 +91,32 @@ no generic bad-block scan decides anything about blocks 0..3 (Linux calls them b
 the 0x00 above).
 
 **Phase 3 (prove a restore)** writes **one block**: block 3, the fourth FCB copy (the ROM reads it
-only if copies 0, 1 and 2 all fail). Erase it, program its page 0 with the backup's 2112 raw bytes
-(data and spare exactly as stored, in raw mode: no ECC computed, no swap), leave pages 1..63
-erased, read block 3 back raw and compare its SHA-256 with the backup's (`blocks.tsv`), and check
-that blocks 0..2 still match theirs. Before the device: the same restore code against an image on
-the computer and against Linux's `nandsim` in QEMU (`tools/g2/backup/tests/qemu`). The kit that
-does it is the backup kit with one change: a writable partition of exactly blocks 0..3 (in phase 3:
-block 3), every other block still refused by the read-only patch, and `tools/g2/check` holding it
-to that.
+only if copies 0, 1 and 2 all fail). **Implemented** (owner's go, 2026-12-28; awaiting the hardware
+run): `tools/g2/restore/restore.sh --backup DIR --block 3` checks the backup (`SHA256SUMS`, block 3
+against both passes of `blocks.tsv`), RAM-boots the **restore kit** (`tools/image/build.sh
+g2-restore`), compares blocks 0..3 on the calculator with the backup (refuses if any differs), asks
+the owner to type `WRITE BLOCK 3`, then `pr1sme-nandrestore` (`tools/recovery/g2-restore`) erases
+block 3, checks it reads erased, programs every page that is not all 0xFF in the backup (on this
+unit page 0 only) raw — data and spare exactly as stored, no ECC computed, no swap — leaves the
+erased pages erased, reads block 3 back raw and compares it with the backup byte for byte, and
+re-hashes blocks 0..2 before and after; the computer then reads blocks 0..3 again and compares
+them itself. Block 3 already holds the backup's bytes, so the visible effect is none.
+
+The restore kit is the backup kit with one change, held to it by `tools/g2/check`: the device tree
+adds **one** writeable partition, block 3 alone (`platform/nand/g2-write-window`), the whole chip
+staying a read-only partition; the kernel has `CONFIG_PR1SME_NAND_WRITE_WINDOW` (blocks 3..3:
+Kconfig `range 3 3` and a `static_assert`) **instead of** the read-only patch: every erase and
+program outside block 3 refused in the MTD core, the raw NAND core (the command filter lets
+SEQIN/ERASE1 reach the chip only with a row address in block 3, PAGEPROG/ERASE2/data only right
+after one, never SET_FEATURES) and the GPMI driver, which keeps the write-protect pin asserted
+except during such an operation; markbad, OTP, lock and BBT writes refused everywhere. The window
+erases block 3 although Linux's in-RAM table calls it bad (HP's 0x00 marker byte; Q5). Before the
+device: the restore logic against synthetic images (`cargo test -p prisme-g2-restore`, with a bit
+that does not program and a failing erase) and on a running kernel with `nandsim` in QEMU
+(`tools/g2/restore/tests/qemu-restore-test.sh`: 16 writes, erases, marks and locks outside the
+window refused, the raw erase and program of block 3 allowed, the whole pipeline over a UART).
+Not testable before the device: the GPMI part (write-protect pin, the real controller's raw
+layout).
 
 ## 4. The loader
 
@@ -167,7 +187,7 @@ own those blocks as free space, write there when files are saved, wear-level int
 format them on a reset. The boot area itself has no room: besides blocks 0..3 (our loader), the
 free pages of blocks 0..7 total under 1 MiB.
 
-Options, none decided (Q1):
+Options (Q1; **decided 2026-12-28: option 2, after the evidence of section 8.1**):
 
 1. **Nothing of Pr1sme in NAND beyond the loader.** The menu's "Pr1sme" entry starts the USB
    mode and the computer sends Pr1sme as today (RAM boot, `tools/g2/ramboot`), without opening
@@ -187,7 +207,9 @@ Options, none decided (Q1):
 ## 7. Decided and open
 
 Decided (owner, 2026-12-28): chain-load, HP's bytes untouched; uninstall from the backup; phases
-gated one by one.
+gated one by one; phase 3 on block 3 alone (implemented); Pr1sme fully on the calculator once the
+evidence of section 8.1 is in; RESET opens the boot menu, keys held while pressing RESET switch
+directly (section 8.2).
 
 Derived from the layout (proposed here, for review): rewrite only blocks 0..3; our loader in
 pages 1..N of each FCB block; FCB Firmware 1 → our loader, Firmware 2 → HP's firmware 1; install
@@ -207,5 +229,125 @@ Open questions for the owner:
   it), in exchange for the ROM falling back to HP's firmware 1 when our loader is unreadable?
 - **Q5** Write 0xFF at byte 2048 of the new FCB pages (so generic tools stop calling blocks 0..3
   bad), or keep HP's 0x00?
-- **Q6** Phase 3 on the device: restore block 3 only (proposed), with a kit whose only writable
-  region is block 3?
+- ~~**Q6**~~ Decided (2026-12-28): phase 3 restores block 3 only, with a kit whose only writable
+  region is block 3. Implemented (section 3).
+- ~~**Q1**~~ Decided (2026-12-28): Pr1sme **fully on the calculator, after evidence** (option 2 of
+  section 6). The evidence procedure: section 8.1.
+- ~~**Q2**~~ Decided (2026-12-28) in principle: **RESET** brings up our boot menu; **keys held while
+  pressing RESET** switch directly. The exact mapping and the research: section 8.2.
+
+## 8. Phase 4: open design work from the owner's decisions (2026-12-28)
+
+Design only, nothing implemented (but the read-only diff mode of 8.1). Each item names what needs a
+hardware fact.
+
+### 8.1 Pr1sme fully on the calculator: the evidence first
+
+Decided: Pr1sme (kernel, device tree, root filesystem: about 17 MB, 136 blocks plus spares) lives
+in the NAND, **in a region chosen from evidence**, never assumed free (section 6). The evidence,
+gathered by the owner, each step optional and stopping wherever the owner prefers:
+
+1. **A backup now** — done: `G2-20261228-1509` (the reference: used 0..150, 384, 392..1178;
+   erased 151..383, 385..391, 1179..4095 but the bad blocks 2018, 3707).
+2. **Heavy use, then a backup.** In HP OS, fill the storage: many or large programs, notes,
+   lists, apps (or files sent from the Connectivity Kit) until HP's memory screen shows it nearly
+   full; note HP's figures (Memory Manager / About: total and free storage); delete them all; take a
+   backup (`tools/g2/backup/backup.sh`). Compare: `prisme-g2-layout --diff <backup 1> <backup 2>`.
+3. **An HP OS storage reset, then a backup** — only if the owner agrees: it erases the owner's HP
+   data, and Pr1sme has no tool to put user data back (the restore tool writes block 3 only; a full
+   restore would be a new, reviewed phase). Export what matters with HP's Connectivity Kit first.
+   Then a backup and `--diff` against 1 and 2.
+4. **HP OS's own figures** at each step (total, free): if HP's total storage is clearly smaller
+   than the used span (blocks 77..1178 is about 138 MB), HP's file system is probably bounded below
+   the erased top of the chip.
+5. Optional, if the owner agrees: an **HP OS update**, then a backup (also answers HARDWARE.md open
+   question 4: does the updater rewrite the boot area?).
+
+`prisme-g2-layout --diff A B [--above N]` (implemented, read-only; A and B are backup folders —
+their `blocks.tsv` — or images) prints the blocks that changed (erased → written, written → erased,
+rewritten), as ranges, the highest written block of each (Linux's bad blocks not counted), every
+change above block N (default **1178**, the reference's highest written block), and any change in
+the boot area (blocks 0..76).
+
+**What would justify a region** (to be reviewed with the results, not decided now): no backup
+ever shows a write in it or above the highest written block so far; HP's reported total storage
+fits well inside the span HP has used; the region at the top of the chip (proposal: 3840..4095,
+256 blocks = 32 MiB, clear of the bad block 3707, room for Pr1sme twice for updates and spares).
+Even then it is a risk the owner accepts knowingly; the installer checks the region is still
+erased before writing, and Pr1sme's own boot never writes outside it.
+
+### 8.2 Boot selection: RESET, key combinations, power-on
+
+Decided in principle by the owner: pressing **RESET** brings up our menu on the screen to choose
+the OS; **keys held while pressing RESET** switch directly; the On key starts the calculator as
+usual. Proposal:
+
+| Event | Proposed behaviour |
+|---|---|
+| **On** (power-up from off) | the **last chosen OS**, remembered in an SNVS low-power general-purpose register (kept while the battery is in); **HP OS** when nothing is remembered (battery removed, first boot) or when the last choice failed to boot twice (the boot-attempt counter of section 4). No delay added to HP |
+| **RESET alone** | **the menu**: HP OS / Pr1sme / USB loading mode (the ROM's Serial Download, for the computer, without opening the case) / power off; Up/Down and Enter, or the digit; the last choice highlighted; after 10 s without a key, the highlighted one |
+| **1 held + RESET** | HP OS at once (and remembered) |
+| **2 held + RESET** | Pr1sme at once (and remembered) |
+| **3 held + RESET** | the menu, explicitly (also the fallback if RESET alone cannot be told from On, below) |
+| choosing **HP OS** from the menu | write "HP once" in the SNVS register, reset the chip (watchdog); the loader sees the flag at the next start and starts HP from a clean state (section 4), never after our own DRAM set-up |
+
+Before starting HP after a key combination the loader waits until the key is released, so HP's
+bootloader never sees a held key (HP reads keys at power-on: Symb for recovery, C+F+O for its test
+menu; HARDWARE.md §1.1). To check on the calculator: that the digit keys 1, 2, 3 are none of HP's
+power-on keys (their matrix positions: the keypad map; HP's own combinations: HP's documentation
+only, never HP's code).
+
+**Telling RESET from On (research, needs hardware facts).**
+
+- **SRC_SRSR** (System Reset Controller reset status, `0x020d8008`, sticky, write-1-to-clear)
+  records the reset source: bit 0 `ipp_reset_b` (the POR_B pin), bit 3 `ipp_user_reset_b`, bit 4
+  WDOG1, bit 7 WDOG3, bit 5/6 JTAG, bit 8 the temperature sensor (i.MX6ULL reference manual, SRC
+  chapter; to confirm). A power-up also comes through POR_B, so if the G2's RESET button (SW501)
+  drives POR_B, SRSR alone shows the same for both. If SW501 drives the PF1550 (a full power cycle),
+  RESET and On look alike to the SoC altogether. **Hardware fact needed (H1):** how SW501 is wired
+  (HARDWARE.md open question 11).
+- **SNVS** (`0x020cc000`, its low-power domain stays powered from the battery while the calculator is
+  off): `SNVS_HPSR` holds the On button's current state (BTN), `SNVS_LPSR` latched events (power
+  glitch, set-power-off, …) — whether one of them tells "powered up by the On button" from "reset
+  while on" is not known. **H2:** read SRSR, SNVS_HPSR and SNVS_LPSR (read-only, `md.l` in the RAM-boot
+  kit's U-Boot) after (a) On from off with the BOOT_MODE1 short held, (b) RESET with the short, (c) a
+  watchdog restart (`reboot -h`); compare.
+- **What survives a reset**: OCRAM and DRAM are not cleared by a reset that keeps the power on, and
+  lose their contents when the PMIC turns the rails off; a marker left by the loader in an OCRAM area
+  the ROM does not use would then tell RESET (marker still there) from On (gone). A heuristic, not a
+  documented guarantee. **H3:** does an OCRAM marker survive RESET on the G2, and is it gone after
+  Off/On?
+- Fallback if nothing tells them apart: RESET alone starts the last chosen OS like On, and the menu
+  is **3 held + RESET** (or any digit other than 1 and 2).
+
+**A menu from a loader that runs in on-chip RAM (research).** The ROM loads our loader into the
+128 KiB OCRAM (`0x00900000..0x0091ffff`), part of which the ROM itself uses (which part, and how
+much is free for a loaded image: the reference manual's boot ROM memory map; **H4**). Options:
+
+1. **A framebuffer in OCRAM**: 320 × 240 at 8 bits per pixel is 76 800 bytes (75 KiB): with a
+   loader of about 32 KiB it barely fits, if the ROM leaves that much free, and only if the i.MX6ULL's
+   eLCDIF can read 8-bit pixels through a colour look-up table (its LUT registers; to confirm in the
+   reference manual, **H5**); 16-bit (150 KiB) does not fit. Also needs the panel set-up (the ILI9322
+   sequence over bit-banged SPI, as Pr1sme's Linux driver), the backlight, and the panel supply
+   (PF1550 LDO1, on at power-up on this unit without a PMIC driver).
+2. **DRAM first, then the menu** (recommended): the loader runs **Pr1sme's own DRAM set-up** (the
+   RAM-boot kit's DCD values, proven on this unit) only on the menu path, draws the menu in DRAM
+   (any depth), and for **HP OS** sets the "HP once" flag and resets the chip, so HP's bootloader
+   always starts after a clean reset and the ROM-like start of section 4 (HP's own DCD on an
+   untouched DRAM controller). Never re-running HP's DCD over our initialised controller avoids its
+   risks (a controller that is not in its reset state: mode registers, ZQ calibration, a DRAM HP's
+   values may not expect). Cost: one extra reset (well under a second) when HP is chosen from the
+   menu; nothing on the On path.
+3. **The menu in Pr1sme's U-Boot** (section 4's first idea): only once U-Boot itself is in the NAND
+   (8.1); until then the loader's menu (option 2) is the only one.
+
+Reading keys in the loader: the KPP (`0x020b8000`) after setting its pins (ENET pads, HARDWARE.md
+§1.1) and its clock; a key held while RESET is pressed is still held a few hundred milliseconds
+later when the loader runs (**H6**: check). Where the loader keeps "last chosen" and "HP once":
+an SNVS low-power general-purpose register **not used by HP OS** — found by reading them
+(read-only) after HP OS ran, never by reading HP's code (**H7**).
+
+Open hardware facts for 8.2: **H1** RESET wiring, **H2** SRSR/SNVS after On, RESET, watchdog, **H3**
+OCRAM retention over RESET, **H4** free OCRAM after the ROM, **H5** eLCDIF 8-bit LUT, **H6** keys
+still held when the loader runs, **H7** SNVS general-purpose registers free of HP's use. H2, H3,
+H6 and H7 are read-only experiments with the RAM-boot kit; H4 and H5 are reference-manual reading.

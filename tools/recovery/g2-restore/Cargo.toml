@@ -1,0 +1,21 @@
+[package]
+name = "prisme-g2-restore"
+description = "Phase 3 of writing Pr1sme to an HP Prime G2: restore NAND block 3 (the fourth FCB copy) from the owner's backup, and prove it (the calculator's tool and the computer's side)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+libc = "0.2.191"
+prisme-g2-backup = { path = "../../g2/backup" }
+
+[[bin]]
+name = "pr1sme-nandrestore"
+path = "src/bin/pr1sme-nandrestore.rs"
+
+[[bin]]
+name = "prisme-g2-restore"
+path = "src/bin/prisme-g2-restore.rs"

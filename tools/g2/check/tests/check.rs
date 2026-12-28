@@ -907,3 +907,426 @@ fn the_g2_device_tree_enables_the_snvs_power_key_and_power_off() {
         assert!(frag.contains(&format!("\nCONFIG_{sym}=y\n")), "{sym}");
     }
 }
+
+// --- The NAND restore kit (phase 3: block 3 alone) ---------------------------------------------
+
+#[test]
+fn the_restore_tree_writes_block_3_alone_and_the_other_kits_refuse_it() {
+    let good = check_dtb(&read("dtb-restore-good.dtb"), Dtb::LinuxRestore);
+    assert!(good.is_ok(), "{good:#?}");
+    assert!(good.passed.iter().any(|p| p.contains("partition@60000, block 3 alone (0x60000..0x7ffff)")), "{good:#?}");
+    // The restore tree in the backup kit (a writeable partition) or the RAM-boot kit: refused.
+    refused(&check_dtb(&read("dtb-restore-good.dtb"), Dtb::LinuxBackup), "has 2 partitions");
+    refused(&check_dtb(&read("dtb-restore-good.dtb"), Dtb::Linux), "is enabled");
+    // The backup tree is not a restore tree (no window), nor a tree with the NAND off.
+    refused(&check_dtb(&read("dtb-backup-good.dtb"), Dtb::LinuxRestore), "has 1 partitions");
+    refused(&check_dtb(&read("dtb-good.dtb"), Dtb::LinuxRestore), "is disabled");
+    for (f, needle) in [
+        ("dtb-restore-wide.dtb", "must be reg = <0x60000 0x20000> (block 3 alone)"),
+        ("dtb-restore-block2.dtb", "must be reg = <0x60000 0x20000> (block 3 alone)"),
+        ("dtb-restore-whole-writeable.dtb", "(the whole chip) is not read-only"),
+        ("dtb-restore-window-ro.dtb", "the write window is read-only"),
+        ("dtb-restore-three.dtb", "has 3 partitions"),
+        ("dtb-restore-swapped.dtb", "the first partition must be reg = <0x0 0x20000000>"),
+        ("dtb-restore-label.dtb", "must be labelled \"fcb3\""),
+        ("dtb-backup-bbt.dtb", "nand-on-flash-bbt"),
+        ("dtb-pmic-okay.dtb", "PMIC node"),
+        ("dtb-ocotp-okay.dtb", "fuse controller (OCOTP)"),
+    ] {
+        refused(&check_dtb(&read(f), Dtb::LinuxRestore), needle);
+    }
+}
+
+#[test]
+fn the_restore_kernel_has_the_window_of_block_3_and_nothing_else_that_writes() {
+    let good = text("kernel-restore-good.config");
+    let r = check_kernel_config_of(&good, Kind::Restore);
+    assert!(r.is_ok(), "{r:#?}");
+    // The backup kit's rules refuse that kernel (the window), and the RAM-boot kit's (MTD).
+    refused(&check_kernel_config_of(&good, Kind::Backup), "CONFIG_PR1SME_NAND_WRITE_WINDOW=y is forbidden");
+    refused(&check_kernel_config_of(&good, Kind::Backup), "CONFIG_PR1SME_NAND_READONLY=y is required");
+    refused(&check_kernel_config(&good), "CONFIG_MTD=y is forbidden");
+    // A backup kernel is not a restore kernel either.
+    refused(
+        &check_kernel_config_of(&text("kernel-backup-good.config"), Kind::Restore),
+        "CONFIG_PR1SME_NAND_READONLY=y",
+    );
+    // The window widened, moved or missing.
+    let widened = good.replace("CONFIG_PR1SME_NAND_WINDOW_LAST=3", "CONFIG_PR1SME_NAND_WINDOW_LAST=4");
+    refused(&check_kernel_config_of(&widened, Kind::Restore), "CONFIG_PR1SME_NAND_WINDOW_LAST=4 must be 3");
+    let moved = good.replace("CONFIG_PR1SME_NAND_WINDOW_FIRST=3", "CONFIG_PR1SME_NAND_WINDOW_FIRST=0");
+    refused(&check_kernel_config_of(&moved, Kind::Restore), "CONFIG_PR1SME_NAND_WINDOW_FIRST=0 must be 3");
+    let unset = good.replace("CONFIG_PR1SME_NAND_WINDOW_FIRST=3\n", "");
+    refused(&check_kernel_config_of(&unset, Kind::Restore), "CONFIG_PR1SME_NAND_WINDOW_FIRST=(unset) must be 3");
+    let without = good.replace("CONFIG_PR1SME_NAND_WRITE_WINDOW=y\n", "");
+    refused(&check_kernel_config_of(&without, Kind::Restore), "CONFIG_PR1SME_NAND_WRITE_WINDOW=y is required");
+    for (sym, needle) in [
+        ("MTD_PARTITIONED_MASTER", "CONFIG_MTD_PARTITIONED_MASTER=y is forbidden"),
+        ("MTD_CMDLINE_PARTS", "CONFIG_MTD_CMDLINE_PARTS=y is forbidden"),
+        ("MTD_NAND_NANDSIM", "CONFIG_MTD_NAND_NANDSIM=y is forbidden"),
+        ("MTD_UBI", "CONFIG_MTD_UBI=y is forbidden"),
+        ("MTD_TESTS", "CONFIG_MTD_TESTS=y is forbidden"),
+        ("PR1SME_NAND_READONLY", "CONFIG_PR1SME_NAND_READONLY=y is forbidden"),
+        ("MTD_SPI_NOR", "is not one of the restore kit's MTD options"),
+        ("NVMEM_IMX_OCOTP", "CONFIG_NVMEM_IMX_OCOTP=y is forbidden"),
+        ("REGULATOR_PF1550", "CONFIG_REGULATOR_PF1550=y is forbidden"),
+    ] {
+        refused(&check_kernel_config_of(&format!("{good}CONFIG_{sym}=y\n"), Kind::Restore), needle);
+    }
+}
+
+const WINDOW_PATCH: &str =
+    "platform/nand/g2-write-window/linux/patches/0001-mtd-add-PR1SME_NAND_WRITE_WINDOW-writes-to-one-windo.patch";
+
+#[test]
+fn the_window_patch_refuses_every_write_outside_block_3() {
+    let patch = repo(WINDOW_PATCH);
+    let r = check_nand_window_patch(&patch);
+    assert!(r.is_ok(), "{r:#?}");
+    let guards = patch_guards_of(&patch, "CONFIG_PR1SME_NAND_WRITE_WINDOW");
+    for (file, func) in WINDOW_REFUSE_GUARDS {
+        assert!(guards.iter().any(|g| g.file == *file && g.function == *func), "{file} {func}");
+    }
+    // The read-only checker refuses it (it is not the backup kit's patch), and vice versa.
+    assert!(!check_nand_readonly_patch(&patch).is_ok());
+    assert!(!check_nand_window_patch(&repo(READONLY_PATCH)).is_ok());
+    let swap = |from: &str, to: &str| {
+        assert!(patch.contains(from), "{from}");
+        check_nand_window_patch(&patch.replacen(from, to, 1))
+    };
+    // The window widened: in Kconfig, in the static_assert, in the byte or the row test.
+    refused(
+        &swap(
+            "+\tdepends on PR1SME_NAND_WRITE_WINDOW\n+\trange 3 3\n+\tdefault 3\n+\n+config PR1SME_NAND_WINDOW_LAST",
+            "+\tdepends on PR1SME_NAND_WRITE_WINDOW\n+\trange 0 3\n+\tdefault 3\n+\n+config PR1SME_NAND_WINDOW_LAST",
+        ),
+        "config PR1SME_NAND_WINDOW_FIRST must be",
+    );
+    refused(&swap("CONFIG_PR1SME_NAND_WINDOW_LAST == 3,", "CONFIG_PR1SME_NAND_WINDOW_LAST <= 4,"), "static_assert");
+    refused(
+        &swap(
+            "(u64)(CONFIG_PR1SME_NAND_WINDOW_LAST + 1) * master->erasesize;",
+            "(u64)(CONFIG_PR1SME_NAND_WINDOW_LAST + 2) * master->erasesize;",
+        ),
+        "not exactly the block-range test",
+    );
+    refused(
+        &swap("row < (CONFIG_PR1SME_NAND_WINDOW_LAST + 1) * ppb;", "row < (CONFIG_PR1SME_NAND_WINDOW_LAST + 2) * ppb;"),
+        "not exactly the window's pages",
+    );
+    // The stub (option off) letting everything through.
+    refused(
+        &swap(
+            "\t\t\t\t\t u64 ofs, u64 len)\n+{\n+\treturn false;",
+            "\t\t\t\t\t u64 ofs, u64 len)\n+{\n+\treturn true;",
+        ),
+        "stubs",
+    );
+    // Bad-block marks allowed (the guard of mtd_block_markbad removed), or returning 0.
+    let markbad = "\tint ret;\n \n+\tif (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))\n+\t\treturn -EROFS;\t/* Pr1sme restore kit: never */\n \tif (!master->_block_markbad)";
+    refused(&swap(markbad, "\tint ret;\n \n \tif (!master->_block_markbad)"), "mtd_block_markbad() does not refuse");
+    refused(
+        &swap(
+            "+\t\treturn -EROFS;\t/* Pr1sme restore kit: never */\n \tret = nand_block_isbad(mtd, ofs);",
+            "+\t\treturn 0;\n \tret = nand_block_isbad(mtd, ofs);",
+        ),
+        "nand_block_markbad() does not refuse",
+    );
+    // A window check removed or loosened.
+    refused(
+        &swap("!pr1sme_nand_window_ok(master, mst_ofs + instr->addr, instr->len))", "0)"),
+        "mtd_erase() does not refuse outside the window",
+    );
+    refused(
+        &swap("(ops->mode != MTD_OPS_RAW || !ops->datbuf ||", "(!ops->datbuf ||"),
+        "mtd_write_oob() does not refuse",
+    );
+    refused(
+        &swap("!pr1sme_nand_window_ok(nand_to_mtd(chip), instr->addr, instr->len))", "0)"),
+        "nand_erase_nand() does not refuse",
+    );
+    // The exec_op filter missing, or loosened.
+    refused(&swap("!pr1sme_nand_op_allowed(chip, op))", "0)"), "nand_exec_op() does not refuse outside the window");
+    refused(
+        &swap("+\t\tcase NAND_CMD_RESET:\n", "+\t\tcase NAND_CMD_RESET:\n+\t\tcase NAND_CMD_SET_FEATURES:\n"),
+        "the commands allowed",
+    );
+    refused(&swap("+\t\t\t    !pr1sme_nand_row_in_window(chip, row))\n+\t\t\t\tgoto refuse;\n+\t\t\tarmed = PR1SME_ARMED_PROG;", "+\t\t\t    0)\n+\t\t\t\tgoto refuse;\n+\t\t\tarmed = PR1SME_ARMED_PROG;"), "SEQIN only with a row address in the window");
+    refused(&swap("+\t\t\tif (armed != PR1SME_ARMED_PROG)\n", "+\t\t\tif (0)\n"), "PAGEPROG only after");
+    refused(&swap("+\t\t\tif (armed != PR1SME_ARMED_ERASE)\n", "+\t\t\tif (0)\n"), "ERASE2 only after");
+    refused(
+        &swap(
+            "instr->type == NAND_OP_DATA_OUT_INSTR && armed != PR1SME_ARMED_PROG)",
+            "instr->type == NAND_OP_DATA_OUT_INSTR && 0)",
+        ),
+        "data sent to the chip",
+    );
+    refused(&swap("+\t\tdefault:\n+\t\t\tgoto refuse;", "+\t\tdefault:\n+\t\t\tbreak;"), "unknown commands");
+    refused(
+        &swap("if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) && !nand_has_exec_op(chip))", "if (0)"),
+        "nand_scan_with_ids()",
+    );
+    refused(
+        &swap(
+            "+\tif (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))\n+\t\treturn 0;\t/* Pr1sme restore kit: timing mode 0",
+            "+\tif (0)\n+\t\treturn 0;\t/* x",
+        ),
+        "SET_FEATURES",
+    );
+    // The write-protect pin released at init, or not asserted again.
+    refused(
+        &swap(
+            "+\tif (!IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))\n+\t\twritel(BM_GPMI",
+            "+\tif (1)\n+\t\twritel(BM_GPMI",
+        ),
+        "write-protect pin",
+    );
+    refused(
+        &swap(
+            "+\tif (pr1sme_wp)\n+\t\twritel(BM_GPMI_CTRL1_DEV_RESET, this->resources.gpmi_regs + HW_GPMI_CTRL1_CLR);\n",
+            "",
+        ),
+        "write-protect pin",
+    );
+    refused(
+        &swap(
+            "+\t\tcase NAND_CMD_ERASE2:\n+\t\t\treturn true;",
+            "+\t\tcase NAND_CMD_ERASE2:\n+\t\tcase NAND_CMD_SET_FEATURES:\n+\t\t\treturn true;",
+        ),
+        "write-protect pin",
+    );
+    // GPMI raw writes outside the window, or ECC writes allowed.
+    refused(
+        &swap("!pr1sme_nand_window_ok(mtd, (u64)page * mtd->writesize, mtd->writesize))", "0)"),
+        "gpmi_ecc_write_page_raw()",
+    );
+    refused(
+        &swap(
+            "+\t\treturn -EROFS;\t/* Pr1sme restore kit: never */\n \tdev_dbg(this->dev, \"ecc write page.\\n\");",
+            "+\t\tbreak;\n \tdev_dbg(this->dev, \"ecc write page.\\n\");",
+        ),
+        "gpmi_ecc_write_page() does not refuse",
+    );
+    // The bad-block check removed for good (not only under the option).
+    refused(
+        &swap(
+            "if (!IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&\n+\t\t    nand_block_checkbad",
+            "if (\n+\t\t    nand_block_checkbad",
+        ),
+        "bad-block check",
+    );
+    // The option on by default; a write added.
+    refused(
+        &swap("+\tbool \"Refuse every NAND write", "+\tdefault y\n+\tbool \"Refuse every NAND write"),
+        "no default",
+    );
+    refused(
+        &swap("+\t\tnand_select_target(chip, 0);", "+\t\tnand_erase_op(chip, 0);\n+\t\tnand_select_target(chip, 0);"),
+        "nand_erase_op",
+    );
+    refused(&check_nand_window_patch("+int x;\n"), "does not refuse");
+}
+
+const RESTORE_INITTAB: &[u8] = b"::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
+
+fn restore_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut files: Vec<(&str, &[u8])> = vec![
+        ("bin/busybox", BUSYBOX),
+        ("usr/sbin/pr1sme-nandrestore", b"\x7fELF restore"),
+        ("etc/inittab", RESTORE_INITTAB),
+    ];
+    files.extend_from_slice(extra);
+    cpio(&files)
+}
+
+#[test]
+fn the_restore_root_filesystem_has_one_nand_writer_the_restore_tool() {
+    let r = check_restore_rootfs(&restore_rootfs(&[]));
+    assert!(r.is_ok(), "{r:#?}");
+    for name in ["usr/sbin/nandwrite", "usr/sbin/flash_erase", "usr/sbin/mtd-windowtest", "usr/sbin/mtd-rotest"] {
+        refused(&check_restore_rootfs(&restore_rootfs(&[(name, b"x")])), "a NAND, MTD or UBI writing tool");
+    }
+    refused(
+        &check_restore_rootfs(&restore_rootfs(&[("usr/sbin/pr1sme-nanddump", b"\x7fELF")])),
+        "the backup kit's reader",
+    );
+    refused(&check_restore_rootfs(&restore_rootfs(&[("lib/modules/x.ko", b"x")])), "a kernel module");
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("etc/inittab", RESTORE_INITTAB)]);
+    refused(&check_restore_rootfs(&c), "no /usr/sbin/pr1sme-nandrestore");
+    let wrong = b"::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd2 /dev/mtd1\n".as_slice();
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nandrestore", b"\x7fELF"), ("etc/inittab", wrong)]);
+    refused(&check_restore_rootfs(&c), "/etc/inittab does not start pr1sme-nandrestore");
+    // The backup kit's root filesystem must never carry the restore tool or the window test.
+    refused(&check_backup_rootfs(&rootfs(&[("usr/sbin/pr1sme-nandrestore", b"\x7fELF")])), "pr1sme-nandrestore");
+    refused(&check_backup_rootfs(&rootfs(&[("usr/sbin/mtd-windowtest", b"x")])), "writing tool");
+}
+
+/// A fake restore kit: the backup fake kit with the restore tree, kernel and patch.
+fn restore_kit(name: &str) -> PathBuf {
+    let dir = backup_kit(name);
+    fs::remove_file(dir.join(BACKUP_DTB)).unwrap();
+    fs::remove_file(dir.join("nand-readonly.patch")).unwrap();
+    fs::write(dir.join(RESTORE_DTB), read("dtb-restore-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-restore-good.config")).unwrap();
+    fs::write(dir.join("nand-write-window.patch"), repo(WINDOW_PATCH)).unwrap();
+    fs::write(dir.join("ramboot.uu"), repo("tools/g2/restore/ramboot.uu")).unwrap();
+    dir
+}
+
+#[test]
+fn a_good_restore_kit_passes_and_its_parts_are_each_required() {
+    let dir = restore_kit("restore-good");
+    assert_eq!(kit_kind(&dir), Kind::Restore);
+    let r = check_kit_with(&dir, Some(&restore_rootfs(&[])));
+    assert!(r.is_ok(), "{r:#?}");
+    refused(&check_kit_with(&dir, None), "must be checked");
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "no /usr/sbin/pr1sme-nandrestore");
+    // A wider window in the tree, the kernel or the patch.
+    fs::write(dir.join(RESTORE_DTB), read("dtb-restore-wide.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&restore_rootfs(&[]))), "block 3 alone");
+    fs::write(dir.join(RESTORE_DTB), read("dtb-restore-good.dtb")).unwrap();
+    let cfg = text("kernel-restore-good.config").replace("WINDOW_LAST=3", "WINDOW_LAST=5");
+    fs::write(dir.join("linux.config"), cfg).unwrap();
+    refused(&check_kit_with(&dir, Some(&restore_rootfs(&[]))), "CONFIG_PR1SME_NAND_WINDOW_LAST=5 must be 3");
+    fs::write(dir.join("linux.config"), read("kernel-restore-good.config")).unwrap();
+    fs::write(dir.join("nand-write-window.patch"), repo(WINDOW_PATCH).replace("+\trange 3 3\n", "+\trange 3 7\n"))
+        .unwrap();
+    refused(&check_kit_with(&dir, Some(&restore_rootfs(&[]))), "range 3 3");
+    fs::write(dir.join("nand-write-window.patch"), repo(READONLY_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&restore_rootfs(&[]))), "nand-write-window.patch");
+    fs::write(dir.join("nand-write-window.patch"), repo(WINDOW_PATCH)).unwrap();
+    // Another kit's tree or patch beside it.
+    fs::write(dir.join(BACKUP_DTB), read("dtb-backup-good.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&restore_rootfs(&[]))), "one tree and one NAND patch per kit");
+    fs::remove_file(dir.join(BACKUP_DTB)).unwrap();
+    // Its script loading another tree.
+    let uu = repo("tools/g2/restore/ramboot.uu").replace(RESTORE_DTB, BACKUP_DTB);
+    fs::write(dir.join("ramboot.uu"), uu).unwrap();
+    refused(&check_kit_with(&dir, Some(&restore_rootfs(&[]))), "which is not a kit image");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_backup_and_ram_boot_kits_still_refuse_every_restore_part() {
+    // The backup kit with the restore kernel, tree, patch or tool: refused.
+    let dir = backup_kit("backup-with-restore-parts");
+    assert_eq!(kit_kind(&dir), Kind::Backup);
+    assert!(check_kit_with(&dir, Some(&rootfs(&[]))).is_ok());
+    fs::write(dir.join("linux.config"), read("kernel-restore-good.config")).unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "CONFIG_PR1SME_NAND_WRITE_WINDOW=y is forbidden");
+    fs::write(dir.join("linux.config"), read("kernel-backup-good.config")).unwrap();
+    fs::write(dir.join(BACKUP_DTB), read("dtb-restore-good.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "has 2 partitions");
+    fs::write(dir.join(BACKUP_DTB), read("dtb-backup-good.dtb")).unwrap();
+    fs::write(dir.join("nand-readonly.patch"), repo(WINDOW_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "does not start by returning -EROFS");
+    fs::remove_dir_all(dir).unwrap();
+    let dir = kit("ramboot-with-window", 0x021B_0000, &real_script());
+    fs::write(dir.join("linux.config"), read("kernel-restore-good.config")).unwrap();
+    refused(&check_kit(&dir), "CONFIG_MTD=y is forbidden");
+    fs::write(dir.join("linux.config"), read("kernel-good.config")).unwrap();
+    fs::write(dir.join(LINUX_DTB), read("dtb-restore-good.dtb")).unwrap();
+    refused(&check_kit(&dir), "is enabled");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The repository's restore sources follow the rules: the tree, the kernel fragment, the
+/// script, init, the restore tool's MTD code and its window constant.
+#[test]
+fn the_repository_restore_sources_follow_the_rules() {
+    let dts = repo("platform/nand/g2-write-window/linux/imx6ull-hp-prime-g2-restore.dts");
+    assert!(dts.contains("#include \"imx6ull-hp-prime-g2-backup.dts\""), "the backup kit's tree, unchanged");
+    assert!(dts.contains("\t\tpartition@60000 {\n\t\t\tlabel = \"fcb3\";\n\t\t\treg = <0x60000 0x20000>;\n\t\t};\n"));
+    assert!(!dts.lines().any(|l| l.trim_start().starts_with("nand-on-flash-bbt")));
+    assert_eq!(dts.matches("partition@").count(), 1, "one partition added, no other");
+    let frag = repo("tools/image/external/board/g2-restore/linux/linux.fragment");
+    let cfg = parse_config(&frag);
+    for (sym, _) in RESTORE_KERNEL_REQUIRED {
+        assert_eq!(cfg.get(*sym).map(String::as_str), Some("y"), "{sym}");
+    }
+    for (sym, v) in RESTORE_WINDOW_VALUES {
+        assert_eq!(cfg.get(*sym).map(String::as_str), Some(*v), "{sym}");
+    }
+    assert!(!cfg.contains_key("PR1SME_NAND_READONLY"));
+    for k in cfg.keys().filter(|k| k.starts_with("MTD") && cfg[*k] == "y") {
+        assert!(BACKUP_MTD_ALLOWED.contains(&k.as_str()), "{k}");
+    }
+    for sym in ["MTD_CMDLINE_PARTS", "MTD_PARTITIONED_MASTER", "MTD_TESTS", "MTD_UBI", "UBIFS_FS", "JFFS2_FS"] {
+        assert!(frag.contains(&format!("# CONFIG_{sym} is not set")), "{sym}");
+    }
+    let (r, cmds) = parse_uuu(&repo("tools/g2/restore/ramboot.uu"));
+    assert!(r.is_ok(), "{r:#?}");
+    let (_, normal) = parse_uuu(&real_script());
+    let swapped: Vec<Sdp> = normal
+        .into_iter()
+        .map(|c| match c {
+            Sdp::Write(f, a) if f == LINUX_DTB => Sdp::Write(RESTORE_DTB.into(), a),
+            c => c,
+        })
+        .collect();
+    assert_eq!(cmds, swapped, "the same RAM loads as the RAM-boot kit's, but the tree");
+    let inittab = repo("tools/image/external/board/g2-restore/rootfs-overlay/etc/inittab");
+    assert!(inittab
+        .lines()
+        .any(|l| l == "::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1"));
+    assert!(!inittab.contains("pr1sme-nanddump"));
+    // The restore tool's window is block 3, as the kernel's and the tree's.
+    let window = repo("tools/recovery/g2-restore/src/window.rs");
+    assert!(window.contains("pub const WINDOW_BLOCK: u32 = 3;"));
+    assert!(window.contains(&format!("pub const WINDOW_LABEL: &str = \"{WINDOW_LABEL}\";")));
+    let src = repo("tools/recovery/g2-restore/src/mtd.rs");
+    let r = check_nandrestore_source(&src);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(src.contains(from), "{from}");
+        check_nandrestore_source(&src.replacen(from, to, 1))
+    };
+    refused(
+        &swap("ioctl(self.ro.as_raw_fd(), MEMREAD, &mut req)", "ioctl(self.rw.as_raw_fd(), MEMREAD, &mut req)"),
+        "read-only device",
+    );
+    refused(
+        &swap("ioctl(self.rw.as_raw_fd(), MEMWRITE, &mut req)", "ioctl(self.ro.as_raw_fd(), MEMWRITE, &mut req)"),
+        "MEMWRITE must be made exactly once, on the window device",
+    );
+    refused(
+        &swap("if !in_window(&self.geo, page) || raw.len() != self.geo.raw_page() {", "if raw.is_empty() {"),
+        "after the window test",
+    );
+    refused(
+        &swap(
+            "if block != WINDOW_BLOCK {\n            return Err(libc::EROFS);",
+            "if false {\n            return Err(libc::EROFS);",
+        ),
+        "MEMERASE is not in erase_block()",
+    );
+    refused(
+        &swap(
+            "mode: MTD_OPS_RAW,\n            ..Default::default()\n        };\n        ioctl(self.rw",
+            "mode: 0,\n            ..Default::default()\n        };\n        ioctl(self.rw",
+        ),
+        "raw",
+    );
+    refused(
+        &swap(
+            "let ro = OpenOptions::new().read(true).open(ro_path)?;",
+            "let ro = OpenOptions::new().read(true).write(true).open(ro_path)?;",
+        ),
+        "opened read-only",
+    );
+    refused(&swap("if ri.flags & MTD_WRITEABLE != 0 {", "if false {"), "a writeable whole-chip device refused");
+    refused(&swap("if label != WINDOW_LABEL {", "if false {"), "label");
+    refused(
+        &swap(
+            "ioctl(self.ro.as_raw_fd(), MEMGETBADBLOCK, &mut ofs)",
+            "ioctl(self.rw.as_raw_fd(), MEMSETBADBLOCK, &mut ofs)",
+        ),
+        "MEMSETBADBLOCK",
+    );
+    // The QEMU test image is never a kit: its kernel has nandsim and command-line partitions.
+    let test = repo("tools/g2/restore/tests/qemu/nandrestore.fragment") + &frag;
+    refused(
+        &check_kernel_config_of(&format!("CONFIG_ARM=y\nCONFIG_SOC_IMX6UL=y\n{test}"), Kind::Restore),
+        "MTD_NAND_NANDSIM",
+    );
+}
