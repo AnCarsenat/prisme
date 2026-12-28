@@ -197,6 +197,85 @@ Not known until tried on hardware: whether HP's bootloader relies on state the R
 the IVT/DCD contract (ROM API tables, boot-device information in OCRAM). It is only learned by
 running it (with the backup ready), never by reading HP's code.
 
+### 4.2 Phase 4b as implemented: the boot menu (untested on hardware)
+
+Phase 4a works on the owner's G2 (2026-12-28: HP through the loader, 2 at RESET for the USB
+loading mode). Phase 4b adds the boot menu of section 8.2 to the same loader, **opt-in and
+separable**: the 4a paths (no key, 1, 2, any other key, several keys) are unchanged, byte for
+byte in what they do; the menu runs only when
+
+- **3 is held at RESET** (always; in 4a, 3 gave the USB loading mode), or
+- **no key is held and `--menu-on-reset REG:MASK:VALUE` says RESET was pressed** (an installer
+  option, **off by default**, written in the configuration block's words 19..21; the loader reads
+  `SRC_SRSR`, `SNVS_HPSR` or `SNVS_LPSR`, never writes them, and opens the menu when
+  `(REG & MASK) == VALUE`). Turned on only with the H2 facts (below).
+
+**What the menu does.** Pr1sme's own DRAM set-up (the RAM-boot kit's U-Boot DCD, the 60 `DATA 4`
+lines the ROM runs at every RAM boot on this unit; a test holds the loader's table equal to the
+patch), each write through the same refusing path as a DCD (CCM, CCM analog, IOMUXC, MMDC, DRAM
+only). Then the picture in a 320×240 XRGB8888 framebuffer at `0x8F000000` in DRAM (option 2 of
+section 8.2: DRAM, any depth, the same format as Linux's; the OCRAM/LUT route, H5, is not needed),
+then the display as Pr1sme's Linux drives it:
+
+- pads as the device tree (LCD data/control 0x79; panel reset GPIO3_IO04; the panel's SPI on
+  GPIO4_IO21..23; backlight enable GPIO2_IO21; PWM7 on CSI_VSYNC);
+- the pixel clock: PLL5 = 24 MHz × 36 = 864 MHz, /4, /1, LCDIF pre-divider /3, post-divider /4 =
+  **18 MHz** exactly (the device tree's PLL5 parent);
+- the panel (ILI9322, bit-banged write-only 3-wire SPI, mode 3, ≤ 50 kHz): the kernel driver's
+  prepare (reset 10 ms + 120 ms; VCOM 0x14/0x3a; gamma V1..V8; contrast 128, brightness 128),
+  then the LCDIF, then its enable (0x05 = 0xef, 120 ms, 0x30 = 0x0d). **Only the registers of the
+  kernel driver's allow-list** (0x01, 0x02, 0x03, 0x05, 0x0e, 0x0f, 0x10..0x17, 0x30; never the OTP
+  registers 0x42..0x44): `display::panel::write` refuses any other, the sequences are tested
+  against the list, the list against the driver's patch (`tools/g2/check`, `check_loader_display`);
+- the LCDIF exactly as the kernel's serial-RGB patch programs it: 8-bit bus and words, input
+  swizzle 1, byte packing 0x7, 960 dot clocks per line of 1236, first pixel 241 dot clocks after
+  hsync, 264 lines with the first 18 after vsync, syncs active low, data enable high (55 Hz);
+- the backlight: PWM7 at 200 Hz from the 32 kHz clock, 50 % (the device tree's level 128), enable
+  GPIO2_IO21 high.
+
+Entries (the digit chooses at once; Up/Down and Enter; keys are ignored until the keypad was all
+up once, so the 3 held at RESET chooses nothing; the loader waits for the keys to be released
+before acting; no timeout):
+
+| Entry | What the loader does |
+|---|---|
+| 1 HP OS | display off (backlight, panel standby), `SRC_GPR9 = "P1HP"` with `SRC_GPR10` bits 28/30 clear (the ROM reads GPR9 only with bit 28), then a **cold** watchdog reset (`SRC_SCR` warm_rst_enable cleared): the DRAM controller Pr1sme's DCD set up goes back to its reset state. The loader then sees the marker first, clears it (`GPR9 = 0`) and starts HP as in 4a, keys and the menu-on-reset rule not consulted: **HP's DCD never runs over Pr1sme's set-up** (ADR-0003) |
+| 2 Pr1sme | the USB loading mode as 2 at RESET (Pr1sme lives on the computer until section 8.1's evidence: option 1 of section 6) |
+| 3 USB loading mode | the same, named for the computer's tools (backup, install, uninstall) |
+| 4 Power off | `SNVS_LPCR \|= DP_EN \| TOP`, the only SNVS write of the loader (Pr1sme's Linux `syscon-poweroff`); if the calculator is still on after 3 s (USB power keeps the PMIC on), the menu comes back with a note |
+
+**Persistence: none.** "Last chosen" is not kept: On (and a plain RESET without
+`--menu-on-reset`) always starts HP. An SNVS LPGPR register would be the place, but only once H7
+shows HP leaves it alone; `SRC_GPR9` is not suitable (it is cleared by a power-on reset, so it
+cannot remember a choice across Off/On). The "HP once" marker lives in `SRC_GPR9` only between
+the menu's reset and the loader's next start.
+
+**Size**: 13 pages of the 32 (about 24 KiB of code; 4a: 9 pages): no second stage. **Registers**:
+`regs::MENU_WRITTEN` (CCM_CBCMR, CCM_CSCDR2, CCM_ANALOG_PLL_VIDEO (+CLR, NUM, DENOM),
+CCM_ANALOG_MISC2_CLR, the display pads in IOMUXC, GPIO2/3/4 DR and GDIR, PWM7, LCDIF, SNVS_LPCR,
+SRC_GPR9), plus Pr1sme's DCD, the framebuffer and the panel's allow-listed registers.
+
+**Not known until tried on hardware (4b)**: (a) whether Pr1sme's DCD, proven after the ROM's serial
+downloader, also works after the ROM's NAND boot (same ROM clock set-up expected); (b) whether
+`SRC_GPR9` survives a cold watchdog reset on the G2 as on other i.MX6 boards (U-Boot's `bmode`
+relies on it; if not, the marker is lost and the loader simply starts HP: no key, no menu-on-reset
+match after a watchdog reset); (c) whether the ROM's serial downloader, after the menu's warm
+reset to the USB loading mode, accepts the RAM-boot kit's DCD over a DRAM controller already set up
+by the same values (2 at RESET, without the menu, stays the proven route); (d) whether the panel's
+3.3 V (PF1550 LDO1) is on after RESET without Linux (it was at power-on with Linux); (e) whether the
+power-off works on battery.
+
+**`--menu-on-reset` and the facts that turn it on (H1, H2).** The rule must hold after a press of
+RESET and fail after On from off **and** after a watchdog reset (Pr1sme's "Restart to HP OS",
+`reboot -h`, comes back through the loader; it must start HP, not the menu). The owner's
+`tools/g2/facts` logs `reset`, `on` and `watchdog` give `SRC_SRSR` (sticky reset sources: POR_B,
+user reset, WDOG1...), `SNVS_HPSR` and `SNVS_LPSR`; a bit that is set in every `reset` log and clear
+in every `on` and `watchdog` log (e.g. `srsr:0x18:0x08` if SRSR's user-reset bit 3 is set and its
+WDOG1 bit 4 clear only after RESET) becomes the rule. `SRC_SRSR` is sticky and the loader does not
+clear it: a rule on it must also hold after a RESET that follows a watchdog reset (one more facts
+run, `reset` after `watchdog`). If no register tells them apart (RESET wired to POR_B or to the
+PMIC, H1), `--menu-on-reset` stays off and the menu is 3 at RESET.
+
 ## 5. Uninstall, HP updates, recovery
 
 **Uninstall** = the phase 3 restore on all four blocks: for blocks 3, 2, 1, then 0: erase,
@@ -283,7 +362,8 @@ Open questions for the owner:
 ## 8. Phase 4: open design work from the owner's decisions (2026-12-28)
 
 Design, but for the read-only diff mode of 8.1, phase 4a's subset of 8.2 (1 = HP, 2 = USB loading
-mode, 3 = USB loading mode until the menu; section 4.1) and the read-only facts script
+mode; section 4.1, works on the owner's G2), phase 4b's boot menu (3 at RESET, `--menu-on-reset`
+once H2 is known; section 4.2, untested on hardware) and the read-only facts script
 (`tools/g2/facts`, for H1..H3, H6, H7). Each item names what needs a hardware fact.
 
 ### 8.1 Pr1sme fully on the calculator: the evidence first
@@ -335,6 +415,12 @@ usual. Proposal:
 | **2 held + RESET** | Pr1sme at once (and remembered) |
 | **3 held + RESET** | the menu, explicitly (also the fallback if RESET alone cannot be told from On, below) |
 | choosing **HP OS** from the menu | write "HP once" in the SNVS register, reset the chip (watchdog); the loader sees the flag at the next start and starts HP from a clean state (section 4), never after our own DRAM set-up |
+
+**As implemented in 4b (section 4.2):** the menu with 3 + RESET, and with RESET alone only behind
+`--menu-on-reset` (off until H2); no timeout (the owner pressed RESET to choose); nothing
+remembered yet (On always starts HP until H7); "HP once" in `SRC_GPR9` and a cold watchdog reset
+instead of the SNVS register; 2 + RESET is Pr1sme = the USB loading mode until Pr1sme lives in the
+NAND.
 
 Before starting HP after a key combination the loader waits until the key is released, so HP's
 bootloader never sees a held key (HP reads keys at power-on: Symb for recovery, C+F+O for its test
