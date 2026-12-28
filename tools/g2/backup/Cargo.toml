@@ -1,0 +1,20 @@
+[package]
+name = "prisme-g2-backup"
+description = "Read-only NAND backup of the HP Prime G2: the calculator's reader (pr1sme-nanddump) and the computer's receiver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+libc = "0.2.191"
+
+[[bin]]
+name = "pr1sme-nanddump"
+path = "src/bin/pr1sme-nanddump.rs"
+
+[[bin]]
+name = "prisme-g2-backup"
+path = "src/bin/prisme-g2-backup.rs"
