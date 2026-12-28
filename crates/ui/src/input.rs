@@ -215,6 +215,11 @@ impl TextInput {
             _ => {}
         }
 
+        if key == Key::Paren && !self.shift && self.alpha == Alpha::Off && self.closes_paren() {
+            // A bracket is left open: the bracket key closes it.
+            self.insert(")");
+            return Input::Changed;
+        }
         match typed_text(key, &mut self.alpha, &mut self.shift) {
             Some(s) => {
                 self.insert(&s);
@@ -222,6 +227,32 @@ impl TextInput {
             }
             None => Input::Unhandled(key),
         }
+    }
+
+    /// True when the line has a "(" without its ")", open before the cursor, and the key can't
+    /// be starting a call or a group (after a name, an operator, a comma or another "(", it
+    /// opens a pair as usual).
+    fn closes_paren(&self) -> bool {
+        let depth = |s: &str| {
+            s.chars().fold(0i32, |d, c| match c {
+                '(' => d + 1,
+                ')' => d - 1,
+                _ => d,
+            })
+        };
+        let before = &self.text[..self.cursor];
+        depth(&self.text) > 0 && depth(before) > 0 && ends_with_value(before.chars().rev())
+    }
+}
+
+/// True when the text before the cursor (given backwards) ends with a value: a digit, a ".",
+/// a closing bracket, or a one-letter variable (`2x`); not a longer name (`sin`, a call), an
+/// operator, a comma or an opening bracket.
+pub(crate) fn ends_with_value(mut rev: impl Iterator<Item = char>) -> bool {
+    match rev.next() {
+        Some(c) if c.is_ascii_digit() || matches!(c, '.' | ')' | ']') => true,
+        Some(c) if c.is_alphabetic() => !rev.next().is_some_and(|p| p.is_alphabetic() || p == '_'),
+        _ => false,
     }
 }
 
@@ -391,5 +422,33 @@ mod tests {
         assert_eq!(t.key(Key::Enter), Input::Submit("3".into()));
         assert_eq!(t.text(), "");
         assert_eq!(t.key(Key::Up), Input::Unhandled(Key::Up));
+    }
+
+    #[test]
+    fn the_bracket_key_closes_an_open_bracket() {
+        let t = typed(&[Key::Paren, Key::D1, Key::Plus, Key::D2]);
+        assert_eq!((t.text(), t.cursor()), ("(1+2)", 4), "a pair, cursor inside");
+        let t = typed(&[Key::Paren, Key::D1, Key::Paren]);
+        assert_eq!(t.text(), "(1())", "balanced line: a new pair (Right steps over the ))");
+        let mut t = TextInput::new();
+        t.set("diff(sin");
+        t.key(Key::Paren);
+        assert_eq!(t.text(), "diff(sin()", "after a name: a call, not a close");
+        let mut t = TextInput::new();
+        t.set("2*(3+");
+        t.key(Key::Paren);
+        assert_eq!(t.text(), "2*(3+()", "after an operator: a group");
+        let mut t = TextInput::new();
+        t.set("(2x");
+        t.key(Key::Paren);
+        assert_eq!(t.text(), "(2x)", "after a one-letter variable: closes");
+        let mut t = TextInput::new();
+        t.set("(x^2+1");
+        t.key(Key::Paren);
+        assert_eq!((t.text(), t.cursor()), ("(x^2+1)", 7), "an unclosed ( gets its )");
+        t.key(Key::Paren);
+        assert_eq!(t.text(), "(x^2+1)()", "then balanced: a new pair");
+        let t = typed(&[Key::Shift, Key::Paren]);
+        assert_eq!(t.text(), "[]", "Shift still gives square brackets");
     }
 }
