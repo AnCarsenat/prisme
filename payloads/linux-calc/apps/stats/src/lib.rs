@@ -11,7 +11,8 @@
 //!   power, exponent, inverse, quadratic, cubic), each with its fitted equation once there is
 //!   data. Enter edits one in a form, on/off includes it in the results and the plot.
 //! - **Plot** (full screen, Menu for the soft keys): histograms and box plots, or scatter plots
-//!   with the fitted curves. Enter traces (←→ along, ↑↓ between analyses); arrows pan; + − zoom.
+//!   with the fitted curves. Enter traces (←→ along, ↑↓ between analyses); arrows pan; + − zoom;
+//!   a pinch zooms x when the fingers are side by side, y when one is above the other, else both.
 //!   The plot fits itself to the data whenever the data changes; **Shift+Plot** sets the window
 //!   and the histogram's bins by hand, **auto** fits again.
 //!
@@ -29,7 +30,7 @@ use prisme_sdk::embedded_graphics::primitives::{Circle, Line};
 use prisme_sdk::math::format as fmt_num;
 use prisme_sdk::prelude::*;
 use prisme_sdk::ui::input::{draw_line_in, tap_line_in};
-use prisme_sdk::ui::{softkeys, SOFT_H, WIDTH_I};
+use prisme_sdk::ui::{softkeys, zoom, SOFT_H, WIDTH_I};
 
 use crate::stats::{Fit, Model, OneVar, TwoVar};
 
@@ -138,13 +139,15 @@ impl Window {
         (self.xmin + px * self.dx(), self.ymax - (py - TOP as f64) * self.dy())
     }
 
-    fn zoom(&mut self, f: f64, cx: f64, cy: f64) {
-        *self = Window {
-            xmin: cx - (cx - self.xmin) * f,
-            xmax: cx + (self.xmax - cx) * f,
-            ymin: cy - (cy - self.ymin) * f,
-            ymax: cy + (self.ymax - cy) * f,
-        };
+    /// Scale the axes chosen (x, y) by `f` keeping (cx, cy) at the same place on screen;
+    /// never flipped nor collapsed.
+    fn zoom(&mut self, f: f64, cx: f64, cy: f64, (x, y): (bool, bool)) {
+        if x {
+            (self.xmin, self.xmax) = zoom::range(self.xmin, self.xmax, f, cx);
+        }
+        if y {
+            (self.ymin, self.ymax) = zoom::range(self.ymin, self.ymax, f, cy);
+        }
     }
 
     fn shift(&mut self, ux: f64, uy: f64) {
@@ -979,7 +982,7 @@ impl Stats {
         let w = &mut self.win[self.mode.i()];
         let cx = tx.unwrap_or((w.xmin + w.xmax) / 2.0);
         let cy = (w.ymin + w.ymax) / 2.0;
-        w.zoom(f, cx, cy);
+        w.zoom(f, cx, cy, (true, true));
     }
 
     fn touch_plot(&mut self, x: u16, y: u16, phase: TouchPhase) -> AppAction {
@@ -1536,10 +1539,13 @@ impl App for Stats {
                 View::Symb => self.touch_symb(x, y),
                 View::Num => self.touch_num(x, y),
             },
-            Event::Pinch { x, y, scale_milli } if self.view == View::Plot && self.form.is_none() && scale_milli > 0 => {
+            Event::Pinch { x, y, scale_milli, spread, .. }
+                if self.view == View::Plot && self.form.is_none() && scale_milli > 0 =>
+            {
+                // As in Graph's auto zoom: fingers side by side zoom x, one above the other y.
                 let w = &mut self.win[self.mode.i()];
                 let (cx, cy) = w.plane(x as f64, y as f64);
-                w.zoom(1000.0 / scale_milli as f64, cx, cy);
+                w.zoom(1000.0 / scale_milli as f64, cx, cy, zoom::Axes::Auto.for_pinch(spread));
                 AppAction::Redraw
             }
             _ => AppAction::None,

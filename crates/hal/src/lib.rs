@@ -47,7 +47,12 @@ pub enum Event {
     Touch { x: u16, y: u16, phase: TouchPhase },
     /// Two-finger pinch around (x, y): `scale_milli` is the change in finger distance, 1000 = none,
     /// above 1000 = fingers apart (zoom in). The simulator sends it for the mouse wheel.
-    Pinch { x: u16, y: u16, scale_milli: u16 },
+    ///
+    /// `spread` is how far apart the fingers are now, horizontally and vertically (panel pixels,
+    /// `|x1 − x2|`, `|y1 − y2|`); `change` is how much each of those grew (positive) or shrank
+    /// since the last step. Both `(0, 0)` when the backend has no fingers (the simulator's wheel):
+    /// a pinch with no direction. Apps that need neither match with `..`.
+    Pinch { x: u16, y: u16, scale_milli: u16, spread: (u16, u16), change: (i16, i16) },
 }
 
 /// Battery state, when the backend knows it.
