@@ -11,6 +11,7 @@
 //! ```text
 //! pr1sme [--dark] [--root DIR | --mem]
 //! pr1sme [--root DIR] --python CODE
+//! pr1sme [--root DIR] --install-app BUNDLE
 //! pr1sme --log-forward [--console DEV] [LOG]
 //! ```
 //!
@@ -22,6 +23,10 @@
 //!
 //! Shell: the Shell app is a real login shell (`$SHELL -l`, else `/bin/sh -l`, as root) on a
 //! pseudo-terminal, starting in the home folder below (`/` with `--mem`); never during an exam.
+//!
+//! Custom apps: `--install-app BUNDLE` copies a bundle folder (`NAME.p1app`) into
+//! `/home/user/apps/NAME` (`prisme_external::process::install`; refused while an exam keeps
+//! files aside), and exits. The launcher lists the installed ones and runs them confined.
 //!
 //! Files: the apps see `/home/user/...`; on disk that is `$PRISME_ROOT/home/user/...`
 //! (`--root`, default `/var/lib/pr1sme`), seeded on first start. A root of `/` maps paths one
@@ -78,10 +83,12 @@ struct Args {
     mem: bool,
     /// Run this as a script with the apps' files, print what it printed, and exit (system tests).
     python: Option<String>,
+    /// Install this custom app bundle and exit.
+    install: Option<PathBuf>,
 }
 
 fn parse(args: impl Iterator<Item = String>, env_root: Option<String>) -> Result<Args, String> {
-    let mut a = Args { dark: false, root: env_root.map(PathBuf::from), mem: false, python: None };
+    let mut a = Args { dark: false, root: env_root.map(PathBuf::from), mem: false, python: None, install: None };
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -89,6 +96,7 @@ fn parse(args: impl Iterator<Item = String>, env_root: Option<String>) -> Result
             "--mem" => a.mem = true,
             "--root" => a.root = Some(args.next().ok_or("--root needs a folder")?.into()),
             "--python" => a.python = Some(args.next().ok_or("--python needs code")?),
+            "--install-app" => a.install = Some(args.next().ok_or("--install-app needs a bundle folder")?.into()),
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -112,12 +120,15 @@ fn main() -> ExitCode {
             if !e.is_empty() {
                 log_line(&format!("pr1sme: {e}"));
             }
-            log_line("usage: pr1sme [--dark] [--root DIR | --mem] | [--root DIR] --python CODE | --log-forward [--console DEV] [LOG]   (see payloads/linux-calc/README.md)");
+            log_line("usage: pr1sme [--dark] [--root DIR | --mem] | [--root DIR] --python CODE | [--root DIR] --install-app BUNDLE | --log-forward [--console DEV] [LOG]   (see payloads/linux-calc/README.md)");
             return ExitCode::from(2);
         }
     };
     if let Some(code) = &args.python {
         return script(args.root.as_deref().unwrap_or(DEFAULT_ROOT.as_ref()), code);
+    }
+    if let Some(bundle) = &args.install {
+        return install_app(args.root.as_deref().unwrap_or(DEFAULT_ROOT.as_ref()), bundle);
     }
     catch_termination();
     // pr1sme never reads its standard input; the console must not be it (pr1sme-session gives
@@ -137,6 +148,8 @@ fn main() -> ExitCode {
             Ok(d) => {
                 log!("files under {}", root.display());
                 python_files(d.root());
+                // Custom apps run from the apps' files on disk.
+                prisme_external::set_root(Some(d.root().to_path_buf()));
                 shell_home = d.root().join("home/user");
                 Rc::new(RefCell::new(d))
             }
@@ -147,6 +160,7 @@ fn main() -> ExitCode {
         }
     };
 
+    prisme_external::set_log(Some(|line| prisme_hal_linux::log_line(&format!("pr1sme: {line}"))));
     let mut device = match Device::open(Config::from_env()) {
         Ok(d) => d,
         Err(e) => {
@@ -221,6 +235,25 @@ fn python_files(root: &std::path::Path) {
         None => log!("python: no Landlock in this kernel; scripts are refused while an exam hides files"),
     }
     set_files(Some(Files::under(root, &prisme_launcher::EXAM_STORES)));
+}
+
+/// `--install-app BUNDLE`: install a custom app; exit 0 if it was.
+#[cfg(target_os = "linux")]
+fn install_app(root: &std::path::Path, bundle: &std::path::Path) -> ExitCode {
+    if let Err(e) = prisme_fs::DiskFs::open_seeded(root) {
+        prisme_hal_linux::log_line(&format!("pr1sme: cannot use {} ({e})", root.display()));
+        return ExitCode::FAILURE;
+    }
+    match prisme_external::process::install(root, bundle, &prisme_launcher::EXAM_STORES) {
+        Ok(dest) => {
+            println!("installed in {} (the home screen lists it)", dest.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            prisme_hal_linux::log_line(&format!("pr1sme: --install-app: {e}"));
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// `--python CODE`: one script, as the Python app runs it (in `/home/user`, confined), with no

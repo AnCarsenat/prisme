@@ -37,6 +37,12 @@ impl Framebuffer {
         &self.pixels
     }
 
+    /// Raw RGB565 pixels, row-major, to write a whole image at once (a frame from another
+    /// program: `prisme-external`).
+    pub fn pixels_mut(&mut self) -> &mut [u16] {
+        &mut self.pixels
+    }
+
     /// Pixel at (x, y), `None` outside the panel.
     pub fn pixel(&self, x: u32, y: u32) -> Option<Rgb565> {
         (x < WIDTH && y < HEIGHT).then(|| RawU16::new(self.pixels[(y * WIDTH + x) as usize]).into())

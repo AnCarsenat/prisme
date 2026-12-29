@@ -51,6 +51,10 @@ BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_PRISME_PATH)/board/common/rootfs-overlay $(BR
 BR2_ROOTFS_DEVICE_TABLE="system/device_table.txt $(BR2_EXTERNAL_PRISME_PATH)/board/common/permissions.txt"
 # `reboot -s` (package/pr1sme-reboot-usb): restart into the boot ROM's USB loading mode.
 BR2_PACKAGE_PR1SME_REBOOT_USB=y
+# The Doom app (payloads/linux-calc/apps/doom): doomgeneric's engine, confined by pr1sme, and
+# Freedoom: Phase 1 as its game data (about 28 MiB unpacked, 10 MiB in the compressed rootfs).
+BR2_PACKAGE_PR1SME_DOOM=y
+BR2_PACKAGE_PR1SME_FREEDOOM=y
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_PRISME_PATH)/board/common/post-build.sh"
 
 # Kernel: the 6.18 long-term series as pinned (and hashed) by this Buildroot release.

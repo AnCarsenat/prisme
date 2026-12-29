@@ -1,3 +1,5 @@
 # Pr1sme's own Buildroot packages. The pr1sme binary itself is built by cargo
 # (tools/image/build.sh) and installed by board/common/post-build.sh.
 source "$BR2_EXTERNAL_PRISME_PATH/package/pr1sme-reboot-usb/Config.in"
+source "$BR2_EXTERNAL_PRISME_PATH/package/pr1sme-doom/Config.in"
+source "$BR2_EXTERNAL_PRISME_PATH/package/pr1sme-freedoom/Config.in"

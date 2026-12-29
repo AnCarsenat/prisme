@@ -1234,10 +1234,23 @@ dependencies = [
 name = "prisme-device"
 version = "0.1.0"
 dependencies = [
+ "prisme-external",
  "prisme-fs",
  "prisme-hal-linux",
  "prisme-launcher",
  "prisme-python",
+]
+
+[[package]]
+name = "prisme-external"
+version = "0.1.0"
+dependencies = [
+ "embedded-graphics",
+ "libc",
+ "prisme-fs",
+ "prisme-hal",
+ "prisme-python",
+ "prisme-ui",
 ]
 
 [[package]]
@@ -1332,6 +1345,7 @@ dependencies = [
  "prisme-calc",
  "prisme-cas",
  "prisme-cas-app",
+ "prisme-external",
  "prisme-fs",
  "prisme-graph",
  "prisme-hal",

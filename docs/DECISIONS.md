@@ -513,6 +513,60 @@ files an exam hides (ADR-0016) and the exam store's replacement home.
   `qemu-arm`); the exam kills a real shell and its jobs; no shell starts during an exam; golden
   images from a scripted terminal; the QEMU smoke types a command into the Shell app.
 
+## ADR-0019 — Custom apps are confined processes in the home folder; Doom is one
+
+**Context.** The owner asked "can it run Doom?", and that Doom be a **custom** app the owner
+installs, not a built-in one, gone during exams like the rest of their files. Until now every
+app was Rust compiled into `pr1sme` (the SDK, `templates/app`). Doom is C (doomgeneric, GPL-2.0+)
+with 28 MiB of game data (Freedoom, BSD-3-Clause), and a native program from the home folder
+runs as root unless something stops it.
+
+**Decision.**
+- A **custom app** is a folder `/home/user/apps/NAME` (NAME: a-z 0-9 -) with a `manifest`
+  (format 1: name, about, icon, program, arguments, help line), its program and its files
+  (`payloads/linux-calc/apps/external`). The launcher lists the valid ones after the built-in
+  apps (as many as the grid's 15 cells hold) and logs the others once. A bundle `NAME.p1app`
+  is installed with `pr1sme --install-app PATH` (hard-linked, or copied from another file
+  system; links refused; one rename; its `data`
+  folder kept on reinstall; refused while an exam store exists). Uninstalling is deleting the
+  folder.
+- **pr1sme keeps the screen and the keys.** The app's process gets two pipes: it sends 320 × 200
+  palette-indexed frames (and the palette when it changes), waits for each frame's
+  acknowledgement, and gets the calculator's keys (HP's numbers, down and up). pr1sme draws the
+  frame under its top bar, above the app's help line and the soft keys (quit). The global keys
+  (On, Shift+On, Apps, Home, CAS, Shift+Menu) never reach the app, and nothing has to "give the
+  screen back" when it crashes. While it is not on screen it is not read, so it waits: paused.
+  The alternative, handing `/dev/fb0` and the input devices to the child and suspending
+  pr1sme's drawing, needs device access in the sandbox and a recovery path for an app that
+  dies holding them; a 64 KB pipe write per frame is cheap at Doom's 35 frames a second.
+- **Confined** (`prisme_external::process`, with Python's Landlock code, ADR-0015): no new
+  privileges, no capabilities, dies with pr1sme; Landlock grants reading and running its own
+  folder and writing its `data` folder, nothing else (no `/dev`, no other file, no exam store);
+  TCP refused (Landlock 4+). **No Landlock, no custom app** (it is native code running as root;
+  Python, interpreted, still runs then).
+- **Exam mode**: a custom app is never exam-safe: when an exam starts it is ended first (open or
+  kept), then its files go with the home folder (Hide: back after the exam; Erase: gone). During
+  an exam none is listed and none opens, even one installed meanwhile; if the home folder cannot
+  be emptied the exam does not start (exam_files.rs, fail closed, unchanged).
+- **Doom** is built by two Buildroot packages, `pr1sme-doom` (doomgeneric at a pinned commit,
+  its tarball's SHA-256 checked, plus `doomgeneric_pr1sme.c`, the platform layer and the key
+  map) and `pr1sme-freedoom` (Freedoom 0.13.0, the SHA-256 Freedoom publishes), into
+  `images/apps/doom.p1app`. It is **not in the image** unless the build asks (`PRISME_APPS=doom`
+  puts the bundle, not installed, in `/usr/share/pr1sme/apps`). No id Software WAD is shipped;
+  the owner may put their own IWAD in the app's `data` folder. No sound (no audio driver).
+
+**Consequences.**
+- The base image, kernel and kit budgets do not change; an image with the bundle is about
+  10 MiB larger compressed and holds 29 MiB more in RAM. Installing links the bundle's files
+  (same RAM file system) instead of copying them: the initramfs has room for one Doom, not two
+  (a copy failed with "No space left on device" in QEMU's 256 MiB).
+- Any native program can be a custom app (the protocol is small: `proto.rs`); its icon is its
+  own 12 × 12 pixel art in the manifest.
+- Tests: the manifest and the protocol; a fake app (a script) started confined, drawing,
+  getting keys and refused files, TCP and the rest of the home folder; a crash and a protocol
+  error end it; install; the launcher lists, opens, hides (Hide, Erase, a disk that fails);
+  the QEMU smoke installs the Doom bundle, plays it and quits it.
+
 ## Open questions (not yet decided)
 
 - Exact RAM size and NAND OOB layout per G2 revision (affects slot sizing; needs hardware).

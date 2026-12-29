@@ -24,6 +24,55 @@ means nothing anywhere, so it can be taken by the launcher once for every app; a
 digits are free to number the keys, as HP's menus number their lines. A script waiting for keys
 sees the Shift (it was pressed), but not the Menu or the number after it.
 
+## Custom apps, and Doom
+
+Apps you install yourself live in **`/home/user/apps/NAME`**, one folder each with a `manifest`
+(name, 12 × 12 icon, program), the program and its files. The home screen lists them after the
+built-in apps (as many as its 15 cells hold); Left from the first app reaches the last one.
+Each runs as its own program, confined to its folder (it writes only its `data` folder, reads
+nothing else, opens no device, no network), and Pr1sme keeps the screen: the app's picture is
+drawn under the top bar, its keys line under it, and the **quit** soft key ends it. On, Shift+On,
+Apps, Home and CAS work as everywhere. Left with Apps or Home, it waits, paused, until you come
+back. Details: [ADR-0019](DECISIONS.md), `payloads/linux-calc/apps/external/README.md`.
+
+**Exam mode**: custom apps are your files: when an exam starts, a running one is ended, then
+they are hidden (Hide: back after the exam) or erased (Erase) with the rest of the home folder.
+During an exam none is listed or opens. Without Landlock in the kernel they do not run at all.
+
+**Install** a bundle (a folder `NAME.p1app`) from the Shell app or the console:
+`pr1sme --install-app /usr/share/pr1sme/apps/doom.p1app` (in images built with
+`PRISME_APPS=doom`). Reinstalling keeps its `data` folder. **Uninstall**: `rm -r
+/home/user/apps/doom`. The calculator runs from RAM: like your other files, an installed app is
+gone at power-off.
+
+### Doom (Freedoom)
+
+The Doom bundle is the doomgeneric engine (Doom's GPL source, via Chocolate Doom) with
+**Freedoom: Phase 1** as its game, both free software; no id Software data is included. Doom draws
+at most 35 frames a second; in QEMU a session (title, menus, a game) averaged 29 (on the G2: not
+measured yet; the log says it: `app doom: ended (N frames in T s, F frames/s)`). No sound.
+
+| Key | In the game | In Doom's menus |
+|---|---|---|
+| ↑ ↓ | forward, back | move |
+| ← → | turn | change a setting |
+| Enter | fire | choose; **yes** to a question ("quit?") |
+| Space | open doors, switches (use) | |
+| Alpha (held) | run | |
+| `( )` and `,` | step left, step right | |
+| 1–7 | weapons | digits in a saved game's name |
+| Plot | the map (− and + zoom it) | |
+| − + | smaller, bigger view | |
+| Esc | Doom's menu (new game, save, load, quit) | back |
+| Backspace | | delete (a save name) |
+| Help | Doom's help screen | |
+
+Quit with Esc, ↑ (Quit Game), Enter, Enter, or the **quit** soft key (unsaved progress lost).
+Saved games are in `/home/user/apps/doom/data/.savegame`.
+
+**Your own game**: put an IWAD you own (for example `DOOM.WAD` or `DOOM2.WAD`) in
+`/home/user/apps/doom/data/`: the first `*.wad` there, by name, is played instead of Freedoom.
+
 ## Typing: tap to place the cursor
 
 In every entry line (Calc and CAS, in Textbook and one-line entry, RPN included; the Graph and

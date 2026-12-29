@@ -810,6 +810,13 @@ tools/image/run-qemu.sh --gui   # boots it in a window; your keyboard and mouse 
 Your PC keyboard types as in the simulator; the mouse is the touch screen. Details, sizes and
 what QEMU does not model (the G2's own keypad, battery): [`tools/image/README.md`](../tools/image/README.md).
 
+### Doom, as a custom app
+
+`PRISME_APPS=doom tools/image/build.sh` puts the Doom bundle (doomgeneric + Freedoom, about
+10 MiB more in the image) in `/usr/share/pr1sme/apps`, not installed. In the Shell app (or the
+console), `pr1sme --install-app /usr/share/pr1sme/apps/doom.p1app` installs it; it appears on
+the home screen. Controls, your own WAD, exam mode: [APPS.md](APPS.md#doom-freedoom).
+
 ## What this guide is waiting for
 
 | Step | Waiting for |

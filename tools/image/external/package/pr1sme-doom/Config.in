@@ -1,0 +1,14 @@
+config BR2_PACKAGE_PR1SME_DOOM
+	bool "pr1sme-doom"
+	help
+	  The Doom custom app's engine: doomgeneric (Doom as released by
+	  id Software under the GPL-2.0-or-later, through Chocolate Doom
+	  and doomgeneric), pinned to one commit, with Pr1sme's platform
+	  file (src/doomgeneric_pr1sme.c): the game draws 320x200 frames
+	  into a pipe that pr1sme reads, and gets the calculator's keys
+	  back. It never opens the screen or the keyboard. No sound.
+	  Not installed in the root filesystem: assembled with its
+	  manifest and licence into images/apps/doom.p1app (a custom app
+	  bundle, payloads/linux-calc/apps/external).
+
+	  https://github.com/ozkl/doomgeneric
