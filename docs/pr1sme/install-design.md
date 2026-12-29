@@ -825,12 +825,12 @@ it would have faulted the same way (0xE0, USB loading mode); it was not run on t
    check no longer re-reads the gates (read back above; the GPMI's reset already ended out of reset,
    0x24): the bytes for the exception record.
 3. **The RAM-test build's exception record**: its vectors pass the exception's mode, its return
-   address and DFSR/DFAR (IFSR/IFAR for a prefetch abort); word 2 = `evidence::exception_word`
+   address and DFSR/DFAR (IFSR for a prefetch abort, whose address is the return address − 4); word 2 = `evidence::exception_word`
    (0xE0, the mode in bits 12..8, the fault status in 28..16, bit 29 a prefetch abort), word 3 the
    return address, word 4 the fault address. `crumbs.py` decodes them (`exception:`, the status, read
    or write, AXI DECERR/SLVERR, `fault address: ... (the region)`, `faulting instruction`) and, with
    `--elf` (try-loader.sh passes the RAM-test ELF it sent), names the function. The production build
-   keeps the bare 0xE0: its 9 pages had 16 bytes left. The RAM-test image: 18 400 of 18 432 bytes.
+   keeps the bare 0xE0: its 9 pages had 16 bytes left. After the rebase on #98 both images are 18 424 of 18 432 bytes (`p1ld_jump` now emitted before the vectors, so their 32-byte alignment needs no padding).
 4. `tools/g2/check`: `regs.rs` must hold the three blocks' addresses and their gates
    (`LOADER_NAND_BLOCKS`), and `gpmi_start` must turn the gates on and read them back before its
    first access to any of them (`LOADER_GATES_ON`); refused otherwise (tests: 0x0180_0000, a wrong
@@ -844,3 +844,78 @@ it would have faulted the same way (0xE0, USB loading mode); it was not run on t
 **Next** (the owner): `try-loader.sh --backup … --step 3`, from the ROM's USB loading mode. Error
 0x33 again would bring back §9.5's question with the APBH-DMA now really reset; 0x2A that a gate
 does not stay on; 0xE0 now says where (`exception:` and `fault address:` lines).
+### 9.8 #96 installed: every RESET ends in the USB loading mode, error 0x10 (2026-12-29)
+
+**The reading**: the #96 images installed (verified byte for byte). Every RESET (no key, 1, 3, 4,
+5) gives the USB loading mode (2 does so by design). The breadcrumb of 3 + RESET: step 3, choice 4
+(the menu; key 3 seen), **error 0x10, configuration block refused**; SCTLR off, GPR10 0 at entry.
+The same image's configuration decodes on the computer, and the RAM tests, whose image comes over
+USB, got past it (self-test, 0x33, 0xE0).
+
+**The config format did not change since 4a** (the same 128 bytes at 0x440, the same checks;
+`git diff dc12b17 baf19e3 -- config.rs` adds one `#[inline(never)]`), and no data shows a NAND boot
+ever accepted it. #90 on the calculator: "3 + RESET → HP (no menu)", which is what a refused
+configuration did then (any failure went to the ROM's secondary boot, which starts HP). #96 sends
+failures to the USB loading mode, so the refusal became visible.
+
+**The cause** (confidence: **medium-high**, from the chip images; the reading below settles it):
+the **bad-block-marker swap**. HP's FCB has `DISBBM` = 0 and the swap at payload byte 1992, bit 4
+(where raw byte 2048, the spare area's first byte, falls in this BCH layout). The installer writes
+the loader's pages as Linux's `gpmi-nand` does: the 8 payload bits there exchanged with metadata
+byte 0, so the raw byte 2048 stays 0xFF (the marker). That is right only if the ROM swaps them back
+when it loads the image. Nothing shows it does:
+
+- **HP's own pages hold 0xFF at both places** (raw byte 0, metadata byte 0, and raw byte 2048, in
+  every page of HP's firmware sampled), while the bytes around vary: HP's image is laid out so
+  that it reads the same with or without the swap. Ours is not.
+- Decoding the installed block 0 (`…-loader-images/block0.bin`) **without the swap** gives the
+  image except 18 bytes, bytes 1992..1993 of each of the 9 pages: bits 4..11 all set (the 0xFF of
+  raw byte 2048). In #96's production image page 3's pair falls in `p1ld::config`
+  (0x908FC8: `mov r0, #1` becomes `mov r0, #0x3c4`, on the path where a word equals 1, as the
+  version does): the configuration decode itself is corrupted — **error 0x10**. The other pages'
+  pairs fall in the self-test's `first_page`, the reader, `from_nand`, the BCH decoder.
+- An image sent over USB is not read from NAND: no swap question, the RAM tests passed this point.
+
+**The reading that settles it** (reads only; the calculator is in the USB loading mode after a
+failed start, the on-chip RAM still holds the image the ROM loaded, the loader never writes those
+words): `tools/g2/install/read-crumbs.sh --image ~/.local/share/pr1sme/backups/…-loader-images/loader.img`
+(`--image` implies `--swap-check`) also reads the 9 words at 0x009077C8 + 2048·k and prints a
+verdict: **"the ROM does NOT swap the marker byte back … confirmed"** (each differs from the image only in those 8 bits, all set)
+or "the bytes are the image's" (then the cause is elsewhere).
+
+**The fix** (whatever the ROM does there): the installer records the image's two bytes at the swap
+position of each of the 9 pages in configuration words 25..29 (`config::swap_fix`, tag `"SWFX"` in
+word 30, format version 2), and the first stage's `_start` calls `p1ld_swap_fix` before anything
+else: it writes them back over what the ROM loaded (assembly, 76 bytes, r0..r3, no stack; in
+`.text._start`, which `link.x` holds below image offset 0x700, under the first swap position;
+the installer refuses a swap position below it). With a swapping ROM it writes the same bytes; with
+a non-swapping one (or a byte-wise one) it repairs them. The pages on the chip do not change, the
+markers stay 0xFF. The RAM-test build (USB, no swap) returns at once. The room: `load_menu` passed a
+reference to `BadBlocks::NONE`, which put a 132-byte table in the image; a local now (180 bytes
+saved).
+
+**The record of a refusal** (production and QEMU test builds; the RAM-test build has no room and
+comes over USB): with error 0x10, word 3 = the block's magic as found in memory, word 4 its
+version, word 5 its stored checksum XOR the one computed then (0: it holds). `crumbs.py` prints
+`config: magic … (right), version 2 (right), stored checksum right` and, when all three hold, "the
+block is intact: a field check refused it, or the decoding code is not as built" — the swap's
+signature. 32 bytes; the production image was 18 412 of 18 432 bytes (18 424 with §9.7's changes).
+
+Checks: the installer's verification decodes the loader from every copy on the chip **with and
+without the swap**, applies `config::start_write_back` (the assembly's mirror) and requires the
+image both ways (`ok the loader as the ROM loads it, with or without the marker swap …`; on the
+owner's backup: ok). Host tests: the write-back against no swap, a byte-wise swap and the right
+swap; the tag required; the constants the assembly hard-codes. QEMU: the image with the 9 pairs as
+a non-swapping ROM loads them still proves its reader and starts HP. `tools/g2/check`: the
+assembly exactly as listed (`LOADER_SWAP_FIX`), no other store in `main.rs`'s assembly, the
+`link.x` assert, the installer's `swap_fix` call.
+
+**On the calculator, fewest risky steps** (each from Pr1sme's or the loader's USB loading mode):
+1. Now, before anything: `read-crumbs.sh --image …/loader.img` (the #96 one installed) — reads
+   only; the verdict line.
+2. Back to a known-good loader if wanted: `install.sh --backup … --loader-commit 278d97a` (no pads).
+3. This loader: `uninstall.sh`, then `install.sh --backup … --no-ramboot --untested-loader` (the RAM
+   test cannot show a NAND-load effect; its step 3 is the 0xE0 work, separate). Then **5 + RESET**
+   (the dry run: config, self-test, DBBT, HP's image loaded, no jump; USB loading mode, then
+   `read-crumbs.sh`: step 18 expected), then 3 + RESET (the menu), then RESET with no key (HP).
+   Any failure ends in the USB loading mode with its breadcrumb (no hang path changed).

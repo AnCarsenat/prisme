@@ -27,7 +27,8 @@
 //! | 22 | the boot menu's image (second stage, phase 4b): 0 = none (3 held gives the USB loading mode, as in 4a); else its first page inside the loader's block in bits 0..7 and its pages in bits 16..23 ([`MenuRef`]) |
 //! | 23 | the menu image's FNV-1a hash ([`crate::boot::fnv1a`], over its `pages` · 2048 bytes) |
 //! | 24 | 1 = a RAM test (`tools/g2/install/try-loader.sh`: the image came over USB, the NAND holds HP's own layout, the menu image is already in DRAM); 0 in every installed image |
-//! | 25..30 | 0 |
+//! | 25..29 | with the marker swap on (word 10 bit 31): the two image bytes at the swap's payload byte of each of the image's first 9 pages, page 0 first (byte `2048·k + byte` in the low byte of each pair, then `+ 1`), 2 bytes unused; else 0. The first stage's `_start` writes them back over what the ROM loaded ([`swap_fix`], install-design §9.8) |
+//! | 30 | [`SWAP_FIX_TAG`] when words 25..29 hold them, else 0 (and words 25..29 0) |
 //! | 31 | checksum: the one's complement of the byte sum of bytes 0..124 (as the FCB's) |
 
 /// Offset of the block in the loader's image.
@@ -36,8 +37,13 @@ pub const OFFSET: usize = 0x440;
 pub const LEN: usize = 128;
 /// `"P1LD"` as a little-endian word.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"P1LD");
-/// Format version.
-pub const VERSION: u32 = 1;
+/// Format version. 2: words 25..29 hold the swap-position bytes ([`swap_fix`]).
+pub const VERSION: u32 = 2;
+/// The first word of the swap-position bytes, and the pages they cover (the first stage's 9).
+pub const SWAP_FIX_WORD: usize = 25;
+pub const SWAP_FIX_PAGES: usize = 9;
+/// Word 30 when words 25..29 hold the swap-position bytes: `"SWFX"`.
+pub const SWAP_FIX_TAG: u32 = u32::from_le_bytes(*b"SWFX");
 
 /// How the loader starts HP when no key asks for something else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +210,54 @@ pub fn checksum(b: &[u8]) -> u32 {
     !b[..LEN - 4].iter().fold(0u32, |s, x| s.wrapping_add(u32::from(*x)))
 }
 
+/// The marker swap (install-design §9.8): with `DISBBM` = 0 the installer writes each page with
+/// the payload bits at the swap position exchanged with metadata byte 0, as Linux's `gpmi-nand`
+/// does, so that the spare area's first byte keeps the factory marker's place (0xFF). Whether the
+/// ROM swaps them back when it loads the first stage is not documented; if it does not, the two
+/// payload bytes at the swap position of every page are wrong in memory (HP's own pages hold 0xFF
+/// at both places, so they read the same either way). The installer therefore records the image's
+/// two bytes at that position of each of the first [`SWAP_FIX_PAGES`] pages in words 25..29 of the
+/// configuration block (in page 0, before the first swap position), and the first stage's
+/// `_start` writes them back before anything else runs: right whatever the ROM did. Writes them
+/// into `image` (the whole first-stage image, the configuration block encoded at [`OFFSET`]) and
+/// tags them (word 30, [`SWAP_FIX_TAG`]: the first stage writes nothing back without it) and
+/// recomputes the checksum; nothing with the swap off.
+pub fn swap_fix(image: &mut [u8]) {
+    let cb = OFFSET;
+    let w10 = le32(&image[cb..cb + LEN], 10);
+    if w10 >> 31 == 0 {
+        return;
+    }
+    let byte = (w10 & 0xffff) as usize;
+    for k in 0..SWAP_FIX_PAGES {
+        for j in 0..2 {
+            let v = image.get(k * crate::page::DATA + byte + j).copied().unwrap_or(0);
+            image[cb + SWAP_FIX_WORD * 4 + 2 * k + j] = v;
+        }
+    }
+    image[cb + 30 * 4..cb + 31 * 4].copy_from_slice(&SWAP_FIX_TAG.to_le_bytes());
+    let c = checksum(&image[cb..cb + LEN]);
+    image[cb + LEN - 4..cb + LEN].copy_from_slice(&c.to_le_bytes());
+}
+
+/// What the first stage's `p1ld_swap_fix` does (main.rs, in assembly), for the installer's check
+/// and the tests: on `mem`, the image as loaded (from its start, 0x00907000): with the tag, the recorded
+/// bytes written back at the swap position of each page.
+pub fn start_write_back(mem: &mut [u8]) {
+    if mem.len() < OFFSET + LEN || le32(&mem[OFFSET..], 30) != SWAP_FIX_TAG {
+        return;
+    }
+    let byte = (le32(&mem[OFFSET..], 10) & 0xffff) as usize;
+    for k in 0..SWAP_FIX_PAGES {
+        for j in 0..2 {
+            let v = mem[OFFSET + SWAP_FIX_WORD * 4 + 2 * k + j];
+            if let Some(m) = mem.get_mut(k * crate::page::DATA + byte + j) {
+                *m = v;
+            }
+        }
+    }
+}
+
 /// Pages on the G2's chip (4096 blocks of 64): the bound every page number is checked against.
 pub const CHIP_PAGES: u32 = 4096 * 64;
 
@@ -268,8 +322,11 @@ impl Config {
         if le32(b, 31) != checksum(b) {
             return Err(ConfigError::Checksum);
         }
-        if (25..31).any(|w| le32(b, w) != 0) {
-            return Err(ConfigError::Geometry);
+        // Words 25..29: the swap-position bytes (any value) under the tag, with the swap on; else 0.
+        match le32(b, 30) {
+            SWAP_FIX_TAG if le32(b, 10) >> 31 == 1 => {}
+            0 if (25..30).all(|w| le32(b, w) == 0) => {}
+            _ => return Err(ConfigError::Geometry),
         }
         let menu_on_reset = match le32(b, 19) {
             0 if le32(b, 20) == 0 && le32(b, 21) == 0 => None,
@@ -412,6 +469,70 @@ pub(crate) mod tests {
             menu: None,
             ram_test: false,
         }
+    }
+
+    /// The values `p1ld_swap_fix` (firmware main.rs, assembly) hard-codes.
+    #[test]
+    fn the_start_up_hard_codes_the_configurations_constants() {
+        assert_eq!(0x0090_7000 + OFFSET, 0x0090_7440);
+        assert_eq!(SWAP_FIX_TAG, 0x5846_5753);
+        assert_eq!((SWAP_FIX_WORD * 4, 30 * 4, 10 * 4), (100, 120, 40));
+        assert_eq!(SWAP_FIX_PAGES, 9);
+        const { assert!(SWAP_FIX_WORD * 4 + 2 * SWAP_FIX_PAGES <= 30 * 4) };
+    }
+
+    /// install-design §9.8: whatever the ROM does at the swap position (swaps back, does not
+    /// swap: the spare area's 0xFF, or swaps whole bytes), the image is right after `_start`.
+    #[test]
+    fn the_swap_position_is_right_whatever_the_rom_did() {
+        let mut image: Vec<u8> = (0..18432u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        image[OFFSET..OFFSET + LEN].copy_from_slice(&g2().encode());
+        swap_fix(&mut image);
+        assert_eq!(Config::decode(&image[OFFSET..OFFSET + LEN]).map(|c| c.swap), Ok(Some((1992, 4))));
+        assert_eq!(&image[OFFSET + 100..OFFSET + 102], &image[1992..1994]);
+        assert_eq!(&image[OFFSET + 116..OFFSET + 118], &image[8 * 2048 + 1992..8 * 2048 + 1994]);
+        let roms: [fn(&mut [u8], usize); 3] = [
+            |_m, _k| {},
+            // No swap: the payload bits 1992:4..1993:3 are the spare area's first byte, 0xFF.
+            |m, k| {
+                m[k * 2048 + 1992] |= 0xf0;
+                m[k * 2048 + 1993] |= 0x0f;
+            },
+            // A byte-wise swap: byte 1992 is metadata byte 0.
+            |m, k| m[k * 2048 + 1992] = 0x5a,
+        ];
+        for rom in roms {
+            let mut mem = image.clone();
+            for k in 0..SWAP_FIX_PAGES {
+                rom(&mut mem, k);
+            }
+            start_write_back(&mut mem);
+            assert_eq!(mem, image);
+        }
+        // Without the tag nothing is written back; with the swap off nothing is recorded.
+        let mut untagged = image.clone();
+        untagged[OFFSET + 120..OFFSET + 124].fill(0);
+        let mut mem = untagged.clone();
+        mem[1992] = 0;
+        start_write_back(&mut mem);
+        assert_eq!(mem[1992], 0);
+        assert_eq!(Config::decode(&untagged[OFFSET..OFFSET + LEN]), Err(ConfigError::Checksum));
+        let mut off = image.clone();
+        off[OFFSET..OFFSET + LEN].copy_from_slice(&Config { swap: None, ..g2() }.encode());
+        let before = off.clone();
+        swap_fix(&mut off);
+        assert_eq!(off, before);
+        // The tag with the swap off, or bytes without the tag: refused.
+        let mut b = Config { swap: None, ..g2() }.encode();
+        b[120..124].copy_from_slice(&SWAP_FIX_TAG.to_le_bytes());
+        let c = checksum(&b);
+        b[124..].copy_from_slice(&c.to_le_bytes());
+        assert_eq!(Config::decode(&b), Err(ConfigError::Geometry));
+        let mut b = g2().encode();
+        b[100] = 1;
+        let c = checksum(&b);
+        b[124..].copy_from_slice(&c.to_le_bytes());
+        assert_eq!(Config::decode(&b), Err(ConfigError::Geometry));
     }
 
     #[test]

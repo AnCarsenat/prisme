@@ -462,6 +462,41 @@ run f8 "$D/iR.chip" "$D/iR/loader.img" $NONE 0 1
 console f8 | grep -q "FAKE-HP: .* sum=$(sum A fw1)" && ok "--hp-start rom, the secondary boot came back: the loader reads HP itself" ||
     { bad "rom + came back"; console f8; }
 
+echo "== a ROM that does not swap the marker byte back (install-design §9.8)"
+# The loader image as such a ROM loads it from the chip: the payload bits at the swap position of
+# every page are the spare area's first byte (0xFF): the 8 bits from the swap's byte and bit
+# (on the G2 bits 4..7 of byte 1992 and 0..3 of byte 1993) set. _start (p1ld_swap_fix) must write the recorded bytes back: HP starts as with the image itself.
+python3 -I - "$D/iA/loader.img" "$D/iA-noswap.img" <<'EOF4'
+import struct, sys
+b = bytearray(open(sys.argv[1], 'rb').read())
+w10, tag = struct.unpack_from('<I', b, 0x440 + 40)[0], struct.unpack_from('<I', b, 0x440 + 120)[0]
+assert w10 >> 31 == 1 and tag == 0x58465753, (hex(w10), hex(tag))
+byte, sbit = w10 & 0xffff, w10 >> 16 & 7
+for k in range(9):
+    for i in range(8):
+        at = (2048 * k + byte) * 8 + sbit + i
+        b[at >> 3] |= 1 << (at & 7)
+open(sys.argv[2], 'wb').write(b)
+EOF4
+cmp -s "$D/iA/loader.img" "$D/iA-noswap.img" && bad "the no-swap image is the image" || true
+run ns "$D/iA.chip" "$D/iA-noswap.img" $NONE 0 0
+console ns | grep -q "self-test ok" && console ns | grep -q "FAKE-HP: .* sum=$(sum A fw1)" &&
+    ok "the image with the swap position of all 9 pages as a non-swapping ROM loads it: written back by _start, the self-test passes, HP started" ||
+    { bad "no-swap ROM: $(res ns words)"; console ns; }
+
+# A configuration block that is not as installed (its magic changed in memory): error 0x10, and
+# the block as found: word 3 its magic, word 4 its version, word 5 stored XOR computed checksum.
+python3 -I - "$D/iA/loader.img" "$D/iA-badcfg.img" <<'EOF6'
+import sys
+b = bytearray(open(sys.argv[1], 'rb').read())
+b[0x440] ^= 0x01
+open(sys.argv[2], 'wb').write(b)
+EOF6
+run bc "$D/iA.chip" "$D/iA-badcfg.img" $NONE 0 0
+[ "$(word bc 5)" = 0x00000010 ] && [ "$(word bc 6)" = 0x444c3151 ] && [ "$(word bc 7)" = 0x00000002 ] &&
+    [ "$(word bc 8)" != 0x00000000 ] && usb bc "a configuration block changed in memory: error 0x10, its magic 0x444c3151, version 2, checksum XOR $(word bc 8)" ||
+    { bad "config refused record: $(res bc words)"; console bc; }
+
 echo "== the production build (QEMU maps no KPP: its first keypad access faults)"
 run h1 - "$D/iH/loader.img" $NONE 0 0
 usb h1 "production build: the fault caught by the loader's vectors"

@@ -136,7 +136,15 @@ fn build_any(elf: &Elf, mut cfg: Config, allow_test: bool) -> Result<(LoaderImag
     put(&mut b, 0x428, 0);
     cfg.own_pages = pages as u32;
     cfg.check().map_err(|e| format!("the loader's configuration is refused: {e:?}"))?;
+    // _start and p1ld_swap_fix end below image offset 0x700 (link.x): the bytes they write back
+    // must lie above them (install-design §9.8).
+    if cfg.swap.is_some_and(|(byte, _)| byte < 0x700) {
+        return Err("the marker swap's position is inside the loader's start-up code (below offset 0x700)".into());
+    }
     b[config::OFFSET..config::OFFSET + config::LEN].copy_from_slice(&cfg.encode());
+    // The image's bytes at the marker swap's position, for _start to write back whatever the
+    // ROM did there (install-design §9.8).
+    config::swap_fix(&mut b);
     Ok((LoaderImage { bytes: b, pages: pages as u32, code: seg.data.len(), test_build }, cfg))
 }
 

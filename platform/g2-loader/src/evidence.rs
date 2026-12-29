@@ -16,7 +16,7 @@
 //!
 //! In the RAM-test build, after a CPU exception (error 0xE0): word 2 is [`exception_word`] (the
 //! mode, the fault status), word 3 the exception's return address (its LR), word 4 the fault
-//! address (DFAR, or IFAR for a prefetch abort).
+//! address (DFAR; for a prefetch abort the address is the return address - 4).
 //!
 //! In the RAM-test build, when the first way's read stopped in the controller (outcomes 1..4: a
 //! command, ready, no data, busy after), the raw page could not be read again: word 2 bits 23..12
@@ -121,7 +121,7 @@ pub fn stall_word(code: u32, got: u32) -> u32 {
 /// FIQ), the fault status in 28..16 (`fsr` bits 12..0: DFSR for a data abort, IFSR for a prefetch
 /// abort: FS 3..0 and 10, WnR 11, ExT 12) and bit 29 a prefetch abort (`fsr` bit 13, set by the
 /// vector). Word 3 then holds the exception's return address (its mode's LR: the faulting
-/// instruction + 8 for a data abort, + 4 otherwise) and word 4 the fault address (DFAR or IFAR;
+/// instruction + 8 for a data abort, + 4 otherwise) and word 4 the fault address (DFAR; a prefetch abort's is the return address - 4;
 /// meaningless unless the mode is abort).
 pub fn exception_word(cpsr: u32, fsr: u32) -> u32 {
     0xE0 | ((cpsr & 0x1f) << 8) | ((fsr & 0x3fff) << 16)

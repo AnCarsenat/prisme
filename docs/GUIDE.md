@@ -663,6 +663,18 @@ build now prints where: `exception:` (data abort, prefetch abort, undefined inst
 status, `fault address:` and `faulting instruction: … = function + offset`; send those lines too.
 `error: 0x2a` means a clock gate of the NAND blocks did not read back on (nothing of them touched).
 
+### #96 installed: every RESET gives the USB loading mode (error 0x10)
+
+The configuration block was refused on every NAND boot: most likely the ROM does not swap the NAND
+bad-block marker byte back, which corrupts two bytes per page of the loader as the ROM loads it
+(`install-design.md` §9.8). From the USB loading mode, **before pressing RESET again**:
+
+1. `tools/g2/install/read-crumbs.sh --image ~/.local/share/pr1sme/backups/ABCD-…-loader-images/loader.img`
+   (reads only): send the `swap position` lines and the `verdict:` line.
+2. To get HP back meanwhile: `uninstall.sh`, then `install.sh --backup … --no-ramboot --loader-commit 278d97a`.
+3. The fixed loader (this PR or later): `install.sh --backup … --no-ramboot --untested-loader`, then
+   5 + RESET (dry run) and `read-crumbs.sh` (`last step: 18` expected), then 3 + RESET, then RESET.
+
 ### After a failure or a hang: the breadcrumb
 
 The loader notes what it was doing in six registers of the reset controller (`SRC_GPR3..8`), which a

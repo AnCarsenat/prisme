@@ -355,7 +355,9 @@ pub fn load_menu<N: Nand, B: Bus + Memory>(
 ) -> Result<u32, BootError> {
     let m = cfg.menu.ok_or(BootError::Menu)?;
     let fw = FwRef { start: block * cfg.pages_per_block + m.page, pages: m.pages };
-    let (plan, _) = first_page(fw, r, nand, &BadBlocks::NONE)?;
+    // A local, not a reference to the constant: no 132-byte table in the first stage's image.
+    let none = BadBlocks::NONE;
+    let (plan, _) = first_page(fw, r, nand, &none)?;
     if plan.start != MENU_BASE || plan.length != m.pages * DATA as u32 {
         return Err(BootError::Menu);
     }
@@ -364,7 +366,7 @@ pub fn load_menu<N: Nand, B: Bus + Memory>(
         dcd::execute(&r.payload[at..at + len], bus, limit).map_err(BootError::Dcd)?;
     }
     let mut h = Hashing { inner: bus, h: FNV_INIT };
-    let entry = copy(fw, &plan, r, nand, &mut h, &BadBlocks::NONE)?;
+    let entry = copy(fw, &plan, r, nand, &mut h, &none)?;
     if h.h != m.hash {
         return Err(BootError::Menu);
     }

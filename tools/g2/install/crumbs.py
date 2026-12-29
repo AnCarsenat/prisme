@@ -7,6 +7,7 @@
 #
 #   python3 -I tools/g2/install/crumbs.py [--elf P1LD_RAMTEST_ELF] UUU_OUTPUT_FILE
 #   python3 -I tools/g2/install/crumbs.py --gpmi-facts UUU_OUTPUT_FILE
+#   python3 -I tools/g2/install/crumbs.py --swap-check LOADER_IMG|- UUU_OUTPUT_FILE
 #   python3 -I tools/g2/install/crumbs.py [--elf ELF] --words W0 W1 W2 W3 W4 W5
 #   python3 -I tools/g2/install/crumbs.py --self-test
 #
@@ -29,6 +30,9 @@ import re
 import sys
 
 GPR3 = 0x020D8028
+# platform/g2-loader/src/config.rs: MAGIC ("P1LD"), VERSION.
+CONFIG_MAGIC = 0x444C3150
+CONFIG_VERSION = 2
 NAMES = {
     0x020D8028: "SRC_GPR3 (step, flags)",
     0x020D802C: "SRC_GPR4 (choice, keys / clocks)",
@@ -235,8 +239,10 @@ def exception(err, lr, far, elf=None):
             "" if pabt else (", on a WRITE" if fsr >> 11 & 1 else ", on a READ"), fsr >> 12 & 1,
             "AXI SLVERR: a device answered with an error" if fsr >> 12 & 1 else
             "AXI DECERR: no device at that address, or no AXI error type"))
-        out.append("            fault address: 0x%08x (%s)" % (far, region(far)))
         pc = lr - (4 if pabt else 8)
+        if pabt:
+            far = pc  # the fetch's address (IFAR is not recorded: the return address - 4)
+        out.append("            fault address: 0x%08x (%s)" % (far, region(far)))
     else:
         out.append("exception:  %s (mode 0x%02x)" % (MODES.get(mode, "?"), mode))
         pc = lr - 4
@@ -286,6 +292,17 @@ def decode(crumbs, elf=None):
                    "STAT ready lines 0x%02x (chip 0: bit 0), STAT 7..0 0x%02x (PRESENT %d, FIFO_EMPTY %d)" % (
                        gpr10 & 0xff, gpr10 >> 7 & 1, gpr10 >> 6 & 1, gpr10 >> 5 & 1, gpr10 >> 8 & 0xff,
                        gpr10 >> 16 & 0xff, gpr10 >> 24, gpr10 >> 24 & 1, gpr10 >> 26 & 1))
+    elif (err & 0xff) == 0x10 and (keys == CONFIG_MAGIC or prev):
+        # The configuration block as found in memory (install-design §9.8; loaders from the swap
+        # fix on: earlier ones leave the keys here).
+        out.append("            keys down: %d" % (choice >> 8 & 0xf))
+        out.append("config:     magic 0x%08x (%s), version %d (%s), stored checksum %s" % (
+            keys, "right" if keys == CONFIG_MAGIC else "WRONG: not \"P1LD\"", gpr10,
+            "right" if gpr10 == CONFIG_VERSION else "WRONG: this loader reads %d" % CONFIG_VERSION,
+            "right" if prev == 0 else "WRONG (stored XOR computed 0x%08x)" % prev))
+        if keys == CONFIG_MAGIC and gpr10 == CONFIG_VERSION and prev == 0:
+            out.append("            the block is intact: a field check refused it, or the decoding code is not as built "
+                       "(the marker swap, install-design §9.8)")
     elif (err & 0xff) == 0xE0 and err >> 8 & 0x1f:
         out.append("            keys down: %d" % (choice >> 8 & 0xf))
         out += exception(err, keys, gpr10, elf)
@@ -297,7 +314,7 @@ def decode(crumbs, elf=None):
                    "2 = 0x40000000)" % keys)
         out.append("GPR10 then: 0x%08x (bit 28: a boot-mode override, the USB loading mode's; bit 30: the ROM's "
                    "secondary boot had come back)" % gpr10)
-    if not stalled:
+    if not stalled and not ((err & 0xff) == 0x10 and (keys == CONFIG_MAGIC or prev)):
         first = record(prev)
         out.append("previous:   " + first[0])
         out += ["            " + x for x in first[1:]]
@@ -377,6 +394,10 @@ EXAMPLES = [
     ([0x5031_2003, (0x3f_f147 << 8) | 1, 0x4133, 0x0023_0000, 0x0501_2100, 0x0000_0001],
      ["after 4 bytes", "main state WAITFR", "pin state ADDR", "device word counter 1", "busy at a command"]),
     ([0x5031_0012, 0x8 | 1 << 8 | 3 << 12, 0x101, 1, 0, 0], ["last step:  18", "jump NOT taken", "dry run of HP's start (5)"]),
+    # A refused configuration block (install-design §9.8): intact in memory, then a wrong checksum.
+    ([0x5031_0003, 0x1_3104, 0x10, 0x444C_3150, 2, 0], ["config:     magic 0x444c3150 (right), version 2 (right)",
+                                                        "the block is intact"]),
+    ([0x5031_0003, 0x1_3104, 0x10, 0x444C_3150, 2, 0x40], ["stored checksum WRONG"]),
     # The RAM-test build's exception record (evidence::exception_word): RAM test 3's kind of fault,
     # a write to #96's APBH-DMA address; a prefetch abort; an undefined instruction.
     ([0x5031_3003, 0x3001, 0x0808_17e0, 0x0090_8248, 0x0180_0008, 0],
@@ -394,6 +415,46 @@ FACT_EXAMPLES = [
       "data setup 3 (136 ns)", "busy timeout 1280", "APB_BURST_EN 1", "ROM_GPMI_CTRL1: Option<u32> = Some(0x010c0004)"]),
     ([GATED] * 5 + [0x0007_36c1], ["NOT READ", "no source (6"]),
 ]
+
+
+SWAP_ADDRS = [0x009077C8 + 2048 * k for k in range(9)]
+
+
+def swap_check(vals, image=None):
+    """Lines on the 9 words at the marker swap's position (install-design §9.8)."""
+    words = [vals.get(a) for a in SWAP_ADDRS]
+    if None in words:
+        return ["swap check: not all 9 words read"]
+    out = ["swap position (0x009077C8 + 2048*k), as the ROM's NAND boot left the on-chip RAM:"]
+    want = None
+    if image:
+        img = open(image, "rb").read()
+        want = [int.from_bytes(img[a - 0x00907000:a - 0x00907000 + 4], "little") for a in SWAP_ADDRS]
+    sig = 0
+    same = 0
+    for k, w in enumerate(words):
+        no_swap = (w & 0xF0) == 0xF0 and (w & 0x0F00) == 0x0F00
+        sig += no_swap
+        line = "  page %d: 0x%08x" % (k, w)
+        if want:
+            m = 0x0FF0
+            line += "  image 0x%08x%s" % (want[k], ", the same" if w == want[k] else
+                                         (", differs only in bits 4..11 (the swap position), all set"
+                                          if (w & ~m) == (want[k] & ~m) and (w & m) == m else ", differs ELSEWHERE"))
+            same += w == want[k]
+        out.append(line)
+    if want and same == 9:
+        out.append("verdict: the bytes are the image's: the ROM swapped the marker byte back (or a loader with the "
+                   "write-back ran: then this says nothing)")
+    elif want and all((w & ~0x0FF0) == (x & ~0x0FF0) and (w & 0x0FF0) == 0x0FF0 for w, x in zip(words, want)):
+        out.append("verdict: the ROM does NOT swap the marker byte back: at every page the 8 bits are the spare "
+                   "area's 0xFF (install-design §9.8, confirmed)")
+    elif sig == 9 and not want:
+        out.append("verdict: at every page bits 4..11 are all set: the ROM most likely does NOT swap the marker byte "
+                   "back (give --image loader.img to compare)")
+    else:
+        out.append("verdict: inconclusive (the on-chip RAM may not have kept the image across the reset)")
+    return out
 
 
 def self_test():
@@ -417,8 +478,13 @@ def main():
         return self_test()
     args = sys.argv[1:]
     elf = None
-    if args[:1] == ["--elf"]:
-        elf, args = args[1], args[2:]
+    swap = None
+    while args[:1] in (["--elf"], ["--swap-check"]):
+        if args[0] == "--elf":
+            elf = args[1]
+        else:
+            swap = args[1]
+        args = args[2:]
     if args[:1] == ["--words"]:
         words = [int(w, 0) for w in args[1:7]]
         for line in decode(words, elf):
@@ -434,6 +500,10 @@ def main():
         return 1
     for a in sorted(vals):
         print("  %-44s 0x%08x" % (NAMES.get(a, "0x%08x" % a), vals[a]))
+    if swap:
+        print()
+        for line in swap_check(vals, None if swap == "-" else swap):
+            print("  " + line)
     crumbs = [vals.get(GPR3 + 4 * i, 0) for i in range(6)]
     if want_facts:
         if crumbs[0] >> 16 == 0x5031:

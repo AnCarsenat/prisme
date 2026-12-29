@@ -75,6 +75,8 @@ global_asm!(
     "    orr   r0, r0, #0x13", // SVC
     "    msr   cpsr_c, r0",
     "    ldr   sp, =__stack_top",
+    // Before anything else: the swap position put back (p1ld_swap_fix, below).
+    "    bl    p1ld_swap_fix",
     "    ldr   r0, =__bss_start",
     "    ldr   r1, =__bss_end",
     "    mov   r2, #0",
@@ -85,8 +87,31 @@ global_asm!(
     "2:  b     2b",
 );
 
+// (Emitted before the vectors: their 32-byte alignment then needs no padding after _start.)
+global_asm!(
+    // p1ld_jump(entry): HP's entry in the ROM's state: IRQ/FIQ masked, SVC, MMU and data cache
+    // as the ROM left them (off; the loader never turns them on), instruction cache and branch
+    // predictor invalidated (HP's code was just written to DRAM), r0-r3 zero.
+    ".section .text.p1ld_jump",
+    ".global p1ld_jump",
+    "p1ld_jump:",
+    "    mov   r4, r0",
+    "    cpsid if",
+    "    mov   r0, #0",
+    "    dsb",
+    "    mcr   p15, 0, r0, c7, c5, 0", // ICIALLU
+    "    mcr   p15, 0, r0, c7, c5, 6", // BPIALL
+    "    dsb",
+    "    isb",
+    "    mov   r1, #0",
+    "    mov   r2, #0",
+    "    mov   r3, #0",
+    "    bx    r4",
+    "    bx    r4",
+);
+
 // The exception vectors: every exception to loader_exception, in SVC mode on the loader's stack.
-// The production build has no room for more (16 bytes left of its 9 pages); the RAM-test build's
+// The production build has no room for more (8 bytes left of its 9 pages); the RAM-test build's
 // vectors also pass the exception's mode, return address and fault status and address
 // (install-design §9.7: RAM test 3's 0xE0 said nothing more).
 #[cfg(not(feature = "ramtest"))]
@@ -129,11 +154,11 @@ global_asm!(
     "    b p1ld_exc",  // IRQ
     "    b p1ld_exc",  // FIQ
     // loader_exception(cpsr, lr, fsr, far): the exception's mode (its CPSR), its return address
-    // (that mode's LR), the fault status and address: IFSR/IFAR, bit 13 set (a prefetch abort),
-    // or DFSR/DFAR (meaningful for a data abort only).
+    // (that mode's LR), the fault status and address: IFSR, bit 13 set (a prefetch abort; then
+    // the address is the faulting instruction, LR - 4, and `far` is not meaningful), or DFSR/DFAR
+    // (meaningful for a data abort only).
     "p1ld_pabt:",
-    "    mrc   p15, 0, r2, c5, c0, 1", // IFSR
-    "    mrc   p15, 0, r3, c6, c0, 2", // IFAR
+    "    mrc   p15, 0, r2, c5, c0, 1", // IFSR (IFAR is the return address - 4: not read)
     "    orr   r2, r2, #0x2000",
     "    b     4f",
     "p1ld_exc:",
@@ -150,26 +175,47 @@ global_asm!(
     "3:  b     3b",
 );
 
+// p1ld_swap_fix (install-design §9.8), called first by _start, in the same section (below the
+// first page's swap position, link.x): the image's two bytes at the marker swap's position of each
+// of its 9 pages, as the installer recorded them (configuration words 25..29 under the tag in word
+// 30, `config::swap_fix`), written back over what the ROM loaded there: right whether or not the
+// ROM swapped them back. Nothing without the tag. Uses r0..r3 only, no stack. The RAM-test build
+// comes over USB (no NAND page, no swap) and has no room: there it returns at once.
+#[cfg(not(feature = "ramtest"))]
 global_asm!(
-    // p1ld_jump(entry): HP's entry in the ROM's state: IRQ/FIQ masked, SVC, MMU and data cache
-    // as the ROM left them (off; the loader never turns them on), instruction cache and branch
-    // predictor invalidated (HP's code was just written to DRAM), r0-r3 zero.
-    ".section .text.p1ld_jump",
-    ".global p1ld_jump",
-    "p1ld_jump:",
-    "    mov   r4, r0",
-    "    cpsid if",
-    "    mov   r0, #0",
-    "    dsb",
-    "    mcr   p15, 0, r0, c7, c5, 0", // ICIALLU
-    "    mcr   p15, 0, r0, c7, c5, 6", // BPIALL
-    "    dsb",
-    "    isb",
-    "    mov   r1, #0",
-    "    mov   r2, #0",
-    "    mov   r3, #0",
-    "    bx    r4",
-    "    bx    r4",
+    ".section .text._start",
+    ".global p1ld_swap_fix",
+    "p1ld_swap_fix:",
+    "    ldr   r0, =0x00907440", // the configuration block (IMAGE_BASE + config::OFFSET)
+    "    ldr   r1, [r0, #120]",  // word 30
+    "    ldr   r2, =0x58465753", // config::SWAP_FIX_TAG, "SWFX"
+    "    cmp   r1, r2",
+    "    bne   6f",
+    "    ldrh  r1, [r0, #40]", // word 10 bits 0..15: the swap's payload byte
+    "    add   r1, r1, r0",
+    "    sub   r1, r1, #0x440", // its address in page 0
+    "    add   r0, r0, #100",   // word 25 (config::SWAP_FIX_WORD)
+    "    mov   r2, #9",         // config::SWAP_FIX_PAGES
+    "5:  ldrb  r3, [r0], #1",
+    "    strb  r3, [r1]",
+    "    ldrb  r3, [r0], #1",
+    "    strb  r3, [r1, #1]",
+    "    add   r1, r1, #2048",
+    "    subs  r2, r2, #1",
+    "    bne   5b",
+    "6:  bx    lr",
+    ".global p1ld_start_end",
+    "p1ld_start_end:",
+);
+
+#[cfg(feature = "ramtest")]
+global_asm!(
+    ".section .text._start",
+    ".global p1ld_swap_fix",
+    "p1ld_swap_fix:",
+    "    bx    lr",
+    ".global p1ld_start_end",
+    "p1ld_start_end:",
 );
 
 extern "C" {
@@ -334,6 +380,13 @@ fn config() -> Result<Config, config::ConfigError> {
     Config::decode(&own[config::OFFSET..config::OFFSET + config::LEN])
 }
 
+/// Word `w` of the configuration block as the loader finds it in memory.
+#[cfg(not(feature = "ramtest"))]
+fn own_word(w: usize) -> u32 {
+    // SAFETY: inside the loader's own image (never written at run time), aligned.
+    unsafe { core::ptr::read_volatile((IMAGE_BASE + config::OFFSET + 4 * w) as *const u32) }
+}
+
 /// The USB loading mode after a failure on the way to the menu (as 4a gave for 3 held).
 fn menu_failed(e: u32, why: &str) -> ! {
     hw::crumb(hw::crumb::ERROR, e);
@@ -446,7 +499,20 @@ fn failed(menu: bool, e: u32, why: &str) -> ! {
 /// HP's start (`menu` false) or the boot menu's (`menu` true), both from the NAND, with one reader
 /// (its ~6 KiB once on the stack).
 fn from_nand(menu: bool) -> ! {
-    let Ok(cfg) = config() else { failed(menu, 0x10, "P1LD: configuration refused\n") };
+    let Ok(cfg) = config() else {
+        // The block as found in memory (install-design §9.8; not in the RAM-test build, which
+        // has no room and comes over USB): word 3 its magic, word 4 its version, word 5 its stored
+        // checksum XOR the one computed now (0: the checksum holds); crumbs.py names the check.
+        #[cfg(not(feature = "ramtest"))]
+        {
+            // SAFETY: the loader's own first page, as the ROM loaded it (never written at run time).
+            let own: &[u8; DATA] = unsafe { &*(IMAGE_BASE as *const [u8; DATA]) };
+            hw::crumb(hw::crumb::KEYS, own_word(0));
+            hw::crumb(hw::crumb::GPR10_AT_ENTRY, own_word(1));
+            hw::crumb(hw::crumb::PREVIOUS, own_word(31) ^ config::checksum(&own[config::OFFSET..]));
+        }
+        failed(menu, 0x10, "P1LD: configuration refused\n")
+    };
     if menu {
         if cfg.menu.is_none() {
             menu_failed(0x11, "P1LD: no menu image installed: USB loading mode\n")

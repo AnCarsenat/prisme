@@ -220,7 +220,7 @@ pub mod crumb {
     pub const KEYS: usize = 3;
     /// SRC_GPR10 at entry (bit 28: a boot-mode override, the USB loading mode's; bit 30: the
     /// ROM's secondary boot came back); `evidence::gpmi_word` when the reader failed; in the
-    /// RAM-test build after a CPU exception the fault address (DFAR or IFAR).
+    /// RAM-test build after a CPU exception the fault address (DFAR; for a prefetch abort not meaningful).
     pub const GPR10_AT_ENTRY: usize = 4;
     /// Zero (loaders up to #92 kept the previous start's record here, `evidence::previous`); in
     /// the RAM-test build `GPMI_DEBUG3` when a read stopped in the controller.
