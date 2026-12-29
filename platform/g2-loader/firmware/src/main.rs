@@ -11,15 +11,19 @@
 //!         │    boot menu: its image (the second stage, `menu_main.rs`) loaded from NAND into DRAM
 //!         │    as HP's are (its DCD is Pr1sme's DRAM set-up) and checked, then started; no menu
 //!         │    image installed, or any failure: USB loading mode                              │
+//!         ├─ 4 alone ─> the ROM's GPMI set-up (read only) into SRC_GPR3..8 ─> USB loading mode
+//!         ├─ 5 alone: the dry run: HP's start as below, but USB loading mode instead of the jump
 //!         ├─ 1 alone: wait until it is up (at most ~10 s) ─┐                                  │
 //!         └─ nothing / anything else ──────────────────────┤ <────────────────────────────────┘
 //!                                                          v
 //!            HP: the configuration block (from HP's FCB, written by the installer) checked;
 //!            [config: ROM start] -> the ROM's secondary boot
 //!            GPMI reads proven: the loader's own first page read back from NAND
-//!            DBBT; HP's firmware 1, else 2: headers, DCD, copy, jump in the ROM's CPU state
-//!            nothing worked -> the ROM's secondary boot, or (if that already came back here)
-//!            USB loading mode: never a hang, never HP half-started
+//!            DBBT; HP's firmware 1, else 2: headers, DCD, copy, SRC_GPR3..8 cleared, jump in the
+//!            ROM's CPU state
+//!            nothing worked -> USB loading mode, the breadcrumb kept for read-crumbs.sh: never a
+//!            hang, never HP half-started (install-design §9.6: no longer the ROM's secondary
+//!            boot, whose start hid the breadcrumb)
 //! ```
 //!
 //! Any CPU exception lands in the same fallback (the menu has its own: USB loading mode). The image the ROM
@@ -36,9 +40,8 @@
 //! the USB loading mode (where try-loader.sh reads the breadcrumb); the boot menu is not opened
 //! (no menu image in the NAND: the USB loading mode), try-loader.sh tests the menu image on its own.
 //!
-//! Every start keeps the previous start's record in `SRC_GPR8` (`evidence::previous`) and, before
-//! the jump to HP, leaves its own there (GPR3..7 cleared): after any start, 2 + RESET and
-//! `read-crumbs.sh` say what the start before did (which keys, which way HP was started).
+//! Before the jump to HP all six breadcrumb words are cleared (HP sees them as at power-on, as
+//! #90's loader left them; #92 left a record in `SRC_GPR8`, install-design §9.6).
 
 #![no_std]
 #![no_main]
@@ -132,12 +135,10 @@ extern "C" {
 /// The loader's image in the on-chip RAM (link.x).
 const IMAGE_BASE: usize = 0x0090_7000;
 
-/// Whether the ROM's secondary boot already came back to the loader (see [`fallback`]).
+/// Whether the ROM's secondary boot already came back to the loader (`--hp-start rom`).
 static SECONDARY_TRIED: AtomicU32 = AtomicU32::new(0);
-/// A RAM test (the configuration says so): every fallback is the USB loading mode, so that
-/// try-loader.sh sees it and reads the breadcrumb (the ROM's secondary boot would start HP and
-/// hide it).
-static RAM_TEST: AtomicU32 = AtomicU32::new(0);
+/// 5 held: the dry run (HP's start without the jump).
+static DRY_RUN: AtomicU32 = AtomicU32::new(0);
 /// SCTLR and VBAR as the ROM left them (put back before HP's entry).
 static ROM_SCTLR: AtomicU32 = AtomicU32::new(0);
 static ROM_VBAR: AtomicU32 = AtomicU32::new(0);
@@ -147,18 +148,15 @@ fn rom_cpu_state() {
     cpu::rom_state(ROM_SCTLR.load(Ordering::Relaxed), ROM_VBAR.load(Ordering::Relaxed));
 }
 
-/// Nothing of HP's could be started by the loader: the ROM's secondary boot (Firmware 2 of the
-/// new FCB, HP's firmware 1) unless it already came back here (or this is a RAM test); then the
-/// USB loading mode, so that the computer can uninstall without opening the case.
+/// Nothing of HP's could be started by the loader: the USB loading mode, the breadcrumb kept
+/// (a warm reset), so that `read-crumbs.sh` reads why at once and the computer can uninstall
+/// without opening the case. (Until #92 this was the ROM's secondary boot first: on the owner's
+/// G2 RESET is a power-on reset, so a failure that ended in HP's start left nothing to read;
+/// install-design §9.6.)
 fn fallback() -> ! {
     rom_cpu_state();
-    if !RAMTEST_BUILD && SECONDARY_TRIED.load(Ordering::Relaxed) == 0 && RAM_TEST.load(Ordering::Relaxed) == 0 {
-        hw::crumb_step(step::SECONDARY);
-        platform::log("P1LD: secondary boot (the ROM boots HP's firmware 1)\n");
-        hw::secondary_boot()
-    }
     hw::crumb_step(step::USB);
-    platform::log("P1LD: USB loading mode (the ROM's secondary boot came back)\n");
+    platform::log("P1LD: USB loading mode\n");
     hw::usb_mode()
 }
 
@@ -182,15 +180,10 @@ extern "C" fn loader_main() -> ! {
     // SAFETY: ICIALLU, a cache maintenance operation without side effects on memory.
     unsafe { core::arch::asm!("mcr p15, 0, {}, c7, c5, 0", "dsb", "isb", in(reg) 0u32, options(nostack)) };
     cpu::set_sctlr((rom_sctlr & !(1 << 13)) | (1 << 12));
-    // The previous start's record (before its breadcrumb is cleared), then this start's.
-    let prev = prisme_g2_loader::evidence::previous(
-        hw::crumb_read(0),
-        hw::crumb_read(1),
-        hw::crumb_read(2),
-        hw::crumb_read(hw::crumb::PREVIOUS),
-    );
+    // This start's breadcrumb. (Until this version word 5 kept the previous start's record; on
+    // the owner's G2 RESET is a power-on reset, which clears it, and every failure now ends in
+    // the USB loading mode with the breadcrumb readable at once: install-design §9.6.)
     hw::crumbs_clear();
-    hw::crumb(hw::crumb::PREVIOUS, prev);
     hw::crumb_flags(prisme_g2_loader::evidence::entry(rom_sctlr, hw::r32(prisme_g2_loader::regs::SRC_GPR10)));
     hw::crumb_step(step::START);
     platform::log("P1LD: start\n");
@@ -213,19 +206,7 @@ extern "C" fn loader_main() -> ! {
     let choice = keys::decide(&m);
     hw::crumb_step(step::KEYS);
     hw::crumb(hw::crumb::KEYS, u32::from_le_bytes([m[4], m[5], m[6], m[7]]));
-    hw::crumb(
-        hw::crumb::CHOICE,
-        hw::keys_word(
-            match choice {
-                Choice::Hp => 1,
-                Choice::HpAfterRelease => 2,
-                Choice::Usb => 3,
-                Choice::Menu => 4,
-            },
-            &m,
-            scan,
-        ),
-    );
+    hw::crumb(hw::crumb::CHOICE, hw::keys_word(choice as u32, &m, scan));
     match choice {
         Choice::Usb => {
             platform::log("P1LD: key 2: USB loading mode\n");
@@ -236,6 +217,26 @@ extern "C" fn loader_main() -> ! {
         Choice::Menu => {
             platform::log("P1LD: key 3: the boot menu\n");
             open_menu()
+        }
+        // (Not in the RAM-test build: the serial downloader's GPMI is not the NAND boot's, and a
+        // RAM test has no installed HP start to rehearse; 4 and 5 give the USB loading mode.)
+        Choice::Facts | Choice::DryRun if RAMTEST_BUILD => {
+            hw::crumb_step(step::USB);
+            rom_cpu_state();
+            hw::usb_mode()
+        }
+        Choice::Facts => {
+            // Nothing of the GPMI or its clocks was touched yet: as the ROM left them.
+            platform::log("P1LD: key 4: the GPMI facts\n");
+            platform::facts_preset();
+            hw::gpmi_facts();
+            rom_cpu_state();
+            hw::usb_mode()
+        }
+        Choice::DryRun => {
+            platform::log("P1LD: key 5: dry run of HP's start\n");
+            DRY_RUN.store(1, Ordering::Relaxed);
+            start_hp()
         }
         Choice::HpAfterRelease => {
             platform::log("P1LD: key 1: HP once it is up\n");
@@ -271,11 +272,7 @@ fn reset_pressed() -> bool {
 fn config() -> Result<Config, config::ConfigError> {
     // SAFETY: the loader's own first page, as the ROM loaded it (never written at run time).
     let own: &[u8; DATA] = unsafe { &*(IMAGE_BASE as *const [u8; DATA]) };
-    let c = Config::decode(&own[config::OFFSET..config::OFFSET + config::LEN]);
-    if RAMTEST_BUILD || matches!(c, Ok(Config { ram_test: true, .. })) {
-        RAM_TEST.store(1, Ordering::Relaxed);
-    }
-    c
+    Config::decode(&own[config::OFFSET..config::OFFSET + config::LEN])
 }
 
 /// The USB loading mode after a failure on the way to the menu (as 4a gave for 3 held).
@@ -330,14 +327,24 @@ fn prove(cfg: &Config, r: &mut Reader, nand: &mut platform::Flash) -> Result<u32
             Err(o) if code == 0 => {
                 code = 0x30 | o;
                 if FULL_EVIDENCE {
-                    // The evidence of the first way (four bytes per read): the page read again, raw.
                     let stat = platform::stat(nand);
-                    let page = if ram_test(cfg) { cfg.fw[0].start } else { 1 };
-                    if nand.read_raw(page, &mut r.raw) {
-                        use prisme_g2_loader::evidence::{ivt_word, raw_counts};
-                        code |= (prisme_g2_loader::page::survey(&r.layout, &r.bch, &r.raw) << 12)
-                            | (raw_counts(&r.raw) << 24);
-                        hw::crumb(hw::crumb::KEYS, ivt_word(&r.layout, &r.raw));
+                    if o <= boot::outcome::BUSY_AFTER {
+                        // The read stopped in the controller: the page cannot be read again;
+                        // the bytes it got, the controller's state machines and counters instead.
+                        let (d2, d3) = platform::debug(nand);
+                        code = prisme_g2_loader::evidence::stall_word(code, platform::got(nand, o));
+                        hw::crumb(hw::crumb::KEYS, d2);
+                        hw::crumb(hw::crumb::PREVIOUS, d3);
+                    } else {
+                        // The evidence of the first way (four bytes per read): the page read
+                        // again, raw.
+                        let page = if ram_test(cfg) { cfg.fw[0].start } else { 1 };
+                        if nand.read_raw(page, &mut r.raw) {
+                            use prisme_g2_loader::evidence::{ivt_word, raw_counts};
+                            code |= (prisme_g2_loader::page::survey(&r.layout, &r.bch, &r.raw) << 12)
+                                | (raw_counts(&r.raw) << 24);
+                            hw::crumb(hw::crumb::KEYS, ivt_word(&r.layout, &r.raw));
+                        }
                     }
                     platform::evidence(stat);
                 }
@@ -365,8 +372,7 @@ fn start_hp() -> ! {
     from_nand(false)
 }
 
-/// What failed on the way: for HP, the fallback (the ROM's secondary boot, or USB loading mode);
-/// for the menu, USB loading mode.
+/// What failed on the way: the USB loading mode (for HP through [`fallback`]).
 fn failed(menu: bool, e: u32, why: &str) -> ! {
     if menu {
         menu_failed(e, why)
@@ -390,8 +396,17 @@ fn from_nand(menu: bool) -> ! {
             // A RAM test brings no menu image: try-loader.sh tests the menu image on its own.
             menu_failed(0x12, "P1LD: RAM test: no menu image in the NAND: USB loading mode\n")
         }
-    } else if cfg.hp_start == HpStart::Rom && SECONDARY_TRIED.load(Ordering::Relaxed) == 0 {
-        failed(false, 0, "P1LD: configured for the ROM's start\n")
+    } else if !RAMTEST_BUILD
+        && cfg.hp_start == HpStart::Rom
+        && SECONDARY_TRIED.load(Ordering::Relaxed) == 0
+        && DRY_RUN.load(Ordering::Relaxed) == 0
+    {
+        // `--hp-start rom`: the ROM's own secondary boot (Firmware 2 of the new FCB, HP's
+        // firmware 1); if it comes back here, the loader reads HP itself.
+        hw::crumb_step(step::SECONDARY);
+        platform::log("P1LD: configured for the ROM's start: secondary boot\n");
+        rom_cpu_state();
+        hw::secondary_boot()
     }
     let mut nand = match platform::nand() {
         Ok(n) => n,
@@ -444,17 +459,17 @@ fn from_nand(menu: bool) -> ! {
                 } else {
                     "P1LD: HP firmware 2 loaded, jumping\n"
                 });
-                // HP sees SRC_GPR3..7 as at power-on; SRC_GPR8 keeps this start's record for the
-                // next start (`evidence::record`: the loader itself started HP's firmware i + 1).
-                let rec = prisme_g2_loader::evidence::record(
-                    step::JUMP,
-                    hw::crumb_read(hw::crumb::CHOICE),
-                    hw::crumb_read(hw::crumb::ERROR),
-                    i as u32 + 1,
-                );
-                hw::crumbs_clear();
-                hw::crumb(hw::crumb::PREVIOUS, rec);
                 rom_cpu_state();
+                if !RAMTEST_BUILD && DRY_RUN.load(Ordering::Relaxed) != 0 {
+                    // 5 held: everything but the jump; the breadcrumb says which firmware.
+                    hw::crumb(hw::crumb::KEYS, i as u32 + 1);
+                    hw::crumb_step(step::DRY_RUN);
+                    platform::log("P1LD: dry run: USB loading mode instead of the jump\n");
+                    hw::usb_mode()
+                }
+                // HP sees SRC_GPR3..8 as at power-on (as #90's loader left them: install-design
+                // §9.6).
+                hw::crumbs_clear();
                 // SAFETY: the entry of the image just loaded and checked (inside it, in DRAM).
                 unsafe { p1ld_jump(entry) }
             }
@@ -494,6 +509,7 @@ mod platform {
         false
     }
     pub fn trap_test() {}
+    pub fn facts_preset() {}
     pub fn hp_once_preset() {}
     pub fn keys() -> (Matrix, u32) {
         hw::keys_now()
@@ -504,14 +520,35 @@ mod platform {
     pub fn stat(n: &Gpmi) -> u32 {
         n.stat
     }
+    /// The bytes the reader got before outcome `o` (only "no data" counts them).
+    pub fn got(n: &Gpmi, o: u32) -> u32 {
+        if o == prisme_g2_loader::boot::outcome::NO_DATA {
+            n.got
+        } else {
+            0
+        }
+    }
+    #[cfg(feature = "ramtest")]
+    pub fn debug(_: &Gpmi) -> (u32, u32) {
+        hw::gpmi_debug()
+    }
+    #[cfg(not(feature = "ramtest"))]
+    pub fn debug(_: &Gpmi) -> (u32, u32) {
+        (0, 0)
+    }
     pub fn evidence(stat: u32) {
         hw::gpmi_evidence(stat)
     }
     pub fn end(n: &mut Gpmi) {
         n.end()
     }
-    /// The self-test failed with four bytes per data-register read: try one.
+    /// The self-test failed with four bytes per data-register read: try one (in the RAM-test
+    /// build, the controller started again first if the first way left it stuck).
     pub fn other_packing(n: &mut Gpmi) -> bool {
+        #[cfg(feature = "ramtest")]
+        if n.packing == Packing::Four && !hw::gpmi_unstick() {
+            return false;
+        }
         if n.packing == Packing::Four {
             n.packing = Packing::One;
             true
@@ -524,8 +561,8 @@ mod platform {
 #[cfg(feature = "qemu-test")]
 mod platform {
     pub use crate::qemu::{
-        end, evidence, hp_once_preset, keys, log, nand, other_packing, secondary_preset, stat, trap_test,
-        RamNand as Flash,
+        debug, end, evidence, facts_preset, got, hp_once_preset, keys, log, nand, other_packing, secondary_preset,
+        stat, trap_test, RamNand as Flash,
     };
 }
 

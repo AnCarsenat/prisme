@@ -23,12 +23,20 @@ chip image) and the device, and the type system holds the hardware writes to one
 What it does at every power-on/RESET, the key mapping and every fallback: `firmware/src/main.rs`.
 What it writes: `src/regs.rs` (KPP and its pads and clock gate, put back; two GPMI bits, put back;
 SRC GPR9/GPR10/SCR and WDOG1 WCR for the two resets; the breadcrumb in SRC GPR3..8; the GPMI
-start-up's clocks, ENFC clock, NAND pads, block resets and timing only in the RAM-test build, when the ROM left the GPMI off), HP's DCD
+start-up's clocks, ENFC clock, NAND pads, block resets (GPMI, BCH, APBH-DMA), CTRL1 and timing
+(the ROM's recorded values, `regs::ROM_GPMI_*`, else the defaults) only in the RAM-test build,
+when the ROM left the GPMI off), HP's DCD
 (CCM, CCM analog, IOMUXC, MMDC, DRAM only) and HP's image (DRAM only). Never the NAND (READ0/READSTART only, write-protect pin
 asserted), the fuses, the PMIC; of the SNVS only `SNVS_LPCR` DP_EN | TOP, for the menu's "Power
 off"; no watchdog is armed. The menu adds `regs::MENU_WRITTEN` (display clocks and pads, GPIO2/3/4,
 PWM7, LCDIF, `SNVS_LPCR`, `SRC_GPR9`), its image's DCD (Pr1sme's DRAM set-up, same ranges as HP's),
 its image and the framebuffer (DRAM).
+
+**Diagnostics** (install-design §9.5, §9.6): **4 held at RESET** records the ROM's GPMI set-up
+(GPMI CTRL0/CTRL1/TIMING0/TIMING1, APBH CTRL0, CCM_CS2CDR; reads only) in SRC GPR3..8 and gives the
+USB loading mode (`tools/g2/install/read-crumbs.sh --gpmi-facts`); **5 held** runs HP's start up
+to the jump and gives the USB loading mode instead (the dry run). Every failure of HP's start ends
+in the USB loading mode with the breadcrumb; before the jump SRC GPR3..8 are all cleared.
 
 **The boot menu (phase 4b)** opens only with **3 held at RESET**, or, with the installer's
 `--menu-on-reset REG:MASK:VALUE` (off by default; needs the hardware fact H2), on a plain RESET.

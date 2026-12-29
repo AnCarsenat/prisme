@@ -3028,28 +3028,37 @@ pub const LOADER_WRITERS: &[&str] = &["w32", "w16", "dcd_write", "dram_copy"];
 
 /// The registers only the GPMI start-up (`gpmi_start`: the ROM did not leave the NAND controller
 /// running, a RAM test; only in the RAM-test build) may write, and only so: the GPMI's clocks gated
-/// while the ENFC clock (CS2CDR, its 12 bits) is set to 22 MHz, clocks OR-ed on, the NAND pads, the
+/// while the ENFC clock (CS2CDR, its 12 bits: `RAMTEST_ENFC`, the ROM's recorded bits or 22 MHz) is
+/// set, clocks OR-ed on, the NAND pads, the APBH-DMA's burst bits after its block reset, the
 /// timing. Its block resets are `stmp_reset`'s ([`LOADER_BLOCK_RESET`]).
 pub const LOADER_GPMI_START: &[&str] = &[
     "w32(Reg::CcmCcgr4, r32(regs::CCM_CCGR4) & !regs::CCGR4_GPMI);",
-    "w32(Reg::CcmCs2cdr, (r32(regs::CCM_CS2CDR) & !regs::CS2CDR_ENFC_MASK) | regs::CS2CDR_ENFC_22MHZ);",
+    "w32(Reg::CcmCs2cdr, (r32(regs::CCM_CS2CDR) & !regs::CS2CDR_ENFC_MASK) | regs::RAMTEST_ENFC);",
     "w32(Reg::CcmCcgr0, r32(regs::CCM_CCGR0) | regs::CCGR0_APBHDMA);",
     "w32(Reg::CcmCcgr4, r32(regs::CCM_CCGR4) | regs::CCGR4_GPMI);",
     "w32(Reg::NandPadCtl(i), v);",
     "w32(Reg::NandPadMux(i), 0);",
-    "w32(Reg::GpmiTiming0, regs::GPMI_TIMING0_SAFE);",
-    "w32(Reg::GpmiTiming1, regs::GPMI_TIMING1_SAFE);",
+    "w32(Reg::ApbhCtrl0Set, regs::APBH_BURST);",
+    "w32(Reg::GpmiTiming0, regs::RAMTEST_TIMING0);",
+    "w32(Reg::GpmiTiming1, regs::RAMTEST_TIMING1);",
 ];
 
-/// `stmp_reset`, the GPMI's and the BCH's block reset (only in the RAM-test build): the only lines
-/// that name their control registers' SET/CLR aliases, and its only writes.
+/// `stmp_reset`, the GPMI's, the BCH's and the APBH-DMA's block reset (only in the RAM-test
+/// build): the only lines that name their control registers' SET/CLR aliases, and its only writes.
 pub const LOADER_BLOCK_RESET: &[&str] = &[
-    "(regs::BCH_CTRL, Reg::BchCtrlSet, Reg::BchCtrlClr)",
-    "(regs::GPMI_CTRL0, Reg::GpmiCtrl0Set, Reg::GpmiCtrl0Clr)",
+    "Block::Bch => (regs::BCH_CTRL, Reg::BchCtrlSet, Reg::BchCtrlClr),",
+    "Block::Apbh => (regs::APBH_CTRL0, Reg::ApbhCtrl0Set, Reg::ApbhCtrl0Clr),",
+    "Block::Gpmi => (regs::GPMI_CTRL0, Reg::GpmiCtrl0Set, Reg::GpmiCtrl0Clr),",
     "w32(clr, SFTRST);",
     "w32(clr, CLKGATE);",
     "w32(set, SFTRST);",
 ];
+
+/// The only writes of `GPMI_CTRL1_SET` (DEV_RESET, bit 3, releases the NAND's write-protect pin):
+/// `Gpmi::end` putting DEV_RESET back as the ROM left it, and the RAM-test start-up's CTRL1 with
+/// DEV_RESET masked out.
+pub const LOADER_CTRL1_SET: &[&str] =
+    &["w32(Reg::GpmiCtrl1Set, CTRL1_DEV_RESET);", "w32(Reg::GpmiCtrl1Set, regs::RAMTEST_CTRL1 & !CTRL1_DEV_RESET);"];
 
 /// The only lines of the loader's firmware that may name the SNVS (phase 4b).
 pub const LOADER_SNVS_LINES: &[&str] = &[
@@ -3066,6 +3075,9 @@ pub const LOADER_SNVS_LINES: &[&str] = &[
 /// - `write_volatile` only in [`LOADER_WRITERS`]; none in `main`;
 /// - the breadcrumb only in `SRC_GPR3..GPR8` (`regs::CRUMB_GPRS`, through `w32`), never in memory;
 /// - the GPMI start-up's registers written only by `gpmi_start`, only as [`LOADER_GPMI_START`];
+///   `GPMI_CTRL1_SET` only as [`LOADER_CTRL1_SET`] (the write-protect pin released only as the
+///   ROM left it); the RAM-test values `RAMTEST_*` only the ROM's recorded fields or the defaults;
+/// - 4 + RESET (`gpmi_facts`): reads only, into the breadcrumb's registers through `crumb`;
 /// - `dcd_write` and `dram_copy` start by refusing an address outside their range;
 /// - the `Reg` enum's addresses are all `regs::` constants;
 /// - the NAND commands: an enum of exactly `READ0` and `READSTART` (`regs::NAND_READ0` = 0x00,
@@ -3257,6 +3269,7 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
             "Reg::GpmiCtrl0Clr",
             "Reg::GpmiCtrl0Set",
             "Reg::BchCtrl",
+            "Reg::ApbhCtrl0",
             "Reg::GpmiTiming",
         ];
         let allowed = (cur == "gpmi_start" && LOADER_GPMI_START.contains(l))
@@ -3270,7 +3283,41 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
             r.fail(format!("{tag}: stmp_reset() writes otherwise than as listed: `{l}`"));
         }
     }
-    for f in ["fn gpmi_start() -> Result<(), u32> {", "fn stmp_reset(bch: bool) -> Result<(), u32> {"] {
+    for l in &code {
+        if l.contains("Reg::GpmiCtrl1Set") && !l.starts_with("Reg::GpmiCtrl1Set =>") && !LOADER_CTRL1_SET.contains(l) {
+            r.fail(format!("{tag}: GPMI_CTRL1_SET written otherwise than {LOADER_CTRL1_SET:?}: `{l}`"));
+        }
+    }
+    // 4 + RESET: reads only; its one kind of write is the breadcrumb's registers (crumb()).
+    let facts = body_of("gpmi_facts");
+    if facts.is_empty()
+        || facts.iter().any(|l| l.contains("w32(") || l.contains("w16(") || (l.contains("Reg::") && !l.contains("crumb(")))
+        || !facts.iter().any(|l| l.starts_with("crumb(i, ") && l.contains("FACT_GATED"))
+        || !regs.contains(
+            "pub const GPMI_FACTS: [u32; 6] = [GPMI_CTRL0, GPMI_CTRL1, GPMI_TIMING0, GPMI_TIMING1, APBH_CTRL0, CCM_CS2CDR];",
+        )
+    {
+        r.fail(format!(
+            "{tag}: gpmi_facts() (4 + RESET) must only read regs::GPMI_FACTS (the GPMI's only when clocked, else \
+             FACT_GATED) into the breadcrumb through crumb()"
+        ));
+    }
+    for want in [
+        "Some(v) => v & 0x00ff_ffff,",
+        "Some(v) => v & 0xffff_0000,",
+        "Some(v) => v & CS2CDR_ENFC_MASK,",
+        "None => CS2CDR_ENFC_22MHZ,",
+        "None => GPMI_TIMING0_SAFE,",
+        "None => GPMI_TIMING1_SAFE,",
+        "None => GPMI_CTRL1_LINUX,",
+    ] {
+        if !regs.contains(want) {
+            r.fail(format!(
+                "{tag}: regs.rs: `{want}` not found (the RAM-test values: the ROM's fields, else the defaults)"
+            ));
+        }
+    }
+    for f in ["fn gpmi_start() -> Result<(), u32> {", "fn stmp_reset(block: Block) -> Result<(), u32> {"] {
         let i = code.iter().position(|l| *l == f);
         let before: Vec<&str> = i.map(|i| code[i.saturating_sub(2)..i].to_vec()).unwrap_or_default();
         if !before.contains(&"#[cfg(feature = \"ramtest\")]") {
@@ -3290,7 +3337,7 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
             "{tag}: memory written only by {LOADER_WRITERS:?}; registers from the documented list; NAND commands READ0 and \
              READSTART only; no watchdog timeout, I2C or fuse access; of the SNVS only LPCR |= DP_EN | TOP (power off); the \
              panel's bus only through the allow-listed panel::write; the breadcrumb in SRC_GPR3..8; the GPMI start-up as \
-             listed; Pr1sme's DRAM set-up only as a DCD"
+             listed; GPMI_CTRL1_SET as listed; 4 + RESET reads only; Pr1sme's DRAM set-up only as a DCD"
         ));
     }
     r

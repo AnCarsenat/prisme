@@ -108,6 +108,13 @@ if [ $rc = 0 ]; then
 
 Uninstalled: blocks 0..3 hold exactly the backup's bytes again; the NAND is as it was backed up.
 Remove the short (if any) and press RESET: HP OS starts exactly as before the install.
+
+To install a loader now, WITHOUT the pads: the install kit is still running, so do not press RESET;
+run install.sh with --no-ramboot, e.g. a loader known to start HP on this calculator:
+  tools/g2/install/install.sh --backup $BACKUP --no-ramboot --loader-commit 278d97a
+(phase 4a; or dc12b17, #90; tools/g2/install/known-good-loaders.tsv). Later, the USB loading mode
+without pads: from Pr1sme, Settings > System > USB loading mode (or reboot -s), or 2 held at RESET
+with a loader installed.
 EOF2
 else
     cat <<EOF2 >&2

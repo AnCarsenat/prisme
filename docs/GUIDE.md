@@ -562,12 +562,15 @@ bootloader itself (its Firmware 2).
 | **1** held | HP OS, once you let go of 1 |
 | **2** held | **USB loading mode**: the computer shows `15a2:0080`; RAM-boot any kit as usual, **without opening the case** |
 | **3** held | the **boot menu** (phase 4b, [below](#phase-4b-the-boot-menu)); with a 4a loader: USB loading mode |
+| **4** held | (diagnostics, this PR's loader on) the **GPMI facts**: the NAND controller's set-up as the ROM left it, into the breadcrumb's registers, then the USB loading mode ([below](#the-gpmi-facts-4--reset)) |
+| **5** held | (diagnostics) the **dry run**: everything HP's start does (self-test, HP's image loaded into memory) except the jump, then the USB loading mode with the breadcrumb ([below](#the-92-white-screen-back-to-a-known-good-loader-then-the-next-tests)) |
 | any other key (HP's Symb, C+F+O...), or several keys | HP OS at once, the keys still held for HP |
 
 If the loader cannot start HP itself (it checks its own NAND reader first, then every page and
-header), it asks the ROM to start HP's bootloader (one extra reset); if even that comes back, it
-goes to the USB loading mode, so the computer can always uninstall. It never writes the NAND, the
-fuses or the PMIC.
+header), it goes to the **USB loading mode** with its breadcrumb kept, so `read-crumbs.sh` says why
+at once and the computer can always uninstall. (Loaders up to #92 asked the ROM to start HP's
+bootloader first; on the owner's G2 that hid the breadcrumb, `install-design.md` §9.6.) It never
+writes the NAND, the fuses or the PMIC.
 
 **What stops anything else from being written.** The install kit is the restore kit of phase 3
 with the window widened to **blocks 0..3** (`tools/g2/check.sh` refuses it otherwise): the whole
@@ -642,8 +645,9 @@ What is sent is the loader's **RAM-test build** (the same sources plus the NAND 
 the ROM's USB mode leaves undone, and a fuller breadcrumb when reading the NAND fails); it can never
 be installed. What is recorded as tested is still the install images.
 
-**Re-running after a failure** (RAM test 1, 2026-12-29, failed at step 3 with error 0x30): with a
-loader installed, 2 + RESET gives Serial Download mode, no pad short needed. Then
+**Re-running after a failure** (RAM test 1, 2026-12-29, failed at step 3 with error 0x30): Pr1sme's
+USB loading mode (Settings > System, or `reboot -s`), or with a loader installed 2 + RESET, gives
+Serial Download mode, no pad short needed. Then
 `tools/g2/install/try-loader.sh --backup … --step 3` runs step 3 alone (nothing recorded); if it
 fails, send **everything it prints from "== reading SRC_GPR3"** to the end (the breadcrumb now names
 the exact cause: `error: 0x3x, self-test failed: …`, the `clocks:`, `raw page:` and `GPMI:` lines),
@@ -651,28 +655,81 @@ and the file `uuu.log` it names. These are register values and counts; the only 
 in them are the four where an IVT header should be (`d1 00 20 41` when read right). Then run all
 four steps without `--step` to record the images.
 
-### After a hang: the breadcrumb
+### After a failure or a hang: the breadcrumb
 
 The loader notes what it was doing in six registers of the reset controller (`SRC_GPR3..8`), which a
-warm reset keeps. After a hang, short the pads and press RESET (Serial Download mode), then run
+warm reset keeps. Every way the loader itself ends in the USB loading mode is a warm reset: 2 held,
+4 held, 5 held, and every failure of HP's start. Then, **before pressing anything**, run
 `tools/g2/install/read-crumbs.sh`: it only **reads** registers over USB and prints the last step,
 the key choice and the error (e.g. `last step: 7, HP: loading HP's firmware 1` / `error: 0x56,
-HP's firmware 1 refused: DCD`). If they all read zero, the RESET button cleared them (it is then a
-power-on reset: hardware fact H1) or no loader ran; say so in the report. try-loader.sh reads them
-itself after each step.
+HP's firmware 1 refused: DCD`). try-loader.sh reads them itself after each step.
 
-**What the start before did** (`previous:` in read-crumbs.sh's output): every start keeps the
-previous start's record, and a start that hands over to HP leaves its own. So after an unexpected
-start (for example **3 + RESET gave HP OS instead of the menu**): press **2 + RESET** at once
-(USB loading mode), run `read-crumbs.sh`, and send its output. The `previous:` lines say whether the
-loader itself started HP (`the loader itself started HP's firmware 1`) or left it to the ROM
-(`step 10`), the choice it made, how many keys it saw down, and whether the key scan never
-settled. All zero means the RESET in between was a power-on reset (H1).
+**RESET clears them on this calculator** (the owner's G2, 2026-12-29: after a white screen, RESET,
+then 2 + RESET, they read zero: RESET is a power-on reset, hardware fact H1). So after a hang
+(nothing on USB), the breadcrumb of that start is lost; the dry run (5 + RESET) is the way to see how
+far HP's start gets, with the breadcrumb readable at once.
+
+### The #92 white screen: back to a known-good loader, then the next tests
+
+**What happened** (2026-12-29): the #92 loader, installed, gave a **white screen with no key**
+(HP OS did not start); 2 + RESET still gave the USB loading mode. #90's loader, installed the same
+way the same day, started HP. What differs on the no-key path, and what this PR changes:
+`install-design.md` §9.6.
+
+**All of the following start from Pr1sme's USB loading mode, no keys, no pads**: in Pr1sme,
+**Settings > System > USB loading mode** (or `reboot -s` in its shell); in the install kit's Pr1sme
+(it runs on the calculator during install/uninstall) the same. `lsusb` shows `15a2:0080`.
+
+**1. Back to a known-good loader** (HP OS starting again; no pads):
+
+1. Pr1sme's USB loading mode (above). If HP OS does not start at all, 2 + RESET gives it too.
+2. `tools/g2/install/uninstall.sh --backup ~/.local/share/pr1sme/backups/ABCD-…`: type `RAM BOOT`,
+   check the blocks, type `UNINSTALL LOADER`; it ends with `UNINSTALLED` (blocks 0..3 = your backup:
+   HP's own boot, no loader). The install kit is still running: **no RESET now**.
+3. `tools/g2/install/install.sh --backup … --no-ramboot --loader-commit 278d97a` (phase 4a), or
+   `--loader-commit dc12b17` (#90: 4a plus the boot menu's first stage). It builds that commit's
+   loader with that commit's own tools (`git archive`: nothing in your clone changes), makes the
+   images and checks them; `2b.` must say `a known-good loader: these images ... are byte for byte
+   the ones that were installed on this calculator`. Type `INSTALL LOADER`.
+4. RESET with no key: HP OS. Only the commits in `tools/g2/install/known-good-loaders.tsv` are
+   accepted.
+
+**2. The next tests of this PR's loader** (after its RAM test, `try-loader.sh`, all four steps):
+
+1. From Pr1sme's USB loading mode: `uninstall.sh` (if a loader is installed), then
+   `install.sh --backup … --no-ramboot` (this PR's loader).
+2. **5 + RESET** (hold 5, press RESET, keep 5 held a second): the dry run. No screen change is
+   expected; `lsusb` shows `15a2:0080`. Run `read-crumbs.sh` **before anything else**, send its
+   output. `last step: 18, dry run ... the jump NOT taken` with `error: ... proven (block N)` and
+   `keys: 0x00000001` means the loader read HP's firmware 1 completely: only the jump remains.
+3. **RESET with no key**: HP OS (this loader clears `SRC_GPR3..8` before the jump, as #90's did).
+   If it does not start: the white screen again; a failure before the jump would have given the USB
+   loading mode instead, so it is after the jump. Then 2 + RESET, `uninstall.sh`, back to 1.
+4. **4 + RESET**: the GPMI facts ([below](#the-gpmi-facts-4--reset)), `read-crumbs.sh --gpmi-facts`.
+5. 3 + RESET (the menu), as in phase 4b's list.
+
+### The GPMI facts (4 + RESET)
+
+The RAM test's step 3 fails because the loader, started over USB, has to start the NAND controller
+(the GPMI) itself, and its start-up still differs from what the ROM's NAND boot leaves (RAM test 2:
+`error: 0x33 ... no data came`, the controller stuck in a read). With an installed loader of this PR
+or later, **hold 4 and press RESET**: the loader copies, before touching anything, the GPMI's
+CTRL0, CTRL1, TIMING0, TIMING1, the APBH-DMA's control register and the clock divider `CCM_CS2CDR`
+into `SRC_GPR3..8` (reads only) and goes to the USB loading mode. Then:
+
+1. `tools/g2/install/read-crumbs.sh --gpmi-facts`: it decodes them and prints four lines
+   `pub const ROM_GPMI_... = Some(0x...);`. Send its output.
+2. Those lines go into `platform/g2-loader/src/regs.rs` (replacing the `None`s); the RAM-test build
+   then starts the GPMI with the ROM's values (`RAMTEST_*`), not the reasoned defaults.
+3. Rebuild and RAM-test: `try-loader.sh --backup … --step 3` (from Pr1sme's USB loading mode).
+   The production loader is unchanged by them (it never starts the GPMI; its images, and their
+   RAM-test record, stay the same).
 
 ### Uninstalling (the undo)
 
 `tools/g2/install/uninstall.sh --backup ~/.local/share/pr1sme/backups/ABCD-…`: get the calculator
-into USB loading mode (**hold 2 at RESET**, or the pad short), type `RAM BOOT`, check what blocks
+into USB loading mode (from Pr1sme: **Settings > System > USB loading mode** or `reboot -s`; or
+**hold 2 at RESET**; or the pad short), type `RAM BOOT`, check what blocks
 0..3 hold, type `UNINSTALL LOADER`: every block that differs from the backup is put back (3, 2, 1, 0),
 read back and compared. `UNINSTALLED` means blocks 0..3 are byte for byte the backup's: the NAND is
 exactly as backed up. It needs only the backup (no loader build). Right after a failed install, while

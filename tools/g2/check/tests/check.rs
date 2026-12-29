@@ -1754,6 +1754,35 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
         "PLL2 PFD2 /3 /6",
     );
     refused(&swap("display::FB >= DRAM_START", "display::FB >= 0"), "framebuffer()");
+    // The write-protect pin: GPMI_CTRL1_SET only as listed.
+    refused(
+        &swap(
+            "w32(Reg::GpmiCtrl1Set, regs::RAMTEST_CTRL1 & !CTRL1_DEV_RESET);",
+            "w32(Reg::GpmiCtrl1Set, regs::RAMTEST_CTRL1);",
+        ),
+        "GPMI_CTRL1_SET written otherwise",
+    );
+    refused(
+        &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::ApbhCtrl0Set, 0);"),
+        "GPMI start-up register",
+    );
+    // 4 + RESET: reads only.
+    refused(
+        &swap(
+            "    let on = gpmi_clocked();\n    for (i, a)",
+            "    let on = gpmi_clocked();\n    w32(Reg::GpmiCtrl0, 0);\n    for (i, a)",
+        ),
+        "gpmi_facts() (4 + RESET)",
+    );
+    refused(
+        &check_loader_source(&hw, &main, &regs.replace("APBH_CTRL0, CCM_CS2CDR];", "GPMI_DATA, CCM_CS2CDR];")),
+        "gpmi_facts() (4 + RESET)",
+    );
+    // The RAM-test values: the ROM's fields only.
+    refused(
+        &check_loader_source(&hw, &main, &regs.replace("Some(v) => v & CS2CDR_ENFC_MASK,", "Some(v) => v,")),
+        "RAM-test values",
+    );
 }
 
 #[test]
