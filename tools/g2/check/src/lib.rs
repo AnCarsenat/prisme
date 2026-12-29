@@ -3043,6 +3043,30 @@ pub const LOADER_GPMI_START: &[&str] = &[
     "w32(Reg::GpmiTiming1, regs::RAMTEST_TIMING1);",
 ];
 
+/// The NAND path's blocks on the i.MX6UL/ULL (`imx6ul.dtsi`: `dma_apbh` 0x01804000, `gpmi`
+/// 0x01806000, `bch` 0x01808000) and their clock gates (`clk-imx6ul.c`: `apbh_dma` CCGR0 CG2;
+/// `per_bch` CCGR4 CG6, `gpmi_bch_apb`, `gpmi_bch`, `gpmi_io`, `gpmi_apb` CG12..15): the lines
+/// `regs.rs` must hold. (#96 put the APBH-DMA at 0x01800000, nothing on the 6ULL: RAM test 3's CPU
+/// exception, install-design §9.7.)
+pub const LOADER_NAND_BLOCKS: &[&str] = &[
+    "pub const APBH_CTRL0: u32 = 0x0180_4000;",
+    "pub const GPMI: u32 = 0x0180_6000;",
+    "pub const BCH: u32 = 0x0180_8000;",
+    "pub const CCM_CCGR0: u32 = 0x020C_4068;",
+    "pub const CCM_CCGR4: u32 = 0x020C_4078;",
+    "pub const CCGR0_APBHDMA: u32 = 3 << 4;",
+    "pub const CCGR4_GPMI: u32 = (0xff << 24) | (3 << 12);",
+    "pub const GPMI_BLOCK_SIZE: u32 = 0x2000;",
+];
+
+/// In `gpmi_start`, in this order before its first access to the APBH-DMA, the GPMI or the BCH:
+/// their clock gates on, and read back.
+pub const LOADER_GATES_ON: [&str; 3] = [
+    "w32(Reg::CcmCcgr0, r32(regs::CCM_CCGR0) | regs::CCGR0_APBHDMA);",
+    "w32(Reg::CcmCcgr4, r32(regs::CCM_CCGR4) | regs::CCGR4_GPMI);",
+    "if (!r32(regs::CCM_CCGR0) & regs::CCGR0_APBHDMA) | (!r32(regs::CCM_CCGR4) & regs::CCGR4_GPMI) != 0 {",
+];
+
 /// `stmp_reset`, the GPMI's, the BCH's and the APBH-DMA's block reset (only in the RAM-test
 /// build): the only lines that name their control registers' SET/CLR aliases, and its only writes.
 pub const LOADER_BLOCK_RESET: &[&str] = &[
@@ -3102,6 +3126,9 @@ pub const LOADER_SNVS_LINES: &[&str] = &[
 /// - the GPMI start-up's registers written only by `gpmi_start`, only as [`LOADER_GPMI_START`];
 ///   `GPMI_CTRL1_SET` only as [`LOADER_CTRL1_SET`] (the write-protect pin released only as the
 ///   ROM left it); the RAM-test values `RAMTEST_*` only the ROM's recorded fields or the defaults;
+/// - the APBH-DMA, GPMI and BCH at the i.MX6ULL's addresses with their clock gates
+///   ([`LOADER_NAND_BLOCKS`]), and `gpmi_start` turning those gates on and reading them back
+///   before it touches any of the three ([`LOADER_GATES_ON`]);
 /// - 4 + RESET (`gpmi_facts`): reads only, into the breadcrumb's registers through `crumb`;
 /// - `dcd_write` and `dram_copy` start by refusing an address outside their range;
 /// - the `Reg` enum's addresses are all `regs::` constants;
@@ -3368,6 +3395,33 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
             r.fail(format!("{tag}: `{f}` missing, or not only in the RAM-test build (#[cfg(feature = \"ramtest\")])"));
         }
     }
+    // RAM test 3 (install-design §9.7): the three NAND blocks where the i.MX6ULL has them
+    // (LOADER_NAND_BLOCKS), and in gpmi_start their clock gates turned on and read back before
+    // any of them is touched.
+    for want in LOADER_NAND_BLOCKS {
+        if !regs.contains(want) {
+            r.fail(format!(
+                "{tag}: regs.rs: `{want}` not found (the i.MX6ULL's APBH-DMA, GPMI and BCH, their clock gates: \
+                 imx6ul.dtsi, clk-imx6ul.c)"
+            ));
+        }
+    }
+    let start = body_of("gpmi_start");
+    let at = |want: &str| start.iter().position(|l| *l == want);
+    let touches = |l: &&str| {
+        ["stmp_reset(", "Reg::Gpmi", "Reg::Apbh", "Reg::Bch", "regs::GPMI", "regs::APBH", "regs::BCH", "gpmi_"]
+            .iter()
+            .any(|n| l.contains(n))
+    };
+    let first_touch = start.iter().position(touches);
+    match (at(LOADER_GATES_ON[0]), at(LOADER_GATES_ON[1]), at(LOADER_GATES_ON[2])) {
+        (Some(g0), Some(g4), Some(check)) if g0 < check && g4 < check && first_touch.is_some_and(|t| check < t) => {}
+        _ => r.fail(format!(
+            "{tag}: gpmi_start() must turn on the APBH-DMA's, GPMI's and BCH's clock gates ({LOADER_GATES_ON:?}) and \
+             read them back before it touches any of those blocks (first touch: {:?})",
+            first_touch.map(|t| start[t])
+        )),
+    }
     for want in [
         "pub const CS2CDR_ENFC_MASK: u32 = 0xfff << 15;",
         "pub const CS2CDR_ENFC_22MHZ: u32 = (3 << 15) | (2 << 18) | (5 << 21);",
@@ -3381,7 +3435,7 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
             "{tag}: memory written only by {LOADER_WRITERS:?}; registers from the documented list; NAND commands READ0 and \
              READSTART only; no watchdog timeout, I2C or fuse access; of the SNVS only LPCR |= DP_EN | TOP (power off); the \
              panel's bus only through the allow-listed panel::write; the breadcrumb in SRC_GPR3..8; the GPMI start-up as \
-             listed; GPMI_CTRL1_SET as listed; 4 + RESET reads only; Pr1sme's DRAM set-up only as a DCD"
+             listed, its blocks at the 6ULL's addresses and clocked first; GPMI_CTRL1_SET as listed; 4 + RESET reads only; Pr1sme's DRAM set-up only as a DCD"
         ));
     }
     r

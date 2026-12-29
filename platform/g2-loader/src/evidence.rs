@@ -14,6 +14,10 @@
 //! | 4 | `SRC_GPR7` | `SRC_GPR10` at entry | [`gpmi_word`] |
 //! | 5 | `SRC_GPR8` | the previous start's [`record`] ([`previous`]) | the same |
 //!
+//! In the RAM-test build, after a CPU exception (error 0xE0): word 2 is [`exception_word`] (the
+//! mode, the fault status), word 3 the exception's return address (its LR), word 4 the fault
+//! address (DFAR; for a prefetch abort the address is the return address - 4).
+//!
 //! In the RAM-test build, when the first way's read stopped in the controller (outcomes 1..4: a
 //! command, ready, no data, busy after), the raw page could not be read again: word 2 bits 23..12
 //! hold instead the bytes the reader got before it stopped ([`stall_word`]), word 3 `GPMI_DEBUG2`
@@ -112,6 +116,17 @@ pub fn stall_word(code: u32, got: u32) -> u32 {
     (code & 0xfff) | (got.min(0xfff) << 12)
 }
 
+/// Word 2 after a CPU exception in the first stage (`main.rs`'s vectors): 0xE0 in bits 7..0, the
+/// exception's mode in 12..8 (its CPSR's: 0x17 abort, 0x1B undefined instruction, 0x12 IRQ, 0x11
+/// FIQ), the fault status in 28..16 (`fsr` bits 12..0: DFSR for a data abort, IFSR for a prefetch
+/// abort: FS 3..0 and 10, WnR 11, ExT 12) and bit 29 a prefetch abort (`fsr` bit 13, set by the
+/// vector). Word 3 then holds the exception's return address (its mode's LR: the faulting
+/// instruction + 8 for a data abort, + 4 otherwise) and word 4 the fault address (DFAR; a prefetch abort's is the return address - 4;
+/// meaningless unless the mode is abort).
+pub fn exception_word(cpsr: u32, fsr: u32) -> u32 {
+    0xE0 | ((cpsr & 0x1f) << 8) | ((fsr & 0x3fff) << 16)
+}
+
 /// One start's record (word 5), from its step, its words 1 (choice and keys) and 2 (error) and
 /// HP's firmware the loader jumped to (1 or 2; 0: none): the step 7..0, the choice 11..8, the
 /// error's low byte 19..12, the keys down 23..20 (at most 15), the firmware 25..24, bit 27 = the
@@ -166,6 +181,13 @@ mod tests {
         assert_eq!(previous(0x5031_0003, 0x00ff_ff01, 0x31, 0), 0xa003_1103, "no keys from a clock word");
         assert_eq!(previous(0, 0, 0, 0xa100_0109), 0xa100_0109);
         assert_eq!(previous(0, 0, 0, 0x1234), 0);
+        // A CPU exception (the RAM-test build): a data abort, a synchronous external abort on a
+        // write (DFSR 0x808: WnR, FS 0b01000); a prefetch abort (IFSR 0x0d | the vector's bit 13);
+        // an undefined instruction.
+        assert_eq!(exception_word(0x6000_01d7, 0x808), 0x0808_17e0);
+        assert_eq!(exception_word(0x01d7, 0x200d), 0x200d_17e0);
+        assert_eq!(exception_word(0x01db, 0), 0x1be0);
+        assert_eq!(exception_word(0x01db, 0) & 0xff, 0xe0, "crumbs.py's error code");
         assert_eq!(stall_word(0x133, 4), 0x4133);
         assert_eq!(stall_word(0x133, 9999), 0xfff133);
         // A facts reading is never taken for a breadcrumb or a record by the next start: word 0

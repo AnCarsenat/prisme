@@ -1786,6 +1786,27 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
     refused(&m("\"    mov   r2, #9\",", "\"    mov   r2, #10\","), "p1ld_swap_fix");
     refused(&m("\"    bne   6f\",", "\"    nop\","), "p1ld_swap_fix");
     refused(&m("\"    bl    loader_main\",", "\"    str   r0, [r1]\",\n    \"    bl    loader_main\","), "a store");
+    // RAM test 3 (install-design §9.7): the blocks at the 6ULL's addresses, clocked and read back
+    // before the first access.
+    refused(
+        &check_loader_source(
+            &hw,
+            &main,
+            &regs.replace("APBH_CTRL0: u32 = 0x0180_4000;", "APBH_CTRL0: u32 = 0x0180_0000;"),
+        ),
+        "0x0180_4000",
+    );
+    refused(&check_loader_source(&hw, &main, &regs.replace("= 3 << 4;", "= 3 << 6;")), "CCGR0_APBHDMA");
+    let gates =
+        "    if (!r32(regs::CCM_CCGR0) & regs::CCGR0_APBHDMA) | (!r32(regs::CCM_CCGR4) & regs::CCGR4_GPMI) != 0 {";
+    refused(&swap(gates, "    if false {"), "read them back");
+    refused(
+        &swap(
+            "    w32(Reg::CcmCcgr0, r32(regs::CCM_CCGR0) | regs::CCGR0_APBHDMA);\n",
+            "    stmp_reset(Block::Apbh).map_err(|_| 0x29u32)?;\n    w32(Reg::CcmCcgr0, r32(regs::CCM_CCGR0) | regs::CCGR0_APBHDMA);\n",
+        ),
+        "read them back",
+    );
     // The RAM-test values: the ROM's fields only.
     refused(
         &check_loader_source(&hw, &main, &regs.replace("Some(v) => v & CS2CDR_ENFC_MASK,", "Some(v) => v,")),

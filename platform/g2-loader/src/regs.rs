@@ -60,11 +60,17 @@ pub const GPMI_DEBUG3: u32 = GPMI + 0xf0;
 /// (DDR) modes only, which neither the ROM's asynchronous boot nor the loader uses (Linux never
 /// writes it for these modes); the APBH-DMA's control register instead.
 pub const GPMI_FACTS: [u32; 6] = [GPMI_CTRL0, GPMI_CTRL1, GPMI_TIMING0, GPMI_TIMING1, APBH_CTRL0, CCM_CS2CDR];
-/// The APBH-DMA's control register (the GPMI's DMA engine and bus bridge, 0x0180_0000 on the
-/// i.MX6ULL): SFTRST 31, CLKGATE 30, APB_BURST8_EN 29, APB_BURST_EN 28, the channels' resets
-/// 16..23 and clock gates 0..15. Read by the facts (4 + RESET). Its block reset (Linux
-/// `mxs_dma_init`: `stmp_reset_block`, then the two burst bits) only in the RAM-test start-up.
-pub const APBH_CTRL0: u32 = 0x0180_0000;
+/// The APBH-DMA's control register (the GPMI's DMA engine and bus bridge): SFTRST 31, CLKGATE 30,
+/// APB_BURST8_EN 29, APB_BURST_EN 28, the channels' resets 16..23 and clock gates 0..15. Read by
+/// the facts (4 + RESET). Its block reset (Linux `mxs_dma_init`: `stmp_reset_block`, then the two
+/// burst bits) only in the RAM-test start-up.
+///
+/// **0x0180_4000** on the i.MX6UL/ULL (Linux `imx6ul.dtsi` `dma-controller@1804000`, U-Boot
+/// `imx-regs.h` `APBH_DMA_ARB_BASE_ADDR` for MX6UL/ULL; the GPMI 0x2000 above, the BCH 0x4000
+/// above: [`GPMI_BLOCKS`]). #96 had 0x0180_0000, U-Boot's `GPU_ARB_BASE_ADDR` (the i.MX6SX's
+/// GPU; nothing on the 6ULL): the RAM-test start-up's first write there was RAM test 3's CPU
+/// exception, and #96's 4 + RESET would have faulted on its read too (install-design §9.7).
+pub const APBH_CTRL0: u32 = 0x0180_4000;
 pub const APBH_CTRL0_SET: u32 = APBH_CTRL0 + 0x04;
 pub const APBH_CTRL0_CLR: u32 = APBH_CTRL0 + 0x08;
 /// APB_BURST_EN | APB_BURST8_EN (Linux `mxs_dma_init`, for the APBH).
@@ -76,8 +82,21 @@ pub const BCH: u32 = 0x0180_8000;
 pub const BCH_CTRL: u32 = BCH;
 pub const BCH_CTRL_SET: u32 = BCH + 0x04;
 pub const BCH_CTRL_CLR: u32 = BCH + 0x08;
+/// The three blocks of the NAND path on the i.MX6UL/ULL, their 8 KiB windows (`imx6ul.dtsi`:
+/// `dma_apbh` 0x01804000 0x2000, `gpmi` 0x01806000 0x2000 and `bch` 0x01808000 0x2000) and the
+/// clock gates each needs (Linux `clk-imx6ul.c`: `apbh_dma` CCGR0 shift 4; `per_bch` CCGR4 12,
+/// `gpmi_bch_apb` 24, `gpmi_bch` 26, `gpmi_io` 28, `gpmi_apb` 30; the device tree's clocks of
+/// `gpmi` and `dma_apbh`): (name, base, CCGR0 bits, CCGR4 bits). The RAM-test start-up turns
+/// these on, reads them back, and only then touches a block (`tools/g2/check` holds it to that).
+pub const GPMI_BLOCKS: [(&str, u32, u32, u32); 3] = [
+    ("APBH-DMA", 0x0180_4000, 3 << 4, 0),
+    ("GPMI", 0x0180_6000, 0, (3 << 24) | (3 << 26) | (3 << 28) | (3 << 30) | (3 << 12)),
+    ("BCH", 0x0180_8000, 0, (3 << 12) | (3 << 24) | (3 << 26)),
+];
+/// Each block's window size (`imx6ul.dtsi`).
+pub const GPMI_BLOCK_SIZE: u32 = 0x2000;
 /// CCM clock gates 0 (APBH-DMA, CG2: the GPMI's bus) and 4 (the GPMI and BCH clocks, CG12..15,
-/// and the PL301 bus to the BCH, CG6; U-Boot `setup_gpmi_io_clk`).
+/// and per_bch, CG6; Linux `clk-imx6ul.c`).
 pub const CCM_CCGR0: u32 = 0x020C_4068;
 pub const CCM_CCGR4: u32 = 0x020C_4078;
 /// The CCGR bits the GPMI start-up turns on.
@@ -515,7 +534,46 @@ mod tests {
         // The facts' registers (4 + RESET reads them: `tools/g2/check` holds gpmi_facts to reads),
         // and the RAM-test build's evidence registers.
         assert_eq!((GPMI_DEBUG2, GPMI_DEBUG3), (0x0180_60e0, 0x0180_60f0));
-        assert_eq!(APBH_CTRL0 + 0x6000, GPMI);
-        assert_eq!(GPMI_FACTS, [0x0180_6000, 0x0180_6060, 0x0180_6070, 0x0180_6080, 0x0180_0000, 0x020C_402C]);
+        assert_eq!(APBH_CTRL0 + 0x2000, GPMI);
+        assert_eq!(GPMI_FACTS, [0x0180_6000, 0x0180_6060, 0x0180_6070, 0x0180_6080, 0x0180_4000, 0x020C_402C]);
+    }
+
+    /// RAM test 3 (install-design §9.7): every register of the start-up and its evidence lies in
+    /// its block's window on the i.MX6ULL, and the start-up's gates cover every gate that block
+    /// needs. 0x0180_0000 (U-Boot's GPU_ARB_BASE_ADDR) is none of them.
+    #[test]
+    fn the_nand_blocks_are_where_the_6ull_has_them_and_their_gates_are_turned_on() {
+        let block = |a: u32| GPMI_BLOCKS.iter().find(|b| (b.1..b.1 + GPMI_BLOCK_SIZE).contains(&a));
+        let regs = [
+            ("APBH-DMA", APBH_CTRL0),
+            ("APBH-DMA", APBH_CTRL0_SET),
+            ("APBH-DMA", APBH_CTRL0_CLR),
+            ("GPMI", GPMI_CTRL0_SET),
+            ("GPMI", GPMI_CTRL0_CLR),
+            ("GPMI", GPMI_ECCCTRL),
+            ("GPMI", GPMI_CTRL1_SET),
+            ("GPMI", GPMI_TIMING0),
+            ("GPMI", GPMI_TIMING1),
+            ("GPMI", GPMI_DATA),
+            ("GPMI", GPMI_STAT),
+            ("GPMI", GPMI_DEBUG2),
+            ("GPMI", GPMI_DEBUG3),
+            ("BCH", BCH_CTRL),
+            ("BCH", BCH_CTRL_SET),
+            ("BCH", BCH_CTRL_CLR),
+        ];
+        for (name, a) in regs {
+            assert_eq!(block(a).map(|b| b.0), Some(name), "{a:#010x}");
+        }
+        assert!(block(0x0180_0000).is_none() && block(0x0180_0008).is_none());
+        for (name, _, ccgr0, ccgr4) in GPMI_BLOCKS {
+            assert_eq!(ccgr0 & CCGR0_APBHDMA, ccgr0, "{name}: CCGR0");
+            assert_eq!(ccgr4 & CCGR4_GPMI, ccgr4, "{name}: CCGR4");
+        }
+        assert_eq!(GPMI_BLOCKS[0].2, CCGR0_APBHDMA);
+        assert_eq!(GPMI_BLOCKS[1].3 | GPMI_BLOCKS[2].3, CCGR4_GPMI);
+        for f in GPMI_FACTS[..5].iter() {
+            assert!(block(*f).is_some(), "4 + RESET reads {f:#010x}: outside the NAND blocks");
+        }
     }
 }

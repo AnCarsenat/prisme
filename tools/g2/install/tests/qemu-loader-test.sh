@@ -43,6 +43,12 @@ cp "$FWT_FW/armv7a-none-eabi/release/fake-hp" "$D/fake-hp.elf"
 (cd "$FW" && CARGO_TARGET_DIR=$FWT_FW cargo build -q --release --locked) || exit 1
 cp "$FWT_FW/armv7a-none-eabi/release/p1ld" "$D/p1ld-hw.elf"
 cp "$FWT_FW/armv7a-none-eabi/release/p1ld-menu" "$D/menu-hw.elf"
+# The RAM-test build (feature ramtest, what try-loader.sh sends), and the same with the QEMU
+# stand-ins (qemu-test, ramtest): their exception vectors record where (install-design §9.7).
+(cd "$FW" && CARGO_TARGET_DIR=$FWT_FW-rt cargo build -q --release --locked --features ramtest --bin p1ld) || exit 1
+cp "$FWT_FW-rt/armv7a-none-eabi/release/p1ld" "$D/p1ld-rt.elf"
+(cd "$FW" && CARGO_TARGET_DIR=$FWT_FW-rtq cargo build -q --release --locked --features qemu-test,ramtest --bin p1ld) || exit 1
+cp "$FWT_FW-rtq/armv7a-none-eabi/release/p1ld" "$D/p1ld-rtq.elf"
 (cd "$ROOT" && cargo build -q --release --locked -p prisme-g2-install) || exit 1
 T=${CARGO_TARGET_DIR:-$ROOT/target}/release/prisme-g2-install
 
@@ -71,6 +77,7 @@ images A iM "$D/p1ld-test.elf" "${M[@]}" --menu-on-reset srsr:1:1 || exit 1
 images A iN "$D/p1ld-test.elf" "${M[@]}" --menu-on-reset srsr:1:0 || exit 1
 images A iZ "$D/p1ld-test.elf" || exit 1
 images A iH "$D/p1ld-hw.elf" --menu "$D/menu-hw.elf" --allow-test-loader || exit 1
+images A iT "$D/p1ld-hw.elf" --menu "$D/menu-hw.elf" --allow-test-loader --ramtest-loader "$D/p1ld-rt.elf" || exit 1
 grep -q "loader: 9 pages\|loader: [1-8] pages" "$D/iH.images.txt" &&
     ok "the production first stage: $(grep -o 'loader: [0-9]* pages' "$D/iH.images.txt") (at most 9: one 18 KiB unit of the ROM's NAND load)" ||
     bad "the production first stage is over 9 pages: $(grep 'loader:' "$D/iH.images.txt")"
@@ -501,5 +508,49 @@ other=$(grep -vc "^iomuxc: unimplemented device" "$D/h1.unimp" || true)
 [ "$offs" = "$want" ] && [ "$other" = 0 ] &&
     ok "QEMU's log of unmodelled registers: only the 35 KPP pad registers of regs::KPP_PADS" ||
     { bad "unmodelled register accesses: offsets [$offs], want [$want], $other others"; head -20 "$D/h1.unimp"; }
+
+echo "== the RAM-test build's exception record (install-design §9.7: RAM test 3's 0xE0)"
+# The real RAM-test build (what try-loader.sh sends): QEMU maps no KPP, so its first keypad
+# access is a data abort; the breadcrumb must say so and where: word 2 = 0xE0 | the abort mode
+# (0x17) << 8 | DFSR << 16 (not a prefetch abort), word 3 the return address (the faulting
+# instruction + 8, in the loader's code), word 4 DFAR (the KPP register's address).
+run t1 - "$D/iT/loader-ramtest.img" $NONE 0 0
+e=$(word t1 5) lr=$(word t1 6) far=$(word t1 7)
+usb t1 "the RAM-test build, a data abort (QEMU's missing KPP)"
+[ $((e & 0xff)) = $((0xe0)) ] && [ $((e >> 8 & 0x1f)) = $((0x17)) ] && [ $((e >> 29 & 1)) = 0 ] &&
+    [ $((e >> 16 & 0x1fff)) != 0 ] && [ $((far >> 14)) = $((0x020b8000 >> 14)) ] &&
+    [ $((lr - 8)) -ge $((0x009074c0)) ] && [ $((lr - 8)) -lt $((0x00907000 + 18432)) ] &&
+    ok "  error $e: data abort, DFSR $(printf '0x%x' $((e >> 16 & 0x1fff))), at $far (the KPP), from $(printf '0x%08x' $((lr - 8))) (the loader's code)" ||
+    { bad "RAM-test exception record: $(res t1 words)"; console t1; }
+python3 -I "$ROOT/tools/g2/install/crumbs.py" --words $(res t1 words | awk '{print $3,$4,$5,$6,$7,$8}') > "$D/t1.decoded" 2>&1
+grep -q "data abort" "$D/t1.decoded" && grep -q "fault address: $far" "$D/t1.decoded" &&
+    ok "  crumbs.py decodes it: $(grep -m1 'exception:' "$D/t1.decoded" | sed 's/^ *//')" || { bad "crumbs.py on t1"; cat "$D/t1.decoded"; }
+offs=$(sed -n 's/^iomuxc: unimplemented device \(read \|write\) *(size 4, offset 0x\([0-9a-f]*\).*/\2/p' "$D/t1.unimp" | sort -u | tr '\n' ' ')
+other=$(grep -vc "^iomuxc: unimplemented device" "$D/t1.unimp" || true)
+[ "$offs" = "$want" ] && [ "$other" = 0 ] &&
+    ok "  and QEMU's log of unmodelled registers: only the KPP pads, as the production build's" ||
+    { bad "t1 unmodelled register accesses: [$offs], $other others"; head -20 "$D/t1.unimp"; }
+# The same vectors with the QEMU stand-ins (qemu-test and ramtest; the installer makes no image of
+# such a build, so its bytes go at 0x009074c0 behind a zeroed header: the trap comes before the
+# configuration is read): an undefined instruction (mode 0x1b; the return address the udf + 4).
+python3 -I - "$D/p1ld-rtq.elf" "$D/rtq.img" <<'EOF3'
+import struct, sys
+b = open(sys.argv[1], 'rb').read()
+phoff, = struct.unpack_from('<I', b, 0x1c)
+phentsize, phnum = struct.unpack_from('<HH', b, 0x2a)
+img = bytearray(0x4c0)
+for i in range(phnum):
+    typ, off, vaddr, paddr, filesz = struct.unpack_from('<IIIII', b, phoff + i * phentsize)
+    if typ == 1 and filesz and paddr == 0x009074c0:
+        img += b[off:off + filesz]
+open(sys.argv[2], 'wb').write(img)
+EOF3
+run t2 "$D/A/nand-raw.bin" "$D/rtq.img" $NONE 0 2
+e=$(word t2 5) lr=$(word t2 6)
+udf=$(llvm-objdump -d --no-show-raw-insn "$D/p1ld-rtq.elf" 2>/dev/null | awk '/\tudf\t/ {sub(":", "", $1); print "0x" $1; exit}')
+console t2 | grep -q "CPU exception" && [ $((e & 0xff)) = $((0xe0)) ] && [ $((e >> 8 & 0x1f)) = $((0x1b)) ] &&
+    { [ -z "$udf" ] || [ $((lr - 4)) = $((udf)) ]; } &&
+    ok "an undefined instruction in the RAM-test vectors: error $e (mode 0x1b), return address $lr${udf:+ = the udf at $udf + 4}" ||
+    { bad "RAM-test undefined instruction: $(res t2 words) (udf at $udf)"; console t2; }
 
 [ "$fails" = 0 ] && echo "qemu-loader-test: all passed" || { echo "qemu-loader-test: $fails failed"; exit 1; }

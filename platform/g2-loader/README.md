@@ -36,7 +36,9 @@ its image and the framebuffer (DRAM).
 (GPMI CTRL0/CTRL1/TIMING0/TIMING1, APBH CTRL0, CCM_CS2CDR; reads only) in SRC GPR3..8 and gives the
 USB loading mode (`tools/g2/install/read-crumbs.sh --gpmi-facts`); **5 held** runs HP's start up
 to the jump and gives the USB loading mode instead (the dry run). Every failure of HP's start ends
-in the USB loading mode with the breadcrumb; before the jump SRC GPR3..8 are all cleared.
+in the USB loading mode with the breadcrumb; before the jump SRC GPR3..8 are all cleared. A CPU
+exception in the RAM-test build records its mode, fault status, return address and fault address
+(`evidence::exception_word`, install-design §9.7; `read-crumbs.sh --elf` names the function).
 
 **The boot menu (phase 4b)** opens only with **3 held at RESET**, or, with the installer's
 `--menu-on-reset REG:MASK:VALUE` (off by default; needs the hardware fact H2), on a plain RESET.
@@ -54,7 +56,9 @@ redraw); `tools/g2/install/tests/qemu-loader-test.sh` (the firmware
 on QEMU mcimx6ul-evk: HP's start across a bad block, every key, every fallback, the production
 build's fault handling and size; the menu loaded from the chip and checked, its framebuffer equal to
 the golden image, every entry, "HP once", `--menu-on-reset`, a foreign menu image refused, the menu
-on its own; the RAM test's image; the first stage's stack high-water mark inside its range);
-`tools/g2/check` (`check_loader_source`: the hardware writes, the breadcrumb, the GPMI start-up,
+on its own; the RAM test's image; the RAM-test build's exception record; the first stage's stack
+high-water mark inside its range);
+`tools/g2/check` (`check_loader_source`: the hardware writes, the breadcrumb, the GPMI start-up
+with its blocks at the 6ULL's addresses and their clock gates read back first,
 the SNVS and the panel's bus; `check_loader_layout`: the 9-page / `0x0090f760` limits;
 `check_loader_display`: the panel's allow-list against the kernel driver's).

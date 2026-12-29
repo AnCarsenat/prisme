@@ -5,10 +5,17 @@
 # try-loader.sh read it over USB from the ROM's serial downloader. Only parses text: touches no
 # device.
 #
-#   python3 -I tools/g2/install/crumbs.py UUU_OUTPUT_FILE
+#   python3 -I tools/g2/install/crumbs.py [--elf P1LD_RAMTEST_ELF] UUU_OUTPUT_FILE
 #   python3 -I tools/g2/install/crumbs.py --gpmi-facts UUU_OUTPUT_FILE
 #   python3 -I tools/g2/install/crumbs.py --swap-check LOADER_IMG|- UUU_OUTPUT_FILE
+#   python3 -I tools/g2/install/crumbs.py [--elf ELF] --words W0 W1 W2 W3 W4 W5
 #   python3 -I tools/g2/install/crumbs.py --self-test
+#
+# A CPU exception in the RAM-test build (error 0xE0 with the mode above it, install-design §9.7)
+# records the exception's mode, fault status, return address and fault address; --elf names the
+# function of the faulting instruction from the ELF's symbol table (the RAM-test build try-loader.sh
+# sent: build-loader.sh --ramtest-out gives the same bytes from the same commit). --words decodes
+# six words given on the command line (the QEMU test).
 #
 # --gpmi-facts: the six words are the ROM's GPMI set-up that 4 + RESET records instead of the
 # breadcrumb (evidence.rs: GPMI CTRL0, CTRL1, TIMING0, TIMING1, APBH CTRL0, CCM_CS2CDR), decoded,
@@ -75,9 +82,11 @@ ERRORS = {0: "none", 0x10: "configuration block refused", 0x11: "no boot menu im
           0x24: "GPMI start-up: the controller never came out of reset",
           0x25: "GPMI start-up: the BCH engine's reset failed",
           0x26: "GPMI start-up: PLL2 not locked or its PFD2 gated (the ENFC clock's source); nothing written",
-          0x27: "GPMI start-up: done, but the ENFC clock did not read back or the GPMI is not running",
+          0x27: "GPMI start-up: done, but the ENFC clock did not read back",
           0x28: "GPMI busy before the first read",
           0x29: "GPMI start-up: the APBH-DMA's block reset failed",
+          0x2A: "GPMI start-up: the clock gates of the APBH-DMA, GPMI or BCH did not read back on; none of "
+                "them touched",
           0x30: "self-test failed (the NAND reader is not trusted)",
           0x40: "DBBT refused", 0xE0: "CPU exception (first stage)", 0xE1: "CPU exception (boot menu)",
           0xEE: "panic (first stage)", 0xEF: "panic (boot menu)"}
@@ -148,7 +157,103 @@ def record(v):
     return out
 
 
-def decode(crumbs):
+# Short-descriptor fault status (DFSR/IFSR FS bits 10, 3..0; ARMv7-A ARM B4.1.52, Cortex-A7 TRM).
+FAULT_STATUS = {0x01: "alignment fault", 0x02: "debug event", 0x03: "access flag fault (section)",
+                0x04: "instruction cache maintenance fault", 0x05: "translation fault (section)",
+                0x06: "access flag fault (page)", 0x07: "translation fault (page)",
+                0x08: "synchronous external abort (the bus answered with an error)",
+                0x09: "domain fault (section)", 0x0B: "domain fault (page)",
+                0x0C: "external abort on a table walk (level 1)", 0x0D: "permission fault (section)",
+                0x0E: "external abort on a table walk (level 2)", 0x0F: "permission fault (page)",
+                0x16: "ASYNCHRONOUS external abort (imprecise: the address and return address are not the fault's)",
+                0x18: "asynchronous parity error", 0x19: "synchronous parity error"}
+MODES = {0x11: "FIQ", 0x12: "IRQ", 0x13: "SVC", 0x16: "monitor", 0x17: "abort", 0x1B: "undefined instruction",
+         0x1F: "system"}
+# Address ranges a fault address may fall in (the i.MX6ULL's; imx6ul.dtsi, U-Boot imx-regs.h).
+REGIONS = [(0x0000_0000, 0x0001_7FFF, "the boot ROM"),
+           (0x0090_0000, 0x0091_FFFF, "the on-chip RAM (the loader, its stack, the ROM's data)"),
+           (0x0180_0000, 0x0180_3FFF, "NOTHING on the i.MX6ULL (U-Boot's GPU_ARB_BASE_ADDR of the 6SX: #96's wrong "
+                                      "APBH-DMA address)"),
+           (0x0180_4000, 0x0180_5FFF, "the APBH-DMA"), (0x0180_6000, 0x0180_7FFF, "the GPMI"),
+           (0x0180_8000, 0x0180_9FFF, "the BCH engine"), (0x020B_8000, 0x020B_BFFF, "the KPP (keypad)"),
+           (0x020C_4000, 0x020C_7FFF, "the CCM"), (0x020C_8000, 0x020C_8FFF, "the CCM analog (PLLs)"),
+           (0x020D_8000, 0x020D_BFFF, "the SRC"), (0x020E_0000, 0x020E_3FFF, "the IOMUXC"),
+           (0x8000_0000, 0x9FFF_FFFF, "DRAM")]
+
+
+def region(a):
+    return next((n for lo, hi, n in REGIONS if lo <= a <= hi), "no region known to this decoder")
+
+
+def elf_symbol(path, addr):
+    """The function (ELF32 little-endian symbol table) containing addr, or None."""
+    import struct
+    try:
+        b = open(path, "rb").read()
+    except OSError:
+        return None
+    if b[:4] != b"\x7fELF" or b[4] != 1:
+        return None
+    shoff, = struct.unpack_from("<I", b, 0x20)
+    shentsize, shnum = struct.unpack_from("<HH", b, 0x2E)
+    secs = [struct.unpack_from("<IIIIIIIIII", b, shoff + i * shentsize) for i in range(shnum)]
+    best = None
+    for sh in secs:
+        if sh[1] != 2:  # SHT_SYMTAB
+            continue
+        strtab = secs[sh[6]]
+        for k in range(sh[5] // 16):
+            name, value, size, info = struct.unpack_from("<IIIB", b, sh[4] + 16 * k)
+            if info & 0xF not in (0, 2) or not value <= addr < value + max(size, 1):
+                continue
+            o = strtab[4] + name
+            best = (demangle(b[o:b.index(b"\0", o)].decode(errors="replace")), addr - value)
+    return best
+
+
+def demangle(n):
+    """Rust's legacy symbols (_ZN4p1ld2hw10gpmi_start17h...E -> p1ld::hw::gpmi_start); others as they are."""
+    m, parts, i = re.match(r"_ZN(.*)E$", n), [], 0
+    while m and i < len(m.group(1)):
+        k = re.match(r"\d+", m.group(1)[i:])
+        if not k:
+            return n
+        i += len(k.group())
+        parts.append(m.group(1)[i:i + int(k.group())])
+        i += int(k.group())
+    if parts and re.match(r"h[0-9a-f]{16}$", parts[-1]):
+        parts.pop()
+    return "::".join(parts) if parts else n
+
+
+def exception(err, lr, far, elf=None):
+    """Lines describing the RAM-test build's exception record (evidence::exception_word)."""
+    mode, fsr, pabt = err >> 8 & 0x1F, err >> 16 & 0x1FFF, err >> 29 & 1
+    out = []
+    if mode == 0x17:
+        fs = (fsr & 0xF) | (fsr >> 6 & 0x10)
+        what = "prefetch abort (an instruction fetch)" if pabt else "data abort (a load or store)"
+        out.append("exception:  %s, in abort mode (0x17)" % what)
+        out.append("            %s 0x%03x: %s%s; ExT %d (%s)" % (
+            "IFSR" if pabt else "DFSR", fsr, FAULT_STATUS.get(fs, "status 0x%02x" % fs),
+            "" if pabt else (", on a WRITE" if fsr >> 11 & 1 else ", on a READ"), fsr >> 12 & 1,
+            "AXI SLVERR: a device answered with an error" if fsr >> 12 & 1 else
+            "AXI DECERR: no device at that address, or no AXI error type"))
+        pc = lr - (4 if pabt else 8)
+        if pabt:
+            far = pc  # the fetch's address (IFAR is not recorded: the return address - 4)
+        out.append("            fault address: 0x%08x (%s)" % (far, region(far)))
+    else:
+        out.append("exception:  %s (mode 0x%02x)" % (MODES.get(mode, "?"), mode))
+        pc = lr - 4
+    sym = elf_symbol(elf, pc) if elf else None
+    out.append("            faulting instruction: 0x%08x (return address 0x%08x)%s" % (
+        pc, lr, " = %s + 0x%x" % sym if sym else
+        "; name it with --elf, the RAM-test ELF of the same commit (build-loader.sh --ramtest-out)"))
+    return out
+
+
+def decode(crumbs, elf=None):
     """Lines describing the six words (words 0..5)."""
     step, choice, err, keys, gpr10, prev = crumbs
     # The full evidence (word 1 the clocks, words 3/4 the GPMI's) only from the RAM-test build,
@@ -198,6 +303,9 @@ def decode(crumbs):
         if keys == CONFIG_MAGIC and gpr10 == CONFIG_VERSION and prev == 0:
             out.append("            the block is intact: a field check refused it, or the decoding code is not as built "
                        "(the marker swap, install-design §9.8)")
+    elif (err & 0xff) == 0xE0 and err >> 8 & 0x1f:
+        out.append("            keys down: %d" % (choice >> 8 & 0xf))
+        out += exception(err, keys, gpr10, elf)
     else:
         n, scans = choice >> 8 & 0xf, choice >> 12 & 0xf
         out.append("            keys down: %d; scans: %s; rows down in any scan: column 6 0x%02x, column 7 0x%02x" % (
@@ -290,7 +398,16 @@ EXAMPLES = [
     ([0x5031_0003, 0x1_3104, 0x10, 0x444C_3150, 2, 0], ["config:     magic 0x444c3150 (right), version 2 (right)",
                                                         "the block is intact"]),
     ([0x5031_0003, 0x1_3104, 0x10, 0x444C_3150, 2, 0x40], ["stored checksum WRONG"]),
+    # The RAM-test build's exception record (evidence::exception_word): RAM test 3's kind of fault,
+    # a write to #96's APBH-DMA address; a prefetch abort; an undefined instruction.
+    ([0x5031_3003, 0x3001, 0x0808_17e0, 0x0090_8248, 0x0180_0008, 0],
+     ["CPU exception", "data abort", "synchronous external abort", "on a WRITE", "AXI DECERR",
+      "fault address: 0x01800008 (NOTHING on the i.MX6ULL", "faulting instruction: 0x00908240"]),
+    ([0x5031_0003, 0x1, 0x200d_17e0, 0x0091_0004, 0x0091_0000, 0],
+     ["prefetch abort", "IFSR 0x00d: permission fault (section)", "faulting instruction: 0x00910000"]),
+    ([0x5031_0003, 0x1, 0x1be0, 0x0090_7604, 0, 0], ["undefined instruction (mode 0x1b)", "0x00907600"]),
 ]
+DEMANGLED = [("_ZN4p1ld2hw10gpmi_start17h57eedd607d090076E", "p1ld::hw::gpmi_start"), ("loader_main", "loader_main")]
 # 4 + RESET (evidence.rs's test and QEMU's): decoded as.
 FACT_EXAMPLES = [
     ([0x2080_0840, 0x010c_0004, 0x0001_0203, 0x0500_0000, 0x3000_0001, 0x00a9_b6c1],
@@ -348,6 +465,10 @@ def self_test():
             if w not in text:
                 print("crumbs.py self-test: %r not in:\n%s" % (w, text))
                 ok = False
+    for n, want in DEMANGLED:
+        if demangle(n) != want:
+            print("crumbs.py self-test: demangle(%r) = %r" % (n, demangle(n)))
+            ok = False
     print("crumbs.py self-test: %s" % ("ok" if ok else "FAILED"))
     return 0 if ok else 1
 
@@ -356,9 +477,19 @@ def main():
     if sys.argv[1:] == ["--self-test"]:
         return self_test()
     args = sys.argv[1:]
+    elf = None
     swap = None
-    if args[:1] == ["--swap-check"]:
-        swap, args = args[1], args[2:]
+    while args[:1] in (["--elf"], ["--swap-check"]):
+        if args[0] == "--elf":
+            elf = args[1]
+        else:
+            swap = args[1]
+        args = args[2:]
+    if args[:1] == ["--words"]:
+        words = [int(w, 0) for w in args[1:7]]
+        for line in decode(words, elf):
+            print(line)
+        return 0
     want_facts = args[0] == "--gpmi-facts"
     text = open(args[-1], errors="replace").read()
     vals = {}
@@ -395,7 +526,7 @@ def main():
         print("  SRC_GPR3 = 0x%08x has no \"P1\" mark: not a breadcrumb of this loader" % crumbs[0])
         print("  previous:   " + "; ".join(record(crumbs[5])))
         return 1
-    for line in decode(crumbs):
+    for line in decode(crumbs, elf):
         print("  " + line)
     return 0
 

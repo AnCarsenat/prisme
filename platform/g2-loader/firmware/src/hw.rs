@@ -215,10 +215,12 @@ pub mod crumb {
     /// loader (the NAND reader proven, no error since); with evidence above bit 8 when the reader
     /// failed.
     pub const ERROR: usize = 2;
-    /// The keys seen (columns 4..7 of the matrix); `evidence::ivt_word` when the reader failed.
+    /// The keys seen (columns 4..7 of the matrix); `evidence::ivt_word` when the reader failed;
+    /// in the RAM-test build after a CPU exception its return address.
     pub const KEYS: usize = 3;
     /// SRC_GPR10 at entry (bit 28: a boot-mode override, the USB loading mode's; bit 30: the
-    /// ROM's secondary boot came back); `evidence::gpmi_word` when the reader failed.
+    /// ROM's secondary boot came back); `evidence::gpmi_word` when the reader failed; in the
+    /// RAM-test build after a CPU exception the fault address (DFAR; for a prefetch abort not meaningful).
     pub const GPR10_AT_ENTRY: usize = 4;
     /// Zero (loaders up to #92 kept the previous start's record here, `evidence::previous`); in
     /// the RAM-test build `GPMI_DEBUG3` when a read stopped in the controller.
@@ -508,8 +510,10 @@ fn stmp_reset(block: Block) -> Result<(), u32> {
 /// `regs::RAMTEST_CTRL1` (Linux's bits by default), the timing (`regs::RAMTEST_TIMING0/1`; TIMING2,
 /// the synchronous modes', stays at its reset value as Linux leaves it). The write-protect pin stays asserted (DEV_RESET clear). Never
 /// after the ROM's NAND boot (the controller is running then). Run again before the second way
-/// of reading when the first left the controller stuck ([`gpmi_unstick`]). `Err`: the
-/// breadcrumb's code 0x22..0x27, 0x29 (the APBH-DMA's reset).
+/// of reading when the first left the controller stuck ([`gpmi_unstick`]). The clock gates of the
+/// three blocks are read back on before any of them is touched (`regs::GPMI_BLOCKS`; RAM test 3,
+/// install-design §9.7: #96 wrote the APBH-DMA at a wrong address). `Err`: the breadcrumb's code
+/// 0x22..0x27, 0x29 (the APBH-DMA's reset), 0x2A (a gate did not read back on).
 #[cfg(feature = "ramtest")]
 fn gpmi_start() -> Result<(), u32> {
     if r32(regs::ANALOG_PLL_SYS) & regs::PLL_LOCK == 0 || r32(regs::ANALOG_PFD_528) & regs::PFD2_CLKGATE != 0 {
@@ -519,6 +523,11 @@ fn gpmi_start() -> Result<(), u32> {
     w32(Reg::CcmCs2cdr, (r32(regs::CCM_CS2CDR) & !regs::CS2CDR_ENFC_MASK) | regs::RAMTEST_ENFC);
     w32(Reg::CcmCcgr0, r32(regs::CCM_CCGR0) | regs::CCGR0_APBHDMA);
     w32(Reg::CcmCcgr4, r32(regs::CCM_CCGR4) | regs::CCGR4_GPMI);
+    // Every gate the three blocks need (regs::GPMI_BLOCKS) read back on before any is touched
+    // (the two masks are disjoint: one test).
+    if (!r32(regs::CCM_CCGR0) & regs::CCGR0_APBHDMA) | (!r32(regs::CCM_CCGR4) & regs::CCGR4_GPMI) != 0 {
+        return Err(0x2a);
+    }
     for i in 0..regs::NAND_PADS {
         let v = if i == regs::NAND_PAD_READY { regs::NAND_PAD_VALUE_READY } else { regs::NAND_PAD_VALUE };
         w32(Reg::NandPadCtl(i), v);
@@ -532,7 +541,8 @@ fn gpmi_start() -> Result<(), u32> {
     w32(Reg::GpmiCtrl1Set, regs::RAMTEST_CTRL1 & !CTRL1_DEV_RESET);
     w32(Reg::GpmiTiming0, regs::RAMTEST_TIMING0);
     w32(Reg::GpmiTiming1, regs::RAMTEST_TIMING1);
-    if r32(regs::CCM_CS2CDR) & regs::CS2CDR_ENFC_MASK != regs::RAMTEST_ENFC || !gpmi_running() {
+    // (The gates were read back above and the GPMI's reset ended out of reset: 0x24.)
+    if r32(regs::CCM_CS2CDR) & regs::CS2CDR_ENFC_MASK != regs::RAMTEST_ENFC {
         return Err(0x27);
     }
     Ok(())
