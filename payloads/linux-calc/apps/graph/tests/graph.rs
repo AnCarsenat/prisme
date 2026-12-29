@@ -285,3 +285,23 @@ fn num_scrolls_its_columns() {
     press(&mut g, &mut s, &[Key::Left]);
     assert_eq!(draw(&g), before);
 }
+
+#[test]
+fn a_tap_in_an_equation_puts_the_cursor_there() {
+    use prisme_hal::TouchPhase;
+    let (mut g, mut s) = (Graph::new(), System::default());
+    press(&mut g, &mut s, &[Key::Symb]);
+    let tap = |g: &mut Graph, s: &mut System, x: i32| {
+        let y = (prisme_ui::CONTENT.top_left.y + prisme_graph::SYMB_ROW / 2) as u16;
+        g.handle(Event::Touch { x: x as u16, y, phase: TouchPhase::Down }, s);
+        g.handle(Event::Touch { x: x as u16, y, phase: TouchPhase::Up }, s)
+    };
+    // F1 is "sin(x)" and selected: a tap after "sin(" edits it with the cursor there.
+    let lx = 26 + prisme_ui::font::width("F1:") + 4;
+    tap(&mut g, &mut s, lx + prisme_ui::font::advance("sin("));
+    press(&mut g, &mut s, &[Key::D2]);
+    // While typing, a tap at the start of the line moves the cursor there.
+    assert_eq!(tap(&mut g, &mut s, lx), AppAction::Redraw);
+    press(&mut g, &mut s, &[Key::Minus, Key::Enter]);
+    assert_eq!(g.function(0), "-sin(2x)");
+}

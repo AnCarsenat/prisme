@@ -100,3 +100,23 @@ fn engine_warnings_are_shown_under_the_answer() {
     assert_eq!(note, None, "a quiet answer has no note");
     assert!(with_note > quiet + 20, "the note is drawn in the muted colour: {with_note} vs {quiet} pixels");
 }
+
+#[test]
+fn a_tap_on_the_entry_line_puts_the_cursor_there() {
+    use prisme_hal::TouchPhase;
+    use prisme_ui::Entry;
+    // Between the 1 and the + of "1+2", in 2D and on one line; typing then goes there.
+    let y = (prisme_ui::CONTENT.top_left.y + prisme_ui::CONTENT.size.height as i32 - prisme_ui::font::ROW + 2) as u16;
+    let x = (6 + prisme_ui::font::advance("1")) as u16;
+    for entry in [Entry::Textbook, Entry::Algebraic] {
+        let fake = Fake::default();
+        let seen = fake.seen.clone();
+        let mut app = CasApp::new(Box::new(fake));
+        let mut s = System { entry, ..System::default() };
+        press(&mut app, &mut s, &[Key::D1, Key::Plus, Key::D2]);
+        app.handle(Event::Touch { x, y, phase: TouchPhase::Down }, &mut s);
+        assert_eq!(app.handle(Event::Touch { x, y, phase: TouchPhase::Up }, &mut s), AppAction::Redraw);
+        press(&mut app, &mut s, &[Key::D3, Key::Enter]);
+        assert_eq!(seen.borrow()[0].0, "13+2", "{entry:?}");
+    }
+}

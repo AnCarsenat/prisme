@@ -31,7 +31,7 @@ use embedded_graphics::primitives::{Circle, Line, PrimitiveStyle, Rectangle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_math::format as fmt_num;
 use prisme_ui::form::{Field, Form, FormAction, Value};
-use prisme_ui::input::{draw_line_in, Alpha, Input, TextInput};
+use prisme_ui::input::{draw_line_in, tap_line_in, Alpha, Input, TextInput};
 use prisme_ui::softkeys;
 use prisme_ui::{text, text_width, Angle, App, AppAction, System, CONTENT, WIDTH_I};
 
@@ -50,6 +50,11 @@ const H: i32 = CONTENT.size.height as i32;
 /// The plot uses the whole screen under the top bar (HP OS); the soft keys come with Menu.
 const PH: i32 = prisme_hal::HEIGHT as i32 - TOP;
 const W: i32 = WIDTH_I;
+
+/// Left edge of the equation in Symb row `i` (after its "F1:" label), drawn or typed.
+fn symb_text_x(i: usize) -> i32 {
+    26 + prisme_ui::font::width(&format!("F{}:", i + 1)) + 4
+}
 
 /// The visible part of the plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -521,10 +526,18 @@ impl Graph {
     }
 
     fn touch_symb(&mut self, x: u16, y: u16, phase: TouchPhase) -> AppAction {
-        if phase != TouchPhase::Up || self.edit.is_some() {
+        if phase != TouchPhase::Up {
             return AppAction::None;
         }
         let row = self.symb_first + ((y as i32 - TOP).max(0) / SYMB_ROW) as usize;
+        if let Some(inp) = &mut self.edit {
+            // On the line being typed: the cursor goes where the tap lands.
+            if row == self.sel && x >= 24 {
+                tap_line_in(inp, "", symb_text_x(row), W - 7, x as i32);
+                return AppAction::Redraw;
+            }
+            return AppAction::None;
+        }
         if row >= self.funcs.len() {
             return AppAction::None;
         }
@@ -532,7 +545,13 @@ impl Graph {
             let f = &mut self.funcs[row];
             f.on = !f.on && f.eq.is_some();
         } else if row == self.sel {
+            // Edit it, the cursor where the tap landed on the text as it was shown (from its
+            // start, not scrolled to the end).
             self.start_edit();
+            if let Some(inp) = &mut self.edit {
+                inp.set_cursor(0);
+                tap_line_in(inp, "", symb_text_x(row), W - 7, x as i32);
+            }
         }
         self.sel = row;
         AppAction::Redraw
@@ -906,7 +925,7 @@ impl Graph {
             let _ = boxr.into_styled(style).draw(fb);
             // Label, equation and kind share one baseline: the equation's.
             let name = format!("F{}:", i + 1);
-            let lx = 26 + text_width(&name, muted) + 4;
+            let lx = symb_text_x(i);
             let body_up = BODY.baseline as i32;
             let label_up = LABEL.baseline as i32;
             let text_base = mid - prisme_ui::font::CH / 2 + body_up;

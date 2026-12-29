@@ -272,3 +272,18 @@ fn views_and_pages_by_key_and_touch() {
     assert!(h.app.clear(&mut h.sys));
     assert_eq!(h.app.equation(0), "");
 }
+
+#[test]
+fn a_tap_in_an_equation_puts_the_cursor_there() {
+    let mut h = Harness::new(Solve::new());
+    h.app.set_equation(0, "X=A");
+    let lx = 22 + font::width("E1:") + 5;
+    let y = (TOP + 5) as u16;
+    // E1 is selected: a tap after the X edits it with the cursor there.
+    h.tap((lx + font::advance("X")) as u16, y);
+    h.press(Key::Square);
+    // While typing, a tap at the start of the line moves the cursor there.
+    assert_eq!(h.tap(lx as u16, y), AppAction::Redraw);
+    h.keys(&[Key::D2, Key::Enter]);
+    assert_eq!(h.app.equation(0), "2X^2=A");
+}

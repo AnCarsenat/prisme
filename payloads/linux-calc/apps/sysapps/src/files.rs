@@ -14,7 +14,7 @@ use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_fs::{name, parent, DirEntry, SharedFs};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_ui::font::{BODY, LABEL};
-use prisme_ui::input::{draw_line, Input, TextInput};
+use prisme_ui::input::{draw_line, tap_line, Input, TextInput};
 use prisme_ui::{icons, text, text_width, App, AppAction, System, CONTENT, WIDTH_I};
 
 const TOP: i32 = CONTENT.top_left.y;
@@ -22,6 +22,18 @@ const ROW: i32 = prisme_ui::font::ROW + 3;
 /// Below the path line.
 const HEAD: i32 = prisme_ui::font::LROW + 4;
 const LIST_TOP: i32 = TOP + HEAD + 2;
+/// The bottom line: a prompt, a question or a message.
+const PROMPT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - 17;
+
+/// A tap on the prompt line puts the cursor where it lands.
+fn tap_prompt(inp: &mut TextInput, prefix: &str, x: u16, y: u16) -> AppAction {
+    if !(PROMPT_Y - 2..PROMPT_Y + prisme_ui::font::ROW + 2).contains(&(y as i32)) {
+        return AppAction::None;
+    }
+    tap_line(inp, prefix, x as i32);
+    AppAction::Redraw
+}
+
 const ROWS: usize = ((CONTENT.size.height as i32 - HEAD - 4) / ROW) as usize;
 
 enum Mode {
@@ -276,6 +288,10 @@ impl App for Files {
                 }
                 AppAction::None
             }
+            (Mode::NewFolder(inp), Event::Touch { x, y, phase: TouchPhase::Up }) => {
+                tap_prompt(inp, "new folder:", x, y)
+            }
+            (Mode::Rename(inp), Event::Touch { x, y, phase: TouchPhase::Up }) => tap_prompt(inp, "rename to:", x, y),
             (Mode::NewFolder(inp) | Mode::Rename(inp), Event::Key { key, pressed: true }) => {
                 if key == Key::Esc {
                     self.mode = Mode::Browse;
@@ -373,7 +389,7 @@ impl App for Files {
         }
 
         // Bottom line: a prompt, a confirmation or a message.
-        let y = CONTENT.top_left.y + CONTENT.size.height as i32 - 17;
+        let y = PROMPT_Y;
         match &self.mode {
             Mode::NewFolder(inp) => draw_line(fb, inp, "new folder:", y, sys),
             Mode::Rename(inp) => draw_line(fb, inp, "rename to:", y, sys),

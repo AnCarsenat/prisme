@@ -28,7 +28,7 @@ pub mod stats;
 use prisme_sdk::embedded_graphics::primitives::{Circle, Line};
 use prisme_sdk::math::format as fmt_num;
 use prisme_sdk::prelude::*;
-use prisme_sdk::ui::input::draw_line_in;
+use prisme_sdk::ui::input::{draw_line_in, tap_line_in};
 use prisme_sdk::ui::{softkeys, SOFT_H, WIDTH_I};
 
 use crate::stats::{Fit, Model, OneVar, TwoVar};
@@ -375,6 +375,11 @@ impl Stats {
         }
     }
 
+    /// What the line being typed starts with: the cell's name, `C1(3)=`.
+    fn edit_prefix(&self) -> String {
+        format!("{}({})=", self.col_name(self.col), self.row + 1)
+    }
+
     fn start_edit(&mut self) {
         let mut inp = TextInput::new();
         if let Some(v) = self.cols()[self.col].get(self.row) {
@@ -493,6 +498,18 @@ impl Stats {
     }
 
     fn touch_num(&mut self, x: u16, y: u16) -> AppAction {
+        if self.edit.is_some() && self.results.is_none() {
+            // On the line being typed: the cursor goes where the tap lands.
+            let line = BOTTOM - HELP_H;
+            if (line - 2..BOTTOM).contains(&(y as i32)) {
+                let prefix = self.edit_prefix();
+                if let Some(inp) = &mut self.edit {
+                    tap_line_in(inp, &prefix, LEFT, RIGHT, x as i32);
+                }
+                return AppAction::Redraw;
+            }
+            return AppAction::None;
+        }
         if self.edit.is_some() || self.results.is_some() {
             return AppAction::None;
         }
@@ -1123,8 +1140,7 @@ impl Stats {
         }
         s.hline(BOTTOM - HELP_H - 2);
         if let Some(inp) = &self.edit {
-            let prefix = format!("{}({})=", self.col_name(self.col), self.row + 1);
-            draw_line_in(s.fb, inp, &prefix, LEFT, RIGHT, BOTTOM - HELP_H, sys);
+            draw_line_in(s.fb, inp, &self.edit_prefix(), LEFT, RIGHT, BOTTOM - HELP_H, sys);
             if let Some((n, _)) = &self.note {
                 // The error over the grid's last row, right-aligned.
                 let x = RIGHT - font::width(n);

@@ -271,3 +271,28 @@ fn settings_touch_fields_and_lists() {
     tap(&mut app, &mut s, 260, 36); // right half: brighter
     assert_eq!(s.brightness, 100);
 }
+
+#[test]
+fn a_tap_on_a_prompt_line_puts_the_cursor_there() {
+    // Files, "new folder:": "13" typed, a tap between the 1 and the 3, then a 2.
+    let fs = prisme_fs::shared();
+    let (mut f, mut s) = (Files::new(fs.clone()), System::default());
+    f.softkey(2, &mut s);
+    press(&mut f, &mut s, &[Key::D1, Key::D3]);
+    let x = 6 + prisme_ui::font::advance("new folder:") + 4 + prisme_ui::font::advance("1");
+    let y = prisme_ui::CONTENT.top_left.y + prisme_ui::CONTENT.size.height as i32 - 17 + 3;
+    let up = |x: i32, y: i32| Event::Touch { x: x as u16, y: y as u16, phase: TouchPhase::Up };
+    assert_eq!(f.handle(up(x, y), &mut s), AppAction::Redraw);
+    press(&mut f, &mut s, &[Key::D2, Key::Enter]);
+    assert!(fs.borrow().is_dir("/home/user/123"));
+    // Editor, "save as ~/": the same.
+    let (mut e, mut s) = (Editor::new(fs.clone()), System::default());
+    press(&mut e, &mut s, &[Key::D7]);
+    e.softkey(1, &mut s); // save: asks for a name
+    press(&mut e, &mut s, &[Key::D4, Key::D6]);
+    let x = 6 + prisme_ui::font::advance("save as ~/") + 4 + prisme_ui::font::advance("4");
+    let y = prisme_ui::CONTENT.top_left.y + prisme_ui::CONTENT.size.height as i32 - prisme_ui::font::ROW - 4 + 3;
+    assert_eq!(e.handle(up(x, y), &mut s), AppAction::Redraw);
+    press(&mut e, &mut s, &[Key::D5, Key::Enter]);
+    assert_eq!(fs.borrow().read("/home/user/456").unwrap(), "7\n");
+}

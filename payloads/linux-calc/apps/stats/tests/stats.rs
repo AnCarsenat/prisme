@@ -196,3 +196,14 @@ fn esc_leaves_and_clear_empties_the_column() {
     h.press(Key::Esc);
     assert!(h.exited());
 }
+
+#[test]
+fn a_tap_on_the_line_being_typed_puts_the_cursor_there() {
+    let mut h = app();
+    h.keys(&[Key::D1, Key::D2]);
+    // After the "D1(1)=" prefix, between the 1 and the 2.
+    let x = LEFT + font::advance("D1(1)=") + 4 + font::advance("1");
+    assert_eq!(h.tap(x as u16, (BOTTOM - prisme_sdk::ui::HELP_H + 3) as u16), AppAction::Redraw);
+    h.keys(&[Key::D5, Key::Enter]);
+    assert_eq!(h.app.column(0), [152.0]);
+}

@@ -10,6 +10,7 @@
 use alloc::string::String;
 
 use embedded_graphics::mono_font::MonoTextStyle;
+use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use prisme_hal::{Framebuffer, Key};
@@ -116,6 +117,15 @@ impl TextInput {
 
     pub fn cursor(&self) -> usize {
         self.cursor
+    }
+
+    /// Put the cursor at byte `at` (clamped to the line, on a character boundary).
+    pub fn set_cursor(&mut self, at: usize) {
+        let mut at = at.min(self.text.len());
+        while !self.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        self.cursor = at;
     }
 
     /// Replace the line (history recall), cursor at the end.
@@ -309,20 +319,41 @@ pub fn draw_line(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, y: i32, sy
     draw_line_in(fb, inp, prefix, 6, crate::WIDTH_I - 6, y, sys);
 }
 
+/// Room the letter-mode badge takes at the right of a line (0 without a mode).
+fn mode_width(inp: &TextInput) -> i32 {
+    let mode = inp.mode();
+    if mode.is_empty() {
+        0
+    } else {
+        text_width(mode, MonoTextStyle::new(LABEL, Rgb565::BLACK)) + 10
+    }
+}
+
+/// Where [`draw_code_line`] puts the text: the x of the first cell, the index (in characters)
+/// of the first character shown, and how many cells fit. Shared by drawing and tapping.
+fn code_view(inp: &TextInput, prefix: &str) -> (i32, usize, usize) {
+    let mut x = 6;
+    if !prefix.is_empty() {
+        x += prefix.chars().count() as i32 * crate::font::MONO_W + 2;
+    }
+    let cw = crate::font::MONO_W;
+    let cols = ((crate::WIDTH_I - 6 - mode_width(inp) - x) / cw).max(1) as usize;
+    let cursor = inp.text.get(..inp.cursor).unwrap_or("").chars().count();
+    let first = cursor.saturating_sub(cols.saturating_sub(1));
+    (x, first, cols)
+}
+
 /// [`draw_line`] in fixed-width cells, for code and the terminal (Shell, Python).
 pub fn draw_code_line(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, y: i32, sys: &System) {
     let t = sys.theme;
     let code = MonoTextStyle::new(crate::font::CODE, t.ink);
-    let mut x = 6;
     if !prefix.is_empty() {
-        x = text(fb, prefix, Point::new(x, y), MonoTextStyle::new(crate::font::CODE, t.muted)) + 2;
+        text(fb, prefix, Point::new(6, y), MonoTextStyle::new(crate::font::CODE, t.muted));
     }
+    let (x, first, cols) = code_view(inp, prefix);
     let cw = crate::font::MONO_W;
     let mode = inp.mode();
-    let mode_w = if mode.is_empty() { 0 } else { text_width(mode, MonoTextStyle::new(LABEL, t.ink)) + 10 };
-    let cols = ((crate::WIDTH_I - 6 - mode_w - x) / cw).max(1) as usize;
     let cursor = inp.text.get(..inp.cursor).unwrap_or("").chars().count();
-    let first = cursor.saturating_sub(cols.saturating_sub(1));
     let shown: String = inp.text.chars().skip(first).take(cols).collect();
     text(fb, &shown, Point::new(x, y), code);
     let cx = x + (cursor - first) as i32 * cw;
@@ -336,24 +367,35 @@ pub fn draw_code_line(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, y: i3
     }
 }
 
-/// [`draw_line`] between `left` and `right` (a field of an input form).
-pub fn draw_line_in(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, left: i32, right: i32, y: i32, sys: &System) {
-    let t = sys.theme;
-    let ink = MonoTextStyle::new(BODY, t.ink);
-    let muted = MonoTextStyle::new(BODY, t.muted);
+/// Where [`draw_line_in`] puts the text: the x of the first character shown, the byte offset
+/// of that character (the line scrolls so the cursor stays in view), and the room in pixels.
+/// Shared by drawing and tapping, so a tap lands where the text is drawn.
+fn line_view(inp: &TextInput, prefix: &str, left: i32, right: i32) -> (i32, usize, i32) {
     let mut x = left;
     if !prefix.is_empty() {
-        x = text(fb, prefix, Point::new(x, y), muted) + 4;
+        x += crate::font::advance(prefix) + 4;
     }
-    let mode = inp.mode();
-    let mode_w = if mode.is_empty() { 0 } else { text_width(mode, MonoTextStyle::new(LABEL, t.ink)) + 10 };
     // Proportional text: scroll so the cursor stays in view, measuring the real glyphs.
-    let room = (right - mode_w - x - 2).max(4);
+    let room = (right - mode_width(inp) - x - 2).max(4);
     let before = inp.text.get(..inp.cursor).unwrap_or("");
     let mut first = 0;
     while first < before.len() && crate::font::advance(&before[first..]) > room {
         first += before[first..].chars().next().map_or(1, char::len_utf8);
     }
+    (x, first, room)
+}
+
+/// [`draw_line`] between `left` and `right` (a field of an input form).
+pub fn draw_line_in(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, left: i32, right: i32, y: i32, sys: &System) {
+    let t = sys.theme;
+    let ink = MonoTextStyle::new(BODY, t.ink);
+    let muted = MonoTextStyle::new(BODY, t.muted);
+    if !prefix.is_empty() {
+        text(fb, prefix, Point::new(left, y), muted);
+    }
+    let (x, first, room) = line_view(inp, prefix, left, right);
+    let mode = inp.mode();
+    let before = inp.text.get(..inp.cursor).unwrap_or("");
     let rest = &inp.text[first..];
     let shown: String = rest.chars().take(crate::font::fit(rest, room)).collect();
     text(fb, &shown, Point::new(x, y), ink);
@@ -366,6 +408,43 @@ pub fn draw_line_in(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, left: i
         fill(fb, Rectangle::new(Point::new(bx, y - 1), Size::new(w as u32, crate::font::LH as u32 + 2)), t.sel);
         text(fb, mode, Point::new(bx + 3, y), st);
     }
+}
+
+/// A tap at `px` on a line drawn by [`draw_line`]: the cursor goes to the nearest character
+/// boundary of the text as shown (a tap on the prefix or before the text: the first character
+/// shown; past the end: the last one shown).
+pub fn tap_line(inp: &mut TextInput, prefix: &str, px: i32) {
+    tap_line_in(inp, prefix, 6, crate::WIDTH_I - 6, px);
+}
+
+/// A tap at `px` on a line drawn by [`draw_line_in`] with the same `prefix`, `left`, `right`.
+pub fn tap_line_in(inp: &mut TextInput, prefix: &str, left: i32, right: i32, px: i32) {
+    let (x, first, room) = line_view(inp, prefix, left, right);
+    let rest = &inp.text[first..];
+    let shown = crate::font::fit(rest, room);
+    // Boundaries of the shown characters, as byte offsets, with their x.
+    let mut best = (first, (px - x).abs());
+    let mut bx = x;
+    for (i, c) in rest.char_indices().take(shown) {
+        let mut b = [0u8; 4];
+        bx += crate::font::advance(c.encode_utf8(&mut b));
+        let d = (px - bx).abs();
+        if d < best.1 {
+            best = (first + i + c.len_utf8(), d);
+        }
+    }
+    inp.cursor = best.0;
+}
+
+/// A tap at `px` on a line drawn by [`draw_code_line`] with the same `prefix`: the cursor goes
+/// to the nearest cell boundary of the text shown.
+pub fn tap_code_line(inp: &mut TextInput, prefix: &str, px: i32) {
+    let (x, first, cols) = code_view(inp, prefix);
+    let cw = crate::font::MONO_W;
+    let total = inp.text.chars().count();
+    let col = ((px - x + cw / 2).max(0) / cw) as usize;
+    let at = (first + col.min(cols)).min(total);
+    inp.cursor = inp.text.char_indices().nth(at).map_or(inp.text.len(), |(i, _)| i);
 }
 
 #[cfg(test)]
@@ -450,5 +529,78 @@ mod tests {
         assert_eq!(t.text(), "(x^2+1)()", "then balanced: a new pair");
         let t = typed(&[Key::Shift, Key::Paren]);
         assert_eq!(t.text(), "[]", "Shift still gives square brackets");
+    }
+
+    /// The column of the caret as drawn by `draw` (accent pixels on row `y`).
+    fn caret_x(inp: &TextInput, draw: impl Fn(&mut Framebuffer, &TextInput, &System)) -> i32 {
+        let sys = System::default();
+        let mut fb = Framebuffer::new();
+        draw(&mut fb, inp, &sys);
+        (0..crate::WIDTH_I as u32).find(|&x| fb.pixel(x, 101) == Some(sys.theme.accent)).expect("a caret") as i32
+    }
+
+    #[test]
+    fn tapping_the_caret_finds_its_place() {
+        // Short and scrolled lines, with and without a prefix, proportional and fixed cells.
+        let long = "1234567890+sin(x)*cos(y)-sqrt(2)/3+ln(42)-abs(-7)+1234567890+exp(1)";
+        for text in ["12+sin(30)", long] {
+            for prefix in ["", "RPN"] {
+                let mut t = TextInput::new();
+                t.set(text);
+                for at in 0..=text.len() {
+                    t.cursor = at;
+                    let x = caret_x(&t, |fb, t, sys| draw_line(fb, t, prefix, 100, sys));
+                    tap_line(&mut t, prefix, x);
+                    assert_eq!(t.cursor(), at, "{text:?} {prefix:?}");
+                    let x = caret_x(&t, |fb, t, sys| draw_code_line(fb, t, prefix, 100, sys));
+                    tap_code_line(&mut t, prefix, x);
+                    assert_eq!(t.cursor(), at, "code line {text:?} {prefix:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn taps_on_a_line() {
+        let mut t = TextInput::new();
+        t.set("12+3");
+        tap_line(&mut t, "", 0);
+        assert_eq!(t.cursor(), 0, "before the text: the start");
+        tap_line(&mut t, "", 300);
+        assert_eq!(t.cursor(), 4, "past the end: the end");
+        // Halfway into the "2": the nearer side.
+        let x2 = 6 + crate::font::advance("1");
+        let w2 = crate::font::advance("2");
+        tap_line(&mut t, "", x2 + 1);
+        assert_eq!(t.cursor(), 1, "left half of the 2: before it");
+        tap_line(&mut t, "", x2 + w2 - 1);
+        assert_eq!(t.cursor(), 2, "right half: after it");
+        t.key(Key::D9);
+        assert_eq!(t.text(), "129+3", "typing goes where the tap put the cursor");
+        tap_line(&mut t, "RPN", 6);
+        assert_eq!(t.cursor(), 0, "on the prefix: the start");
+    }
+
+    #[test]
+    fn a_tap_on_a_scrolled_line_lands_on_the_text_shown() {
+        let mut t = TextInput::new();
+        let s: String = core::iter::repeat_n("1234567890", 8).collect();
+        t.set(&s); // cursor at the end: the line is scrolled
+        let (x, first, _) = line_view(&t, "", 6, crate::WIDTH_I - 6);
+        assert!(first > 0, "scrolled");
+        tap_line(&mut t, "", x + crate::font::advance(&s[first..first + 3]));
+        assert_eq!(t.cursor(), first + 3, "three characters into what is shown");
+        // On the left edge: the first character shown (the view then scrolls back to show
+        // what is before it, so taps there page backwards).
+        t.set(&s);
+        tap_line(&mut t, "", 0);
+        assert_eq!(t.cursor(), first);
+        assert!(line_view(&t, "", 6, crate::WIDTH_I - 6).1 < first, "scrolled back");
+        let mut c = TextInput::new();
+        c.set(&s);
+        let (cx, cfirst, _) = code_view(&c, "> ");
+        assert!(cfirst > 0);
+        tap_code_line(&mut c, "> ", cx + 2 * crate::font::MONO_W);
+        assert_eq!(c.cursor(), cfirst + 2);
     }
 }
