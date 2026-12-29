@@ -399,6 +399,7 @@ fn cmd_images(a: &Args) -> Result<(), String> {
             let cfg = prisme_g2_loader::config::Config { ram_test: true, ..img.config };
             ram[prisme_g2_loader::config::OFFSET..prisme_g2_loader::config::OFFSET + prisme_g2_loader::config::LEN]
                 .copy_from_slice(&cfg.encode());
+            prisme_g2_loader::config::swap_fix(&mut ram);
             Some(ram)
         }
         None => None,

@@ -3060,6 +3060,31 @@ pub const LOADER_BLOCK_RESET: &[&str] = &[
 pub const LOADER_CTRL1_SET: &[&str] =
     &["w32(Reg::GpmiCtrl1Set, CTRL1_DEV_RESET);", "w32(Reg::GpmiCtrl1Set, regs::RAMTEST_CTRL1 & !CTRL1_DEV_RESET);"];
 
+/// `p1ld_swap_fix` (install-design §9.8), the first stage's only memory write outside `hw.rs`:
+/// under the tag only, into the 9 pages of its own image at the swap's byte (word 10) and the next,
+/// from configuration words 25..29; `main.rs` must hold these lines (their code, comments aside),
+/// in this order.
+pub const LOADER_SWAP_FIX: &[&str] = &[
+    "\"    ldr   r0, =0x00907440\",",
+    "\"    ldr   r1, [r0, #120]\",",
+    "\"    ldr   r2, =0x58465753\",",
+    "\"    cmp   r1, r2\",",
+    "\"    bne   6f\",",
+    "\"    ldrh  r1, [r0, #40]\",",
+    "\"    add   r1, r1, r0\",",
+    "\"    sub   r1, r1, #0x440\",",
+    "\"    add   r0, r0, #100\",",
+    "\"    mov   r2, #9\",",
+    "\"5:  ldrb  r3, [r0], #1\",",
+    "\"    strb  r3, [r1]\",",
+    "\"    ldrb  r3, [r0], #1\",",
+    "\"    strb  r3, [r1, #1]\",",
+    "\"    add   r1, r1, #2048\",",
+    "\"    subs  r2, r2, #1\",",
+    "\"    bne   5b\",",
+    "\"6:  bx    lr\",",
+];
+
 /// The only lines of the loader's firmware that may name the SNVS (phase 4b).
 pub const LOADER_SNVS_LINES: &[&str] = &[
     "SnvsLpcr,",
@@ -3117,6 +3142,25 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
     }
     if main.contains("write_volatile") {
         r.fail(format!("{tag}: main.rs writes memory directly (`write_volatile`)"));
+    }
+    // p1ld_swap_fix: exactly LOADER_SWAP_FIX, once (the constants it names: config.rs's test
+    // `the_start_up_hard_codes_the_configurations_constants`); no other store
+    // instruction in main.rs's assembly but the stack's and .bss zeroing.
+    // (Code only: rustfmt aligns the trailing comments.)
+    let ml: Vec<&str> = main.lines().map(|l| l.split(" //").next().unwrap_or("").trim()).collect();
+    let at = ml.iter().position(|l| *l == LOADER_SWAP_FIX[0]);
+    if !at.is_some_and(|i| ml.get(i..i + LOADER_SWAP_FIX.len()) == Some(LOADER_SWAP_FIX))
+        || ml.iter().filter(|l| **l == LOADER_SWAP_FIX[0]).count() != 1
+    {
+        r.fail(format!("{tag}: main.rs: p1ld_swap_fix is not exactly LOADER_SWAP_FIX (install-design §9.8)"));
+    }
+    let stores: Vec<&&str> =
+        ml.iter().filter(|l| l.starts_with("\"") && (l.contains(" str") || l.contains(" stm"))).collect();
+    let allowed_stores = ["\"    strb  r3, [r1]\",", "\"    strb  r3, [r1, #1]\",", "\"    strlo r2, [r0], #4\","];
+    if stores.iter().any(|l| !allowed_stores.contains(l)) {
+        r.fail(format!(
+            "{tag}: main.rs: a store in its assembly other than p1ld_swap_fix's and .bss zeroing: {stores:?}"
+        ));
     }
     let body_of = |name: &str| -> Vec<&str> {
         code.iter()
@@ -3349,6 +3393,7 @@ pub const LOADER_LAYOUT_LINES: &[&str] = &[
     "MEMORY { OCRAM : ORIGIN = 0x00907000, LENGTH = 0x8760 }",
     "ASSERT(__image_end - 0x00907000 <= 9 * 2048, \"the first stage is over its budget of 9 NAND pages (one 18 KiB unit of the ROM's NAND load)\")",
     "ASSERT(__stack_top <= 0x0090f760, \"the first stage's memory must end where 4a's did (0x0090f760)\")",
+    "ASSERT(p1ld_start_end <= 0x00907700, \"_start and p1ld_swap_fix must end before page 0's marker swap position (install-design 9.8)\")",
 ];
 
 /// Check the loader's memory layout: the first stage (`link`, `link.x`) as the image the ROM
@@ -3380,6 +3425,9 @@ pub fn check_loader_layout(link: &str, menu: &str, loader_rs: &str) -> Report {
     }
     for want in [
         "pub const MAX_PAGES: usize = 9;",
+        // install-design §9.8: the swap position's bytes recorded, above the start-up code.
+        "    config::swap_fix(&mut b);",
+        "    if cfg.swap.is_some_and(|(byte, _)| byte < 0x700) {",
         "pub const MEM_END: u64 = 0x0090_F760;",
         // The RAM-test build is never installed: build() refuses its marker, for tests too.
         "pub const RAMTEST_MARKER: &[u8] = b\"P1LD-RAMTEST!!!!\";",
