@@ -5,7 +5,7 @@
 # READ_REGISTER command). ONLY READS: nothing is written to the calculator's memory, NAND, fuses or
 # PMIC, nothing is started. A human runs this (docs/GUIDE.md, "After a hang: the breadcrumb").
 #
-#   tools/g2/install/read-crumbs.sh [--gpmi-facts] [--swap-check [--image LOADER_IMG]] [--elf ELF] [--dry-run] [--decode FILE]
+#   tools/g2/install/read-crumbs.sh [--trail] [--gpmi-facts] [--swap-check [--image LOADER_IMG]] [--elf ELF] [--dry-run] [--decode FILE]
 #
 # Before: the calculator in Serial Download mode (USB 15a2:0080) BY THE LOADER ITSELF: every failure
 # of its HP start ends there now, as do 2 held, 4 held (the GPMI facts) and 5 held (the dry run),
@@ -19,6 +19,10 @@
 # there) and says whether the ROM swapped the marker byte back (install-design §9.8); with --image
 # (the loader.img that is installed) it compares them with the image.
 # --elf ELF: the RAM-test ELF sent, to name the function of a CPU exception.
+# --trail: also reads the trail (install-design §9.9, platform/g2-loader/src/trail.rs): 2 x 36 words of
+# on-chip RAM at 0x0090F800 (the start that put the calculator in this USB mode) and 0x0090F900 (the
+# start before it: after a stall, a black screen, and 2 + RESET, the stalled start's), and decodes
+# where each start was, last event first named. Reads only.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
@@ -27,15 +31,17 @@ DECODE=
 FACTS=()
 SWAP=()
 ELF=()
+TRAIL=0
 while [ $# -gt 0 ]; do
     case $1 in
+        --trail) TRAIL=1; shift ;;
         --gpmi-facts) FACTS=(--gpmi-facts); shift ;;
         --dry-run) DRY=1; shift ;;
         --decode) DECODE=$2; shift 2 ;;
         --swap-check) [ ${#SWAP[@]} -gt 0 ] || SWAP=(--swap-check -); shift ;;
         --image) SWAP=(--swap-check "$2"); shift 2 ;;
         --elf) ELF=(--elf "$2"); shift 2 ;;
-        -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -62,8 +68,16 @@ trap 'rm -rf "$T"' EXIT
             printf 'SDP: rdmem -addr 0x%08X -format 32\n' $((0x009077C8 + 2048 * k))
         done
     fi
+    if [ "$TRAIL" = 1 ]; then
+        echo "# The trail: this start's (0x0090F800) and the previous start's (0x0090F900), 36 words each."
+        for base in 0x0090F800 0x0090F900; do
+            for k in $(seq 0 35); do
+                printf 'SDP: rdmem -addr 0x%08X -format 32\n' $((base + 4 * k))
+            done
+        done
+    fi
 } > "$T/crumbs.uu"
-if grep -v '^#\|^uuu_version\|^SDP: rdmem -addr \(0x020D80[0-4][0-9A-F]\|0x020C40[67]8\|0x020C402C\|0x020C8030\|0x020C8100\|0x0090[7-9AB][7F]C8\) -format 32$' \
+if grep -v '^#\|^uuu_version\|^SDP: rdmem -addr \(0x020D80[0-4][0-9A-F]\|0x020C40[67]8\|0x020C402C\|0x020C8030\|0x020C8100\|0x0090[7-9AB][7F]C8\|0x0090F[89][0-9A-F][048C]\) -format 32$' \
     "$T/crumbs.uu" | grep -q .; then
     die "internal: the uuu script holds a line that is not a read"
 fi

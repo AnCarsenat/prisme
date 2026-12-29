@@ -106,13 +106,17 @@ pub enum Decoded {
 }
 
 /// A BCH code, t ≤ 4, over GF(2^13).
+///
+/// The parity register is kept **left-aligned** in its `u64` (the coefficient of x^(deg-1) in
+/// bit 63): every shift of it is then by a constant, and the first stage carries no 64-bit
+/// shift routine (`__aeabi_llsl`/`llsr`, install-design §9.9: its 9 pages).
 #[derive(Clone)]
 pub struct Bch {
     t: u32,
     deg: u32,
-    /// g(x) without its x^deg term (bit k = coefficient of x^k).
-    gen_low: u64,
-    /// CRC table: the remainder of `i · x^deg` for every byte `i` (MSB-first register).
+    /// g(x) without its x^deg term, left-aligned (the coefficient of x^(deg-1) in bit 63).
+    gen_al: u64,
+    /// CRC table: the remainder of `i · x^deg` for every byte `i`, left-aligned.
     table: [u64; 256],
 }
 
@@ -146,7 +150,7 @@ impl Bch {
         // g(x) = product of the minimal polynomials of α^1 .. α^(2t) (one per cyclotomic coset).
         let mut seen = [false; 2 * T_MAX as usize + 1];
         let mut g: u64 = 1;
-        for i in 1..=(2 * t as usize) {
+        for i in 1..2 * t as usize + 1 {
             if seen[i] {
                 continue;
             }
@@ -173,11 +177,11 @@ impl Bch {
                     break;
                 }
             }
+            // (Highest coefficient first: shifts by one only.)
             let mut mp = 0u64;
-            for (k, c) in coeffs.iter().enumerate().take(len) {
+            for c in coeffs[..len].iter().rev() {
                 match c {
-                    0 => {}
-                    1 => mp |= 1 << k,
+                    0 | 1 => mp = (mp << 1) | u64::from(*c),
                     _ => return None,
                 }
             }
@@ -187,21 +191,25 @@ impl Bch {
         if deg != M * t {
             return None;
         }
-        let mask = if deg == 64 { u64::MAX } else { (1u64 << deg) - 1 };
-        let gen_low = g & mask;
+        // g's x^deg term to bit 63, then shifted out: g(x) - x^deg, left-aligned.
+        let mut ga = g;
+        while ga >> 63 == 0 {
+            ga <<= 1;
+        }
+        let gen_al = ga << 1;
         let mut table = [0u64; 256];
         for (i, e) in table.iter_mut().enumerate() {
-            let mut r = (i as u64) << (deg - 8);
+            let mut r = (i as u64) << 56;
             for _ in 0..8 {
-                let top = (r >> (deg - 1)) & 1 == 1;
-                r = (r << 1) & mask;
+                let top = r >> 63 == 1;
+                r <<= 1;
                 if top {
-                    r ^= gen_low;
+                    r ^= gen_al;
                 }
             }
             *e = r;
         }
-        Some(Bch { t, deg, gen_low, table })
+        Some(Bch { t, deg, gen_al, table })
     }
 
     /// Correctable errors per chunk.
@@ -214,33 +222,31 @@ impl Bch {
         self.deg as usize
     }
 
-    fn mask(&self) -> u64 {
-        (1u64 << self.deg) - 1
+    /// `data(x) · x^deg mod g(x)` for the data bits `start .. start + len` (`len` a multiple of
+    /// 8; `start` any bit), as a polynomial (bit k = coefficient of x^k).
+    pub fn remainder(&self, buf: &[u8], start: usize, len: usize) -> u64 {
+        self.remainder_al(buf, start, len) >> (64 - self.deg)
     }
 
-    /// `data(x) · x^deg mod g(x)` for the data bits `start .. start + len` (`len` a multiple of
-    /// 8; `start` any bit).
-    pub fn remainder(&self, buf: &[u8], start: usize, len: usize) -> u64 {
-        let mask = self.mask();
+    /// [`Bch::remainder`], left-aligned.
+    fn remainder_al(&self, buf: &[u8], start: usize, len: usize) -> u64 {
         let mut r: u64 = 0;
-        let shift = self.deg - 8;
         let mut i = start;
         let end = start + len;
         while i + 8 <= end {
             // The stream's first bit is the byte's LSB; the register takes the highest degree
             // first, so the byte enters bit-reversed.
             let v = byte_at(buf, i).reverse_bits();
-            let idx = ((r >> shift) as u8 ^ v) as usize;
-            r = ((r << 8) & mask) ^ self.table[idx];
+            let idx = ((r >> 56) as u8 ^ v) as usize;
+            r = (r << 8) ^ self.table[idx];
             i += 8;
         }
         // A tail shorter than a byte (never with the G2's layouts): bit by bit.
         while i < end {
-            let top = (r >> (self.deg - 1)) & 1 == 1;
-            let fb = top ^ bit(buf, i);
-            r = (r << 1) & mask;
+            let fb = (r >> 63 == 1) ^ bit(buf, i);
+            r <<= 1;
             if fb {
-                r ^= self.gen_low;
+                r ^= self.gen_al;
             }
             i += 1;
         }
@@ -249,11 +255,14 @@ impl Bch {
 
     /// The stored parity at `ecc_start`, as a polynomial (bit k = coefficient of x^k).
     pub fn stored(&self, buf: &[u8], ecc_start: usize) -> u64 {
+        self.stored_al(buf, ecc_start) >> (64 - self.deg)
+    }
+
+    /// [`Bch::stored`], left-aligned: the first stored bit in bit 63.
+    fn stored_al(&self, buf: &[u8], ecc_start: usize) -> u64 {
         let mut p = 0u64;
-        for j in 0..self.deg as usize {
-            if bit(buf, ecc_start + j) {
-                p |= 1 << (self.deg as usize - 1 - j);
-            }
+        for j in 0..64 {
+            p = (p << 1) | u64::from(j < self.deg as usize && bit(buf, ecc_start + j));
         }
         p
     }
@@ -276,7 +285,7 @@ impl Bch {
     /// counted from the first data bit (parity bits numbered `len ..`), ascending. The buffer is
     /// not changed.
     pub fn decode(&self, buf: &[u8], start: usize, len: usize, ecc_start: usize, out: &mut [usize; 4]) -> Decoded {
-        let rem = self.remainder(buf, start, len) ^ self.stored(buf, ecc_start);
+        let rem = self.remainder_al(buf, start, len) ^ self.stored_al(buf, ecc_start);
         if rem == 0 {
             return Decoded::Clean;
         }
@@ -291,11 +300,14 @@ impl Bch {
         for (i, si) in s.iter_mut().enumerate().take(t2 + 1).skip(1) {
             let a = gf_pow(ALPHA, i);
             let mut v = 0u16;
-            for k in (0..self.deg as usize).rev() {
+            // The remainder's coefficients from x^(deg-1) down (left-aligned: bit 63 first).
+            let mut x = rem;
+            for _ in 0..self.deg {
                 v = gf_mul(v, a);
-                if (rem >> k) & 1 == 1 {
+                if x >> 63 == 1 {
                     v ^= 1;
                 }
+                x <<= 1;
             }
             *si = v;
         }
@@ -310,7 +322,7 @@ impl Bch {
         let mut bd: u16 = 1;
         for r in 0..t2 {
             let mut d = s[r + 1];
-            for i in 1..=l {
+            for i in 1..l + 1 {
                 d ^= gf_mul(c[i], s[r + 1 - i]);
             }
             if d == 0 {
@@ -338,7 +350,7 @@ impl Bch {
         // stream index total - 1 - p. term_i = c_i · α^(-i·p), stepped by α^(-i).
         let mut term = [0u16; T_MAX as usize + 1];
         let mut step = [0u16; T_MAX as usize + 1];
-        for i in 0..=l {
+        for i in 0..l + 1 {
             term[i] = c[i];
             step[i] = gf_pow(ALPHA, mod_n(N - mod_n(i)));
         }
@@ -355,14 +367,16 @@ impl Bch {
                 out[found] = total - 1 - p;
                 found += 1;
             }
-            for i in 1..=l {
+            for i in 1..l + 1 {
                 term[i] = gf_mul(term[i], step[i]);
             }
         }
         if found != l {
             return Decoded::Uncorrectable;
         }
-        out[..found].sort_unstable();
+        // p ascending gives the indices descending: reversed, ascending (no sort routine in the
+        // first stage's 9 pages).
+        out[..found].reverse();
         Decoded::Corrected(found)
     }
 }

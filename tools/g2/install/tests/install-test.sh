@@ -97,7 +97,7 @@ python3 -I "$ROOT/tools/g2/install/crumbs.py" --self-test | grep -q "self-test: 
     echo "ok    crumbs.py decodes the evidence words as platform/g2-loader/src/evidence.rs packs them" ||
     { echo "FAIL  crumbs.py --self-test"; fails=$((fails + 1)); }
 printf 'Value of address 0x020D8028: 0x50312005\nValue of address 0x020D802C: 0x3ff14701\nValue of address 0x020D8030: 0x00010235\nValue of address 0x020D8034: 0x412000d1\nValue of address 0x020D8038: 0x05000c00\nValue of address 0x020D803C: 0xa1000109\n' > "$T/crumbs-ready.txt"
-expect "read-crumbs --decode: RAM test, the page not decodable, the GPMI evidence, an older loader's previous start" 0 "never said ready" -- "$RC" --decode "$T/crumbs-ready.txt"
+expect "read-crumbs --decode: RAM test, the page not decodable, the GPMI evidence, an older loader's previous start" 0 "read, but does not decode" -- "$RC" --decode "$T/crumbs-ready.txt"
 "$RC" --decode "$T/crumbs-ready.txt" | grep -q "the loader itself started HP's firmware 1" && "$RC" --decode "$T/crumbs-ready.txt" | grep -q "GPMI start-up ran" &&
     echo "ok    read-crumbs --decode: the previous start's record and the start-up flag" ||
     { echo "FAIL  read-crumbs --decode: record/flags"; fails=$((fails + 1)); }

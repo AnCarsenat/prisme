@@ -56,6 +56,10 @@ pub mod outcome {
     pub const MISMATCH: u32 = 7;
     /// The page is outside the chip.
     pub const RANGE: u32 = 8;
+    /// The controller kept bytes in its FIFO after a command or address cycle (they would go out
+    /// as the next cycles and fill the FIFO): the read stopped there (`crate::gpmi`). Out of the
+    /// progress order: it stops at the first cycle.
+    pub const FIFO_KEPT: u32 = 9;
 }
 
 /// The outcome of a read that failed with `e` (`nand`'s [`Nand::fault`] for a read the controller
@@ -170,7 +174,9 @@ impl Reader {
 }
 
 fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+    // One bounds check, not four (the first stage's 9 pages).
+    let w: [u8; 4] = b[at..at + 4].try_into().unwrap_or([0; 4]);
+    u32::from_le_bytes(w)
 }
 
 /// `"DBBT"` as a little-endian word.

@@ -919,3 +919,108 @@ assembly exactly as listed (`LOADER_SWAP_FIX`), no other store in `main.rs`'s as
    (the dry run: config, self-test, DBBT, HP's image loaded, no jump; USB loading mode, then
    `read-crumbs.sh`: step 18 expected), then 3 + RESET (the menu), then RESET with no key (HP).
    Any failure ends in the USB loading mode with its breadcrumb (no hang path changed).
+
+### 9.9 #97/#98 installed: a black screen on every path that touches the GPMI; no stall, the trail
+
+**The reading** (the owner's G2, the #97/#98 images installed, loader `daf86b14…`): `read-crumbs.sh
+--image` confirmed §9.8: **the ROM does not swap the marker byte back** (the on-chip RAM held the
+image with the 9 swap positions all ones). So in every earlier version (4a, #90, #92, #96) the
+configuration was refused on a NAND boot and HP was started by the ROM's secondary boot: **the
+loader's own NAND reader had never run on a NAND boot before #98**. With #98's write-back it runs,
+and: **no key** (also after `reboot -h`), **4 + RESET** and **5 + RESET** give a **black screen and
+nothing on USB**, not even the USB loading mode every failure ends in, so no exception was taken:
+the CPU waits on a bus access that is never answered. **2 + RESET works** (key scan, USB loading
+mode, breadcrumb). RESET is a power-on reset here (§9.6): the stalled start's breadcrumb is lost.
+
+**What can stall the bus on this path** (an AXI/APBH access with no answer: no abort, no vector;
+the i.MX23/28/6 GPMI's PIO interface as Linux's `gpmi-nand` and U-Boot's `mxs_nand` headers
+describe its registers; neither driver uses PIO, both use the APBH-DMA, §9.5):
+
+| Access | Stalls when | #97's reader | Now |
+|---|---|---|---|
+| any GPMI/APBH register | its clock is gated (CCGR4 CG12..15, CCGR0 CG2) | checked once, before the reader opened | checked before the first access, **before every page** (HP's DCD, run between two pages, writes the CCM) and before `end` |
+| GPMI registers but CTRL0 | the block in reset or its CTRL0 clock gate set | CTRL1/TIMING read by 4 + RESET whatever CTRL0 said | CTRL0 read first (`gpmi::running`); 4 + RESET reads the rest only when it is out of reset |
+| `GPMI_DATA` write | the FIFO full | **written with no check**, a 32-bit word per command/address byte with a count of one | only after `STAT` says the FIFO has room (bounded), and after each cycle the FIFO must be empty again |
+| `GPMI_DATA` read | the FIFO empty | after a bounded wait for data | the same |
+
+The likeliest stall in #97 (not provable without the calculator: medium confidence): the
+command/address writes. Each pushed a 32-bit word for a one-byte transfer; if the controller keeps
+the word's other three bytes, they go out as the next cycles and the FIFO fills, and the next write
+waits for room for ever. A RAM test never saw it (§9.5: the RAM test's reads stopped earlier, at
+"no data", and the GPMI start-up there differs). Other candidates the trail tells apart: a stall in
+HP's DCD or copy (after the reader worked), and keys 4 and 5 not read as 4 and 5 (their matrix
+positions are from the device tree, unconfirmed on the calculator: then 4 + RESET and 5 + RESET took
+the no-key path).
+
+**What changed**:
+
+1. **The reader** (`prisme_g2_loader::gpmi`, moved from the firmware into the library, generic over
+   its registers: the firmware's `hw::Hw` maps them to the documented list): no access it makes can
+   stall, by the table above; a command that never ends, data that never comes, a chip never
+   ready, a FIFO that keeps bytes (new outcome `FIFO_KEPT`, error **0x39**): a failed read, then the
+   USB loading mode with the breadcrumb. The host tests run it against a **simulated GPMI** that
+   panics on any access a real one could hold (a DATA read with the FIFO empty, a write with it
+   full, any access with the clocks gated or the block in reset) and give it every fault (clocks
+   off, in reset, a command that never ends, FIFO always full, bytes kept, never ready, no data,
+   half a page, the clocks gone after the first page): each gives its outcome, bounded, never a
+   stall; a mutation of either FIFO guard makes the test fail with "STALL". The second way of
+   reading (one byte per data read) is gone: after a read that stopped in the controller it could
+   not run (RUN still set), so it never tested anything.
+2. **The trail** (`prisme_g2_loader::trail`): 36 words of on-chip RAM at **`0x0090F800`** (above the
+   stack's end 0x0090F760, below the ROM's data at 0x00910000, clear of the image at
+   0x00907000..0x0090B800), a ring of the last 32 events: each step, and **the address of the
+   register or memory the loader is about to access** (every GPMI write, every wait, the data
+   reads with the bytes come so far, each DCD write and poll, each page copied to DRAM, the entry
+   jumped to, the facts' reads), each page read's start. Written only by `hw::trail_w`, only inside
+   0x0090F800..0x0090F990 (`tools/g2/check`). At entry a start copies a trail that holds the magic
+   `"P1TR"` to **`0x0090F900`** (the previous start's) and begins its own; **2 + RESET** then puts
+   the previous trail's last two events, its count and the page's progress into `SRC_GPR6..8`
+   (word 5 `"TR"` << 16) and marks the copy shown. `read-crumbs.sh` decodes it ("the previous
+   start's trail: its LAST event: 0x018060a0 about to access GPMI_DATA ..."); `read-crumbs.sh
+   --trail` also reads both trails whole over USB. Whether the on-chip RAM keeps them across this
+   G2's power-on RESET and the ROM's NAND boot is not documented (H3): the magic says.
+3. **`--hp-start rom`** (HP through the ROM's secondary boot, as #90 effectively did): the no-key
+   path never touches the GPMI; if the ROM's secondary boot comes back to the loader, the USB
+   loading mode (error **0x13**) instead of the loader's own reader. 3 (menu), 4 and 5 still use
+   the reader (with item 1, a failure is the USB loading mode).
+4. **`reboot -h` from Linux** (Pr1sme's "Restart to HP OS", the install kit's restart): with
+   `--hp-start rom` installed, RESET with no key started HP, but `reboot -h` gave a **white screen**
+   and nothing on USB. Pr1sme's kernel makes its restart a **warm** reset (`SRC_SCR`
+   warm_rst_enable, kept so that `reboot -s` reaches the USB loading mode), and a warm reset does
+   not reset the DRAM controller (MMDC): after it the ROM's secondary boot (and the loader's own
+   start) runs **HP's DCD over the DRAM set-up Linux left**, which a power-on RESET never does.
+   (The boot menu's "HP OS" already does a cold reset for exactly this reason, §8.) Confidence:
+   medium-high (the difference between the two cases is the reset kind; the trail shows it on the
+   calculator). Now, before any of HP's starts (the loader's or the ROM's) but the dry run, the
+   loader reads `MMDC_MDCTL` (read only, its clock gate checked first): with chip select 0 enabled
+   (the DRAM set up since the last cold reset) it does a **cold** watchdog reset first with the
+   "HP once" marker (`hw::hp_once_reset`, as the menu's), and the start after it takes HP at once
+   and never resets again (no loop even if the controller still reads set up). The ROM's
+   secondary boot also gets `SRC_GPR9` cleared (an earlier USB loading mode's 0x20). QEMU: a
+   stand-in flag for "MMDC set up" gives the cold reset with the marker and no NAND read, then HP
+   (also with `--hp-start rom`, GPR9 cleared). If GPR9 did not survive the cold reset and the MMDC
+   still read set up, the loader would reset again and again: then 2 + RESET still works (the key
+   is read first) and a power-on RESET clears the MMDC.
+5. **Room** (the production image was 18 424 of 18 432 bytes): the BCH register kept left-aligned
+   in its `u64` (every shift constant: no 64-bit shift routine in the image), no `RangeInclusive`
+   in the first stage's code, the Chien search's indices reversed instead of sorted (no sort
+   routine), the second way of reading gone, one bounds check per 32-bit field read, one watchdog
+   reset routine for the warm and the cold reset. 4 + RESET (the facts) and `--menu-on-reset` are
+   kept.
+
+**Checks** (`tools/g2/check`, `check_loader_reader`): the reader's NAND commands READ0/READSTART
+only; the data register written once, in `cycle`, after the wait for room and with the FIFO checked
+empty after, read once, in `read_page`, right after the wait for data; every wait bounded by
+`TIMEOUT`, no `loop`; `running` reads the clocks then CTRL0 first, `open` starts with it,
+`read_page` and `end` check the clocks; CTRL1_SET only to put DEV_RESET back as found; the trail's
+addresses and their asserts; `trail_w` starts by refusing anything outside the trail. QEMU
+(`qemu-loader-test.sh`): the trail of a start that ended; a stall at the data register (the test
+build's stand-in never returns: QEMU models no GPMI) leaves the trail with GPMI_DATA last and the
+page's progress; 2 + RESET with the on-chip RAM as the stall left it puts them in `SRC_GPR6..8`
+and marks the copy shown; `--hp-start rom` reads no page, also when the secondary boot comes back.
+
+**On the calculator** (docs/GUIDE.md, "The black screen (#97/#98): the trail"): install this loader;
+RESET with no key; if the screen stays black, 2 + RESET and `read-crumbs.sh --trail`: the last
+event names the register (or DCD address, or DRAM page) where the start stopped. Meanwhile the safe
+mode is `install.sh --hp-start rom`: HP through the ROM's secondary boot, the reader never used on
+the no-key path.

@@ -9,7 +9,9 @@
 //!   answer (the controller busy); bits 4, 5: the chip never ready, no data (the GPMI's faults,
 //!   `boot::outcome`); bit 6: wrong bytes delivered (every byte XOR 0x5A); bit 7: every page
 //!   reads all ones; bit 3: `SRC_GPR9` holds the menu's "HP once" marker, as after the menu's reset (QEMU's
-//!   own reset clears GPR9, so the test build writes it at start)), the chip's pages; then the boot menu's key script (phase 4b): a count, then one
+//!   own reset clears GPR9, so the test build writes it at start); bit 9: the first page read stalls the bus
+//!   as #97's reader did on the calculator (the trail marks the data register, half a page come, then the
+//!   CPU never returns), the chip's pages; then the boot menu's key script (phase 4b): a count, then one
 //!   word per key (column in bits 0..7, row in bits 8..15), each up for 3 scans then down for 3,
 //!   after the first matrix's `stays` scans; all keys up after the script;
 //! - progress lines on UART1.
@@ -72,6 +74,12 @@ pub fn facts_preset() {
     }
 }
 
+/// QEMU models no MMDC: mailbox flag 0x400 stands for "the DRAM controller is set up" (a warm reset
+/// after Linux).
+pub fn mmdc_live() -> bool {
+    mb(0) == u32::from_le_bytes(*b"KEYS") && mb(4) & 0x400 != 0
+}
+
 pub fn trap_test() {
     if mb(0) == u32::from_le_bytes(*b"KEYS") && mb(4) & 2 != 0 {
         log("P1LD: test: undefined instruction\n");
@@ -122,6 +130,15 @@ pub struct RamNand {
 impl Nand for RamNand {
     fn read_raw(&mut self, page: u32, raw: &mut [u8; RAW]) -> bool {
         use prisme_g2_loader::boot::outcome;
+        use prisme_g2_loader::trail;
+        crate::hw::mark(trail::PAGE_TAG | page);
+        if self.flags & 0x200 != 0 {
+            crate::hw::trail_w(trail::PROGRESS, 1056);
+            crate::hw::mark(prisme_g2_loader::regs::GPMI_DATA);
+            loop {
+                core::hint::spin_loop();
+            }
+        }
         self.fault = [(4, outcome::BUSY), (16, outcome::NOT_READY), (32, outcome::NO_DATA)]
             .iter()
             .find(|(bit, _)| self.flags & bit != 0)
@@ -179,7 +196,3 @@ pub fn evidence(stat: u32) {
 }
 
 pub fn end(_: &mut RamNand) {}
-
-pub fn other_packing(_: &mut RamNand) -> bool {
-    false
-}

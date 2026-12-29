@@ -14,6 +14,10 @@
 //! | 4 | `SRC_GPR7` | `SRC_GPR10` at entry | [`gpmi_word`] |
 //! | 5 | `SRC_GPR8` | the previous start's [`record`] ([`previous`]) | the same |
 //!
+//! With 2 held, when the on-chip RAM holds the previous start's trail (a start that never ended,
+//! install-design §9.9, [`crate::trail`]): word 3 its last event, word 4 the one before, word 5
+//! [`crate::trail::summary_word`] (`"TR"` in bits 31..16).
+//!
 //! In the RAM-test build, after a CPU exception (error 0xE0): word 2 is [`exception_word`] (the
 //! mode, the fault status), word 3 the exception's return address (its LR), word 4 the fault
 //! address (DFAR; for a prefetch abort the address is the return address - 4).
@@ -41,8 +45,8 @@
 //! | 4 | `SRC_GPR7` | `APBH_CTRL0` (the APBH-DMA: SFTRST 31, CLKGATE 30, the burst bits 29..28, the channels' clock gates 15..0) |
 //! | 5 | `SRC_GPR8` | `CCM_CS2CDR` (always read: the CCM is always clocked) |
 //!
-//! Words 0..4 are [`FACT_GATED`] when the GPMI's or the APBH's clocks were off (their registers
-//! are then not read).
+//! Words 0..4 are [`FACT_GATED`] when the GPMI's or the APBH's clocks were off, or the GPMI in
+//! reset (CTRL0, read first, with SFTRST or CLKGATE set): their registers are then not read.
 
 use crate::page::{Layout, RAW};
 

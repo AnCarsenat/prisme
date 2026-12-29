@@ -404,7 +404,7 @@ impl Config {
             && self.meta as usize <= META_MAX
             && self.data0 == 512
             && self.datan == 512
-            && (1..=crate::bch::T_MAX).contains(&self.ecc_t)
+            && self.ecc_t.wrapping_sub(1) < crate::bch::T_MAX
             && self.data0 + self.nblocks * self.datan == self.page_data
             && self.layout().bits() <= RAW * 8
             && match self.swap {
@@ -417,9 +417,9 @@ impl Config {
         let in_chip = |start: u32, pages: u32| pages > 0 && start.checked_add(pages).is_some_and(|e| e <= CHIP_PAGES);
         if !self.fw.iter().all(|f| in_chip(f.start, f.pages))
             || !in_chip(self.dbbt_start, self.dbbt_copies.max(1) * self.dbbt_stride.max(1))
-            || !(1..=8).contains(&self.dbbt_copies)
+            || self.dbbt_copies.wrapping_sub(1) >= 8
             || self.dbbt_stride == 0
-            || !(1..=63).contains(&self.own_pages)
+            || self.own_pages.wrapping_sub(1) >= 63
             || self
                 .menu
                 .is_some_and(|m| m.pages == 0 || m.page < 1 + self.own_pages || m.page + m.pages > self.pages_per_block)

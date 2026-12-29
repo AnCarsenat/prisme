@@ -48,7 +48,9 @@ pub struct Plan {
 }
 
 fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+    // One bounds check, not four (the first stage's 9 pages).
+    let w: [u8; 4] = b[at..at + 4].try_into().unwrap_or([0; 4]);
+    u32::from_le_bytes(w)
 }
 
 /// Checks the headers in `page` (the image's first page, `page.len()` bytes) for an image of at
@@ -56,8 +58,7 @@ fn le32(b: &[u8], at: usize) -> u32 {
 pub fn plan(page: &[u8], max_pages: u32) -> Result<Plan, ImageError> {
     let n = page.len();
     let i = IVT_OFFSET;
-    if n < i + 32 || page[i] != 0xD1 || page[i + 1] != 0 || page[i + 2] != 0x20 || !(0x40..=0x43).contains(&page[i + 3])
-    {
+    if n < i + 32 || page[i] != 0xD1 || page[i + 1] != 0 || page[i + 2] != 0x20 || page[i + 3] & !3 != 0x40 {
         return Err(ImageError::NoIvt);
     }
     let entry = le32(page, i + 4);
@@ -97,7 +98,7 @@ pub fn plan(page: &[u8], max_pages: u32) -> Result<Plan, ImageError> {
     } else {
         let d = off(dcd, 4).ok_or(ImageError::DcdHeader)?;
         let len = u16::from_be_bytes([page[d + 1], page[d + 2]]) as usize;
-        if page[d] != 0xD2 || !(0x40..=0x41).contains(&page[d + 3]) || len < 4 || d + len > n {
+        if page[d] != 0xD2 || page[d + 3] & !1 != 0x40 || len < 4 || d + len > n {
             return Err(ImageError::DcdHeader);
         }
         Some((d, len))

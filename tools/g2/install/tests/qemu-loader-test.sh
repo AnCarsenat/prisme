@@ -133,9 +133,10 @@ EOF
 # 0x8f000000, 300 KiB) to NAME.fb and QEMU's own screen to NAME.ppm, and the run ends there.
 run() {
     local name=$1 chipf=$2 img=$3 matrix=$4 stays=$5 flags=$6 script=${7:-} dump=${8:-0}
-    python3 -I - "$D" "$name" "$chipf" "$img" "$matrix" "$stays" "$flags" "$script" "$dump" "${IMG_AT:-0x00907000}" "${ENTRY:-0x009074c0}" <<'EOF'
+    python3 -I - "$D" "$name" "$chipf" "$img" "$matrix" "$stays" "$flags" "$script" "$dump" "${IMG_AT:-0x00907000}" "${ENTRY:-0x009074c0}" "${QEMU_WAIT:-60}" "${TRAIL_IN:-}" <<'EOF'
 import os, re, socket, struct, subprocess, sys, time
-d, name, chipf, img, matrix, stays, flags, script, dump, img_at, entry = sys.argv[1:12]
+d, name, chipf, img, matrix, stays, flags, script, dump, img_at, entry, wait, trail_in = sys.argv[1:14]
+wait = float(wait)
 paint = os.path.join(d, 'stack-paint.bin')
 if not os.path.exists(paint):
     open(paint, 'wb').write(b'\xa5' * (0x0090f760 - 0x0090b800))
@@ -154,6 +155,9 @@ args = ['qemu-system-arm', '-M', 'mcimx6ul-evk', '-m', '512M', '-display', 'none
         '-device', 'loader,file=%s,addr=0x87f00000,force-raw=on' % mb]
 if chipf != '-':
     args += ['-device', 'loader,file=%s,addr=0x88000000,force-raw=on' % chipf]
+if trail_in:
+    # The on-chip RAM's trail as a previous start left it (the RESET after a stall keeps it).
+    args += ['-device', 'loader,file=%s,addr=0x0090f800,force-raw=on' % trail_in]
 args += ['-device', 'loader,addr=%s,cpu-num=0' % entry]
 p = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
 def monitor(cmds):
@@ -187,7 +191,7 @@ if dump == '1':
             state = 'dumped'
             break
         time.sleep(0.3)
-while state == 'timeout' and time.time() - t0 < 60:
+while state == 'timeout' and time.time() - t0 < wait:
     if p.poll() is not None:
         state = 'exited'
         break
@@ -205,14 +209,22 @@ res.write('state=%s\n' % state)
 if state == 'reset':
     out = monitor(['xp /1wx 0x020d8040', 'xp /1wx 0x020d8044', 'xp /6wx 0x020d8028', 'xp /1wx 0x020cc038',
                    'xp /1wx 0x020d8000',
-                   'pmemsave 0x0090b800 %d "%s"' % (0x0090f760 - 0x0090b800, os.path.join(d, name + '.stack'))])
+                   'pmemsave 0x0090b800 %d "%s"' % (0x0090f760 - 0x0090b800, os.path.join(d, name + '.stack')),
+                   'pmemsave 0x0090f800 400 "%s"' % os.path.join(d, name + '.trail')])
     time.sleep(0.5)
     words = []
     for line in re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', out).splitlines():
         if re.match(r'^[0-9a-f]{8,16}: 0x', line):
             words += line.split(':', 1)[1].split()
     res.write('words=%s\n' % ' '.join(words))
-if state in ('reset', 'dumped'):
+if state == 'timeout':
+    # Still running (a stall): the trail as it is now, what the RESET that follows would keep.
+    try:
+        monitor(['stop', 'pmemsave 0x0090f800 400 "%s"' % os.path.join(d, name + '.trail')])
+        time.sleep(0.5)
+    except OSError:
+        pass
+if state in ('reset', 'dumped', 'timeout'):
     try:
         monitor(['quit'])
     except OSError:
@@ -237,6 +249,22 @@ stack_ok() { # name: the stack stayed inside its range, at least 1 KiB never tou
         bad "  the first stage's stack: $u bytes, past its range"
 }
 step() { printf '0x5031%04x' "$1"; }
+# The trail (NAME.trail: 0x0090f800.., 400 bytes): word K of this start's (K) or of the previous
+# start's (36 + K... at 0x0090f900: offset 64 words); its last event.
+tw() { python3 -I -c "
+import struct, sys
+b = open(sys.argv[1], 'rb').read()
+print('0x%08x' % struct.unpack_from('<I', b, 4 * int(sys.argv[2]))[0])" "$D/$1.trail" "$2"; }
+tlast() { python3 -I -c "
+import struct, sys
+b = open(sys.argv[1], 'rb').read()
+w = struct.unpack_from('<36I', b, 0)
+print('0x%08x' % w[4 + (w[1] - 1 - int(sys.argv[2])) % 32])" "$D/$1.trail" "${2:-0}"; }
+tpages() { python3 -I -c "
+import struct, sys
+b = open(sys.argv[1], 'rb').read()
+w = struct.unpack_from('<36I', b, 0)
+print(sum(1 for k in range(max(0, w[1] - 32), w[1]) if w[4 + k % 32] >> 28 == 0xA))" "$D/$1.trail"; }
 usb() { # name, what: the USB loading mode (a warm reset, the breadcrumb kept), step 3
     local n=$1 what=$2
     local g9 g10; g9=$(word "$n" 1); g10=$(word "$n" 2)
@@ -456,11 +484,56 @@ run f6 "$D/iA.chip" "$D/iA/loader.img" $NONE 0 2
 console f6 | grep -q "CPU exception" && [ "$(word f6 5)" = 0x000000e0 ] && usb f6 "a CPU exception (undefined instruction)" ||
     { bad "exception"; console f6; }
 run f7 "$D/iR.chip" "$D/iR/loader.img" $NONE 0 0
-console f7 | grep -q "configured for the ROM's start" && ! console f7 | grep -q "self-test" &&
-    secondary f7 "--hp-start rom: straight to the ROM's secondary boot, no NAND read" || bad "hp-start rom"
+console f7 | grep -q "configured for the ROM's start" && ! console f7 | grep -q "self-test" && [ "$(tpages f7)" = 0 ] &&
+    secondary f7 "--hp-start rom: straight to the ROM's secondary boot, no NAND read (no page in the trail)" || bad "hp-start rom"
 run f8 "$D/iR.chip" "$D/iR/loader.img" $NONE 0 1
-console f8 | grep -q "FAKE-HP: .* sum=$(sum A fw1)" && ok "--hp-start rom, the secondary boot came back: the loader reads HP itself" ||
-    { bad "rom + came back"; console f8; }
+console f8 | grep -q "secondary boot came back" && ! console f8 | grep -q "self-test\|FAKE-HP" && [ "$(word f8 5)" = 0x00000013 ] &&
+    [ "$(tpages f8)" = 0 ] && usb f8 "--hp-start rom, the secondary boot came back: error 0x13, never the loader's NAND reader;" ||
+    { bad "rom + came back: $(res f8 words)"; console f8; }
+
+echo "== a warm reset with the DRAM controller still set up (Linux's reboot -h; install-design §9.9)"
+# qemu.rs flag 0x400 stands for MMDC_MDCTL SDE_0 set (QEMU models no MMDC).
+for c in "iA HP" "iR --hp-start-rom"; do
+    set -- $c
+    run "w$1" "$D/$1.chip" "$D/$1/loader.img" $NONE 0 1024
+    g9=$(word "w$1" 1); g10=$(word "w$1" 2); scr=$(word "w$1" 10)
+    [ "$(res "w$1" state)" = reset ] && [ "$g9" = 0x50483150 ] && [ $((g10 & (5 << 28))) = 0 ] && [ $((scr & 1)) = 0 ] &&
+        ! console "w$1" | grep -q "self-test\|configured for the ROM" &&
+        ok "$2, no key, the DRAM controller set up: a cold reset first (SRC_SCR $scr), \"HP once\" in GPR9, no NAND read" ||
+        { bad "$2 warm: $(res "w$1" words)"; console "w$1"; }
+done
+run wA2 "$D/iA.chip" "$D/iA/loader.img" $NONE 0 $((1024 | 8))
+console wA2 | grep -q "HP once" && console wA2 | grep -q "FAKE-HP: .* sum=$(sum A fw1)" &&
+    ok "  then (\"HP once\", even if the controller still read as set up): HP, no second cold reset" || { bad "after the cold reset"; console wA2; }
+run wR2 "$D/iR.chip" "$D/iR/loader.img" $NONE 0 $((1024 | 8))
+g9=$(word wR2 1)
+secondary wR2 "  --hp-start rom after it" && [ "$g9" = 0x00000000 ] && ok "  SRC_GPR9 cleared for the ROM's secondary boot" || bad "wR2 GPR9 $g9"
+
+echo "== the trail in the on-chip RAM (install-design §9.9)"
+# f2 ended in the USB loading mode: its trail holds the magic, its pages, and the step last.
+[ "$(tw f2 0)" = 0x52543150 ] && [ "$(tlast f2)" = "$(step 3)" ] && [ "$(tpages f2)" -ge 1 ] &&
+    ok "a start that ended (f2): the trail at 0x0090F800 holds \"P1TR\", its page reads, the USB loading mode's step last" ||
+    { bad "trail of f2: $(tw f2 0) last $(tlast f2) pages $(tpages f2)"; }
+# A stall as on the calculator (#97): the first page read never returns (qemu.rs flag 0x200).
+QEMU_WAIT=8 run st "$D/iA.chip" "$D/iA/loader.img" $NONE 0 512
+[ "$(res st state)" = timeout ] && [ "$(tw st 0)" = 0x52543150 ] && [ "$(tlast st)" = 0x018060a0 ] &&
+    [ "$(tlast st 1)" = 0xa0000001 ] && [ "$(tw st 2)" = 0x00000420 ] &&
+    ok "a stall at the data register: no reset, the trail's last event GPMI_DATA (0x018060a0), after page 1's start, 1056 bytes come" ||
+    { bad "stall trail: state $(res st state) last $(tlast st) $(tlast st 1) progress $(tw st 2)"; console st; }
+python3 -I "$ROOT/tools/g2/install/crumbs.py" --trail-file "$D/st.trail" > "$D/st.decoded" 2>&1
+grep -q "0x018060a0 about to access GPMI_DATA.*<- the LAST" "$D/st.decoded" && grep -q "reading NAND page 1 (block 0" "$D/st.decoded" &&
+    ok "  crumbs.py --trail names it: $(grep -m1 'LAST' "$D/st.decoded" | sed 's/^ *//')" || { bad "crumbs.py on the stall's trail"; cat "$D/st.decoded"; }
+# Then 2 + RESET with the on-chip RAM as the stall left it: the previous trail in words 3..5.
+TRAIL_IN=$D/st.trail run st2 "$D/iA.chip" "$D/iA/loader.img" "$K2" 0 0
+usb st2 "2 + RESET after the stall:"
+s5=$(word st2 8)
+[ "$(word st2 6)" = 0x018060a0 ] && [ "$(word st2 7)" = 0xa0000001 ] && [ $((s5 >> 16)) = $((0x5452)) ] && [ $((s5 & 0xfff)) = 1056 ] &&
+    [ "$(tw st2 64)" = 0x53543150 ] && [ "$(tlast st2)" = "$(step 3)" ] &&
+    ok "  the stalled start's last events in SRC_GPR6/7 ($(word st2 6), $(word st2 7)), \"TR\" and its progress in GPR8 ($s5); its copy at 0x0090F900 marked shown" ||
+    { bad "2 + RESET after the stall: $(res st2 words) prev magic $(tw st2 64)"; console st2; }
+python3 -I "$ROOT/tools/g2/install/crumbs.py" --words $(res st2 words | awk '{print $3,$4,$5,$6,$7,$8}') > "$D/st2.decoded" 2>&1
+grep -q "LAST event: 0x018060a0 about to access GPMI_DATA" "$D/st2.decoded" &&
+    ok "  crumbs.py decodes the breadcrumb: $(grep -m1 'LAST event' "$D/st2.decoded" | sed 's/^ *//')" || { bad "crumbs.py on st2"; cat "$D/st2.decoded"; }
 
 echo "== a ROM that does not swap the marker byte back (install-design §9.8)"
 # The loader image as such a ROM loads it from the chip: the payload bits at the swap position of

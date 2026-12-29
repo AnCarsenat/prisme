@@ -9,7 +9,14 @@
 #   python3 -I tools/g2/install/crumbs.py --gpmi-facts UUU_OUTPUT_FILE
 #   python3 -I tools/g2/install/crumbs.py --swap-check LOADER_IMG|- UUU_OUTPUT_FILE
 #   python3 -I tools/g2/install/crumbs.py [--elf ELF] --words W0 W1 W2 W3 W4 W5
+#   python3 -I tools/g2/install/crumbs.py --trail-file TRAIL_BIN   (the QEMU test's dump, 0x190 bytes)
 #   python3 -I tools/g2/install/crumbs.py --self-test
+#
+# The trail (platform/g2-loader/src/trail.rs, install-design §9.9): where a start stopped, in the
+# on-chip RAM at 0x0090F800 (this start's) and 0x0090F900 (the previous start's, copied at entry).
+# When uuu's output holds those words (read-crumbs.sh --trail) both are decoded, oldest event
+# first; and a 2 + RESET start puts the previous trail's last two events and its count in words
+# 3..5 of the breadcrumb (word 5 = "TR" << 16 | count << 12 | the page's progress), decoded too.
 #
 # A CPU exception in the RAM-test build (error 0xE0 with the mode above it, install-design §9.7)
 # records the exception's mode, fault status, return address and fault address; --elf names the
@@ -75,6 +82,8 @@ CHOICES = {0: "(none yet)", 1: "HP (no key, or not exactly one of 1..5)", 2: "HP
            7: "the GPMI facts (4)", 8: "dry run of HP's start (5)"}
 ERRORS = {0: "none", 0x10: "configuration block refused", 0x11: "no boot menu image installed",
           0x12: "RAM test: no menu image in the NAND",
+          0x13: "--hp-start rom: the ROM's secondary boot came back (it could not start HP); the loader's own "
+                "NAND reader is never used with --hp-start rom",
           0x20: "NAND controller not running (the ROM left it off; the production build has no start-up)",
           0x21: "no reader for this page layout",
           0x22: "GPMI start-up: the controller's SFTRST never cleared",
@@ -97,7 +106,9 @@ OUTCOMES = {0: "not tried", 1: "the controller stayed busy at a command/address 
             5: "read, but does not decode (wrong bytes or layout)",
             6: "read: all ones (erased, or a bus that reads nothing)",
             7: "decodes, but not the page expected (not the loader's own; no IVT in HP's)",
-            8: "outside the chip"}
+            8: "outside the chip",
+            9: "the controller KEPT bytes in its FIFO after a command/address cycle (they would go out as the next "
+               "cycles and fill the FIFO): stopped there"}
 KINDS = {1: "read", 2: "uncorrectable page", 3: "DBBT", 4: "out of range", 5: "image headers", 6: "DCD",
          7: "not the menu image the configuration names"}
 CHUNK = {0: "clean", 1: "corrected", 2: "erased", 3: "UNCORRECTABLE"}
@@ -115,7 +126,7 @@ def error(v):
         return "none since the self-test: the NAND reader proven (block %d)" % low
     if low in ERRORS:
         return ERRORS[low]
-    if 0x31 <= low <= 0x38:
+    if 0x31 <= low <= 0x39:
         return "self-test failed: " + OUTCOMES[low - 0x30]
     what = {0x50: "HP's firmware 1", 0x60: "HP's firmware 2", 0x70: "the boot menu's image"}.get(low & 0xf0)
     if what:
@@ -259,7 +270,7 @@ def decode(crumbs, elf=None):
     # The full evidence (word 1 the clocks, words 3/4 the GPMI's) only from the RAM-test build,
     # which marks that its start-up ran (word 0 bit 13).
     evidence = reader_failed(err) and step >> 13 & 1
-    stalled = evidence and 0x31 <= (err & 0xff) <= 0x34
+    stalled = evidence and (0x31 <= (err & 0xff) <= 0x34 or (err & 0xff) == 0x39)
     out = ["last step:  %d, %s" % (step & 0xff, STEPS.get(step & 0xff, "?"))]
     out += ["            " + f for f in flags(step)]
     out.append("choice:     %d, %s" % (choice & 0xff, CHOICES.get(choice & 0xff, "?")))
@@ -271,7 +282,6 @@ def decode(crumbs, elf=None):
                        ENFC_SRC.get(c & 7, "?"), (c >> 3 & 7) + 1, (c >> 6 & 0x3f) + 1, c >> 12 & 0xff,
                        c >> 20 & 3, "GATED" if c >> 22 & 1 else "on"))
         if stalled:
-            out.append("            with one byte per data read: %s" % OUTCOMES.get(err >> 8 & 0xf, "?"))
             out.append("stopped:    the first read stopped in the controller after %d bytes of the page's 2112%s" % (
                 err >> 12 & 0xfff, " (only 'no data' counts them)" if (err & 0xff) != 0x33 else ""))
             out.append("            GPMI_DEBUG2 0x%08x: main state %s, pin state %s, busy %d, UDMA state %d; BCH "
@@ -281,7 +291,6 @@ def decode(crumbs, elf=None):
             out.append("            GPMI_DEBUG3 0x%08x: APB word counter %d, device word counter %d" % (
                 prev, prev >> 16, prev & 0xffff))
         elif 0x30 <= (err & 0xff) < 0x40:
-            out.append("            with one byte per data read: %s" % OUTCOMES.get(err >> 8 & 0xf, "?"))
             sv = err >> 12 & 0xfff
             out.append("raw page:   BCH blocks %s; bits it would correct: %d" % (
                 ", ".join(CHUNK[sv >> 2 * k & 3] for k in range(4)), sv >> 8 & 0xf))
@@ -303,6 +312,17 @@ def decode(crumbs, elf=None):
         if keys == CONFIG_MAGIC and gpr10 == CONFIG_VERSION and prev == 0:
             out.append("            the block is intact: a field check refused it, or the decoding code is not as built "
                        "(the marker swap, install-design §9.8)")
+    elif prev >> 16 == TRAIL_SUMMARY:
+        # A 2 + RESET start after a stall: the previous start's trail (trail::summary).
+        out.append("            keys down: %d" % (choice >> 8 & 0xf))
+        n = prev >> 12 & 0xf
+        out.append("the previous start's trail (it never ended: a stall, then RESET): %s events recorded; "
+                   "the page being read had given %d bytes" % ("15 or more" if n == 15 else n, prev & 0xfff))
+        if n >= 1:
+            out.append("            its LAST event: " + event(keys))
+        if n >= 2:
+            out.append("            the one before: " + event(gpr10))
+        out.append("            (read-crumbs.sh --trail reads the whole trail, if the on-chip RAM kept it)")
     elif (err & 0xff) == 0xE0 and err >> 8 & 0x1f:
         out.append("            keys down: %d" % (choice >> 8 & 0xf))
         out += exception(err, keys, gpr10, elf)
@@ -314,10 +334,75 @@ def decode(crumbs, elf=None):
                    "2 = 0x40000000)" % keys)
         out.append("GPR10 then: 0x%08x (bit 28: a boot-mode override, the USB loading mode's; bit 30: the ROM's "
                    "secondary boot had come back)" % gpr10)
-    if not stalled and not ((err & 0xff) == 0x10 and (keys == CONFIG_MAGIC or prev)):
+    if not stalled and not ((err & 0xff) == 0x10 and (keys == CONFIG_MAGIC or prev)) and prev >> 16 != TRAIL_SUMMARY:
         first = record(prev)
         out.append("previous:   " + first[0])
         out += ["            " + x for x in first[1:]]
+    return out
+
+
+# The trail (platform/g2-loader/src/trail.rs).
+TRAIL = 0x0090F800
+TRAIL_PREV = 0x0090F900
+TRAIL_WORDS = 36
+TRAIL_RING = 32
+TRAIL_MAGIC = 0x52543150  # "P1TR"
+TRAIL_SHOWN = 0x53543150  # "P1TS"
+TRAIL_SUMMARY = 0x5452
+PAGE_TAG = 0xA0000000
+REG_NAMES = {0x01806000: "GPMI_CTRL0", 0x01806004: "GPMI_CTRL0_SET", 0x01806008: "GPMI_CTRL0_CLR",
+             0x01806020: "GPMI_ECCCTRL", 0x01806024: "GPMI_ECCCTRL_SET", 0x01806028: "GPMI_ECCCTRL_CLR",
+             0x01806060: "GPMI_CTRL1", 0x01806064: "GPMI_CTRL1_SET", 0x01806068: "GPMI_CTRL1_CLR",
+             0x01806070: "GPMI_TIMING0", 0x01806080: "GPMI_TIMING1", 0x018060A0: "GPMI_DATA",
+             0x018060B0: "GPMI_STAT", 0x018060E0: "GPMI_DEBUG2", 0x01804000: "APBH_CTRL0",
+             0x020C402C: "CCM_CS2CDR", 0x020C4068: "CCM_CCGR0", 0x020C4078: "CCM_CCGR4"}
+WHAT = {"GPMI_CTRL0": "a command started, or a wait for it to end",
+        "GPMI_STAT": "a wait on the controller's status (FIFO room or data, the chip's ready line)",
+        "GPMI_DATA": "the data register (a command/address byte written, or the page's data read)",
+        "GPMI_CTRL1": "the controller's CTRL1 read (opening the reader)"}
+
+
+def event(v):
+    """One trail event, named."""
+    if v >> 16 == 0x5031:
+        return "0x%08x step %d, %s" % (v, v & 0xff, STEPS.get(v & 0xff, "?"))
+    if v >> 28 == PAGE_TAG >> 28:
+        p = v & 0x0FFFFFFF
+        return "0x%08x reading NAND page %d (block %d, page %d of it)" % (v, p, p >> 6, p & 63)
+    if v in REG_NAMES:
+        n = REG_NAMES[v]
+        return "0x%08x about to access %s%s" % (v, n, ": " + WHAT[n] if n in WHAT else "")
+    if 0x021B0000 <= v <= 0x021B3FFF:
+        return "0x%08x about to access the DRAM controller (MMDC: HP's DCD)" % v
+    if 0x80000000 <= v <= 0x9FFFFFFF:
+        return "0x%08x about to access DRAM (HP's DCD, or a page copied there, or the entry jumped to)" % v
+    return "0x%08x about to access %s" % (v, region(v))
+
+
+def trail_lines(words, at):
+    """Lines describing one trail's 36 words found at `at`."""
+    if any(w is None for w in words):
+        return ["trail at 0x%08x: not all %d words read" % (at, TRAIL_WORDS)]
+    magic, n, progress, page = words[:4]
+    if magic not in (TRAIL_MAGIC, TRAIL_SHOWN):
+        return ["trail at 0x%08x: no trail (0x%08x: the on-chip RAM did not keep it, or no loader with a trail "
+                "ran)" % (at, magic)]
+    out = ["trail at 0x%08x%s: %d events, the page being read had given %d bytes of 2112%s" % (
+        at, " (already shown once in the breadcrumb)" if magic == TRAIL_SHOWN else "", n, progress,
+        "; the last %d:" % TRAIL_RING if n > TRAIL_RING else ":")]
+    for k in range(max(0, n - TRAIL_RING), n):
+        out.append("  %s%s" % (event(words[4 + k % TRAIL_RING]), "   <- the LAST" if k == n - 1 else ""))
+    return out
+
+
+def trails(vals):
+    out = []
+    for at, what in ((TRAIL, "this start's"), (TRAIL_PREV, "the previous start's (copied at this start's entry)")):
+        words = [vals.get(at + 4 * k) for k in range(TRAIL_WORDS)]
+        if all(w is None for w in words):
+            continue
+        out.append("%s trail:" % what)
+        out += ["  " + x for x in trail_lines(words, at)]
     return out
 
 
@@ -386,13 +471,13 @@ EXAMPLES = [
     ([0x5031_1003, 0x3_1103, 0x100, 0x0040_0000, 0x1000_0000, 0xa010_0303],
      ["last step:  3,", "GPR10 bit 28 at entry", "choice:     3,", "keys down: 1", "proven (block 0)", "previous:   step 3"]),
     ([0x5031_2005, (0x3f_f147 << 8) | 1, 0x35 | 2 << 8, 0x4120_00D1, 0x0501_0c00, 0xa100_0109],
-     ["error:      0x35", "PLL2 PFD2 396 MHz /3 /6", "gates 31..24 0xff", "never said ready", "d1 00 20 41",
+     ["error:      0x35", "PLL2 PFD2 396 MHz /3 /6", "gates 31..24 0xff", "d1 00 20 41",
       "STAT ready lines 0x01", "itself started HP's firmware 1"]),
     ([0x5031_0003, 0x1, 0x26, 0, 0, 0xa920_0109], ["PLL2 not locked", "keys down: 2", "NEVER SETTLED"]),
     ([0x5031_0003, 0x1001, 0xe0, 0, 0, 0xa00e_010a], ["CPU exception", "previous:   step 10"]),
     # The RAM-test build, a read stopped in the controller (evidence::stall_word): 4 bytes got.
     ([0x5031_2003, (0x3f_f147 << 8) | 1, 0x4133, 0x0023_0000, 0x0501_2100, 0x0000_0001],
-     ["after 4 bytes", "main state WAITFR", "pin state ADDR", "device word counter 1", "busy at a command"]),
+     ["after 4 bytes", "main state WAITFR", "pin state ADDR", "device word counter 1"]),
     ([0x5031_0012, 0x8 | 1 << 8 | 3 << 12, 0x101, 1, 0, 0], ["last step:  18", "jump NOT taken", "dry run of HP's start (5)"]),
     # A refused configuration block (install-design §9.8): intact in memory, then a wrong checksum.
     ([0x5031_0003, 0x1_3104, 0x10, 0x444C_3150, 2, 0], ["config:     magic 0x444c3150 (right), version 2 (right)",
@@ -406,7 +491,19 @@ EXAMPLES = [
     ([0x5031_0003, 0x1, 0x200d_17e0, 0x0091_0004, 0x0091_0000, 0],
      ["prefetch abort", "IFSR 0x00d: permission fault (section)", "faulting instruction: 0x00910000"]),
     ([0x5031_0003, 0x1, 0x1be0, 0x0090_7604, 0, 0], ["undefined instruction (mode 0x1b)", "0x00907600"]),
+    # 2 + RESET after a stall (trail.rs's test: trail::summary): the last two events, 6, 528 bytes.
+    ([0x5031_0003, 0x1103, 0, 0x0180_60a0, 0x0180_60b0, 0x5452_6210],
+     ["the previous start's trail", "6 events", "given 528 bytes", "LAST event: 0x018060a0 about to access GPMI_DATA",
+      "the one before: 0x018060b0 about to access GPMI_STAT"]),
+    # The reader's new outcome and --hp-start rom's came-back code.
+    ([0x5031_0003, 0x1, 0x39, 0, 0, 0], ["KEPT bytes in its FIFO"]),
+    ([0x5031_0003, 0x1, 0x13, 0, 0, 0], ["secondary boot came back"]),
 ]
+# A trail (trail.rs's test): decoded as.
+TRAIL_EXAMPLE = ([TRAIL_MAGIC, 6, 528, 0xA000_0301] + [0x5031_0001, 0x5031_0002, 0xA000_0301, 0x0180_6000, 0x0180_60b0,
+                                                         0x0180_60a0] + [0] * 26,
+                 ["6 events", "528 bytes", "step 1, started", "reading NAND page 769 (block 12, page 1",
+                  "0x018060a0 about to access GPMI_DATA: the data register", "<- the LAST"])
 DEMANGLED = [("_ZN4p1ld2hw10gpmi_start17h57eedd607d090076E", "p1ld::hw::gpmi_start"), ("loader_main", "loader_main")]
 # 4 + RESET (evidence.rs's test and QEMU's): decoded as.
 FACT_EXAMPLES = [
@@ -465,6 +562,11 @@ def self_test():
             if w not in text:
                 print("crumbs.py self-test: %r not in:\n%s" % (w, text))
                 ok = False
+    text = "\n".join(trail_lines(TRAIL_EXAMPLE[0], TRAIL))
+    for w in TRAIL_EXAMPLE[1]:
+        if w not in text:
+            print("crumbs.py self-test: %r not in:\n%s" % (w, text))
+            ok = False
     for n, want in DEMANGLED:
         if demangle(n) != want:
             print("crumbs.py self-test: demangle(%r) = %r" % (n, demangle(n)))
@@ -485,6 +587,15 @@ def main():
         else:
             swap = args[1]
         args = args[2:]
+    if args[:1] == ["--trail-file"]:
+        import struct
+        b = open(args[1], "rb").read()
+        vals = {}
+        for k in range(len(b) // 4):
+            vals[TRAIL + 4 * k] = struct.unpack_from("<I", b, 4 * k)[0]
+        for line in trails(vals):
+            print(line)
+        return 0
     if args[:1] == ["--words"]:
         words = [int(w, 0) for w in args[1:7]]
         for line in decode(words, elf):
@@ -499,7 +610,13 @@ def main():
         print("no register readings in uuu's output (see above)")
         return 1
     for a in sorted(vals):
-        print("  %-44s 0x%08x" % (NAMES.get(a, "0x%08x" % a), vals[a]))
+        if not TRAIL <= a < TRAIL_PREV + 4 * TRAIL_WORDS:
+            print("  %-44s 0x%08x" % (NAMES.get(a, "0x%08x" % a), vals[a]))
+    tl = trails(vals)
+    if tl:
+        print()
+        for line in tl:
+            print("  " + line)
     if swap:
         print()
         for line in swap_check(vals, None if swap == "-" else swap):
