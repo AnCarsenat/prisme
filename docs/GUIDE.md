@@ -378,7 +378,8 @@ folder (`g2-ramboot-*.log`: the whole console), and in particular:
   press Plot, drag the plot with one finger for a few seconds, pinch with two fingers. Turn the
   trace off with `killall -USR1 pr1sme` again and paste the `pr1sme: trace:` lines (`draw`,
   `present`, `input to screen` in ms). Say whether keys and dragging still feel late, and
-  whether the pinch zooms (fingers apart: in; together: out).
+  whether the pinch zooms (fingers apart: in; together: out; fingers side by side: x only; one
+  above the other: y only; diagonal: both).
 
 If anything goes wrong (no `15a2:0080`, uuu errors, no console), press RESET without the short:
 HP OS starts. Report what you saw.

@@ -289,7 +289,9 @@ impl ApplicationHandler<ToWindow> for Ui {
                 };
                 if dy != 0.0 {
                     let scale_milli = if dy > 0.0 { 1250 } else { 800 };
-                    self.send(Event::Pinch { x: self.cursor.0, y: self.cursor.1, scale_milli });
+                    // No fingers, so no direction: apps zoom both axes (or their chosen one).
+                    let (x, y) = self.cursor;
+                    self.send(Event::Pinch { x, y, scale_milli, spread: (0, 0), change: (0, 0) });
                 }
             }
             _ => {}

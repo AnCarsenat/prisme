@@ -174,10 +174,12 @@ fn a_full_screen_plot_shows_its_soft_keys_while_armed() {
     press(&mut a, &[Key::Shift, Key::Menu]);
     assert_eq!(a.softkeys_armed(), Some(0));
     golden(&a, "softkeys-armed-plot.png");
-    a.handle(key(Key::D1)); // zoom+
-                            // The same by touch: Menu shows the soft keys, tap zoom+, Menu hides them again.
+    // Zoom (a menu, as on HP OS), then its first line: In.
+    press(&mut a, &[Key::D1, Key::D1]);
+    // The same by touch: Menu shows the soft keys, tap Zoom, tap In, Menu hides them again.
     b.handle(key(Key::Menu));
     tap_softkey(&mut b, 0);
+    b.handle(tap(20, 40)); // the Zoom menu's first line, top left
     b.handle(key(Key::Menu));
     assert_eq!(screen(&a), screen(&b));
     assert_ne!(screen(&a), plot, "zoomed");
