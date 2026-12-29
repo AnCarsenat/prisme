@@ -83,3 +83,38 @@ fn variables_are_listed() {
     let vars = g.variables();
     assert!(vars.iter().any(|(n, v)| n == "vv1" && v == "3"), "{vars:?}");
 }
+
+/// The input that froze a G2 (2026-12-28): Giac warns about the implicit multiplication. The
+/// warning comes back as a note for the app, and nothing reaches stderr (on the calculator a
+/// write there could block). Checked in a child process: this test binary again, with its
+/// stderr on a pipe.
+#[test]
+fn warnings_come_back_as_notes_never_on_stderr() {
+    const INPUT: &str = "(x^4-x^3+2*x^2-2*x+4)(x+1)";
+    if std::env::var_os("PRISME_GIAC_CHILD").is_some() {
+        let mut g = Giac::new();
+        let r = g.eval(INPUT, Settings::default());
+        println!("RESULT {r:?}");
+        println!("NOTES {}", g.take_notes());
+        println!("AGAIN [{}]", g.take_notes());
+        let _ = g.eval("x+1", Settings::default());
+        println!("NEXT [{}]", g.take_notes());
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "warnings_come_back_as_notes_never_on_stderr", "--nocapture", "--test-threads=1"])
+        .env("PRISME_GIAC_CHILD", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(!stderr.contains("implicit"), "nothing on stderr: {stderr}");
+    assert!(!stdout.lines().any(|l| l.contains("implicit") && !l.starts_with("NOTES ")), "nor stdout: {stdout}");
+    assert!(stdout.contains("RESULT Ok("), "{stdout}");
+    let notes = stdout.lines().find_map(|l| l.strip_prefix("NOTES ")).unwrap_or_default();
+    assert!(notes.contains("implicit multiplication for (x^4-x^3+2*x^2-2*x+4)(x+1)"), "{stdout}");
+    assert!(stdout.contains("AGAIN []"), "taken once: {stdout}");
+    assert!(stdout.contains("NEXT []"), "a quiet evaluation has no notes: {stdout}");
+}

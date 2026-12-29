@@ -1,13 +1,69 @@
 #!/bin/sh
 # Started by init (/etc/inittab, respawn): run the launcher in the user's home; if it exits,
 # say so and pause a second before init starts it again (no tight crash loop).
+#
+# Messages never go to the console directly: on the G2 the console is the USB serial port, and
+# a write to it blocks while the computer is not reading it (cable out, terminal closed); pr1sme
+# froze on a Giac warning that way. So this script runs in two parts. The outer part (no
+# argument) runs the inner part (--logged) with stdin /dev/null and its output on a pipe to the
+# log forwarder, `pr1sme --log-forward`: it keeps every line in /var/log/pr1sme.log (moved to
+# pr1sme.log.1 at 256 KiB) and copies it to the console without ever waiting (lines the
+# console refuses are dropped and counted). The inner part starts pr1sme, which inherits that
+# pipe, says what happened and passes pr1sme's exit status out; the outer part acts on it once
+# the forwarder has written everything. If the forwarder dies, writes to the pipe fail and are
+# lost (SIGPIPE ignored): never the console, never a wait; init's next start brings it back.
+trap '' PIPE
 export HOME=/home/user
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
-cd "$HOME" || cd /
+PRISME_LOG=${PRISME_LOG:-/var/log/pr1sme.log}
+PRISME_CONSOLE=${PRISME_CONSOLE:-/dev/console}
+cd "$HOME" 2>/dev/null || cd /
 # Board defaults (the G2's: board/g2/rootfs-overlay/etc/default/pr1sme), if any.
 if [ -r /etc/default/pr1sme ]; then
     . /etc/default/pr1sme
 fi
+
+if [ "$1" != --logged ]; then
+    # The outer part's own output (an error from reboot, say) goes to the log file too.
+    exec </dev/null
+    if true 2>/dev/null >>"$PRISME_LOG"; then
+        exec >>"$PRISME_LOG" 2>&1
+    else
+        exec >/dev/null 2>&1
+    fi
+    # The inner part's status comes out on descriptor 4 (the forwarder prints nothing).
+    status=$( { { /bin/sh "$0" --logged 4>&-; echo $? >&4; } 2>&1 \
+        | /usr/bin/pr1sme --log-forward --console "$PRISME_CONSOLE" "$PRISME_LOG" >/dev/null 2>&1 4>&-; } 4>&1 )
+    case $status in '' | *[!0-9]*) status=1 ;; esac
+    # 10: the user chose Settings > System > Restart to HP OS and confirmed (pr1sme has synced
+    # its files). `reboot -h` (Pr1sme's /sbin/reboot, package/pr1sme-reboot-usb): a plain
+    # restart, the i.MX watchdog's restart handler (imx2_wdt) resets the chip and the boot ROM
+    # starts the calculator's own system from its NAND as after RESET. Keep it in step with
+    # EXIT_RESTART_HP_OS in payloads/linux-calc/device/src/main.rs.
+    if [ "$status" -eq 10 ]; then
+        exec reboot -h
+    fi
+    # 11: Settings > System > USB loading mode, confirmed (files synced). `reboot -s` asks the
+    # kernel for the restart command "usb": the pr1sme-reboot-usb driver sets the boot-mode
+    # override (SRC_GPR9/GPR10) and the watchdog resets the chip into the boot ROM's Serial
+    # Download mode (USB 15a2:0080). Nothing is written to storage. Keep it in step with
+    # EXIT_RESTART_USB_LOADING in payloads/linux-calc/device/src/main.rs. Only these two
+    # statuses reboot.
+    if [ "$status" -eq 11 ]; then
+        exec reboot -s
+    fi
+    # 12: Settings > System > Restart Pr1sme, confirmed (files synced). No reboot and no pause:
+    # end here and init (respawn) starts this script, and pr1sme, again at once. The files
+    # under /var/lib/pr1sme are kept (a process restart, the RAM file system stays). Keep it in
+    # step with EXIT_RESTART_PRISME in payloads/linux-calc/device/src/main.rs.
+    if [ "$status" -eq 12 ]; then
+        exit 0
+    fi
+    sleep 1
+    exit 0
+fi
+
+# The inner part: its output is the forwarder's pipe.
 # The display driver may finish probing just after init starts (the G2's panel waits for its
 # SPI bus): give the framebuffer up to 5 seconds. No screen then (a G2 whose display did not
 # come up): say so once and wait, rather than restart pr1sme every second.
@@ -21,33 +77,12 @@ if [ ! -e "${PRISME_FB:-/dev/fb0}" ]; then
     exec sleep 2147483647
 fi
 echo "pr1sme-session: starting /usr/bin/pr1sme"
-status=0
-/usr/bin/pr1sme || status=$?
-# 10: the user chose Settings > System > Restart to HP OS and confirmed (pr1sme has synced its
-# files). `reboot -h` (Pr1sme's /sbin/reboot, package/pr1sme-reboot-usb): a plain restart, the
-# i.MX watchdog's restart handler (imx2_wdt) resets the chip and the boot ROM starts the
-# calculator's own system from its NAND as after RESET. Keep it in step with
-# EXIT_RESTART_HP_OS in payloads/linux-calc/device/src/main.rs.
-if [ "$status" -eq 10 ]; then
-    echo "pr1sme-session: restart to HP OS requested; rebooting"
-    exec reboot -h
-fi
-# 11: Settings > System > USB loading mode, confirmed (files synced). `reboot -s` asks the kernel
-# for the restart command "usb": the pr1sme-reboot-usb driver sets the boot-mode override
-# (SRC_GPR9/GPR10) and the watchdog resets the chip into the boot ROM's Serial Download mode
-# (USB 15a2:0080). Nothing is written to storage. Keep it in step with EXIT_RESTART_USB_LOADING
-# in payloads/linux-calc/device/src/main.rs. Only these two statuses reboot.
-if [ "$status" -eq 11 ]; then
-    echo "pr1sme-session: restart into USB loading mode requested; rebooting"
-    exec reboot -s
-fi
-# 12: Settings > System > Restart Pr1sme, confirmed (files synced). No reboot and no pause: end
-# here and init (respawn) starts this script, and pr1sme, again at once. The files under
-# /var/lib/pr1sme are kept (a process restart, the RAM file system stays). Keep it in step with
-# EXIT_RESTART_PRISME in payloads/linux-calc/device/src/main.rs.
-if [ "$status" -eq 12 ]; then
-    echo "pr1sme-session: restart of Pr1sme requested; starting it again"
-    exit 0
-fi
-echo "pr1sme-session: pr1sme exited with status $status; restarting"
-sleep 1
+code=0
+/usr/bin/pr1sme || code=$?
+case $code in
+    10) echo "pr1sme-session: restart to HP OS requested; rebooting" ;;
+    11) echo "pr1sme-session: restart into USB loading mode requested; rebooting" ;;
+    12) echo "pr1sme-session: restart of Pr1sme requested; starting it again" ;;
+    *) echo "pr1sme-session: pr1sme exited with status $code; restarting" ;;
+esac
+exit "$code"

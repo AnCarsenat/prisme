@@ -9,7 +9,9 @@
 //! entry; Up browses the history (Up/Down along it, Left/Right entry or answer, Enter copies to
 //! the entry line); Esc clears, then leaves.
 //!
-//! The angle mode and the Exact/Approx setting (top bar, status panel) go to the engine.
+//! The angle mode and the Exact/Approx setting (top bar, status panel) go to the engine. What
+//! the engine warns about (`Warning : using implicit multiplication for (x+1)(x-1)`) is shown
+//! in small grey text under the answer, one line; it never goes to the console.
 //!
 //! **Drawing**: `plot(f)` or `plot(f, x=a..b)` (also `plotfunc`) draws the curve in the history,
 //! from the engine's own values of `f`, so anything it can evaluate can be drawn
@@ -59,6 +61,36 @@ struct Record {
     input: String,
     result: Result<String, String>,
     plot: Option<Plot>,
+    /// What the engine warned about while evaluating it (one line, under the answer).
+    note: Option<String>,
+}
+
+/// Height of a note line (the small face).
+const NOTE_H: i32 = prisme_ui::font::SMALL_CH + 2;
+
+/// The engine's notes as one line: the first one, `Warning : ` dropped.
+fn note_line(notes: &str) -> Option<String> {
+    let first = notes.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let first = first.strip_prefix("Warning :").or_else(|| first.strip_prefix("Warning:")).unwrap_or(first).trim();
+    let more = notes.lines().filter(|l| !l.trim().is_empty()).count() > 1;
+    Some(if more { format!("{first} (+more)") } else { first.into() })
+}
+
+/// `s` cut to `px` wide in the small face, with `...` when cut.
+fn fit_small(s: &str, px: i32) -> String {
+    let st = MonoTextStyle::new(prisme_ui::font::SMALL, Rgb565::BLACK);
+    if text_width(s, st) <= px {
+        return s.into();
+    }
+    let mut out = String::new();
+    for c in s.chars() {
+        out.push(c);
+        if text_width(&format!("{out}..."), st) > px {
+            out.pop();
+            break;
+        }
+    }
+    out + "..."
 }
 
 /// A drawn function: its values at evenly spaced points from `a` to `b`.
@@ -272,6 +304,11 @@ impl CasApp {
         self.history.last().map(|r| &r.result)
     }
 
+    /// What the engine warned about for the last answer, as shown under it.
+    pub fn last_note(&self) -> Option<&str> {
+        self.history.last().and_then(|r| r.note.as_deref())
+    }
+
     fn evaluate(&mut self, input: String, sys: &mut System) {
         let settings = Settings { degrees: sys.angle == Angle::Deg, approx: sys.cas == CasMode::Approx };
         // The matrices and lists (M1, L2) become their values first, so they never reach the
@@ -290,7 +327,8 @@ impl CasApp {
                 }
             }
         };
-        self.history.push(Record { input, result, plot });
+        let note = note_line(&self.engine.take_notes());
+        self.history.push(Record { input, result, plot, note });
         if self.history.len() > 100 {
             self.history.remove(0);
         }
@@ -680,7 +718,7 @@ impl App for CasApp {
                     (None, Ok(s)) => shown(&reformat(s, sys), sys.textbook).height(),
                     (None, Err(e)) => shown(e, false).height(),
                 };
-                e + a + 3
+                e + a + 3 + if r.note.is_some() { NOTE_H } else { 0 }
             };
             let room = y - CONTENT.top_left.y;
             while end > i + 1 && self.history[i..end].iter().map(height).sum::<i32>() > room {
@@ -701,7 +739,8 @@ impl App for CasApp {
                 },
             };
             let answer_h = if r.plot.is_some() { PLOT_H + 4 } else { answer.height() };
-            y -= entry_h + answer_h + 3;
+            let note_h = if r.note.is_some() { NOTE_H } else { 0 };
+            y -= entry_h + answer_h + note_h + 3;
             if y < CONTENT.top_left.y {
                 break;
             }
@@ -729,7 +768,11 @@ impl App for CasApp {
                 (None, Ok(_)) => answer.draw(fb, ay + 1, true, body, t.ink),
                 (None, Err(_)) => answer.draw(fb, ay + 1, true, err, t.accent),
             }
-            let sep = ay + answer_h + 1;
+            if let Some(n) = &r.note {
+                let st = MonoTextStyle::new(prisme_ui::font::SMALL, t.muted);
+                text(fb, &fit_small(n, WIDTH_AVAIL), Point::new(6, ay + answer_h + 1), st);
+            }
+            let sep = ay + answer_h + note_h + 1;
             let _ = Line::new(Point::new(6, sep), Point::new(WIDTH_I - 6, sep)).into_styled(hair).draw(fb);
         }
         if self.two_d {
@@ -754,6 +797,23 @@ mod tests {
 
     fn cmd(s: &str) -> Option<(String, String, String, String)> {
         plot_command(s)
+    }
+
+    #[test]
+    fn notes_are_one_short_line() {
+        assert_eq!(note_line(""), None);
+        assert_eq!(note_line("\n  \n"), None);
+        assert_eq!(
+            note_line("Warning : using implicit multiplication for (x+1)(x-1)\n").as_deref(),
+            Some("using implicit multiplication for (x+1)(x-1)")
+        );
+        assert_eq!(note_line("a\nb").as_deref(), Some("a (+more)"));
+        let long = fit_small(&"x".repeat(500), 100);
+        assert!(
+            long.ends_with("...")
+                && text_width(&long, MonoTextStyle::new(prisme_ui::font::SMALL, Rgb565::BLACK)) <= 100
+        );
+        assert_eq!(fit_small("short", 100), "short");
     }
 
     #[test]

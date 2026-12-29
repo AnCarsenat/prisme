@@ -221,7 +221,7 @@ fn signal(pid: i32, sig: libc::c_int) {
 }
 
 /// A new pseudo-terminal pair of `cols` × `rows`: (master, terminal side), both close-on-exec.
-fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
+pub(crate) fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     let (mut m, mut s): (libc::c_int, libc::c_int) = (-1, -1);
     let ws = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
     // SAFETY: `m` and `s` are live ints openpty fills in; a null name and termios are allowed

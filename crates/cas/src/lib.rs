@@ -38,6 +38,13 @@ pub trait Cas {
     /// Name and version, for About and the status line.
     fn name(&self) -> String;
 
+    /// What the engine printed while evaluating the last command (Giac's warnings, such as
+    /// `Warning : using implicit multiplication for (x+1)(x-1)`), then forgotten; empty if
+    /// nothing. Engines never print to stderr: the app shows these.
+    fn take_notes(&mut self) -> String {
+        String::new()
+    }
+
     /// The variables and functions defined so far (`a:=5`, `f(x):=x^2`), as (name, value).
     fn variables(&mut self) -> Vec<(String, String)> {
         let Ok(list) = self.eval("VARS(1)", Settings::default()) else { return Vec::new() };

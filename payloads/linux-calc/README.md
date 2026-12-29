@@ -23,6 +23,7 @@ cargo build --release -p prisme-device --target armv7-unknown-linux-musleabihf
 ```text
 pr1sme [--dark] [--root DIR | --mem]
 pr1sme [--root DIR] --python CODE
+pr1sme --log-forward [--console DEV] [LOG]
 ```
 
 - `--dark`: dark theme.
@@ -47,7 +48,28 @@ pr1sme [--root DIR] --python CODE
   needs `CONFIG_UNIX98_PTYS` (in `imx_v6_v7_defconfig`) and `devpts` on `/dev/pts` (Buildroot's
   `/etc/fstab`).
 - Logs go to stderr, one line each, prefixed `pr1sme:`: the display mode, each input device and
-  what it was taken for, backlight and battery sources, failures.
+  what it was taken for, backlight and battery sources, failures. A failed write (no reader,
+  a full pipe) is ignored: logging never stops or kills `pr1sme`.
+- **Where the messages go** (the image): `pr1sme` never writes to the console itself. On the G2
+  the console is the USB serial port, and a write to it blocks while the computer is not
+  reading it (cable out, terminal closed): on 2026-12-28 a Giac warning froze the calculator
+  for six minutes that way. `pr1sme-session` starts `pr1sme` with stdin `/dev/null` and its
+  stdout and stderr (and the session's own messages) on a pipe to **`pr1sme --log-forward`**,
+  which:
+  - keeps every line, with the seconds since boot, in **`/var/log/pr1sme.log`** (in RAM; moved
+    to `/var/log/pr1sme.log.1` at 256 KiB, so at most 512 KiB);
+  - copies it to `/dev/console` **best-effort**: opened non-blocking, a line the console
+    refuses is dropped and counted, and `pr1sme-log: [N lines dropped: ...]` is written once
+    it takes text again (tried every second). The file always has everything.
+
+  If the forwarder dies, writes to the pipe fail and are ignored (never the console, never a
+  wait) until init starts the session again. Children never get the console either: Giac runs
+  inside `pr1sme` and its warnings (`Warning : using implicit multiplication for (...)(...)`)
+  are captured and shown in the CAS app under the answer, in small grey text; MicroPython's
+  stdout is a pipe to `pr1sme` and its stderr `/dev/null`; the Shell app's shell has its own
+  pseudo-terminal; the idle and power-off commands inherit the forwarder's pipe and
+  `/dev/null` as stdin. Read the log in the USB console or the Shell app:
+  `cat /var/log/pr1sme.log`; `tail -f /var/log/pr1sme.log` follows it.
 - SIGTERM or SIGINT: the main loop ends, the console is put back in text mode, exit 0.
 - Exit codes:
 
