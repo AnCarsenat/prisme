@@ -776,3 +776,71 @@ timing; **none of the HP-loading code changed in behaviour**. Not provable witho
 
 The owner's steps: docs/GUIDE.md, "The #92 white screen: back to a known-good loader, then the next
 tests".
+
+### 9.7 RAM test 3 (#96): a CPU exception in the start-up; the APBH-DMA's address
+
+**The reading** (`try-loader.sh --step 3`, #96's RAM-test build, started from the ROM's USB mode;
+nothing written): step 3, `GPR10 bit 28 at entry`, **the GPMI start-up ran** (word 0 bit 13), choice
+1, no key, 3 scans; **error 0xE0, CPU exception (first stage)**; GPR8 (`GPMI_DEBUG3`) 0: no read was
+reached. Read afterwards by the ROM's serial downloader (after the loader's warm reset): CCGR0
+0xffc00f0f, CCGR4 0x0000f3ff, CS2CDR 0x000736c1, PLL_SYS 0x80002001, PFD_528 0x5058505b, SRSR 0x11,
+SBMR2 0x1, GPR9 0x20, GPR10 0x10000000. RAM test 2 (#92) ran the same start-up without the APBH-DMA
+reset and took no exception.
+
+**Every access of the RAM-test start-up, in order** (`hw::gpmi_start`, `stmp_reset`), against the
+i.MX6ULL's address map as Linux 6.18 (`imx6ul.dtsi`) and U-Boot 2026.10 (`imx-regs.h`) give it, and
+the clock gates against Linux's `clk-imx6ul.c`:
+
+| # | Access | Address | Verdict |
+|---|---|---|---|
+| 1 | read `CCM_ANALOG_PLL_SYS`, `PFD_528` | 0x020C8030, 0x020C8100 | right (CCM analog) |
+| 2 | `CCM_CCGR4` &= !GPMI gates | 0x020C4078 | right |
+| 3 | `CCM_CS2CDR` ENFC bits | 0x020C402C | right |
+| 4 | `CCM_CCGR0` \|= 3 << 4 | 0x020C4068 | right: CG2 is `apbh_dma` (`clk-imx6ul.c`: `base + 0x68, 4`) |
+| 5 | `CCM_CCGR4` \|= CG6, CG12..15 | 0x020C4078 | right: `per_bch` 12, `gpmi_bch_apb` 24, `gpmi_bch` 26, `gpmi_io` 28, `gpmi_apb` 30 |
+| 6 | the 16 NAND pads' control and mux | 0x020E0404.., 0x020E0178.. | right (`imx6ul-pinfunc.h`); RAM test 2 ran them |
+| 7 | **`APBH_CTRL0_CLR` (first write of the APBH-DMA's reset)** | **0x01800008** | **WRONG**: the APBH-DMA is at **0x01804000** on the 6UL/6ULL (`dma-controller@1804000`; U-Boot `APBH_DMA_ARB_BASE_ADDR` 0x01804000 for MX6UL/ULL, the GPMI at +0x2000, the BCH at +0x4000). 0x01800000..0x01803FFF is U-Boot's `GPU_ARB_BASE_ADDR` (the i.MX6SX's GPU): nothing on the 6ULL |
+| 8 | the GPMI's and the BCH's block resets, CTRL1, TIMING0/1 | 0x01806000.., 0x01808000.. | right; RAM test 2 ran them (no exception) |
+| (9) | after a stopped read: `GPMI_DEBUG2/3` | 0x018060E0, 0x018060F0 | inside the GPMI's 8 KiB window, clocked; not reached in RAM test 3 |
+
+**The cause** (confidence: **high**): #96 introduced `APBH_CTRL0 = 0x0180_0000` (its comment
+said "0x0180_0000 on the i.MX6ULL"; it is 0x0180_4000), and its RAM-test start-up wrote it first:
+an access to an address nothing answers, an external abort, the loader's vectors, 0xE0. The clock
+gates were right and set before that access: the CCGR0 read afterwards (CG2 and CG3 0) is the ROM's
+serial downloader's setting after the warm reset, not the loader's. What the breadcrumb could not
+say (the loader's 0xE0 had no fault address) the order of the accesses and RAM test 2 do: the only
+new access between the start-up's flag and the first GPMI access is the APBH-DMA's. **#96's 4 +
+RESET** (production) reads `APBH_CTRL0` too, whenever the ROM left the GPMI clocked (a NAND boot):
+it would have faulted the same way (0xE0, USB loading mode); it was not run on the calculator.
+
+**What changed** (this PR):
+
+1. `regs::APBH_CTRL0` = 0x0180_4000 (with `regs::GPMI_BLOCKS`: the three blocks' windows and the
+   gates each needs, from `imx6ul.dtsi` and `clk-imx6ul.c`; a host test puts every register of the
+   start-up, the facts and the evidence inside its block's window, never 0x0180_0000). The
+   production image changes in that one literal (4 + RESET's read), byte for byte otherwise.
+2. The RAM-test start-up reads the gates back (CCGR0 CG2, CCGR4 CG6 and CG12..15 all on) before it
+   touches any of the three blocks: **error 0x2A** if not, nothing of the blocks touched. The
+   APBH-DMA's reset stays (§9.5, candidate 1), now at its address and with its clock on. The final
+   check no longer re-reads the gates (read back above; the GPMI's reset already ended out of reset,
+   0x24): the bytes for the exception record.
+3. **The RAM-test build's exception record**: its vectors pass the exception's mode, its return
+   address and DFSR/DFAR (IFSR/IFAR for a prefetch abort); word 2 = `evidence::exception_word`
+   (0xE0, the mode in bits 12..8, the fault status in 28..16, bit 29 a prefetch abort), word 3 the
+   return address, word 4 the fault address. `crumbs.py` decodes them (`exception:`, the status, read
+   or write, AXI DECERR/SLVERR, `fault address: ... (the region)`, `faulting instruction`) and, with
+   `--elf` (try-loader.sh passes the RAM-test ELF it sent), names the function. The production build
+   keeps the bare 0xE0: its 9 pages had 16 bytes left. The RAM-test image: 18 400 of 18 432 bytes.
+4. `tools/g2/check`: `regs.rs` must hold the three blocks' addresses and their gates
+   (`LOADER_NAND_BLOCKS`), and `gpmi_start` must turn the gates on and read them back before its
+   first access to any of them (`LOADER_GATES_ON`); refused otherwise (tests: 0x0180_0000, a wrong
+   CCGR0 bit, the read-back removed, a block reset moved before the gates).
+5. QEMU (`qemu-loader-test.sh`): QEMU models no GPMI, APBH-DMA, BCH or clock gating, so the start-up
+   itself cannot run there; the real RAM-test build runs instead until its first unmodelled access
+   (the KPP): the record must say data abort, the KPP's address, a return address in the loader;
+   the same vectors with the QEMU stand-ins must record an undefined instruction at its address.
+   The access order is the host test and the check rule above.
+
+**Next** (the owner): `try-loader.sh --backup … --step 3`, from the ROM's USB loading mode. Error
+0x33 again would bring back §9.5's question with the APBH-DMA now really reset; 0x2A that a gate
+does not stay on; 0xE0 now says where (`exception:` and `fault address:` lines).

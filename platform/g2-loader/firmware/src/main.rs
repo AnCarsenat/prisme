@@ -83,7 +83,14 @@ global_asm!(
     "    blo   1b",
     "    bl    loader_main",
     "2:  b     2b",
-    "",
+);
+
+// The exception vectors: every exception to loader_exception, in SVC mode on the loader's stack.
+// The production build has no room for more (16 bytes left of its 9 pages); the RAM-test build's
+// vectors also pass the exception's mode, return address and fault status and address
+// (install-design §9.7: RAM test 3's 0xE0 said nothing more).
+#[cfg(not(feature = "ramtest"))]
+global_asm!(
     ".section .text.p1ld_vectors",
     ".balign 32",
     ".global p1ld_vectors",
@@ -105,7 +112,45 @@ global_asm!(
     "    ldr   sp, =__stack_top",
     "    bl    loader_exception",
     "3:  b     3b",
-    "",
+);
+
+#[cfg(feature = "ramtest")]
+global_asm!(
+    ".section .text.p1ld_vectors",
+    ".balign 32",
+    ".global p1ld_vectors",
+    "p1ld_vectors:",
+    "    b p1ld_exc",  // reset
+    "    b p1ld_exc",  // undefined instruction
+    "    b p1ld_exc",  // SVC
+    "    b p1ld_pabt", // prefetch abort
+    "    b p1ld_exc",  // data abort
+    "    b p1ld_exc",  // (unused)
+    "    b p1ld_exc",  // IRQ
+    "    b p1ld_exc",  // FIQ
+    // loader_exception(cpsr, lr, fsr, far): the exception's mode (its CPSR), its return address
+    // (that mode's LR), the fault status and address: IFSR/IFAR, bit 13 set (a prefetch abort),
+    // or DFSR/DFAR (meaningful for a data abort only).
+    "p1ld_pabt:",
+    "    mrc   p15, 0, r2, c5, c0, 1", // IFSR
+    "    mrc   p15, 0, r3, c6, c0, 2", // IFAR
+    "    orr   r2, r2, #0x2000",
+    "    b     4f",
+    "p1ld_exc:",
+    "    mrc   p15, 0, r2, c5, c0, 0", // DFSR
+    "    mrc   p15, 0, r3, c6, c0, 0", // DFAR
+    "4:  cpsid if",
+    "    mrs   r0, cpsr",
+    "    mov   r1, lr",
+    "    bic   r12, r0, #0x1f",
+    "    orr   r12, r12, #0x13", // SVC
+    "    msr   cpsr_c, r12",
+    "    ldr   sp, =__stack_top",
+    "    bl    loader_exception",
+    "3:  b     3b",
+);
+
+global_asm!(
     // p1ld_jump(entry): HP's entry in the ROM's state: IRQ/FIQ masked, SVC, MMU and data cache
     // as the ROM left them (off; the loader never turns them on), instruction cache and branch
     // predictor invalidated (HP's code was just written to DRAM), r0-r3 zero.
@@ -160,9 +205,23 @@ fn fallback() -> ! {
     hw::usb_mode()
 }
 
+#[cfg(not(feature = "ramtest"))]
 #[no_mangle]
 extern "C" fn loader_exception() -> ! {
     hw::crumb(hw::crumb::ERROR, 0xE0);
+    hw::crumb_step(step::EXCEPTION);
+    platform::log("P1LD: CPU exception\n");
+    fallback()
+}
+
+/// The RAM-test build: where (`evidence::exception_word`): word 2 the mode and fault status, word
+/// 3 the return address, word 4 the fault address.
+#[cfg(feature = "ramtest")]
+#[no_mangle]
+extern "C" fn loader_exception(cpsr: u32, lr: u32, fsr: u32, far: u32) -> ! {
+    hw::crumb(hw::crumb::ERROR, prisme_g2_loader::evidence::exception_word(cpsr, fsr));
+    hw::crumb(hw::crumb::KEYS, lr);
+    hw::crumb(hw::crumb::GPR10_AT_ENTRY, far);
     hw::crumb_step(step::EXCEPTION);
     platform::log("P1LD: CPU exception\n");
     fallback()

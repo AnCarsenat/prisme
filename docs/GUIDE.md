@@ -655,6 +655,14 @@ and the file `uuu.log` it names. These are register values and counts; the only 
 in them are the four where an IVT header should be (`d1 00 20 41` when read right). Then run all
 four steps without `--step` to record the images.
 
+**RAM test 3** (#96, 2026-12-29: `error: 0xe0, CPU exception`): #96 had the APBH-DMA (the NAND
+controller's DMA block) at a wrong address, 0x01800000, where nothing answers on the i.MX6ULL; it is
+at 0x01804000 (`install-design.md` §9.7). With this fix, run step 3 again the same way:
+`try-loader.sh --backup … --step 3`, from the ROM's USB loading mode. A CPU exception in the RAM-test
+build now prints where: `exception:` (data abort, prefetch abort, undefined instruction), the fault
+status, `fault address:` and `faulting instruction: … = function + offset`; send those lines too.
+`error: 0x2a` means a clock gate of the NAND blocks did not read back on (nothing of them touched).
+
 ### After a failure or a hang: the breadcrumb
 
 The loader notes what it was doing in six registers of the reset controller (`SRC_GPR3..8`), which a
@@ -716,6 +724,9 @@ The RAM test's step 3 fails because the loader, started over USB, has to start t
 or later, **hold 4 and press RESET**: the loader copies, before touching anything, the GPMI's
 CTRL0, CTRL1, TIMING0, TIMING1, the APBH-DMA's control register and the clock divider `CCM_CS2CDR`
 into `SRC_GPR3..8` (reads only) and goes to the USB loading mode. Then:
+
+#96's loader read the APBH-DMA at its wrong address here (`install-design.md` §9.7): with it
+installed, 4 + RESET gives `error: 0xe0` instead. Use a loader of this fix or later.
 
 1. `tools/g2/install/read-crumbs.sh --gpmi-facts`: it decodes them and prints four lines
    `pub const ROM_GPMI_... = Some(0x...);`. Send its output.

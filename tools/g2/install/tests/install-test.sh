@@ -175,6 +175,16 @@ expect "images: a QEMU test build of the loader: refused" 1 "QEMU TEST build" --
 cp "$FWT/armv7a-none-eabi/release/p1ld" "$T/ramtest.elf"
 expect "images: the RAM-test build as the loader: refused" 1 "RAM-TEST build" -- "$TOOL" images --backup "$T/good" --loader "$T/ramtest.elf" --out "$T/img"
 expect "images: the RAM-test build as the loader, even for tests: refused" 1 "RAM-TEST build" -- "$TOOL" images --backup "$T/good" --loader "$T/ramtest.elf" --allow-test-loader --out "$T/img"
+# RAM test 3's kind of record with this loader (install-design §9.7): a CPU exception, a data abort
+# on a write to #96's APBH-DMA address; --elf names the function (the RAM-test build built above).
+printf 'Value of address 0x020D8028: 0x50313003\nValue of address 0x020D802C: 0x00003001\nValue of address 0x020D8030: 0x080817e0\nValue of address 0x020D8034: 0x%08x\nValue of address 0x020D8038: 0x01800008\nValue of address 0x020D803C: 0x00000000\n' \
+    "$(( $(llvm-nm "$T/ramtest.elf" 2>/dev/null | awk '/gpmi_start/ {print "0x" $1; exit}') + 0x10 + 8 ))" > "$T/crumbs-exc.txt"
+expect "read-crumbs --decode: a CPU exception in the RAM-test build: data abort, where" 0 "fault address: 0x01800008 (NOTHING on the i.MX6ULL" -- "$RC" --decode "$T/crumbs-exc.txt"
+if command -v llvm-nm >/dev/null; then
+    "$RC" --elf "$T/ramtest.elf" --decode "$T/crumbs-exc.txt" | grep -q "= p1ld::hw::gpmi_start + 0x10" &&
+        echo "ok    read-crumbs --elf: the faulting instruction named from the RAM-test ELF (p1ld::hw::gpmi_start + 0x10)" ||
+        { echo "FAIL  read-crumbs --elf"; "$RC" --elf "$T/ramtest.elf" --decode "$T/crumbs-exc.txt"; fails=$((fails + 1)); }
+fi
 "$ROOT/tools/g2/install/build-loader.sh" --out "$T/good-p1ld.elf" > /dev/null || exit 1
 expect "images: a production build given as the RAM-test build: refused" 1 "not the RAM-test build" -- "$TOOL" images --backup "$T/good" --loader "$T/good-p1ld.elf" --ramtest-loader "$T/good-p1ld.elf" --out "$T/img"
 (cd "$FW" && CARGO_TARGET_DIR=$FWT cargo build -q --release --locked) || exit 1

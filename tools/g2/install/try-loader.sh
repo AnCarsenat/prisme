@@ -175,7 +175,7 @@ back() {
     done
     return 1
 }
-crumbs() { "$HERE/read-crumbs.sh" | tee "$W/crumbs.txt"; }
+crumbs() { "$HERE/read-crumbs.sh" --elf "$W/p1ld-ramtest.elf" | tee "$W/crumbs.txt"; }
 ask() { # question: y/n
     local a
     printf '%s [y/n] ' "$1"
