@@ -230,6 +230,17 @@ pub const LPCR_TOP: u32 = 1 << 6;
 pub const SRC_SRSR: u32 = 0x020D_8008;
 pub const SNVS_HPSR: u32 = 0x020C_C014;
 pub const SNVS_LPSR: u32 = 0x020C_C04C;
+/// Read only: the DRAM controller's control register (MMDC_MDCTL; bit 31 SDE_0, chip select 0
+/// enabled: a DCD, HP's or Pr1sme's, or Linux set the DRAM up and no cold reset came since) and
+/// the clock gate of its register interface (CCM_CCGR3 CG12, `mmdc_p0_ipg`, Linux `clk-imx6ul.c`:
+/// read MDCTL only when it is on). A warm reset (the watchdog's with `SRC_SCR` warm_rst_enable set,
+/// the default; Linux's `reboot`) does not reset the MMDC: HP's DCD would then run over a live
+/// controller (install-design §9.9: `reboot -h` from Linux, then a white screen). The loader then
+/// first does a cold reset ([`HP_ONCE`]).
+pub const MMDC_MDCTL: u32 = 0x021B_0000;
+pub const MDCTL_SDE0: u32 = 1 << 31;
+pub const CCM_CCGR3: u32 = 0x020C_4074;
+pub const CCGR3_MMDC_IPG: u32 = 3 << 24;
 /// The "HP once" marker: `SRC_GPR9` = `"P1HP"` with `SRC_GPR10` bit 28 clear (the ROM reads
 /// GPR9 only when bit 28 is set; GPR9 and GPR10 survive the watchdog reset, as the USB loading
 /// mode shows). Set by the menu's "HP OS" before its reset; the loader clears it (GPR9 = 0) and
@@ -422,13 +433,13 @@ pub const WRITTEN: &[Reg] = &[
         addr: SRC_SCR,
         width: 4,
         name: "SRC_SCR",
-        why: "warm_rst_enable (bit 0) set before the USB-mode and secondary-boot resets; cleared before the menu's reset to HP (a cold reset: the DRAM controller back in its reset state)",
+        why: "warm_rst_enable (bit 0) set before the USB-mode and secondary-boot resets; cleared before the menu's reset to HP and before HP's start when the DRAM controller is still set up (a cold reset: the DRAM controller back in its reset state)",
     },
     Reg {
         addr: SRC_GPR9,
         width: 4,
         name: "SRC_GPR9",
-        why: "0x20, the serial downloader (USB loading mode only; U-Boot `bmode usb`)",
+        why: "0x20, the serial downloader (USB loading mode only; U-Boot `bmode usb`); 0 before the ROM's secondary boot; the \"HP once\" marker before the cold reset that comes first when the DRAM controller is still set up (a warm reset after Linux)",
     },
     Reg {
         addr: SRC_GPR10,

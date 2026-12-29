@@ -19,8 +19,10 @@
 //! interpreted (ADR-0003), and nothing here stores or reports HP's values.
 //!
 //! What this crate does not do: touch a register. The firmware (`firmware/`) supplies the
-//! hardware behind the [`boot::Nand`], [`dcd::Bus`] and [`boot::Memory`] traits and holds the
-//! list of every register the loader writes ([`regs`]).
+//! hardware behind the [`boot::Nand`], [`dcd::Bus`], [`boot::Memory`] and [`gpmi::Regs`] traits
+//! and holds the list of every register the loader writes ([`regs`]). The NAND reader's register
+//! protocol is here ([`gpmi`]), tested against a simulated controller for accesses that could
+//! stall the bus; where a start stopped is kept in the on-chip RAM ([`trail`]).
 
 #![cfg_attr(not(test), no_std)]
 
@@ -31,8 +33,10 @@ pub mod dcd;
 pub mod display;
 pub mod evidence;
 pub mod font;
+pub mod gpmi;
 pub mod image;
 pub mod keys;
 pub mod menu;
 pub mod page;
 pub mod regs;
+pub mod trail;

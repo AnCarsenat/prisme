@@ -3023,8 +3023,25 @@ pub fn check_nandinstall_source(src: &str) -> Report {
 
 /// The functions of the loader's `hw.rs` that may contain `write_volatile`: the two register
 /// writers (whose addresses are the documented list, `Reg`), the breadcrumb, HP's DCD (only at
-/// `dcd::allowed` addresses) and the copy of HP's image (only inside DRAM).
-pub const LOADER_WRITERS: &[&str] = &["w32", "w16", "dcd_write", "dram_copy"];
+/// `dcd::allowed` addresses), the copy of HP's image (only inside DRAM) and the trail (only inside
+/// its on-chip RAM words, install-design §9.9: [`LOADER_TRAIL_W`]).
+pub const LOADER_WRITERS: &[&str] = &["w32", "w16", "dcd_write", "dram_copy", "trail_w"];
+
+/// `trail_w`'s first line: the trail's memory only (`trail::BASE..trail::END`, word aligned).
+pub const LOADER_TRAIL_W: &str = "if !(trail::BASE..trail::END).contains(&addr) || !addr.is_multiple_of(4) {";
+
+/// The trail's memory (`platform/g2-loader/src/trail.rs`): these lines, so that it lies above the
+/// first stage's stack (0x0090F760) and below the ROM's data (0x00910000), clear of the image the
+/// ROM loads.
+pub const LOADER_TRAIL_LINES: &[&str] = &[
+    "pub const BASE: u32 = 0x0090_F800;",
+    "pub const PREV: u32 = 0x0090_F900;",
+    "pub const END: u32 = PREV + 4 * WORDS as u32;",
+    "pub const RING: usize = 32;",
+    "pub const WORDS: usize = 4 + RING;",
+    "const _: () = assert!(BASE >= 0x0090_F760 && BASE & 3 == 0);",
+    "const _: () = assert!(END <= 0x0091_0000 && PREV >= BASE + 4 * WORDS as u32);",
+];
 
 /// The registers only the GPMI start-up (`gpmi_start`: the ROM did not leave the NAND controller
 /// running, a RAM test; only in the RAM-test build) may write, and only so: the GPMI's clocks gated
@@ -3078,11 +3095,16 @@ pub const LOADER_BLOCK_RESET: &[&str] = &[
     "w32(set, SFTRST);",
 ];
 
-/// The only writes of `GPMI_CTRL1_SET` (DEV_RESET, bit 3, releases the NAND's write-protect pin):
-/// `Gpmi::end` putting DEV_RESET back as the ROM left it, and the RAM-test start-up's CTRL1 with
-/// DEV_RESET masked out.
+/// The only writes of `GPMI_CTRL1_SET` (DEV_RESET, bit 3, releases the NAND's write-protect pin)
+/// in `hw.rs`: the reader's register map (`Hw::wr`, whose `W::Ctrl1Set` the reader writes only as
+/// [`LOADER_READER_CTRL1_SET`]), and the RAM-test start-up's CTRL1 with DEV_RESET masked out.
 pub const LOADER_CTRL1_SET: &[&str] =
-    &["w32(Reg::GpmiCtrl1Set, CTRL1_DEV_RESET);", "w32(Reg::GpmiCtrl1Set, regs::RAMTEST_CTRL1 & !CTRL1_DEV_RESET);"];
+    &["W::Ctrl1Set => w32(Reg::GpmiCtrl1Set, v),", "w32(Reg::GpmiCtrl1Set, regs::RAMTEST_CTRL1 & !CTRL1_DEV_RESET);"];
+
+/// The reader (`gpmi.rs`) writes CTRL1_SET only so, in `end`, under the second line: DEV_RESET
+/// put back as the ROM left it.
+pub const LOADER_READER_CTRL1_SET: [&str; 2] =
+    ["if self.ctrl1 & CTRL1_DEV_RESET != 0 {", "self.regs.wr(W::Ctrl1Set, CTRL1_DEV_RESET);"];
 
 /// `p1ld_swap_fix` (install-design §9.8), the first stage's only memory write outside `hw.rs`:
 /// under the tag only, into the 9 pages of its own image at the swap's byte (word 10) and the next,
@@ -3132,8 +3154,11 @@ pub const LOADER_SNVS_LINES: &[&str] = &[
 /// - 4 + RESET (`gpmi_facts`): reads only, into the breadcrumb's registers through `crumb`;
 /// - `dcd_write` and `dram_copy` start by refusing an address outside their range;
 /// - the `Reg` enum's addresses are all `regs::` constants;
-/// - the NAND commands: an enum of exactly `READ0` and `READSTART` (`regs::NAND_READ0` = 0x00,
-///   `regs::NAND_READSTART` = 0x30); the data register written only by `cmd` and `addr`;
+/// - `regs::NAND_READ0` = 0x00, `regs::NAND_READSTART` = 0x30; no NAND command defined in `hw.rs`
+///   (the reader's, [`check_loader_reader`]); the data register written only by the reader's
+///   register map (`Hw::wr`);
+/// - the trail (install-design §9.9) written only by `trail_w`, which starts by refusing anything
+///   outside its memory ([`LOADER_TRAIL_W`]);
 /// - no watchdog timeout armed (`WCR` written only with `regs::WCR_RESET_NOW`), no I2C, no
 ///   OCOTP named;
 /// - phase 4b: the SNVS named only in [`LOADER_SNVS_LINES`] (`SNVS_LPCR` written once, in
@@ -3204,6 +3229,11 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
     {
         r.fail(format!("{tag}: dram_copy() does not start by refusing anything outside DRAM"));
     }
+    if body_of("trail_w").first() != Some(&LOADER_TRAIL_W) {
+        r.fail(format!(
+            "{tag}: trail_w() does not start by refusing anything outside the trail's memory (`{LOADER_TRAIL_W}`)"
+        ));
+    }
     let reg_addr: Vec<&str> = code
         .iter()
         .skip_while(|l| !l.starts_with("(match self {"))
@@ -3214,10 +3244,10 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
     if reg_addr.is_empty() || !reg_addr.iter().all(|l| l.contains("=> regs::")) {
         r.fail(format!("{tag}: the Reg enum's addresses are not all regs:: constants: {reg_addr:?}"));
     }
-    let cmds: Vec<&str> =
-        code.iter().skip_while(|l| **l != "enum NandCmd {").skip(1).take_while(|l| **l != "}").copied().collect();
-    if cmds != ["Read0 = regs::NAND_READ0 as isize,", "ReadStart = regs::NAND_READSTART as isize,"] {
-        r.fail(format!("{tag}: the NAND commands are {cmds:?}: only READ0 and READSTART"));
+    if code.iter().any(|l| l.contains("enum NandCmd")) {
+        r.fail(format!(
+            "{tag}: hw.rs defines NAND commands: they are the reader's (gpmi.rs), READ0 and READSTART only"
+        ));
     }
     if !regs.contains("pub const NAND_READ0: u8 = 0x00;") || !regs.contains("pub const NAND_READSTART: u8 = 0x30;") {
         r.fail(format!("{tag}: regs.rs: NAND_READ0 must be 0x00 and NAND_READSTART 0x30"));
@@ -3227,8 +3257,11 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
         if let Some(n) = fn_name(l) {
             cur = n;
         }
-        if l.contains("Reg::GpmiData") && !l.starts_with("Reg::GpmiData =>") && cur != "cmd" && cur != "addr" {
-            r.fail(format!("{tag}: the NAND data register written in {cur}(): only cmd() and addr()"));
+        if l.contains("Reg::GpmiData")
+            && !l.starts_with("Reg::GpmiData =>")
+            && !(cur == "wr" && *l == "W::Data => w32(Reg::GpmiData, v),")
+        {
+            r.fail(format!("{tag}: the NAND data register written in {cur}(): only the reader's register map (Hw::wr: `W::Data => w32(Reg::GpmiData, v),`)"));
         }
         if l.contains("Reg::Wdog1Wcr") && !l.starts_with("Reg::Wdog1Wcr =>") && !l.contains("regs::WCR_RESET_NOW") {
             r.fail(format!("{tag}: WDOG1_WCR written otherwise than with WCR_RESET_NOW: `{l}`"));
@@ -3432,10 +3465,124 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
     }
     if r.is_ok() {
         r.ok(format!(
-            "{tag}: memory written only by {LOADER_WRITERS:?}; registers from the documented list; NAND commands READ0 and \
-             READSTART only; no watchdog timeout, I2C or fuse access; of the SNVS only LPCR |= DP_EN | TOP (power off); the \
+            "{tag}: memory written only by {LOADER_WRITERS:?} (the trail only inside its on-chip RAM words); registers \
+             from the documented list; the data register only through the reader's map; no watchdog timeout, I2C or fuse access; of the SNVS only LPCR |= DP_EN | TOP (power off); the \
              panel's bus only through the allow-listed panel::write; the breadcrumb in SRC_GPR3..8; the GPMI start-up as \
              listed, its blocks at the 6ULL's addresses and clocked first; GPMI_CTRL1_SET as listed; 4 + RESET reads only; Pr1sme's DRAM set-up only as a DCD"
+        ));
+    }
+    r
+}
+
+/// Check the loader's NAND reader (`platform/g2-loader/src/gpmi.rs`, `reader`) and the trail's
+/// memory (`src/trail.rs`, `trail`), install-design §9.9 (#97's hang: every path that touched the
+/// GPMI stalled the bus):
+/// - the NAND commands: an enum of exactly `READ0` and `READSTART`;
+/// - the data register written only in `cycle`, after a bounded wait for room in the FIFO
+///   (`STAT_FIFO_FULL` clear), and read only in `read_page`, once, right after a bounded wait for
+///   data (`STAT_FIFO_EMPTY` clear); the FIFO checked empty after every cycle;
+/// - every wait bounded (`wait`: `(0..TIMEOUT).any(`), no `loop` outside the tests;
+/// - nothing of the GPMI touched unless its clocks are on and it is out of reset (`running`, CTRL0
+///   read first), the clocks checked again before every page (`read_page`) and before `end`;
+/// - CTRL1_SET only as [`LOADER_READER_CTRL1_SET`];
+/// - the trail's memory as [`LOADER_TRAIL_LINES`].
+pub fn check_loader_reader(reader: &str, trail: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "loader NAND reader (src/gpmi.rs)";
+    // Code only, without the tests.
+    let src = reader.split("#[cfg(test)]").next().unwrap_or("");
+    let code: Vec<&str> = src.lines().map(str::trim).filter(|l| !l.starts_with("//")).collect();
+    let fn_name = |l: &str| {
+        let l = l.strip_prefix("pub ").unwrap_or(l);
+        l.strip_prefix("fn ").map(|rest| rest.split(['(', '<']).next().unwrap_or("").to_string())
+    };
+    let body_of = |name: &str| -> Vec<&str> {
+        code.iter()
+            .skip_while(|l| fn_name(l).as_deref() != Some(name))
+            .skip(1)
+            .take_while(|l| fn_name(l).is_none())
+            .copied()
+            .collect()
+    };
+    let cmds: Vec<&str> =
+        code.iter().skip_while(|l| **l != "pub enum NandCmd {").skip(1).take_while(|l| **l != "}").copied().collect();
+    if cmds != ["Read0 = regs::NAND_READ0 as isize,", "ReadStart = regs::NAND_READSTART as isize,"] {
+        r.fail(format!("{tag}: the NAND commands are {cmds:?}: only READ0 and READSTART"));
+    }
+    const ROOM: &str = "if !wait(&mut self.regs, regs::GPMI_STAT, STAT_FIFO_FULL, 0) {";
+    const DATA_W: &str = "self.regs.wr(W::Data, byte);";
+    const DATA: &str = "if !wait(&mut self.regs, regs::GPMI_STAT, STAT_FIFO_EMPTY, 0) {";
+    const DATA_R: &str = "let w = self.regs.rd(regs::GPMI_DATA);";
+    const EMPTY: &str = "if self.regs.rd(regs::GPMI_STAT) & STAT_FIFO_EMPTY == 0 {";
+    let mut cur = String::new();
+    let (mut writes, mut reads) = (0, 0);
+    for (i, l) in code.iter().enumerate() {
+        if let Some(n) = fn_name(l) {
+            cur = n;
+        }
+        if l.contains("W::Data") && !l.starts_with("W::Data =>") && !l.starts_with("Data,") {
+            writes += 1;
+            let before: Vec<&str> = code[..i].iter().rev().take_while(|x| fn_name(x).is_none()).copied().collect();
+            let after: Vec<&str> = code[i + 1..].iter().take_while(|x| fn_name(x).is_none()).copied().collect();
+            if cur != "cycle" || *l != DATA_W || !before.contains(&ROOM) || !after.contains(&EMPTY) {
+                r.fail(format!(
+                    "{tag}: the data register written in {cur}() as `{l}`: only `{DATA_W}` in cycle(), after `{ROOM}`, \
+                     the FIFO checked empty after (`{EMPTY}`)"
+                ));
+            }
+        }
+        if l.contains("regs::GPMI_DATA") && (l.contains("rd(") || l.contains("r32(")) {
+            reads += 1;
+            let near: Vec<&str> = code[i.saturating_sub(6)..i].to_vec();
+            if cur != "read_page" || *l != DATA_R || !near.contains(&DATA) {
+                r.fail(format!(
+                    "{tag}: the data register read in {cur}() as `{l}`: only `{DATA_R}` in read_page(), right after \
+                     `{DATA}`"
+                ));
+            }
+        }
+        if l.starts_with("loop") || l.contains(" loop {") {
+            r.fail(format!("{tag}: an unbounded `loop` in {cur}()"));
+        }
+        if l.contains("W::Ctrl1Set") && !l.starts_with("W::Ctrl1Set =>") && !l.starts_with("Ctrl1Set,") {
+            let prev = if i > 0 { code[i - 1] } else { "" };
+            if cur != "end" || [prev, *l] != LOADER_READER_CTRL1_SET {
+                r.fail(format!("{tag}: CTRL1_SET written in {cur}() otherwise than {LOADER_READER_CTRL1_SET:?}"));
+            }
+        }
+    }
+    if writes != 1 || reads != 1 {
+        r.fail(format!("{tag}: the data register written {writes} and read {reads} times (once each)"));
+    }
+    if !body_of("wait").iter().any(|l| l.starts_with("(0..TIMEOUT).any(")) {
+        r.fail(format!("{tag}: wait() is not bounded by TIMEOUT"));
+    }
+    let running = body_of("running");
+    if running.first() != Some(&"clocked(r) && {")
+        || running.get(2) != Some(&"r.rd(regs::GPMI_CTRL0) & (SFTRST | CLKGATE) == 0")
+    {
+        r.fail(format!("{tag}: running() must check the clocks, then read CTRL0 first: {running:?}"));
+    }
+    if body_of("open").first() != Some(&"if !running(&mut regs) {") {
+        r.fail(format!("{tag}: Gpmi::open() does not start with `if !running(&mut regs) {{`"));
+    }
+    if !body_of("read_page").iter().any(|l| l.starts_with("if !clocked(&mut self.regs) ||")) {
+        r.fail(format!("{tag}: read_page() does not check the clocks before the page"));
+    }
+    if !body_of("end").first().is_some_and(|l| l.starts_with("if !clocked(&mut self.regs) ||")) {
+        r.fail(format!("{tag}: end() does not check the clocks first"));
+    }
+    let t: Vec<&str> = trail.lines().map(str::trim).collect();
+    for want in LOADER_TRAIL_LINES {
+        if !t.contains(want) {
+            r.fail(format!("loader trail (src/trail.rs): `{want}` not found"));
+        }
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: READ0 and READSTART only; the data register written once, after room in the FIFO, and read once, \
+             after data in it; every wait bounded; nothing touched before the clocks and CTRL0 say so; the trail \
+             between the stack and the ROM's data"
         ));
     }
     r

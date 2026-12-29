@@ -677,6 +677,9 @@ bad-block marker byte back, which corrupts two bytes per page of the loader as t
 
 ### After a failure or a hang: the breadcrumb
 
+(After a black screen, see [the trail](#the-black-screen-9798-the-trail): 2 + RESET, then
+`read-crumbs.sh --trail`.)
+
 The loader notes what it was doing in six registers of the reset controller (`SRC_GPR3..8`), which a
 warm reset keeps. Every way the loader itself ends in the USB loading mode is a warm reset: 2 held,
 4 held, 5 held, and every failure of HP's start. Then, **before pressing anything**, run
@@ -727,6 +730,49 @@ way the same day, started HP. What differs on the no-key path, and what this PR 
    loading mode instead, so it is after the jump. Then 2 + RESET, `uninstall.sh`, back to 1.
 4. **4 + RESET**: the GPMI facts ([below](#the-gpmi-facts-4--reset)), `read-crumbs.sh --gpmi-facts`.
 5. 3 + RESET (the menu), as in phase 4b's list.
+
+### The black screen (#97/#98): the trail
+
+**What happened** (2026-12-29): with the #97/#98 loader installed, RESET with no key, 4 + RESET and
+5 + RESET gave a black screen and nothing on USB; 2 + RESET worked. The loader's own NAND reader ran
+on a NAND boot for the first time (every earlier version had its configuration refused there, so
+the ROM started HP: `install-design.md` §9.8, §9.9) and stalled the chip's bus: no error, no USB
+mode, and RESET (a power-on reset here) erased the breadcrumb.
+
+**This loader** never makes a NAND-controller access that can stall (a failure gives the USB
+loading mode with its breadcrumb), and keeps a **trail** of where it was in the on-chip RAM, which a
+RESET does not clear while the battery is in: after a black screen, **2 + RESET** shows the stalled
+start's last steps.
+
+**Safe mode meanwhile** (HP OS as with #90's loader, the NAND reader not used with no key): from
+the USB loading mode, `uninstall.sh --backup …`, then `install.sh --backup … --no-ramboot
+--untested-loader --hp-start rom`. RESET with no key: HP OS through the ROM's own secondary boot.
+
+**`reboot -h` (Restart to HP OS) gave a white screen** with `--hp-start rom`: Linux's restart is a
+warm reset, which leaves the DRAM controller set up, and HP's DCD then ran over it. This loader
+does a cold reset first in that case (one more short black moment, then HP). Test it after the
+install: start Pr1sme (or the install kit), `reboot -h`: HP OS must start.
+
+**The test of this loader** (each step from the USB loading mode: 2 + RESET, or Pr1sme's):
+
+1. `tools/g2/install/uninstall.sh --backup ~/.local/share/pr1sme/backups/ABCD-…`, then
+   `tools/g2/install/install.sh --backup … --no-ramboot --untested-loader` (the RAM test cannot show
+   a NAND boot). Type `INSTALL LOADER`; `INSTALLED`.
+2. **4 + RESET** (hold 4, press RESET, keep 4 a second). Expected: `lsusb` shows `15a2:0080`; run
+   `tools/g2/install/read-crumbs.sh --gpmi-facts --trail` and send the output (if 4 was read as 4,
+   the facts; if `SRC_GPR3` has the "P1" mark instead, 4 was not seen as 4: the breadcrumb says
+   which choice was made).
+3. **5 + RESET** (the dry run): `lsusb` shows `15a2:0080`; `read-crumbs.sh --trail`; send it
+   (`last step: 18` = HP's image read completely, only the jump left; `error: 0x3x` = the reader
+   failed, the `GPMI:` line and the trail say where).
+4. **RESET with no key**: HP OS, or a black screen. Then **`reboot -h`** from Pr1sme or the install
+   kit: HP OS (through a cold reset).
+5. **After any black (or white) screen**: hold **2**, press RESET, keep 2 a second; `lsusb` shows
+   `15a2:0080`. Then `tools/g2/install/read-crumbs.sh --trail` **before anything else**, and send
+   all of it: `the previous start's trail ... its LAST event: 0x0180xxxx about to access GPMI_...`
+   names the register the stalled start was waiting on (or `DRAM`/`MMDC`: HP's DCD or its copy;
+   `step 9 jumped to HP`: the stall is in HP's own start). `trail at 0x0090F900: no trail` means the
+   on-chip RAM did not keep it across the RESET (then the breadcrumb's words 3..5 are all there is).
 
 ### The GPMI facts (4 + RESET)
 

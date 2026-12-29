@@ -73,7 +73,9 @@ fn be16(b: &[u8], at: usize) -> usize {
     u16::from_be_bytes([b[at], b[at + 1]]) as usize
 }
 fn be32(b: &[u8], at: usize) -> u32 {
-    u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+    // One bounds check, not four (the first stage's 9 pages).
+    let w: [u8; 4] = b[at..at + 4].try_into().unwrap_or([0; 4]);
+    u32::from_be_bytes(w)
 }
 
 /// The address is allowed for an access of `width` bytes.
@@ -94,7 +96,7 @@ fn width_of(param: u8) -> Option<u8> {
 /// One walk over the commands; `run` = `Some(bus)` executes them. (One function for both, not
 /// one per bus type: the loader's image stays small.)
 fn walk(dcd: &[u8], mut run: Option<&mut dyn Bus>, limit: u32) -> Result<Summary, DcdError> {
-    if dcd.len() < 4 || dcd[0] != 0xD2 || !(0x40..=0x41).contains(&dcd[3]) || be16(dcd, 1) != dcd.len() {
+    if dcd.len() < 4 || dcd[0] != 0xD2 || dcd[3] & !1 != 0x40 || be16(dcd, 1) != dcd.len() {
         return Err(DcdError::Format);
     }
     let mut s = Summary::default();

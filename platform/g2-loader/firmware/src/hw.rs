@@ -6,6 +6,10 @@
 //! `tools/g2/check` (`check_loader_source`) holds this file to that: `write_volatile` appears in
 //! those functions only.
 //!
+//! The NAND reader's register protocol is `prisme_g2_loader::gpmi` (no access that can stall the
+//! bus, host-tested against a simulated controller); this file maps its registers ([`Hw`]) and
+//! keeps the trail (`prisme_g2_loader::trail`, the on-chip RAM, written only by [`trail_w`]).
+//!
 //! Untested on hardware: the KPP scan and the GPMI reads below are written from the i.MX6ULL
 //! reference manual's register descriptions and Linux's drivers (`imx_keypad.c`,
 //! `gpmi-nand`), not run on a G2 yet. The loader proves its NAND reader before trusting it
@@ -23,8 +27,8 @@ use prisme_g2_loader::dcd::{self, Bus};
 use prisme_g2_loader::display::{self, lcdif, panel};
 use prisme_g2_loader::image::{DRAM_END, DRAM_START};
 use prisme_g2_loader::keys::{Matrix, COLS, ROWS};
-use prisme_g2_loader::page::RAW;
 use prisme_g2_loader::regs;
+use prisme_g2_loader::trail;
 
 /// The registers the loader writes (addresses: `prisme_g2_loader::regs`).
 #[derive(Clone, Copy)]
@@ -269,7 +273,9 @@ pub fn crumb(word: usize, v: u32) {
 /// The step, with the magic and the flags.
 #[inline(never)]
 pub fn crumb_step(step: u32) {
-    crumb(crumb::STEP, crumb::MAGIC | FLAGS.load(core::sync::atomic::Ordering::Relaxed) | step);
+    let v = crumb::MAGIC | FLAGS.load(core::sync::atomic::Ordering::Relaxed) | step;
+    mark(v);
+    crumb(crumb::STEP, v);
 }
 
 /// A breadcrumb word as it is now (also as the previous start left it, before `crumbs_clear`).
@@ -282,6 +288,61 @@ pub fn crumbs_clear() {
     for w in 0..regs::CRUMB_GPRS.len() {
         crumb(w, 0);
     }
+}
+
+// --- The trail: where a start stopped, in the on-chip RAM (`prisme_g2_loader::trail`) ---------------
+
+/// Writes one word of the trail's memory, only inside `trail::BASE..trail::END` (above the first
+/// stage's stack, below the ROM's data at 0x00910000): the loader's only write to the on-chip RAM
+/// outside its own image, `.bss` and stack.
+#[inline(never)]
+pub fn trail_w(addr: u32, v: u32) {
+    if !(trail::BASE..trail::END).contains(&addr) || !addr.is_multiple_of(4) {
+        return;
+    }
+    // SAFETY: a word of the trail's memory (checked above), used by nothing else.
+    unsafe { write_volatile(addr as usize as *mut u32, v) }
+}
+
+/// One event of the trail: what the loader is about to access, or its step
+/// (`prisme_g2_loader::trail`); the same event twice in a row once.
+#[inline(never)]
+pub fn mark(v: u32) {
+    let n = r32(trail::COUNT);
+    if n != 0 && r32(trail::slot(n - 1)) == v {
+        return;
+    }
+    trail_w(trail::slot(n), v);
+    trail_w(trail::COUNT, n + 1);
+}
+
+/// At entry: the previous start's trail (if it holds the magic) copied to `trail::PREV`, then a
+/// new, empty trail.
+pub fn trail_begin() {
+    if r32(trail::BASE) == trail::MAGIC {
+        for k in 0..trail::WORDS as u32 {
+            trail_w(trail::PREV + 4 * k, r32(trail::BASE + 4 * k));
+        }
+    }
+    for k in 1..4 {
+        trail_w(trail::BASE + 4 * k, 0);
+    }
+    trail_w(trail::BASE, trail::MAGIC);
+}
+
+/// 2 + RESET, before the USB loading mode: the previous start's trail, if it holds the magic, in
+/// the breadcrumb's words 3..5 (`trail::summary`: its last two events, its count and the page's
+/// progress), and the copy marked shown (so a later start does not show it again).
+pub fn trail_report() {
+    let p = |k: u32| r32(trail::PREV + 4 * k);
+    if p(0) != trail::MAGIC {
+        return;
+    }
+    let n = p(1);
+    crumb(crumb::KEYS, p(trail::back_word(n, 0)));
+    crumb(crumb::GPR10_AT_ENTRY, p(trail::back_word(n, 1)));
+    crumb(crumb::PREVIOUS, trail::summary_word(n, p(2)));
+    trail_w(trail::PREV, trail::SHOWN);
 }
 
 // --- KPP: the keypad -----------------------------------------------------------------------------
@@ -390,71 +451,49 @@ pub fn keys_word(choice: u32, m: &Matrix, scan: u32) -> u32 {
     choice | (prisme_g2_loader::keys::count(m).min(15) << 8) | scan
 }
 
-// --- GPMI: raw page reads, by programmed I/O -------------------------------------------------------
+// --- GPMI: raw page reads (the reader: `prisme_g2_loader::gpmi`) ------------------------------------
 
-const CTRL0_RUN: u32 = 1 << 29;
-const CTRL0_LOCK_CS: u32 = 1 << 27;
-const CTRL0_WRITE: u32 = 0 << 24;
-const CTRL0_READ: u32 = 1 << 24;
-const CTRL0_WAIT_READY: u32 = 3 << 24;
-const CTRL0_WORD8: u32 = 1 << 23;
-const CTRL0_CLE: u32 = 1 << 17;
-const CTRL0_ALE: u32 = 2 << 17;
-const CTRL1_DEV_RESET: u32 = 1 << 3; // 1 = write-protect pin released
-const ECCCTRL_ENABLE: u32 = 1 << 12;
-const STAT_FIFO_EMPTY: u32 = 1 << 2;
-const STAT_READY_CS0: u32 = 1 << 24;
-/// The mxs blocks' soft reset and clock gate (CTRL0 of the GPMI, CTRL of the BCH).
-const SFTRST: u32 = 1 << 31;
-const CLKGATE: u32 = 1 << 30;
+use prisme_g2_loader::gpmi::{self as reader, Regs, TIMEOUT, W};
+#[cfg(feature = "ramtest")]
+use prisme_g2_loader::gpmi::{CLKGATE, CTRL1_DEV_RESET, SFTRST};
 
-/// The only NAND commands the loader can send.
-#[derive(Clone, Copy)]
-enum NandCmd {
-    Read0 = regs::NAND_READ0 as isize,
-    ReadStart = regs::NAND_READSTART as isize,
+/// The GPMI's registers for the reader (`prisme_g2_loader::gpmi`, which never makes an access
+/// that can stall the bus; install-design §9.9), each access it is about to make marked in the
+/// trail.
+pub struct Hw;
+
+impl Regs for Hw {
+    fn rd(&mut self, addr: u32) -> u32 {
+        r32(addr)
+    }
+
+    fn wr(&mut self, w: W, v: u32) {
+        mark(w.addr());
+        match w {
+            W::Ctrl0 => w32(Reg::GpmiCtrl0, v),
+            W::Ctrl1Set => w32(Reg::GpmiCtrl1Set, v),
+            W::Ctrl1Clr => w32(Reg::GpmiCtrl1Clr, v),
+            W::EccctrlSet => w32(Reg::GpmiEccctrlSet, v),
+            W::EccctrlClr => w32(Reg::GpmiEccctrlClr, v),
+            W::Data => w32(Reg::GpmiData, v),
+        }
+    }
+
+    fn mark(&mut self, v: u32) {
+        mark(v);
+    }
+
+    fn progress(&mut self, bytes: u32) {
+        trail_w(trail::PROGRESS, bytes);
+    }
 }
 
-/// How the GPMI's 32-bit data register delivers bytes in 8-bit mode (to be confirmed on
-/// hardware; the self-test picks the one that reads the loader's own page back).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Packing {
-    /// Four bytes per 32-bit read, the first in the low byte.
-    Four,
-    /// One byte per read.
-    One,
-}
-
-/// The NAND, read raw through the GPMI by programmed I/O: READ0, five address cycles,
-/// READSTART, wait for ready, read 2112 bytes. Created by [`Gpmi::begin`], which asserts the
-/// write-protect pin and turns the BCH engine off; [`Gpmi::end`] puts CTRL1 and ECCCTRL back.
-pub struct Gpmi {
-    ctrl1: u32,
-    eccctrl: u32,
-    pub packing: Packing,
-    /// Why the last read failed (`boot::outcome::BUSY` .. `BUSY_AFTER`), and GPMI_STAT then.
-    fault: u32,
-    pub stat: u32,
-    /// Bytes the last read got from the data register before it stopped.
-    pub got: u32,
-}
-
-const TIMEOUT: u32 = 200_000;
-
-fn wait_idle() -> bool {
-    (0..TIMEOUT).any(|_| r32(regs::GPMI_CTRL0) & CTRL0_RUN == 0)
-}
+/// The NAND reader.
+pub type Gpmi = reader::Gpmi<Hw>;
 
 /// Whether the GPMI's clocks and its bus's (APBH) are on: only then are its registers read.
 fn gpmi_clocked() -> bool {
-    let g = r32(regs::CCM_CCGR4) >> 24;
-    (0..4).all(|k| (g >> (2 * k)) & 3 != 0) && r32(regs::CCM_CCGR0) & regs::CCGR0_APBHDMA != 0
-}
-
-/// Whether the ROM left the GPMI running (its NAND boot, which uses the APBH-DMA): its clocks and
-/// its bus's on, out of reset.
-fn gpmi_running() -> bool {
-    gpmi_clocked() && r32(regs::GPMI_CTRL0) & (SFTRST | CLKGATE) == 0
+    reader::clocked(&mut Hw)
 }
 
 /// The blocks [`stmp_reset`] resets (the RAM-test start-up).
@@ -509,12 +548,11 @@ fn stmp_reset(block: Block) -> Result<(), u32> {
 /// boot it is not, install-design §9.5), the GPMI's and the BCH's block resets; CTRL1 =
 /// `regs::RAMTEST_CTRL1` (Linux's bits by default), the timing (`regs::RAMTEST_TIMING0/1`; TIMING2,
 /// the synchronous modes', stays at its reset value as Linux leaves it). The write-protect pin stays asserted (DEV_RESET clear). Never
-/// after the ROM's NAND boot (the controller is running then). Run again before the second way
-/// of reading when the first left the controller stuck ([`gpmi_unstick`]). The clock gates of the
-/// three blocks are read back on before any of them is touched (`regs::GPMI_BLOCKS`; RAM test 3,
+/// after the ROM's NAND boot (the controller is running then). The clock gates of the three blocks are read back on before any of them is touched (`regs::GPMI_BLOCKS`; RAM test 3,
 /// install-design §9.7: #96 wrote the APBH-DMA at a wrong address). `Err`: the breadcrumb's code
 /// 0x22..0x27, 0x29 (the APBH-DMA's reset), 0x2A (a gate did not read back on).
 #[cfg(feature = "ramtest")]
+#[inline(never)] // (its own symbol: crumbs.py --elf names an exception in it)
 fn gpmi_start() -> Result<(), u32> {
     if r32(regs::ANALOG_PLL_SYS) & regs::PLL_LOCK == 0 || r32(regs::ANALOG_PFD_528) & regs::PFD2_CLKGATE != 0 {
         return Err(0x26);
@@ -548,31 +586,33 @@ fn gpmi_start() -> Result<(), u32> {
     Ok(())
 }
 
-/// The RAM-test build, after the first way of reading failed: if that left a transfer running
-/// (CTRL0 RUN stuck: no data came), the start-up again (block resets included), so that the
-/// second way is a real test and not "busy at the first command" (RAM test 2, install-design
-/// §9.5). `false`: it did not come back (the second way is not tried).
-#[cfg(feature = "ramtest")]
-pub fn gpmi_unstick() -> bool {
-    r32(regs::GPMI_CTRL0) & CTRL0_RUN == 0 || gpmi_start().is_ok()
-}
-
 /// The RAM-test build's evidence of a read that stopped in the controller: `GPMI_DEBUG2` (the
 /// main and pin state machines, the BCH data handshake) and `GPMI_DEBUG3` (the device and APB
-/// word counters).
+/// word counters). Only if the GPMI is still clocked.
 #[cfg(feature = "ramtest")]
 pub fn gpmi_debug() -> (u32, u32) {
-    // (Only after a read: the start-up proved the GPMI clocked.)
+    if !gpmi_clocked() {
+        return (0, 0);
+    }
+    mark(regs::GPMI_DEBUG2);
     (r32(regs::GPMI_DEBUG2), r32(regs::GPMI_DEBUG3))
 }
 
 /// 4 + RESET: the ROM's GPMI set-up as the loader finds it (nothing of the GPMI, the APBH-DMA or
 /// their clocks has been touched yet), into `SRC_GPR3..8` (`evidence::gpmi_facts`): reads only,
-/// of the GPMI and the APBH only if their clocks are on. Then the caller's USB loading mode.
+/// of the GPMI and the APBH only if their clocks are on, of the GPMI's other registers only if
+/// its CTRL0 says it is out of reset (CTRL0 is read first); each address marked in the trail
+/// first. Then the caller's USB loading mode.
 pub fn gpmi_facts() {
-    let on = gpmi_clocked();
+    // CTRL0 first (reader::running): the GPMI's and the APBH's registers only if it is clocked
+    // and out of reset.
+    let on = reader::running(&mut Hw);
     for (i, a) in regs::GPMI_FACTS.iter().enumerate() {
-        crumb(i, if on || *a == regs::CCM_CS2CDR { r32(*a) } else { prisme_g2_loader::evidence::FACT_GATED });
+        let read = on || *a == regs::CCM_CS2CDR;
+        if read {
+            mark(*a);
+        }
+        crumb(i, if read { r32(*a) } else { prisme_g2_loader::evidence::FACT_GATED });
     }
 }
 
@@ -591,133 +631,31 @@ pub fn gpmi_evidence(stat: u32) {
     crumb(crumb::GPR10_AT_ENTRY, g);
 }
 
-impl Gpmi {
-    /// `None` when the controller does not become usable. After the ROM's NAND boot it is running
-    /// and nothing is changed but the two bits [`Gpmi::end`] puts back; otherwise (the loader came
-    /// over USB: a RAM test) [`gpmi_start`] first.
-    ///
-    /// The state found is recorded in the breadcrumb's flags (`evidence::GPMI_*`); `Err`: the
-    /// breadcrumb's code (0x22..0x28).
-    pub fn begin() -> Result<Gpmi, u32> {
-        use prisme_g2_loader::evidence::{GPMI_CLOCKED, GPMI_IN_RESET};
-        if gpmi_clocked() {
-            crumb_flags(GPMI_CLOCKED);
-        }
-        if !gpmi_running() {
-            if gpmi_clocked() {
-                crumb_flags(GPMI_IN_RESET);
-            }
-            // Only the RAM-test build has the start-up: the production build runs only after the
-            // ROM's NAND boot, which leaves the controller running (as 4a: not usable otherwise).
-            #[cfg(not(feature = "ramtest"))]
-            return Err(0x20);
-            #[cfg(feature = "ramtest")]
-            {
-                crumb_flags(prisme_g2_loader::evidence::GPMI_STARTED);
-                gpmi_start()?;
-            }
-        }
-        let ctrl1 = r32(regs::GPMI_CTRL1);
-        let eccctrl = r32(regs::GPMI_ECCCTRL);
-        if !wait_idle() {
-            return Err(0x28);
-        }
-        // The write-protect pin asserted while the loader reads; the BCH engine off (raw).
-        w32(Reg::GpmiCtrl1Clr, CTRL1_DEV_RESET);
-        w32(Reg::GpmiEccctrlClr, ECCCTRL_ENABLE);
-        Ok(Gpmi { ctrl1, eccctrl, packing: Packing::Four, fault: 0, stat: 0, got: 0 })
+/// The NAND reader, if the controller is usable. After the ROM's NAND boot it is running and
+/// nothing is changed but the two bits [`reader::Gpmi::end`] puts back; otherwise (the loader came
+/// over USB: a RAM test) [`gpmi_start`] first. The state found is recorded in the breadcrumb's
+/// flags (`evidence::GPMI_*`); `Err`: the breadcrumb's code (0x20, 0x22..0x2A).
+pub fn gpmi_begin() -> Result<Gpmi, u32> {
+    use prisme_g2_loader::evidence::{GPMI_CLOCKED, GPMI_IN_RESET};
+    let clocked = gpmi_clocked();
+    if clocked {
+        crumb_flags(GPMI_CLOCKED);
     }
-
-    /// Puts the two bits [`Gpmi::begin`] changed back as the ROM left them: the write-protect
-    /// pin (CTRL1 DEV_RESET) and the BCH engine's enable (ECCCTRL).
-    pub fn end(&mut self) {
-        let _ = wait_idle();
-        if self.ctrl1 & CTRL1_DEV_RESET != 0 {
-            w32(Reg::GpmiCtrl1Set, CTRL1_DEV_RESET);
+    if !reader::running(&mut Hw) {
+        if clocked {
+            crumb_flags(GPMI_IN_RESET);
         }
-        if self.eccctrl & ECCCTRL_ENABLE != 0 {
-            w32(Reg::GpmiEccctrlSet, ECCCTRL_ENABLE);
+        // Only the RAM-test build has the start-up: the production build runs only after the
+        // ROM's NAND boot, which leaves the controller running (as 4a: not usable otherwise).
+        #[cfg(not(feature = "ramtest"))]
+        return Err(0x20);
+        #[cfg(feature = "ramtest")]
+        {
+            crumb_flags(prisme_g2_loader::evidence::GPMI_STARTED);
+            gpmi_start()?;
         }
     }
-
-    fn cmd(c: NandCmd) -> bool {
-        w32(Reg::GpmiCtrl0, CTRL0_RUN | CTRL0_LOCK_CS | CTRL0_WORD8 | CTRL0_CLE | CTRL0_WRITE | 1);
-        w32(Reg::GpmiData, c as u32);
-        wait_idle()
-    }
-
-    fn addr(b: u8) -> bool {
-        w32(Reg::GpmiCtrl0, CTRL0_RUN | CTRL0_LOCK_CS | CTRL0_WORD8 | CTRL0_ALE | CTRL0_WRITE | 1);
-        w32(Reg::GpmiData, u32::from(b));
-        wait_idle()
-    }
-
-    /// One raw page; 0, or why not (`boot::outcome::BUSY` .. `BUSY_AFTER`).
-    fn read_page(&mut self, page: u32, raw: &mut [u8; RAW]) -> u32 {
-        use prisme_g2_loader::boot::outcome;
-        if !wait_idle() {
-            return outcome::BUSY;
-        }
-        // READ0, column 0 (2 cycles), row (3 cycles), READSTART.
-        let ok = Self::cmd(NandCmd::Read0)
-            && Self::addr(0)
-            && Self::addr(0)
-            && Self::addr(page as u8)
-            && Self::addr((page >> 8) as u8)
-            && Self::addr((page >> 16) as u8)
-            && Self::cmd(NandCmd::ReadStart);
-        if !ok {
-            return outcome::BUSY;
-        }
-        spin(200); // tWB: the chip goes busy
-        w32(Reg::GpmiCtrl0, CTRL0_RUN | CTRL0_WORD8 | CTRL0_WAIT_READY);
-        if !wait_idle() || !(0..TIMEOUT).any(|_| r32(regs::GPMI_STAT) & STAT_READY_CS0 != 0) {
-            return outcome::NOT_READY;
-        }
-        w32(Reg::GpmiCtrl0, CTRL0_RUN | CTRL0_WORD8 | CTRL0_READ | RAW as u32);
-        let mut i = 0;
-        while i < RAW {
-            if !(0..TIMEOUT).any(|_| r32(regs::GPMI_STAT) & STAT_FIFO_EMPTY == 0) {
-                #[cfg(feature = "ramtest")]
-                {
-                    self.got = i as u32;
-                }
-                return outcome::NO_DATA;
-            }
-            let w = r32(regs::GPMI_DATA);
-            match self.packing {
-                Packing::Four => {
-                    for k in 0..4 {
-                        raw[i + k] = (w >> (8 * k)) as u8;
-                    }
-                    i += 4;
-                }
-                Packing::One => {
-                    raw[i] = w as u8;
-                    i += 1;
-                }
-            }
-        }
-        if wait_idle() {
-            0
-        } else {
-            outcome::BUSY_AFTER
-        }
-    }
-}
-
-impl prisme_g2_loader::boot::Nand for Gpmi {
-    fn read_raw(&mut self, page: u32, raw: &mut [u8; RAW]) -> bool {
-        self.fault = self.read_page(page, raw);
-        if self.fault != 0 {
-            self.stat = r32(regs::GPMI_STAT);
-        }
-        self.fault == 0
-    }
-
-    fn fault(&self) -> u32 {
-        self.fault
-    }
+    reader::Gpmi::open(Hw)
 }
 
 // --- HP's DCD and image: the SoC bus, limited --------------------------------------------------------
@@ -731,6 +669,7 @@ impl Bus for SocBus {
         if !dcd::allowed(addr, width) {
             return 0;
         }
+        mark(addr);
         // SAFETY: an allowed DCD address (a register of CCM, IOMUXC, MMDC, or DRAM), aligned.
         unsafe {
             match width {
@@ -756,6 +695,7 @@ fn dcd_write(addr: u32, width: u8, value: u32) {
     if !dcd::allowed(addr, width) {
         return;
     }
+    mark(addr);
     // SAFETY: an allowed DCD address, aligned to its width (dcd::allowed).
     unsafe {
         match width {
@@ -778,6 +718,7 @@ fn dram_copy(addr: u32, data: &[u8]) {
     if addr < DRAM_START || u64::from(addr) + data.len() as u64 > DRAM_END {
         return;
     }
+    mark(addr);
     for (i, b) in data.iter().enumerate() {
         // SAFETY: inside DRAM (checked above), set up by HP's DCD just before.
         unsafe { write_volatile((addr as usize + i) as *mut u8, *b) }
@@ -806,10 +747,16 @@ pub fn take_secondary_flag() -> bool {
 pub fn hp_once_reset() -> ! {
     w32(Reg::SrcGpr9, regs::HP_ONCE);
     w32(Reg::SrcGpr10, r32(regs::SRC_GPR10) & !(regs::GPR10_BMODE | regs::GPR10_PERSIST_SECONDARY));
-    w32(Reg::SrcScr, r32(regs::SRC_SCR) & !regs::SCR_WARM_RESET);
-    loop {
-        w16(Reg::Wdog1Wcr, regs::WCR_RESET_NOW);
-        spin(100_000);
+    wdog_reset_as(0)
+}
+
+/// Whether the DRAM controller is set up (`MMDC_MDCTL` SDE_0; read only, and only with its clock
+/// on): the chip came from a warm reset after HP, Pr1sme or a DCD ran (Linux's `reboot`), not from
+/// a power-on or cold reset.
+pub fn mmdc_live() -> bool {
+    r32(regs::CCM_CCGR3) & regs::CCGR3_MMDC_IPG != 0 && {
+        mark(regs::MMDC_MDCTL);
+        r32(regs::MMDC_MDCTL) & regs::MDCTL_SDE0 != 0
     }
 }
 
@@ -833,7 +780,14 @@ pub fn reset_reading(src: ResetSource) -> u32 {
 }
 
 fn wdog_reset() -> ! {
-    w32(Reg::SrcScr, r32(regs::SRC_SCR) | regs::SCR_WARM_RESET);
+    wdog_reset_as(regs::SCR_WARM_RESET)
+}
+
+/// The watchdog's reset now, warm (`SRC_SCR` warm_rst_enable set: SRC_GPR9/10 and the DRAM
+/// controller kept) or cold (cleared: the DRAM controller back in its reset state).
+#[inline(never)]
+fn wdog_reset_as(warm: u32) -> ! {
+    w32(Reg::SrcScr, (r32(regs::SRC_SCR) & !regs::SCR_WARM_RESET) | warm);
     loop {
         w16(Reg::Wdog1Wcr, regs::WCR_RESET_NOW);
         spin(100_000);
@@ -849,8 +803,13 @@ pub fn usb_mode() -> ! {
 }
 
 /// The ROM's own secondary boot after a warm reset: `SRC_GPR10 |= bit 30` (U-Boot `bmode
-/// secondary`); the ROM boots Firmware 2 of the FCB, HP's firmware 1, with its own NAND driver.
+/// secondary`), `SRC_GPR9` cleared; the ROM boots Firmware 2 of the FCB, HP's firmware 1, with its
+/// own NAND driver. (Never with the DRAM controller still set up: `start_hp` does a cold reset
+/// first, install-design §9.9.)
 pub fn secondary_boot() -> ! {
+    // (GPR9 as at power-on: a serial downloader's 0x20 left by an earlier USB loading mode, or
+    // anything else, is not HP's to see; install-design §9.9.)
+    w32(Reg::SrcGpr9, 0);
     w32(Reg::SrcGpr10, (r32(regs::SRC_GPR10) & !regs::GPR10_BMODE) | regs::GPR10_PERSIST_SECONDARY);
     wdog_reset()
 }
