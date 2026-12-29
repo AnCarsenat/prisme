@@ -258,6 +258,12 @@ cpsr=$(sed 's/.*cpsr=\([0-9a-f]*\).*/\1/' <<<"$line"); sctlr=$(sed 's/.*sctlr=\(
 [ $((0x$cpsr & 0xdf)) = $((0xd3)) ] && ok "entered in SVC mode, IRQ and FIQ masked (cpsr $cpsr)" || bad "cpsr $cpsr"
 [ $((0x$sctlr & 0x5)) = 0 ] && ok "MMU and data cache off (sctlr $sctlr)" || bad "sctlr $sctlr"
 grep -q "r0-r3=00000000" <<<"$line" && ok "r0..r3 zero" || bad "r0..r3"
+# What HP finds in SRC_GPR3..8: zero but GPR8, the loader's record (evidence::record: tag 0xA,
+# firmware 1, step 9 "jumped", choice 1, no key), which the next start keeps as "the previous".
+gprs=$(sed 's/.*gpr3-8=//' <<<"$line")
+[ "$gprs" = "00000000,00000000,00000000,00000000,00000000,a1000109" ] &&
+    ok "HP finds SRC_GPR3..7 zero and SRC_GPR8 = the loader's record a1000109 (it started HP's firmware 1 itself)" ||
+    bad "SRC_GPR3..8 at HP's entry: $gprs"
 console t1 | grep -q "self-test ok" && ok "the self-test read the loader's own page back from the NAND first" || bad "self-test"
 
 run t1e "$D/iE.chip" "$D/iA/loader.img" $NONE 0 0
@@ -280,7 +286,7 @@ for k in 2; do
     [ "$(res "u$k" state)" = reset ] && [ "$g9" = 0x00000020 ] && [ $((g10 & (1 << 28))) != 0 ] && [ $((g10 & (1 << 30))) = 0 ] &&
         ok "key $k: warm reset with SRC_GPR9 = $g9, SRC_GPR10 = $g10 (bit 28: the ROM's serial downloader)" ||
         { bad "key $k: state $(res "u$k" state) GPR9 $g9 GPR10 $g10"; console "u$k"; }
-    [ "$step" = "$(step 3)" ] && [ "$choice" = 0x00000003 ] && ! console "u$k" | grep -q "self-test" &&
+    [ "$step" = "$(step 3)" ] && [ $((choice & 0xfff)) = $((0x103)) ] && ! console "u$k" | grep -q "self-test" &&
         ok "key $k: no NAND read before the USB mode (breadcrumb in SRC_GPR3/4: step $step, choice $choice)" || bad "key $k breadcrumb $step $choice"
     stack_ok "u$k"
 done
@@ -334,9 +340,10 @@ run mz "$D/iZ.chip" "$D/iZ/loader.img" "$K3" 0 0
     ok "installed without a menu image: 3 gives the USB loading mode at once, as in 4a (error 0x11), no NAND read" ||
     { bad "no menu image: $(res mz words)"; console mz; }
 run md "$D/iD.chip" "$D/iA/loader.img" "$K3" 0 0
-[ "$(res md state)" = reset ] && [ "$(word md 1)" = 0x00000020 ] && [ "$(word md 5)" = 0x00000077 ] &&
+e=$(word md 5)
+[ "$(res md state)" = reset ] && [ "$(word md 1)" = 0x00000020 ] && { [ "$e" = 0x00000077 ] || [ "$e" = 0x00000075 ]; } &&
     console md | grep -q "menu image refused" && ! console md | grep -q "menu image running" &&
-    ok "another build's menu image in the chip: refused (not the one the configuration names), never started: USB loading mode (error 0x77)" ||
+    ok "another build's menu image in the chip: refused (not the one the configuration names: its size 0x75 or its hash 0x77), never started: USB loading mode ($e)" ||
     { bad "foreign menu image: $(res md words)"; console md; }
 
 echo "== the boot menu's image on its own (as try-loader.sh sends it: the ROM starts it at its entry)"
@@ -362,6 +369,20 @@ run rc "$D/C/nand-raw.bin" "$D/iC/loader-ramtest.img" $NONE 0 0
 run r0 "$D/A/nand-raw.bin" "$D/iA/loader.img" $NONE 0 0
 console r0 | grep -q "self-test failed" && secondary r0 "the install image (no RAM-test flag) over a NAND without it: the self-test fails" ||
     { bad "install image in RAM"; console r0; }
+e=$(word r0 5)
+[ $((e & 0xf0)) = $((0x30)) ] && [ $((e & 0xff)) -ge $((0x35)) ] &&
+    ok "  its sub-code $e: the pages were read (0x35..0x37), so the reader is not at fault" || bad "r0 sub-code $e"
+# The NAND reader's sub-codes (boot::outcome), the stand-in's faults (qemu.rs flags 4..128), in
+# a RAM test (every fallback the USB loading mode) and on a NAND boot (the secondary boot).
+for c in "4 0x31 busy" "16 0x32 never-ready" "32 0x33 no-data" "64 0x35 wrong-bytes" "128 0x36 all-ones"; do
+    set -- $c
+    run "s$1" "$D/A/nand-raw.bin" "$D/iA/loader-ramtest.img" $NONE 0 "$1"
+    [ "$(res "s$1" state)" = reset ] && [ "$(word "s$1" 1)" = 0x00000020 ] && [ "$(word "s$1" 5)" = "$(printf '0x%08x' "$2")" ] &&
+        ok "RAM test, NAND $3: USB loading mode, error $2" ||
+        { bad "RAM test $3: $(res "s$1" words)"; console "s$1"; }
+done
+run s1n "$D/iA.chip" "$D/iA/loader.img" $NONE 0 16
+[ "$(word s1n 5)" = 0x00000032 ] && secondary s1n "NAND boot, the chip never ready: error 0x32, then" || bad "s1n $(res s1n words)"
 
 echo "== fallbacks"
 run f1 "$D/iB.chip" "$D/iB/loader.img" $NONE 0 0
@@ -378,8 +399,10 @@ g10=$(word f3 2)
     { bad "no loop: GPR10 $g10"; console f3; }
 run f4 "$D/iA.chip" "$D/iA/loader.img" $NONE 0 4
 secondary f4 "a NAND controller that does not answer"
+[ "$(word f4 5)" = 0x00000031 ] && ok "  error 0x31 (the controller busy)" || bad "f4 sub-code $(word f4 5)"
 run f5 "$D/iX.chip" "$D/iA/loader.img" $NONE 0 0
 console f5 | grep -q "self-test failed" && secondary f5 "the loader's own pages unreadable (self-test)" || bad "self-test failure"
+[ "$(word f5 5)" = 0x00000035 ] && ok "  error 0x35 (read, does not decode)" || bad "f5 sub-code $(word f5 5)"
 run f6 "$D/iA.chip" "$D/iA/loader.img" $NONE 0 2
 console f6 | grep -q "CPU exception" && [ "$(word f6 5)" = 0x000000e0 ] && secondary f6 "a CPU exception (undefined instruction)" ||
     { bad "exception"; console f6; }
@@ -393,8 +416,8 @@ console f8 | grep -q "FAKE-HP: .* sum=$(sum A fw1)" && ok "--hp-start rom, the s
 echo "== the production build (QEMU maps no KPP: its first keypad access faults)"
 run h1 - "$D/iH/loader.img" $NONE 0 0
 secondary h1 "production build: the fault caught by the loader's vectors"
-[ "$(word h1 3)" = "$(step 10)" ] && [ "$(word h1 5)" = 0x000000e0 ] && [ "$(word h1 8)" != 0x00000000 ] &&
-    ok "its breadcrumb in SRC_GPR3..8: \"P1\" step 10 (secondary boot), error 0xe0 (CPU exception), the ROM's SCTLR $(word h1 8)" || bad "breadcrumb $(res h1 words)"
+[ "$(word h1 3)" = "$(step 10)" ] && [ "$(word h1 5)" = 0x000000e0 ] && [ "$(word h1 8)" = 0x00000000 ] &&
+    ok "its breadcrumb in SRC_GPR3..8: \"P1\" step 10 (secondary boot), error 0xe0 (CPU exception), no previous start (QEMU's power-on)" || bad "breadcrumb $(res h1 words)"
 offs=$(sed -n 's/^iomuxc: unimplemented device \(read \|write\) *(size 4, offset 0x\([0-9a-f]*\).*/\2/p' "$D/h1.unimp" | sort -u | tr '\n' ' ')
 want=$(python3 -I -c "print(' '.join(sorted({'%03x' % o for p in [(0xc8,0x354,0x5c4),(0xcc,0x358,0x5d4),(0xd0,0x35c,0x5c8),(0xd4,0x360,0x5d8),(0xd8,0x364,0x5cc)] + [(0xdc+4*i,0x368+4*i,0) for i in range(10)] for o in p if o})) + ' ')")
 other=$(grep -vc "^iomuxc: unimplemented device" "$D/h1.unimp" || true)

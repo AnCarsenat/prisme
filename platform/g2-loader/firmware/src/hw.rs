@@ -52,6 +52,10 @@ pub enum Reg {
     // The GPMI start-up (only when the ROM left the GPMI off: a RAM test).
     CcmCcgr0,
     CcmCcgr4,
+    CcmCs2cdr,
+    GpmiCtrl0Set,
+    BchCtrlSet,
+    BchCtrlClr,
     /// NAND pad `i`: its mux, its pad control.
     NandPadMux(usize),
     NandPadCtl(usize),
@@ -112,6 +116,10 @@ impl Reg {
             Reg::Crumb(i) => regs::CRUMB_GPRS[i],
             Reg::CcmCcgr0 => regs::CCM_CCGR0,
             Reg::CcmCcgr4 => regs::CCM_CCGR4,
+            Reg::CcmCs2cdr => regs::CCM_CS2CDR,
+            Reg::GpmiCtrl0Set => regs::GPMI_CTRL0_SET,
+            Reg::BchCtrlSet => regs::BCH_CTRL_SET,
+            Reg::BchCtrlClr => regs::BCH_CTRL_CLR,
             Reg::NandPadMux(i) => regs::IOMUXC + regs::NAND_PAD_MUX + 4 * (i as u32 & 15),
             Reg::NandPadCtl(i) => regs::IOMUXC + regs::NAND_PAD_CTL + 4 * (i as u32 & 15),
             Reg::SrcGpr9 => regs::SRC_GPR9,
@@ -189,25 +197,38 @@ pub fn spin(n: u32) {
 /// reset and which neither the ROM nor U-Boot use on the i.MX6ULL. Read after a hang with
 /// `tools/g2/install/read-crumbs.sh` (the pad short and RESET, then the ROM's serial downloader
 /// reads them over USB), if RESET is a warm reset (H1); or after a RAM boot by `tools/g2/facts`.
-/// (Phases 4a and 4b kept it in the on-chip RAM at 0x00918000, under the ROM's own MMU table
-/// area, where it could not be read back.)
+/// The words and their evidence bits: `prisme_g2_loader::evidence` (decoded by
+/// `tools/g2/install/crumbs.py`).
 pub mod crumb {
-    /// `"P1"` in bits 16..31 ([`MAGIC`]), the step in bits 0..7 (`step`).
+    /// `"P1"` in bits 16..31 ([`MAGIC`]), the entry flags in bits 8..15
+    /// (`evidence::entry`, `evidence::GPMI_*`), the step in bits 0..7 (`step`).
     pub const STEP: usize = 0;
     /// The choice made from the keys (1 HP, 2 HP after 1 is up, 3 USB, 4 menu, 6 menu by the
-    /// `--menu-on-reset` rule).
+    /// `--menu-on-reset` rule) in bits 0..7; the key scan's summary above it (`keys_word`); the
+    /// GPMI's clocks instead when the NAND reader failed (`evidence::clock_word`).
     pub const CHOICE: usize = 1;
     /// The last error code (below 0x100), or 0x100 | the block where the self-test found the
-    /// loader (the NAND reader proven, no error since).
+    /// loader (the NAND reader proven, no error since); with evidence above bit 8 when the reader
+    /// failed.
     pub const ERROR: usize = 2;
-    /// The keys seen (columns 4..7 of the matrix).
+    /// The keys seen (columns 4..7 of the matrix); `evidence::ivt_word` when the reader failed.
     pub const KEYS: usize = 3;
-    /// SRC_GPR10 at entry (bit 30: the ROM's secondary boot came back).
+    /// SRC_GPR10 at entry (bit 28: a boot-mode override, the USB loading mode's; bit 30: the
+    /// ROM's secondary boot came back); `evidence::gpmi_word` when the reader failed.
     pub const GPR10_AT_ENTRY: usize = 4;
-    /// SCTLR at entry: the ROM's (MMU bit 0, data cache bit 2, instruction cache bit 12).
-    pub const SCTLR: usize = 5;
+    /// The previous start's record (`evidence::previous`); before the jump to HP, this start's
+    /// (`evidence::record`), the only word left set.
+    pub const PREVIOUS: usize = 5;
     /// `"P1"`.
     pub const MAGIC: u32 = 0x5031 << 16;
+}
+
+/// The entry flags and the GPMI's state (word 0 bits 8..15), kept for every step.
+static FLAGS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Adds flags to word 0 (bits 8..15).
+pub fn crumb_flags(f: u32) {
+    FLAGS.fetch_or(f & 0xff00, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// Breadcrumb steps (both stages).
@@ -237,14 +258,20 @@ pub fn crumb(word: usize, v: u32) {
     w32(Reg::Crumb(word), v);
 }
 
-/// The step, with the magic.
+/// The step, with the magic and the flags.
+#[inline(never)]
 pub fn crumb_step(step: u32) {
-    crumb(crumb::STEP, crumb::MAGIC | step);
+    crumb(crumb::STEP, crumb::MAGIC | FLAGS.load(core::sync::atomic::Ordering::Relaxed) | step);
 }
 
-/// All six words to zero.
+/// A breadcrumb word as it is now (also as the previous start left it, before `crumbs_clear`).
+pub fn crumb_read(word: usize) -> u32 {
+    r32(regs::CRUMB_GPRS[word])
+}
+
+/// Words 0..4 to zero (word 5, the record, is set by the caller).
 pub fn crumbs_clear() {
-    for w in 0..regs::CRUMB_GPRS.len() {
+    for w in 0..crumb::PREVIOUS {
         crumb(w, 0);
     }
 }
@@ -297,7 +324,10 @@ fn kpp_off(s: &KppSaved) {
     w32(Reg::CcmCcgr5, s.ccgr5);
 }
 
-/// One scan (Linux `imx_keypad_scan_matrix`): per column, the rows that read low.
+/// One scan (Linux `imx_keypad_scan_matrix`): per column, the rows that read low. The waits are
+/// generous whatever the core's clock (the ROM's NAND boot may leave it faster than its serial
+/// downloader does, and each loop turn may take a single cycle with the instruction cache on):
+/// 10 000 turns ≥ 10 µs at 1 GHz, five times Linux's discharge and twice its sample delay.
 fn kpp_scan() -> Matrix {
     let mut m = [0u8; 8];
     for (col, out) in m.iter_mut().enumerate() {
@@ -307,11 +337,11 @@ fn kpp_scan() -> Matrix {
         // Discharge: columns high, push-pull, then open drain again.
         w16(Reg::KppKpdr, r16(regs::KPP_KPDR) | 0xff00);
         w16(Reg::KppKpcr, r16(regs::KPP_KPCR) & !(u16::from(COLS) << 8));
-        spin(1000);
+        spin(10_000);
         w16(Reg::KppKpcr, r16(regs::KPP_KPCR) | (u16::from(COLS) << 8));
         // This column low, the others high; sample the rows.
         w16(Reg::KppKpdr, r16(regs::KPP_KPDR) & !(1 << (8 + col)));
-        spin(2000);
+        spin(20_000);
         *out = !(r16(regs::KPP_KPDR) as u8) & ROWS;
     }
     // Standby: columns 0.
@@ -320,21 +350,36 @@ fn kpp_scan() -> Matrix {
 }
 
 /// The keys held now: a debounced matrix (three identical scans), or all up if the matrix never
-/// settles. The KPP, its pads and its clock are put back as found.
-pub fn keys_now() -> Matrix {
+/// settles in 60 scans (~0.1 s or more); and the scan's summary for the breadcrumb
+/// ([`keys_word`]'s bits 12..31: the scans taken, 15 = never settled; the rows seen down in
+/// columns 6 and 7 in any scan). The KPP, its pads and its clock are put back as found.
+pub fn keys_now() -> (Matrix, u32) {
     let s = kpp_on();
-    spin(20_000); // the pull-ups settle
+    spin(400_000); // the pull-ups settle (≥ 0.4 ms)
     let mut d = prisme_g2_loader::keys::Debounce::default();
     let mut got = [0u8; 8];
-    for _ in 0..30 {
-        if let Some(m) = d.push(kpp_scan()) {
+    let mut seen = [0u8; 8];
+    let mut n = 15;
+    for k in 0..60 {
+        let m = kpp_scan();
+        for (a, b) in seen.iter_mut().zip(m) {
+            *a |= b;
+        }
+        if let Some(m) = d.push(m) {
             got = m;
+            n = (k + 1).min(14);
             break;
         }
         spin(10_000);
     }
     kpp_off(&s);
-    got
+    (got, (n << 12) | (u32::from(seen[6]) << 16) | (u32::from(seen[7]) << 24))
+}
+
+/// Word 1 (CHOICE): the choice, the keys down (bits 11..8, at most 15) and the scan's summary
+/// ([`keys_now`]).
+pub fn keys_word(choice: u32, m: &Matrix, scan: u32) -> u32 {
+    choice | (prisme_g2_loader::keys::count(m).min(15) << 8) | scan
 }
 
 // --- GPMI: raw page reads, by programmed I/O -------------------------------------------------------
@@ -351,10 +396,14 @@ const CTRL1_DEV_RESET: u32 = 1 << 3; // 1 = write-protect pin released
 const ECCCTRL_ENABLE: u32 = 1 << 12;
 const STAT_FIFO_EMPTY: u32 = 1 << 2;
 const STAT_READY_CS0: u32 = 1 << 24;
-const CTRL0_SFTRST: u32 = 1 << 31;
-const CTRL0_CLKGATE: u32 = 1 << 30;
+/// The mxs blocks' soft reset and clock gate (CTRL0 of the GPMI, CTRL of the BCH).
+const SFTRST: u32 = 1 << 31;
+const CLKGATE: u32 = 1 << 30;
 const CTRL1_GPMI_MODE: u32 = 1 << 0;
-const CTRL1_ATA_IRQRDY_POLARITY: u32 = 1 << 2;
+/// What Linux's `gpmi_init` sets in CTRL1 besides DEV_RESET (which stays clear here: the
+/// write-protect pin asserted): ready active high, BCH (not legacy) ECC, chip select from CTRL0,
+/// every ready line from chip 0's.
+const CTRL1_LINUX: u32 = (1 << 2) | (1 << 18) | (1 << 24) | (1 << 19);
 
 /// The only NAND commands the loader can send.
 #[derive(Clone, Copy)]
@@ -380,6 +429,9 @@ pub struct Gpmi {
     ctrl1: u32,
     eccctrl: u32,
     pub packing: Packing,
+    /// Why the last read failed (`boot::outcome::BUSY` .. `BUSY_AFTER`), and GPMI_STAT then.
+    fault: u32,
+    pub stat: u32,
 }
 
 const TIMEOUT: u32 = 200_000;
@@ -388,21 +440,65 @@ fn wait_idle() -> bool {
     (0..TIMEOUT).any(|_| r32(regs::GPMI_CTRL0) & CTRL0_RUN == 0)
 }
 
-/// Whether the ROM left the GPMI running (its NAND boot, which uses the APBH-DMA): its clocks and
-/// its bus's on, out of reset. Its registers are read only once its clocks are known to be on.
-fn gpmi_running() -> bool {
+/// Whether the GPMI's clocks and its bus's (APBH) are on: only then are its registers read.
+fn gpmi_clocked() -> bool {
     let g = r32(regs::CCM_CCGR4) >> 24;
-    (0..4).all(|k| (g >> (2 * k)) & 3 != 0)
-        && r32(regs::CCM_CCGR0) & regs::CCGR0_APBHDMA != 0
-        && r32(regs::GPMI_CTRL0) & (CTRL0_SFTRST | CTRL0_CLKGATE) == 0
+    (0..4).all(|k| (g >> (2 * k)) & 3 != 0) && r32(regs::CCM_CCGR0) & regs::CCGR0_APBHDMA != 0
+}
+
+/// Whether the ROM left the GPMI running (its NAND boot, which uses the APBH-DMA): its clocks and
+/// its bus's on, out of reset.
+fn gpmi_running() -> bool {
+    gpmi_clocked() && r32(regs::GPMI_CTRL0) & (SFTRST | CLKGATE) == 0
+}
+
+/// The mxs block reset (U-Boot `mxs_reset_block`, Linux `gpmi_reset_block` for the i.MX6) of the
+/// GPMI (`bch` false) or the BCH engine: SFTRST cleared, CLKGATE cleared; SFTRST set, which gates
+/// the clock once the block has reset (CLKGATE set: this needs the block's clock running); then
+/// both cleared again. `Err`: the breadcrumb's code of the step that never completed (0x22 SFTRST
+/// stuck, 0x23 CLKGATE never set: the block's clock does not run, 0x24 not out of reset).
+#[cfg(feature = "ramtest")]
+#[inline(never)]
+fn stmp_reset(bch: bool) -> Result<(), u32> {
+    let (ctrl, set, clr) = if bch {
+        (regs::BCH_CTRL, Reg::BchCtrlSet, Reg::BchCtrlClr)
+    } else {
+        (regs::GPMI_CTRL0, Reg::GpmiCtrl0Set, Reg::GpmiCtrl0Clr)
+    };
+    let wait = |mask: u32, want: u32| (0..TIMEOUT).any(|_| r32(ctrl) & mask == want);
+    w32(clr, SFTRST);
+    if !wait(SFTRST, 0) {
+        return Err(0x22);
+    }
+    w32(clr, CLKGATE);
+    w32(set, SFTRST);
+    spin(1000);
+    if !wait(CLKGATE, CLKGATE) {
+        return Err(0x23);
+    }
+    w32(clr, SFTRST);
+    w32(clr, CLKGATE);
+    if !wait(SFTRST | CLKGATE, 0) {
+        return Err(0x24);
+    }
+    Ok(())
 }
 
 /// The GPMI start-up, for a loader the ROM did not start from NAND (a RAM test,
-/// `tools/g2/install/try-loader.sh`): clocks on, the NAND pads to the GPMI (the backup kit's
-/// settings), the controller out of reset (U-Boot `mxs_reset_block`'s clears), NAND mode with
-/// ready active high, slow timing. The write-protect pin stays asserted (DEV_RESET clear).
-/// Nothing of it runs after the ROM's NAND boot.
-fn gpmi_start() -> bool {
+/// `tools/g2/install/try-loader.sh`), as Linux's `gpmi-nand` (with the clock framework's
+/// `clk-imx6ul.c`) starts this controller on the backup kit, which read this NAND: the ENFC clock
+/// (the GPMI's I/O clock) from PLL2 PFD2 at 22 MHz, with the GPMI's clocks gated meanwhile
+/// (ERR007177); every GPMI, BCH and APBH clock on; the NAND pads to the GPMI (the backup kit's
+/// settings); the GPMI's and the BCH's block resets; NAND mode and Linux's CTRL1 bits; ONFI mode 0
+/// timing. The write-protect pin stays asserted (DEV_RESET clear). Never after the ROM's NAND
+/// boot (the controller is running then). `Err`: the breadcrumb's code 0x22..0x27.
+#[cfg(feature = "ramtest")]
+fn gpmi_start() -> Result<(), u32> {
+    if r32(regs::ANALOG_PLL_SYS) & regs::PLL_LOCK == 0 || r32(regs::ANALOG_PFD_528) & regs::PFD2_CLKGATE != 0 {
+        return Err(0x26);
+    }
+    w32(Reg::CcmCcgr4, r32(regs::CCM_CCGR4) & !regs::CCGR4_GPMI);
+    w32(Reg::CcmCs2cdr, (r32(regs::CCM_CS2CDR) & !regs::CS2CDR_ENFC_MASK) | regs::CS2CDR_ENFC_22MHZ);
     w32(Reg::CcmCcgr0, r32(regs::CCM_CCGR0) | regs::CCGR0_APBHDMA);
     w32(Reg::CcmCcgr4, r32(regs::CCM_CCGR4) | regs::CCGR4_GPMI);
     for i in 0..regs::NAND_PADS {
@@ -410,38 +506,68 @@ fn gpmi_start() -> bool {
         w32(Reg::NandPadCtl(i), v);
         w32(Reg::NandPadMux(i), 0);
     }
-    w32(Reg::GpmiCtrl0Clr, CTRL0_SFTRST);
-    if !(0..TIMEOUT).any(|_| r32(regs::GPMI_CTRL0) & CTRL0_SFTRST == 0) {
-        return false;
-    }
-    w32(Reg::GpmiCtrl0Clr, CTRL0_CLKGATE);
-    if !(0..TIMEOUT).any(|_| r32(regs::GPMI_CTRL0) & CTRL0_CLKGATE == 0) {
-        return false;
-    }
+    stmp_reset(false)?;
+    stmp_reset(true).map_err(|_| 0x25u32)?;
     w32(Reg::GpmiCtrl1Clr, CTRL1_GPMI_MODE | CTRL1_DEV_RESET);
-    w32(Reg::GpmiCtrl1Set, CTRL1_ATA_IRQRDY_POLARITY);
+    w32(Reg::GpmiCtrl1Set, CTRL1_LINUX);
     w32(Reg::GpmiTiming0, regs::GPMI_TIMING0_SAFE);
     w32(Reg::GpmiTiming1, regs::GPMI_TIMING1_SAFE);
-    gpmi_running()
+    if r32(regs::CCM_CS2CDR) & regs::CS2CDR_ENFC_MASK != regs::CS2CDR_ENFC_22MHZ || !gpmi_running() {
+        return Err(0x27);
+    }
+    Ok(())
+}
+
+/// The evidence of the GPMI and its clocks (the breadcrumb's words 1 and 4, `prisme_g2_loader::
+/// evidence`), after the NAND reader failed: the clocks always (the CCM is always readable), the
+/// GPMI's registers only if its clocks are on.
+pub fn gpmi_evidence(stat: u32) {
+    let clocks =
+        prisme_g2_loader::evidence::clock_word(r32(regs::CCM_CS2CDR), r32(regs::CCM_CCGR4), r32(regs::ANALOG_PFD_528));
+    crumb(crumb::CHOICE, (crumb_read(crumb::CHOICE) & 0xff) | (clocks << 8));
+    let g = if gpmi_clocked() {
+        prisme_g2_loader::evidence::gpmi_word(r32(regs::GPMI_CTRL0), r32(regs::GPMI_CTRL1), stat)
+    } else {
+        0
+    };
+    crumb(crumb::GPR10_AT_ENTRY, g);
 }
 
 impl Gpmi {
     /// `None` when the controller does not become usable. After the ROM's NAND boot it is running
     /// and nothing is changed but the two bits [`Gpmi::end`] puts back; otherwise (the loader came
     /// over USB: a RAM test) [`gpmi_start`] first.
-    pub fn begin() -> Option<Gpmi> {
-        if !gpmi_running() && !gpmi_start() {
-            return None;
+    ///
+    /// The state found is recorded in the breadcrumb's flags (`evidence::GPMI_*`); `Err`: the
+    /// breadcrumb's code (0x22..0x28).
+    pub fn begin() -> Result<Gpmi, u32> {
+        use prisme_g2_loader::evidence::{GPMI_CLOCKED, GPMI_IN_RESET};
+        if gpmi_clocked() {
+            crumb_flags(GPMI_CLOCKED);
+        }
+        if !gpmi_running() {
+            if gpmi_clocked() {
+                crumb_flags(GPMI_IN_RESET);
+            }
+            // Only the RAM-test build has the start-up: the production build runs only after the
+            // ROM's NAND boot, which leaves the controller running (as 4a: not usable otherwise).
+            #[cfg(not(feature = "ramtest"))]
+            return Err(0x20);
+            #[cfg(feature = "ramtest")]
+            {
+                crumb_flags(prisme_g2_loader::evidence::GPMI_STARTED);
+                gpmi_start()?;
+            }
         }
         let ctrl1 = r32(regs::GPMI_CTRL1);
         let eccctrl = r32(regs::GPMI_ECCCTRL);
         if !wait_idle() {
-            return None;
+            return Err(0x28);
         }
         // The write-protect pin asserted while the loader reads; the BCH engine off (raw).
         w32(Reg::GpmiCtrl1Clr, CTRL1_DEV_RESET);
         w32(Reg::GpmiEccctrlClr, ECCCTRL_ENABLE);
-        Some(Gpmi { ctrl1, eccctrl, packing: Packing::Four })
+        Ok(Gpmi { ctrl1, eccctrl, packing: Packing::Four, fault: 0, stat: 0 })
     }
 
     /// Puts the two bits [`Gpmi::begin`] changed back as the ROM left them: the write-protect
@@ -468,9 +594,11 @@ impl Gpmi {
         wait_idle()
     }
 
-    fn read_page(&mut self, page: u32, raw: &mut [u8; RAW]) -> bool {
+    /// One raw page; 0, or why not (`boot::outcome::BUSY` .. `BUSY_AFTER`).
+    fn read_page(&mut self, page: u32, raw: &mut [u8; RAW]) -> u32 {
+        use prisme_g2_loader::boot::outcome;
         if !wait_idle() {
-            return false;
+            return outcome::BUSY;
         }
         // READ0, column 0 (2 cycles), row (3 cycles), READSTART.
         let ok = Self::cmd(NandCmd::Read0)
@@ -481,18 +609,18 @@ impl Gpmi {
             && Self::addr((page >> 16) as u8)
             && Self::cmd(NandCmd::ReadStart);
         if !ok {
-            return false;
+            return outcome::BUSY;
         }
         spin(200); // tWB: the chip goes busy
         w32(Reg::GpmiCtrl0, CTRL0_RUN | CTRL0_WORD8 | CTRL0_WAIT_READY);
         if !wait_idle() || !(0..TIMEOUT).any(|_| r32(regs::GPMI_STAT) & STAT_READY_CS0 != 0) {
-            return false;
+            return outcome::NOT_READY;
         }
         w32(Reg::GpmiCtrl0, CTRL0_RUN | CTRL0_WORD8 | CTRL0_READ | RAW as u32);
         let mut i = 0;
         while i < RAW {
             if !(0..TIMEOUT).any(|_| r32(regs::GPMI_STAT) & STAT_FIFO_EMPTY == 0) {
-                return false;
+                return outcome::NO_DATA;
             }
             let w = r32(regs::GPMI_DATA);
             match self.packing {
@@ -508,13 +636,25 @@ impl Gpmi {
                 }
             }
         }
-        wait_idle()
+        if wait_idle() {
+            0
+        } else {
+            outcome::BUSY_AFTER
+        }
     }
 }
 
 impl prisme_g2_loader::boot::Nand for Gpmi {
     fn read_raw(&mut self, page: u32, raw: &mut [u8; RAW]) -> bool {
-        self.read_page(page, raw)
+        self.fault = self.read_page(page, raw);
+        if self.fault != 0 {
+            self.stat = r32(regs::GPMI_STAT);
+        }
+        self.fault == 0
+    }
+
+    fn fault(&self) -> u32 {
+        self.fault
     }
 }
 

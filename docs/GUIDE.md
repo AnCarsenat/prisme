@@ -637,6 +637,19 @@ load itself (what failed with 4b) is not exercised; the size and memory limits t
 checked by the build and by install.sh instead. `install.sh --untested-loader` installs anyway,
 with a warning: don't, except to put back a loader that already ran on this calculator.
 
+What is sent is the loader's **RAM-test build** (the same sources plus the NAND controller start-up
+the ROM's USB mode leaves undone, and a fuller breadcrumb when reading the NAND fails); it can never
+be installed. What is recorded as tested is still the install images.
+
+**Re-running after a failure** (RAM test 1, 2026-12-29, failed at step 3 with error 0x30): with a
+loader installed, 2 + RESET gives Serial Download mode, no pad short needed. Then
+`tools/g2/install/try-loader.sh --backup … --step 3` runs step 3 alone (nothing recorded); if it
+fails, send **everything it prints from "== reading SRC_GPR3"** to the end (the breadcrumb now names
+the exact cause: `error: 0x3x, self-test failed: …`, the `clocks:`, `raw page:` and `GPMI:` lines),
+and the file `uuu.log` it names. These are register values and counts; the only bytes of HP's image
+in them are the four where an IVT header should be (`d1 00 20 41` when read right). Then run all
+four steps without `--step` to record the images.
+
 ### After a hang: the breadcrumb
 
 The loader notes what it was doing in six registers of the reset controller (`SRC_GPR3..8`), which a
@@ -646,6 +659,14 @@ the key choice and the error (e.g. `last step: 7, HP: loading HP's firmware 1` /
 HP's firmware 1 refused: DCD`). If they all read zero, the RESET button cleared them (it is then a
 power-on reset: hardware fact H1) or no loader ran; say so in the report. try-loader.sh reads them
 itself after each step.
+
+**What the start before did** (`previous:` in read-crumbs.sh's output): every start keeps the
+previous start's record, and a start that hands over to HP leaves its own. So after an unexpected
+start (for example **3 + RESET gave HP OS instead of the menu**): press **2 + RESET** at once
+(USB loading mode), run `read-crumbs.sh`, and send its output. The `previous:` lines say whether the
+loader itself started HP (`the loader itself started HP's firmware 1`) or left it to the ROM
+(`step 10`), the choice it made, how many keys it saw down, and whether the key scan never
+settled. All zero means the RESET in between was a power-on reset (H1).
 
 ### Uninstalling (the undo)
 

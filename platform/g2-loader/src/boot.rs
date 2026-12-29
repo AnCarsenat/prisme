@@ -26,7 +26,53 @@ use crate::page::{self, Layout, Status, DATA, META_MAX, RAW};
 pub trait Nand {
     /// Reads raw page `page` into `raw`; `false` when the controller did not deliver it.
     fn read_raw(&mut self, page: u32, raw: &mut [u8; RAW]) -> bool;
+
+    /// Why the last [`Nand::read_raw`] returned `false`: one of [`outcome::BUSY`] ..
+    /// [`outcome::BUSY_AFTER`] (the breadcrumb's evidence).
+    fn fault(&self) -> u32 {
+        outcome::BUSY
+    }
 }
+
+/// How far a read of the NAND reader's proof got (the self-test, or a RAM test's proof on HP's
+/// firmware 1): the breadcrumb's sub-codes `0x31..0x38` (`0x30 |` the outcome; decoded by
+/// `tools/g2/install/crumbs.py`). Ordered by progress: a larger outcome got further.
+pub mod outcome {
+    /// Not tried.
+    pub const NONE: u32 = 0;
+    /// The controller stayed busy at a command or address cycle (its clock, or its reset).
+    pub const BUSY: u32 = 1;
+    /// The chip never said ready after READSTART (its ready/busy line, or the chip itself).
+    pub const NOT_READY: u32 = 2;
+    /// No data came (the controller's data FIFO stayed empty).
+    pub const NO_DATA: u32 = 3;
+    /// The controller stayed busy after the data.
+    pub const BUSY_AFTER: u32 = 4;
+    /// The page was read but does not decode (wrong bytes, or a wrong layout).
+    pub const UNCORRECTABLE: u32 = 5;
+    /// The page was read and is erased (all ones: also what a bus that reads nothing gives).
+    pub const ERASED: u32 = 6;
+    /// The page decodes but is not the one expected (not the loader's own page; no IVT in HP's).
+    pub const MISMATCH: u32 = 7;
+    /// The page is outside the chip.
+    pub const RANGE: u32 = 8;
+}
+
+/// The outcome of a read that failed with `e` (`nand`'s [`Nand::fault`] for a read the controller
+/// did not deliver).
+pub fn outcome_of<N: Nand>(nand: &N, e: BootError) -> u32 {
+    match e {
+        BootError::Read(_) => nand.fault(),
+        BootError::Uncorrectable(_) => outcome::UNCORRECTABLE,
+        BootError::Range => outcome::RANGE,
+        _ => outcome::MISMATCH,
+    }
+}
+
+/// The IVT's tag, its first byte (at offset 0x400 of an i.MX boot image's first page).
+pub const IVT_TAG: u8 = 0xD1;
+/// Where the IVT is in an image's first page.
+pub const IVT_OFFSET: usize = 0x400;
 
 /// Where the image is copied (DRAM).
 pub trait Memory {
@@ -233,11 +279,32 @@ pub fn load<N: Nand, B: Bus + Memory>(
 /// The NAND reader's proof on the device: page 1 of one of the four FCB blocks (where the ROM
 /// found the loader) decodes to the loader's own first page, as loaded by the ROM. Returns that
 /// block. Run before any of HP's pages is trusted.
-pub fn self_test<N: Nand>(cfg: &Config, r: &mut Reader, nand: &mut N, own: &[u8; DATA]) -> Option<u32> {
-    (0..4u32).find(|&k| {
-        matches!(r.read(nand, k * cfg.pages_per_block + 1), Ok(Status::Clean | Status::Corrected(_)))
-            && r.payload == *own
-    })
+///
+/// Returns the block, or the furthest [`outcome`] any of the four reads got.
+pub fn self_test<N: Nand>(cfg: &Config, r: &mut Reader, nand: &mut N, own: &[u8; DATA]) -> Result<u32, u32> {
+    let mut best = outcome::NONE;
+    for k in 0..4u32 {
+        let o = match r.read(nand, k * cfg.pages_per_block + 1) {
+            Ok(Status::Clean | Status::Corrected(_)) if r.payload == *own => return Ok(k),
+            Ok(Status::Erased) => outcome::ERASED,
+            Ok(_) => outcome::MISMATCH,
+            Err(e) => outcome_of(nand, e),
+        };
+        best = best.max(o);
+    }
+    Err(best)
+}
+
+/// The NAND reader's proof in a RAM test (the loader is not in the NAND then): HP's firmware 1's
+/// first page decodes (clean or corrected) and holds an IVT's tag at 0x400. Block 0, or the
+/// [`outcome`].
+pub fn prove_on_hp<N: Nand>(cfg: &Config, r: &mut Reader, nand: &mut N) -> Result<u32, u32> {
+    match r.read(nand, cfg.fw[0].start) {
+        Ok(Status::Clean | Status::Corrected(_)) if r.payload[IVT_OFFSET] == IVT_TAG => Ok(0),
+        Ok(Status::Erased) => Err(outcome::ERASED),
+        Ok(_) => Err(outcome::MISMATCH),
+        Err(e) => Err(outcome_of(nand, e)),
+    }
 }
 
 // --- The boot menu's image (the second stage, phase 4b) -------------------------------------------
@@ -495,14 +562,62 @@ pub(crate) mod tests {
         let own_arr: [u8; 2048] = own.clone().try_into().unwrap();
         let mut chip = Chip::default();
         chip.pages.insert(2 * 64 + 1, enc(&own));
-        assert_eq!(self_test(&cfg, &mut r, &mut chip, &own_arr), Some(2));
+        assert_eq!(self_test(&cfg, &mut r, &mut chip, &own_arr), Ok(2));
         let mut other = own.clone();
         other[100] ^= 1;
         let mut chip = Chip::default();
         chip.pages.insert(1, enc(&other));
-        assert_eq!(self_test(&cfg, &mut r, &mut chip, &own_arr), None);
+        assert_eq!(self_test(&cfg, &mut r, &mut chip, &own_arr), Err(outcome::MISMATCH), "decodes, another page");
+        // Nothing there: erased; damaged beyond correction; a controller that does not deliver.
+        let mut chip = Chip::default();
+        assert_eq!(self_test(&cfg, &mut r, &mut chip, &own_arr), Err(outcome::ERASED));
+        let mut chip = Chip::default();
+        for k in 0..4 {
+            let mut p = enc(&own);
+            for b in [100usize, 200, 300, 400, 500] {
+                p[b] ^= 1;
+            }
+            chip.pages.insert(k * 64 + 1, p);
+        }
+        assert_eq!(self_test(&cfg, &mut r, &mut chip, &own_arr), Err(outcome::UNCORRECTABLE));
         let mut chip = Chip { dead: true, ..Default::default() };
-        assert_eq!(self_test(&cfg, &mut r, &mut chip, &own_arr), None);
+        assert_eq!(self_test(&cfg, &mut r, &mut chip, &own_arr), Err(outcome::BUSY));
+    }
+
+    /// A controller that fails with a given fault.
+    struct Faulty(u32);
+    impl Nand for Faulty {
+        fn read_raw(&mut self, _: u32, _: &mut [u8; RAW]) -> bool {
+            false
+        }
+        fn fault(&self) -> u32 {
+            self.0
+        }
+    }
+
+    #[test]
+    fn the_ram_tests_proof_needs_hps_ivt_and_says_how_far_it_got() {
+        let cfg = g2();
+        let mut r = Reader::new(&cfg).unwrap();
+        let d = mkdcd(&[(0xCC, 4, &[0x020C_4068, 1])]);
+        let mut chip = Chip::default();
+        put_image(&mut chip, cfg.fw[0].start, &hp_image(3 * 2048, &d, 5), &[]);
+        assert_eq!(prove_on_hp(&cfg, &mut r, &mut chip), Ok(0));
+        chip.pages.get_mut(&cfg.fw[0].start).unwrap()[1100] ^= 4;
+        assert_eq!(prove_on_hp(&cfg, &mut r, &mut chip), Ok(0), "a corrected bit error still proves it");
+        let mut chip = Chip::default();
+        chip.pages.insert(cfg.fw[0].start, enc(&[0x5a; 2048]));
+        assert_eq!(prove_on_hp(&cfg, &mut r, &mut chip), Err(outcome::MISMATCH), "decodes, no IVT");
+        assert_eq!(prove_on_hp(&cfg, &mut r, &mut Chip::default()), Err(outcome::ERASED));
+        let mut chip = Chip::default();
+        chip.pages.insert(cfg.fw[0].start, vec![0u8; RAW]);
+        assert_eq!(prove_on_hp(&cfg, &mut r, &mut chip), Err(outcome::MISMATCH), "all zeros is a codeword");
+        chip.pages.insert(cfg.fw[0].start, (0..RAW).map(|i| (i * 37 + i / 7) as u8).collect());
+        assert_eq!(prove_on_hp(&cfg, &mut r, &mut chip), Err(outcome::UNCORRECTABLE));
+        for f in [outcome::BUSY, outcome::NOT_READY, outcome::NO_DATA, outcome::BUSY_AFTER] {
+            assert_eq!(prove_on_hp(&cfg, &mut r, &mut Faulty(f)), Err(f));
+            assert_eq!(self_test(&cfg, &mut r, &mut Faulty(f), &[0; 2048]), Err(f));
+        }
     }
 
     /// A menu-shaped image: IVT at 0x400 for MENU_BASE, `dcd`, `pages` pages.

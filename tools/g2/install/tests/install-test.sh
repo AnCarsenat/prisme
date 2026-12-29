@@ -52,13 +52,17 @@ grep -q "loader.img          $L" <<<"$out" && grep -q "menu.img            $MN" 
     [ ! -e "$PRISME_LOADER_TESTED" ] &&
     echo "ok    try-loader --dry-run names the exact images install.sh writes, records nothing" ||
     { echo "FAIL  try-loader plan"; echo "$out" | tail -20; fails=$((fails + 1)); }
-python3 -I - "$T/good-loader-images" <<'EOF2' && echo "ok    loader-ramtest.img is loader.img with only the configuration's RAM-test word (24) and checksum changed" || { echo "FAIL  ramtest image"; fails=$((fails + 1)); }
+python3 -I - "$T/good-loader-images" <<'EOF2' && echo "ok    loader-ramtest.img: the RAM-test build (marked), the install's configuration with the RAM-test word (24) set, 9 pages at most" || { echo "FAIL  ramtest image"; fails=$((fails + 1)); }
 import sys
 d = sys.argv[1]
 a = open(d + '/loader.img', 'rb').read(); b = open(d + '/loader-ramtest.img', 'rb').read()
-diff = [i for i in range(len(a)) if a[i] != b[i]]
-assert len(a) == len(b) and diff and all(i in range(0x440 + 24 * 4, 0x440 + 25 * 4) or i in range(0x440 + 124, 0x440 + 128) for i in diff), diff
-assert b[0x440 + 96] == 1 and len(a) <= 9 * 2048, len(a)
+assert b'P1LD-RAMTEST!!!!' in b and b'P1LD-RAMTEST!!!!' not in a
+ca, cb = bytearray(a[0x440:0x4c0]), bytearray(b[0x440:0x4c0])
+assert cb[96] == 1 and ca[96] == 0, (ca[96], cb[96])
+# The same configuration but the RAM-test word, its own pages (word 18) and the checksum (31).
+diff = [w for w in range(32) if ca[4 * w:4 * w + 4] != cb[4 * w:4 * w + 4]]
+assert set(diff) <= {18, 24, 31}, diff
+assert len(b) <= 9 * 2048 and len(a) <= 9 * 2048, (len(a), len(b))
 EOF2
 expect "install: images never RAM-tested on this calculator: refused before any USB" 1 "were never RAM-tested OK on this calculator" -- "$IS" --backup "$T/good" --kit "$T/nokit"
 expect "install --dry-run: says it would refuse the untested images (then: no kit here)" 1 "install.sh (without --dry-run) will refuse these images" -- "$IS" --backup "$T/good" --dry-run --kit "$T/nokit"
@@ -79,8 +83,19 @@ bash -c 'set -euo pipefail; CPID=; trap "[ -z \"\$CPID\" ] || kill \"\$CPID\" 2>
 
 # The breadcrumb (read-crumbs.sh): reads only; decoding.
 expect "read-crumbs --dry-run: SDP reads only, no USB" 0 "read-crumbs --dry-run: stopping here" -- "$RC" --dry-run
-"$RC" --dry-run | grep -v '^#\|^uuu_version\|^read-crumbs' | grep -qv '^SDP: rdmem -addr 0x020D80[0-4][0-9A-F] -format 32$' &&
-    { echo "FAIL  read-crumbs: a line that is not a read"; fails=$((fails + 1)); } || echo "ok    read-crumbs: every uuu line is an SDP read of an SRC register"
+"$RC" --dry-run | grep -v '^#\|^uuu_version\|^read-crumbs' |
+    grep -qv '^SDP: rdmem -addr \(0x020D80[0-4][0-9A-F]\|0x020C40[67]8\|0x020C402C\|0x020C8030\|0x020C8100\) -format 32$' &&
+    { echo "FAIL  read-crumbs: a line that is not a read"; fails=$((fails + 1)); } ||
+    echo "ok    read-crumbs: every uuu line is an SDP read of an SRC register or of the GPMI's clocks (CCM), never the GPMI"
+"$RC" --dry-run | grep -q '0x0180' && { echo "FAIL  read-crumbs reads the GPMI/BCH (may be clock-gated)"; fails=$((fails + 1)); }
+python3 -I "$ROOT/tools/g2/install/crumbs.py" --self-test | grep -q "self-test: ok" &&
+    echo "ok    crumbs.py decodes the evidence words as platform/g2-loader/src/evidence.rs packs them" ||
+    { echo "FAIL  crumbs.py --self-test"; fails=$((fails + 1)); }
+printf 'Value of address 0x020D8028: 0x50312005\nValue of address 0x020D802C: 0x3ff14701\nValue of address 0x020D8030: 0x00010232\nValue of address 0x020D8034: 0x412000d1\nValue of address 0x020D8038: 0x05000c00\nValue of address 0x020D803C: 0xa1000109\n' > "$T/crumbs-ready.txt"
+expect "read-crumbs --decode: RAM test, the chip never ready, the GPMI evidence, the previous start" 0 "never said ready" -- "$RC" --decode "$T/crumbs-ready.txt"
+"$RC" --decode "$T/crumbs-ready.txt" | grep -q "the loader itself started HP's firmware 1" && "$RC" --decode "$T/crumbs-ready.txt" | grep -q "GPMI start-up ran" &&
+    echo "ok    read-crumbs --decode: the previous start's record and the start-up flag" ||
+    { echo "FAIL  read-crumbs --decode: record/flags"; fails=$((fails + 1)); }
 printf 'Value of address 0x020D8028: 0x50310003\nValue of address 0x020D802C: 0x00000003\nValue of address 0x020D8030: 0x00000000\nValue of address 0x020D8034: 0x40000000\nValue of address 0x020D8038: 0x00000000\nValue of address 0x020D803C: 0x00c50078\n' > "$T/crumbs-usb.txt"
 expect "read-crumbs --decode: step 3 (USB loading mode) from key 2" 0 "last step:  3, USB loading mode" -- "$RC" --decode "$T/crumbs-usb.txt"
 printf 'Value of address 0x020D8028: 0x5031000a\nValue of address 0x020D802C: 0x00000001\nValue of address 0x020D8030: 0x00000056\n' > "$T/crumbs-dcd.txt"
@@ -130,5 +145,12 @@ FWT=${PRISME_FW_TARGET_DIR:-$FW/target}
 (cd "$FW" && CARGO_TARGET_DIR=$FWT cargo build -q --release --locked --features qemu-test) || exit 1
 cp "$FWT/armv7a-none-eabi/release/p1ld" "$T/test.elf"
 expect "images: a QEMU test build of the loader: refused" 1 "QEMU TEST build" -- "$TOOL" images --backup "$T/good" --loader "$T/test.elf" --out "$T/img"
+# Nor is the RAM-test build (feature ramtest): only its RAM test's image is made, never installed.
+(cd "$FW" && CARGO_TARGET_DIR=$FWT cargo build -q --release --locked --features ramtest --bin p1ld) || exit 1
+cp "$FWT/armv7a-none-eabi/release/p1ld" "$T/ramtest.elf"
+expect "images: the RAM-test build as the loader: refused" 1 "RAM-TEST build" -- "$TOOL" images --backup "$T/good" --loader "$T/ramtest.elf" --out "$T/img"
+expect "images: the RAM-test build as the loader, even for tests: refused" 1 "RAM-TEST build" -- "$TOOL" images --backup "$T/good" --loader "$T/ramtest.elf" --allow-test-loader --out "$T/img"
+"$ROOT/tools/g2/install/build-loader.sh" --out "$T/good-p1ld.elf" > /dev/null || exit 1
+expect "images: a production build given as the RAM-test build: refused" 1 "not the RAM-test build" -- "$TOOL" images --backup "$T/good" --loader "$T/good-p1ld.elf" --ramtest-loader "$T/good-p1ld.elf" --out "$T/img"
 (cd "$FW" && CARGO_TARGET_DIR=$FWT cargo build -q --release --locked) || exit 1
 [ "$fails" = 0 ] && echo "install-test: all passed" || { echo "install-test: $fails failed"; exit 1; }

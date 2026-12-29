@@ -1655,8 +1655,8 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
     );
     refused(
         &swap(
-            "    fn read_page(&mut self, page: u32, raw: &mut [u8; RAW]) -> bool {",
-            "    fn read_page(&mut self, page: u32, raw: &mut [u8; RAW]) -> bool {\n        w32(Reg::GpmiData, 0x80);",
+            "    fn read_page(&mut self, page: u32, raw: &mut [u8; RAW]) -> u32 {",
+            "    fn read_page(&mut self, page: u32, raw: &mut [u8; RAW]) -> u32 {\n        w32(Reg::GpmiData, 0x80);",
         ),
         "only cmd() and addr()",
     );
@@ -1739,7 +1739,20 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
         &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::GpmiTiming0, 0);"),
         "GPMI start-up register written in display_off()",
     );
-    refused(&swap("w32(Reg::NandPadMux(i), 0);", "w32(Reg::NandPadMux(i), 5);"), "only gpmi_start, as listed");
+    refused(&swap("w32(Reg::NandPadMux(i), 0);", "w32(Reg::NandPadMux(i), 5);"), "only gpmi_start and stmp_reset");
+    refused(&swap("w32(set, SFTRST);", "w32(set, SFTRST | 1);"), "stmp_reset() writes otherwise");
+    refused(
+        &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::BchCtrlSet, 0);"),
+        "GPMI start-up register written in display_off()",
+    );
+    refused(
+        &swap("#[cfg(feature = \"ramtest\")]\nfn gpmi_start()", "fn gpmi_start()"),
+        "not only in the RAM-test build",
+    );
+    refused(
+        &check_loader_source(&hw, &main, &regs.replace("(2 << 18) | (5 << 21)", "(0 << 18) | (0 << 21)")),
+        "PLL2 PFD2 /3 /6",
+    );
     refused(&swap("display::FB >= DRAM_START", "display::FB >= 0"), "framebuffer()");
 }
 
@@ -1758,6 +1771,14 @@ fn the_loaders_first_stage_stays_within_4as_image_and_memory() {
         "MAX_PAGES",
     );
     refused(&check_loader_layout(&link, &menu.replace("<= 0x8F000000", "<= 0x90000000"), &loader), "framebuffer");
+    refused(
+        &check_loader_layout(
+            &link,
+            &menu,
+            &loader.replace("if elf.segments.iter().any(|s| has(&s.data, RAMTEST_MARKER))", "if false"),
+        ),
+        "RAM-TEST",
+    );
 }
 
 #[test]

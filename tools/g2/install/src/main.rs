@@ -2,7 +2,7 @@
 //! and `uninstall.sh`).
 //!
 //! ```text
-//! prisme-g2-install images    --backup DIR --loader ELF [--menu ELF] --out DIR [--hp-start loader|rom] [--menu-on-reset REG:MASK:VALUE] [--write-chip FILE]
+//! prisme-g2-install images    --backup DIR --loader ELF [--menu ELF] [--ramtest-loader ELF] --out DIR [--hp-start loader|rom] [--menu-on-reset REG:MASK:VALUE] [--write-chip FILE]
 //! prisme-g2-install hello     --backup DIR [--loader ELF] [--port PATH|auto] [--wait SECS]
 //! prisme-g2-install install   --backup DIR --loader ELF --confirm "INSTALL LOADER" [--hp-start loader|rom]
 //!                             [--port PATH|auto] [--wait SECS] [--log FILE] [--stop-after N]
@@ -17,7 +17,9 @@
 //! 0..3 hold (no write). `install` / `uninstall` check, write, check again. Common options:
 //! `--chip-blocks N` (a chip of N blocks of the G2's block size: tests), `--allow-test-loader`
 //! (a QEMU test build of the loader: tests only), `--menu ELF` (with `--loader`: the boot menu's
-//! image, `p1ld-menu`, phase 4b; without it 3 held gives the USB loading mode, as in 4a). `--stop-after N` stops an install after N
+//! image, `p1ld-menu`, phase 4b; without it 3 held gives the USB loading mode, as in 4a),
+//! `--ramtest-loader ELF` (`images` only: the RAM-test build, `p1ld-ramtest`, made into
+//! `loader-ramtest.img` for `try-loader.sh`; never installed). `--stop-after N` stops an install after N
 //! blocks (a test aid: an interruption). `make-test-chip` writes a synthetic backup folder
 //! (tests). Exit status: 0 all good, 1 refused or failed, 2 bad usage.
 
@@ -39,7 +41,7 @@ use prisme_g2_layout::analysis::analyse;
 use prisme_g2_layout::flash::{Chip, FileFlash};
 use prisme_g2_loader::config::{HpStart, ResetRule};
 
-const USAGE: &str = "usage: prisme-g2-install images --backup DIR --loader ELF [--menu ELF] --out DIR [--hp-start loader|rom] [--write-chip FILE]
+const USAGE: &str = "usage: prisme-g2-install images --backup DIR --loader ELF [--menu ELF] [--ramtest-loader ELF] --out DIR [--hp-start loader|rom] [--write-chip FILE]
        prisme-g2-install hello --backup DIR [--loader ELF] [--port PATH|auto] [--wait SECS]
        prisme-g2-install install --backup DIR --loader ELF --confirm \"INSTALL LOADER\" [--hp-start loader|rom] [--menu-on-reset REG:MASK:VALUE] [--port PATH|auto] [--log FILE]
        prisme-g2-install uninstall --backup DIR --confirm \"UNINSTALL LOADER\" [--loader ELF] [--allow-unknown] [--port PATH|auto] [--log FILE]
@@ -51,6 +53,7 @@ const USAGE: &str = "usage: prisme-g2-install images --backup DIR --loader ELF [
 struct Args {
     backup: Option<PathBuf>,
     loader: Option<PathBuf>,
+    ramtest_loader: Option<PathBuf>,
     menu: Option<PathBuf>,
     out: Option<PathBuf>,
     write_chip: Option<PathBuf>,
@@ -104,6 +107,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         match k.as_str() {
             "--backup" => a.backup = Some(v.into()),
             "--loader" => a.loader = Some(v.into()),
+            "--ramtest-loader" => a.ramtest_loader = Some(v.into()),
             "--menu" => a.menu = Some(v.into()),
             "--out" => a.out = Some(v.into()),
             "--write-chip" => a.write_chip = Some(v.into()),
@@ -380,15 +384,29 @@ fn cmd_images(a: &Args) -> Result<(), String> {
         std::fs::write(out.join("menu.img"), &m.bytes).map_err(|e| e.to_string())?;
         sums.push_str(&format!("{}  menu.img\n", hex(&sha256(&m.bytes))));
     }
-    // The RAM-test image (try-loader.sh): the same first stage with the configuration's RAM-test
-    // flag set (word 24), so that it proves its NAND reader on HP's own image instead of its own
-    // pages, which are not in the NAND then.
-    let mut ram = img.loader.bytes.clone();
-    let cfg = prisme_g2_loader::config::Config { ram_test: true, ..img.config };
-    ram[prisme_g2_loader::config::OFFSET..prisme_g2_loader::config::OFFSET + prisme_g2_loader::config::LEN]
-        .copy_from_slice(&cfg.encode());
-    std::fs::write(out.join("loader-ramtest.img"), &ram).map_err(|e| e.to_string())?;
-    sums.push_str(&format!("{}  loader-ramtest.img\n", hex(&sha256(&ram))));
+    // The RAM-test image (try-loader.sh), with the configuration's RAM-test flag set (word 24), so
+    // that it proves its NAND reader on HP's own image instead of its own pages, which are not in
+    // the NAND then: from the RAM-test build (--ramtest-loader: the same sources with the GPMI
+    // start-up, since the ROM's serial downloader leaves the NAND controller off; never installed),
+    // or, for the QEMU tests, from a QEMU test build given as --loader.
+    let ram = match &a.ramtest_loader {
+        Some(p) => {
+            let e = elf::parse(&std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?)?;
+            Some(loader::build_ramtest(&e, img.config)?.bytes)
+        }
+        None if img.loader.test_build => {
+            let mut ram = img.loader.bytes.clone();
+            let cfg = prisme_g2_loader::config::Config { ram_test: true, ..img.config };
+            ram[prisme_g2_loader::config::OFFSET..prisme_g2_loader::config::OFFSET + prisme_g2_loader::config::LEN]
+                .copy_from_slice(&cfg.encode());
+            Some(ram)
+        }
+        None => None,
+    };
+    if let Some(ram) = &ram {
+        std::fs::write(out.join("loader-ramtest.img"), ram).map_err(|e| e.to_string())?;
+        sums.push_str(&format!("{}  loader-ramtest.img\n", hex(&sha256(ram))));
+    }
     std::fs::write(out.join("SHA256SUMS"), &sums).map_err(|e| e.to_string())?;
     std::fs::write(out.join("images.txt"), &text).map_err(|e| e.to_string())?;
     if let Some(chip) = &a.write_chip {
@@ -399,8 +417,9 @@ fn cmd_images(a: &Args) -> Result<(), String> {
         std::fs::write(chip, raw).map_err(|e| format!("{}: {e}", chip.display()))?;
     }
     println!(
-        "{text}  images written to {} (blocks 0..3, loader.img, menu.img, loader-ramtest.img, SHA256SUMS)",
-        out.display()
+        "{text}  images written to {} (blocks 0..3, loader.img, menu.img{}, SHA256SUMS)",
+        out.display(),
+        if ram.is_some() { ", loader-ramtest.img" } else { "" }
     );
     Ok(())
 }

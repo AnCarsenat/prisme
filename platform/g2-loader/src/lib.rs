@@ -28,6 +28,7 @@ pub mod boot;
 pub mod config;
 pub mod dcd;
 pub mod display;
+pub mod evidence;
 pub mod font;
 pub mod image;
 pub mod keys;
