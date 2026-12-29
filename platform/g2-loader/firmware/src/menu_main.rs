@@ -108,6 +108,8 @@ extern "C" fn menu_main() -> ! {
     // SAFETY: ICIALLU, a cache maintenance operation without side effects on memory.
     unsafe { core::arch::asm!("mcr p15, 0, {}, c7, c5, 0", "dsb", "isb", in(reg) 0u32, options(nostack)) };
     cpu::set_sctlr((cpu::sctlr() & !(1 << 13)) | (1 << 12));
+    // The first stage's flags (word 0 bits 8..15) kept in the menu's steps.
+    hw::crumb_flags(hw::crumb_read(hw::crumb::STEP));
     hw::crumb_step(step::MENU_RUN);
     platform::log("P1LD: menu image running\n");
     let fb = hw::framebuffer();
@@ -158,13 +160,16 @@ mod platform {
 
     pub fn log(_: &str) {}
     pub fn keys() -> Matrix {
-        crate::hw::keys_now()
+        crate::hw::keys_now().0
     }
 }
 
 #[cfg(feature = "qemu-test")]
 mod platform {
-    pub use crate::qemu::{keys, log};
+    pub use crate::qemu::log;
+    pub fn keys() -> prisme_g2_loader::keys::Matrix {
+        crate::qemu::keys().0
+    }
 }
 
 #[panic_handler]

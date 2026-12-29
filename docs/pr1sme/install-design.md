@@ -587,3 +587,89 @@ Both limits are kept, by construction and by checks:
 install); H1 (does RESET keep `SRC_GPR3..8`); whether the GPMI start-up reads this NAND after a
 power-on without a NAND RESET command (the loader sends none: only READ0/READSTART).
 
+
+### 9.4 RAM test 1 (2026-12-29), the #90 loader installed, and what changed
+
+**RAM test 1** of the #90 loader (`try-loader.sh`, nothing written): step 1 (2 held → USB loading
+mode) ok; step 2 (3 held → USB loading mode, error 0x12) ok; **step 3 (no key → HP) failed**:
+breadcrumb step 3 (USB loading mode), choice 1, **error 0x30, the self-test failed**: the NAND
+reader, proved on HP's firmware 1 at page 768 after the loader's own GPMI start-up (the ROM's serial
+downloader leaves the controller off), did not read a decodable page with either byte packing.
+The breadcrumb could not say why: 0x30 covered every failure.
+
+**Then the owner installed the #90 images** (`--untested-loader`; verified byte for byte): RESET with
+no key → HP OS; 2 + RESET → USB loading mode. So on a real NAND boot (the ROM leaves the GPMI
+running) the first stage, its reader and its self-test work, as 4a's did: the RAM test's failure is
+in the RAM-only GPMI start-up. **But 3 + RESET → HP OS at once**, no menu (3 held throughout).
+
+**The GPMI start-up compared with Linux and U-Boot** (Linux 6.12 `clk-imx6ul.c`, `gpmi-nand.c`,
+`imx6ul.dtsi`; U-Boot 2024.10 `mxs_nand.c`, `arch/arm/mach-imx/misc.c` `mxs_reset_block`,
+`mx6/clock.c` `setup_gpmi_io_clk`), discrepancies of #90's start-up, each fixed:
+
+1. **The GPMI's I/O clock was never set.** It is the ENFC clock root (`CCM_CS2CDR` bits 15..26:
+   `enfc_sel`/`enfc_pred`/`enfc_podf`, parent of `gpmi_io` = CCGR4 CG14); #90 only opened the gates
+   and relied on whatever the ROM's serial downloader left. Linux sets `enfc_sel` = PLL2 PFD2
+   (396 MHz) and asks 22 MHz for ONFI modes 0..3. Now: PLL2 locked and PFD2 ungated checked (else
+   0x26, nothing written), the GPMI's gates closed while CS2CDR's 12 bits are set to PFD2 /3 /6 =
+   22 MHz (ERR007177, as U-Boot), then the gates (GPMI, BCH, per_bch, APBH-DMA) on; read back (0x27).
+   (U-Boot's `setup_gpmi_io_clk` also gates CCGR2 CG7 around it: on the 6UL/6ULL Linux names that
+   gate `iomuxc`; not touched.)
+2. **No block reset.** #90 only cleared SFTRST then CLKGATE. The mxs procedure (U-Boot
+   `mxs_reset_block`, Linux `gpmi_reset_block`) also sets SFTRST and waits for CLKGATE to set,
+   which proves the block's clock runs, then clears both. Now done (0x22/0x23/0x24).
+3. **The BCH engine left in reset.** Linux's `gpmi_init` resets it too on the i.MX6 ("we got
+   failures otherwise"). Now done (0x25); it stays disabled (raw reads).
+4. **CTRL1.** Linux sets ATA_IRQRDY_POLARITY, BCH_MODE, DECOUPLE_CS, GANGED_RDYBUSY; #90 only the
+   first. Now all four. DEV_RESET stays clear (the write-protect pin asserted): deliberately unlike
+   Linux.
+5. **Timing.** #90's 32/24/24 cycles were meant for an unknown clock. At 22 MHz: data setup 4
+   (182 ns), hold 2 (91 ns), address setup 3 (136 ns), every ONFI mode 0 minimum with margin.
+
+The pads (16 `MX6UL_PAD_NAND_*__RAWNAND_*`, mode 0, 0xb0b1 / READY_B 0xb000, as the backup kit's
+device tree) were right, and these pads have no input select (daisy) register. The APBH-DMA is not
+used by the PIO path; its gate is opened as before (the GPMI's registers sit behind the APBH bridge).
+The reader's own code is unchanged since 4a (the same `read_page`, `cmd`, `addr`); the library's
+decode changed only by a division-free `mod_n` (equal to `% 8191`, host-tested): there is no
+second "4a reader" to try, so the RAM-test build does not carry one.
+
+**Where the start-up lives now.** Only in the **RAM-test build** (feature `ramtest`, marked
+`P1LD-RAMTEST!!!!`; the installer refuses it, even for tests; `tools/g2/check` holds both): the
+production build runs only after the ROM's NAND boot and, as 4a, answers "controller not running"
+(0x20) otherwise. Both fit the 9 pages (production 18 372 bytes, RAM-test 18 308) with memory below
+0x0090f760. try-loader.sh sends the RAM-test build; it records the install images as before.
+
+**The breadcrumb's sub-codes** (`prisme_g2_loader::evidence`, decoded by `crumbs.py`): 0x22..0x28
+(the start-up, above; 0x28 busy before the first read), 0x31..0x38 = 0x30 | how far the reader's
+proof got (`boot::outcome`: 1 the controller busy at a command, 2 the chip never ready, 3 no data,
+4 busy after the data, 5 read but not decodable, 6 all ones, 7 decodes but not the expected page,
+8 out of the chip), with the second packing's outcome in bits 8..11. The RAM-test build adds the
+evidence: the BCH's view of each block of the raw page, counts of 0xFF/0x00 bytes, the four raw
+bytes where the IVT header should be (`d1 00 20 41`), the GPMI's CTRL0/CTRL1/STAT, CS2CDR, the gates,
+PFD2, and flags (start-up ran, clocks on/in reset at entry). read-crumbs.sh also reads the CCM's
+GPMI clocks as the serial downloader leaves them (never the GPMI itself, which may be gated).
+
+**Keys, 3 + RESET.** The KPP scan's waits were loop counts (discharge 1 000 turns, sample 2 000,
+settle 20 000): if the ROM's NAND boot leaves the core faster than its serial downloader, or the
+loop runs at one cycle a turn, they shrink to a few µs, and a matrix that never gives three
+identical scans is "no key" → HP at once. Now 10 000 / 20 000 / 400 000 turns (≥ 10 µs, 20 µs,
+0.4 ms at 1 GHz) and 60 scans. Unproven as the cause: the breadcrumb now records the keys down, the
+scans needed (15: never settled), the rows seen in columns 6 (key 3) and 7 (key 2) in any scan. The
+decision rule is unchanged (exactly one of 1/2/3, else HP).
+
+**The previous start's record** (`SRC_GPR8`): each start keeps the record of the one before (its
+step, choice, error, keys, the scan's state) before clearing the breadcrumb, and before the jump to
+HP the loader clears GPR3..7 and leaves its own record in GPR8 (step 9, the firmware it started).
+After 3 + RESET → HP, **2 + RESET and read-crumbs.sh** then say whether the loader started HP itself
+(and why: choice 1 with its keys count, or "never settled"), or the ROM's secondary boot did (step
+10: e.g. a CPU exception on the menu's path), or the menu chose HP (record with choice 0), or the
+RESET was a power-on reset (all zero: H1). Leaving GPR8 non-zero for HP: these registers are the
+other cores' entry/argument on the multi-core i.MX6 and unused on the single-core i.MX6ULL; HP
+starting normally after it is part of the next test.
+
+**Next** (the owner, nothing written): (1) 3 + RESET with the current #90 loader, then at once
+2 + RESET and `read-crumbs.sh` (the #90 loader clears GPR3..8 before HP, so this shows only the ROM's
+or a power-on's trace; after installing this PR's loader, the same again shows the record);
+(2) `try-loader.sh --step 3` with this PR: HP starting, or the exact sub-code and evidence. Still
+open: whether a NAND that was never sent RESET (0xFF) since power-on answers READ0 (if the evidence
+says "never ready" or all ones after a power-on, that is the next question; the loader still sends
+only READ0/READSTART, and adding RESET is the owner's decision).

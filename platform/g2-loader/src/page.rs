@@ -36,6 +36,23 @@ impl Layout {
         let p = 13 * self.t as usize;
         (self.meta + self.data0) * 8 + p + self.nblocks * (self.datan * 8 + p)
     }
+
+    /// The raw page's bit (least significant first, as [`crate::bch::byte_at`] reads) where payload
+    /// byte `byte` is stored, before any correction and without the bad-block-marker swap (which
+    /// moves only the byte at [`Layout::swap`]). No division (the loader's image has none).
+    pub fn raw_bit(&self, byte: usize) -> usize {
+        let p = 13 * self.t as usize;
+        if byte < self.data0 {
+            return (self.meta + byte) * 8;
+        }
+        let mut pos = (self.meta + self.data0) * 8 + p;
+        let mut b = byte - self.data0;
+        while b >= self.datan && self.datan > 0 {
+            b -= self.datan;
+            pos += self.datan * 8 + p;
+        }
+        pos + b * 8
+    }
 }
 
 /// What the engine would say about a page.
@@ -112,6 +129,43 @@ pub fn swap_bbm(payload: &mut [u8], meta: &mut [u8], byte: usize, sbit: u32) {
             *n = (*n & mask) | (from_oob >> (8 - sbit));
         }
     }
+}
+
+/// What the BCH decode says of each block of `raw`, without changing it: two bits per block (the
+/// first four blocks; [`chunk`]), and the bits it would correct in all blocks (at most 15) in bits
+/// 8..11. The breadcrumb's evidence when the loader's NAND reader fails (`tools/g2/install/crumbs.py`).
+pub fn survey(l: &Layout, bch: &Bch, raw: &[u8; RAW]) -> u32 {
+    let p = bch.ecc_bits();
+    let mut states = 0u32;
+    let mut corrected = 0u32;
+    let mut pos = 0usize;
+    for k in 0..1 + l.nblocks {
+        let len = if k == 0 { (l.meta + l.data0) * 8 } else { l.datan * 8 };
+        let mut out = [0usize; 4];
+        let st = match bch.decode(&raw[..], pos, len, pos + len, &mut out) {
+            Decoded::Clean => chunk::CLEAN,
+            _ if zeros(&raw[..], pos, len + p, bch.t()) <= bch.t() => chunk::ERASED,
+            Decoded::Corrected(n) => {
+                corrected += n as u32;
+                chunk::CORRECTED
+            }
+            _ => chunk::UNCORRECTABLE,
+        };
+        if k < 4 {
+            states |= st << (2 * k);
+        }
+        pos += len + p;
+    }
+    states | (corrected.min(15) << 8)
+}
+
+/// A block's state in [`survey`].
+pub mod chunk {
+    pub const CLEAN: u32 = 0;
+    pub const CORRECTED: u32 = 1;
+    /// All ones but at most `t` bits (an erased block).
+    pub const ERASED: u32 = 2;
+    pub const UNCORRECTABLE: u32 = 3;
 }
 
 /// Decodes `raw` (corrected in place) into `payload` (`DATA` bytes) and `meta` (its first

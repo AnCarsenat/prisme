@@ -6,7 +6,9 @@
 //! - the keys: a mailbox in DRAM at [`MAILBOX`]: `"KEYS"`, the matrix (8 bytes), the number of
 //!   scans it stays down (0 = forever), flags (bit 0: as if the ROM's secondary boot had come
 //!   back; bit 1: an undefined instruction, to test the exception path; bit 2: the NAND does not
-//!   answer; bit 3: `SRC_GPR9` holds the menu's "HP once" marker, as after the menu's reset (QEMU's
+//!   answer (the controller busy); bits 4, 5: the chip never ready, no data (the GPMI's faults,
+//!   `boot::outcome`); bit 6: wrong bytes delivered (every byte XOR 0x5A); bit 7: every page
+//!   reads all ones; bit 3: `SRC_GPR9` holds the menu's "HP once" marker, as after the menu's reset (QEMU's
 //!   own reset clears GPR9, so the test build writes it at start)), the chip's pages; then the boot menu's key script (phase 4b): a count, then one
 //!   word per key (column in bits 0..7, row in bits 8..15), each up for 3 scans then down for 3,
 //!   after the first matrix's `stays` scans; all keys up after the script;
@@ -71,7 +73,11 @@ pub fn trap_test() {
 
 static SCANS: AtomicU32 = AtomicU32::new(0);
 
-pub fn keys() -> Matrix {
+pub fn keys() -> (Matrix, u32) {
+    (keys_matrix(), 1 << 12)
+}
+
+fn keys_matrix() -> Matrix {
     if mb(0) != u32::from_le_bytes(*b"KEYS") {
         return [0; 8];
     }
@@ -80,8 +86,12 @@ pub fn keys() -> Matrix {
     let stays = mb(3);
     if stays != 0 && n >= stays {
         // The menu's script: step k is up for scans 6k..6k+2, down for 6k+3..6k+5.
-        let k = (n - stays) / 6;
-        if k < mb(6).min(32) && (n - stays) % 6 >= 3 {
+        // (n - stays) / 6 and % 6 without a division routine (the image's budget): the
+        // multiply-shift is exact for x < 2^16 (the scans are far fewer).
+        let x = (n - stays).min(0xffff);
+        let k = (x * 43_691) >> 18;
+        let r = x - 6 * k;
+        if k < mb(6).min(32) && r >= 3 {
             let key = mb(7 + k as usize);
             let mut m = [0u8; 8];
             m[(key & 7) as usize] = 1 << ((key >> 8) & 7);
@@ -96,30 +106,52 @@ pub fn keys() -> Matrix {
 
 pub struct RamNand {
     pages: u32,
-    dead: bool,
+    flags: u32,
+    fault: u32,
 }
 
 impl Nand for RamNand {
     fn read_raw(&mut self, page: u32, raw: &mut [u8; RAW]) -> bool {
-        if self.dead {
+        use prisme_g2_loader::boot::outcome;
+        self.fault = [(4, outcome::BUSY), (16, outcome::NOT_READY), (32, outcome::NO_DATA)]
+            .iter()
+            .find(|(bit, _)| self.flags & bit != 0)
+            .map_or(0, |(_, o)| *o);
+        if self.fault != 0 {
             return false;
         }
-        if page >= self.pages {
+        if page >= self.pages || self.flags & 0x80 != 0 {
             raw.fill(0xff);
             return true;
         }
         let at = NAND_BASE + page as usize * RAW;
+        let x = if self.flags & 0x40 != 0 { 0x5a } else { 0 };
         for (i, b) in raw.iter_mut().enumerate() {
             // SAFETY: the test's NAND image in DRAM.
-            *b = unsafe { read_volatile((at + i) as *const u8) };
+            *b = unsafe { read_volatile((at + i) as *const u8) } ^ x;
         }
         true
     }
+
+    fn fault(&self) -> u32 {
+        self.fault
+    }
 }
 
-pub fn nand() -> Option<RamNand> {
+pub fn nand() -> Result<RamNand, u32> {
     let ok = mb(0) == u32::from_le_bytes(*b"KEYS");
-    Some(RamNand { pages: if ok { mb(5) } else { 0 }, dead: ok && mb(4) & 4 != 0 })
+    Ok(RamNand { pages: if ok { mb(5) } else { 0 }, flags: if ok { mb(4) } else { 0 }, fault: 0 })
+}
+
+/// The "GPMI_STAT" of the stand-in: its last fault.
+pub fn stat(n: &RamNand) -> u32 {
+    n.fault
+}
+
+/// The stand-in's GPMI evidence (never called: the QEMU test build records the codes only, as the
+/// production build; the RAM-test build's evidence is `hw::gpmi_evidence`).
+pub fn evidence(stat: u32) {
+    crate::hw::crumb(crate::hw::crumb::GPR10_AT_ENTRY, 0x7E57_0000 | stat);
 }
 
 pub fn end(_: &mut RamNand) {}

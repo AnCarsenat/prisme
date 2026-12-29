@@ -64,7 +64,13 @@ extern "C" fn fake_main(cpsr: u32, sctlr: u32, regs: u32) -> ! {
     hex(len);
     puts(" sum=");
     hex(sum);
-    puts("\n");
+    // SRC_GPR3..8 as HP finds them (the loader's breadcrumb cleared but its record in GPR8).
+    puts(" gpr3-8=");
+    for k in 0..6 {
+        // SAFETY: QEMU's SRC general purpose registers, read only.
+        hex(unsafe { read_volatile((0x020D_8028 + 4 * k) as *const u32) });
+        put(if k == 5 { b'\n' } else { b',' });
+    }
     // SAFETY: semihosting SYS_EXIT, ADP_Stopped_ApplicationExit: QEMU quits with status 0.
     unsafe {
         core::arch::asm!("svc 0x123456", in("r0") 0x18, in("r1") 0x20026, options(nostack));
