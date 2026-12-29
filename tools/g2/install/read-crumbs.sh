@@ -36,13 +36,16 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 {
     echo "uuu_version 1.5.0"
-    echo "# Reads only (READ_REGISTER): SRC_GPR3..GPR10, SRC_SRSR, SRC_SBMR2."
+    echo "# Reads only (READ_REGISTER): SRC_GPR3..GPR10, SRC_SRSR, SRC_SBMR2; and the clocks the GPMI"
+    echo "# needs as the ROM's serial downloader leaves them (CCM_CCGR0, CCGR4, CS2CDR, PLL2, its PFDs:"
+    echo "# always clocked; the GPMI itself is never read from here, it may be clock-gated)."
     for a in 0x020D8028 0x020D802C 0x020D8030 0x020D8034 0x020D8038 0x020D803C 0x020D8040 0x020D8044 \
-        0x020D8008 0x020D801C; do
+        0x020D8008 0x020D801C 0x020C4068 0x020C4078 0x020C402C 0x020C8030 0x020C8100; do
         echo "SDP: rdmem -addr $a -format 32"
     done
 } > "$T/crumbs.uu"
-if grep -v '^#\|^uuu_version\|^SDP: rdmem -addr 0x020D80[0-4][0-9A-F] -format 32$' "$T/crumbs.uu" | grep -q .; then
+if grep -v '^#\|^uuu_version\|^SDP: rdmem -addr \(0x020D80[0-4][0-9A-F]\|0x020C40[67]8\|0x020C402C\|0x020C8030\|0x020C8100\) -format 32$' \
+    "$T/crumbs.uu" | grep -q .; then
     die "internal: the uuu script holds a line that is not a read"
 fi
 if [ "$DRY" = 1 ]; then
@@ -65,7 +68,7 @@ node=$(printf '/dev/bus/usb/%03d/%03d' "$(cat "${found[0]}/busnum")" "$(cat "${f
 [ -r "$node" ] && [ -w "$node" ] || die "no permission on $node. Add the udev rule from docs/GUIDE.md, replug."
 
 UUU=$("$ROOT/tools/g2/ramboot/build-uuu.sh")
-echo "== reading SRC_GPR3..GPR10, SRC_SRSR, SRC_SBMR2 (uuu SDP: rdmem; nothing is written)"
+echo "== reading SRC_GPR3..GPR10, SRC_SRSR, SRC_SBMR2 and the GPMI's clocks (uuu SDP: rdmem; nothing is written)"
 (cd "$T" && timeout 60 "$UUU" crumbs.uu) > "$T/out.txt" 2>&1 || true
 python3 -I "$HERE/crumbs.py" "$T/out.txt" || {
     st=$?

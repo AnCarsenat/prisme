@@ -3027,17 +3027,28 @@ pub fn check_nandinstall_source(src: &str) -> Report {
 pub const LOADER_WRITERS: &[&str] = &["w32", "w16", "dcd_write", "dram_copy"];
 
 /// The registers only the GPMI start-up (`gpmi_start`: the ROM did not leave the NAND controller
-/// running, a RAM test) may write, and only so: clocks OR-ed on, the NAND pads, the controller
-/// out of reset, its timing.
+/// running, a RAM test; only in the RAM-test build) may write, and only so: the GPMI's clocks gated
+/// while the ENFC clock (CS2CDR, its 12 bits) is set to 22 MHz, clocks OR-ed on, the NAND pads, the
+/// timing. Its block resets are `stmp_reset`'s ([`LOADER_BLOCK_RESET`]).
 pub const LOADER_GPMI_START: &[&str] = &[
+    "w32(Reg::CcmCcgr4, r32(regs::CCM_CCGR4) & !regs::CCGR4_GPMI);",
+    "w32(Reg::CcmCs2cdr, (r32(regs::CCM_CS2CDR) & !regs::CS2CDR_ENFC_MASK) | regs::CS2CDR_ENFC_22MHZ);",
     "w32(Reg::CcmCcgr0, r32(regs::CCM_CCGR0) | regs::CCGR0_APBHDMA);",
     "w32(Reg::CcmCcgr4, r32(regs::CCM_CCGR4) | regs::CCGR4_GPMI);",
     "w32(Reg::NandPadCtl(i), v);",
     "w32(Reg::NandPadMux(i), 0);",
-    "w32(Reg::GpmiCtrl0Clr, CTRL0_SFTRST);",
-    "w32(Reg::GpmiCtrl0Clr, CTRL0_CLKGATE);",
     "w32(Reg::GpmiTiming0, regs::GPMI_TIMING0_SAFE);",
     "w32(Reg::GpmiTiming1, regs::GPMI_TIMING1_SAFE);",
+];
+
+/// `stmp_reset`, the GPMI's and the BCH's block reset (only in the RAM-test build): the only lines
+/// that name their control registers' SET/CLR aliases, and its only writes.
+pub const LOADER_BLOCK_RESET: &[&str] = &[
+    "(regs::BCH_CTRL, Reg::BchCtrlSet, Reg::BchCtrlClr)",
+    "(regs::GPMI_CTRL0, Reg::GpmiCtrl0Set, Reg::GpmiCtrl0Clr)",
+    "w32(clr, SFTRST);",
+    "w32(clr, CLKGATE);",
+    "w32(set, SFTRST);",
 ];
 
 /// The only lines of the loader's firmware that may name the SNVS (phase 4b).
@@ -3231,18 +3242,47 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
     if code.iter().chain(&main_code).any(|l| l.contains("0x0091_8") || l.contains("0x00918")) {
         r.fail(format!("{tag}: names the on-chip RAM at 0x00918000 (the ROM's MMU table area)"));
     }
-    // The GPMI start-up: its registers only in gpmi_start(), only as listed.
+    // The GPMI start-up: its registers only in gpmi_start() and stmp_reset(), only as listed; both
+    // only in the RAM-test build (after the ROM's NAND boot the controller is running).
     let mut cur = String::new();
     for l in &code {
         if let Some(n) = fn_name(l) {
             cur = n;
         }
-        let names = ["Reg::CcmCcgr0", "Reg::CcmCcgr4", "Reg::NandPad", "Reg::GpmiCtrl0Clr", "Reg::GpmiTiming"];
-        if names.iter().any(|n| l.contains(n))
-            && !l.contains(" => regs::")
-            && (cur != "gpmi_start" || !LOADER_GPMI_START.contains(l))
-        {
-            r.fail(format!("{tag}: a GPMI start-up register written in {cur}(): `{l}` (only gpmi_start, as listed)"));
+        let names = [
+            "Reg::CcmCcgr0",
+            "Reg::CcmCcgr4",
+            "Reg::CcmCs2cdr",
+            "Reg::NandPad",
+            "Reg::GpmiCtrl0Clr",
+            "Reg::GpmiCtrl0Set",
+            "Reg::BchCtrl",
+            "Reg::GpmiTiming",
+        ];
+        let allowed = (cur == "gpmi_start" && LOADER_GPMI_START.contains(l))
+            || (cur == "stmp_reset" && LOADER_BLOCK_RESET.contains(l));
+        if names.iter().any(|n| l.contains(n)) && !l.contains(" => regs::") && !allowed {
+            r.fail(format!(
+                "{tag}: a GPMI start-up register written in {cur}(): `{l}` (only gpmi_start and stmp_reset, as listed)"
+            ));
+        }
+        if cur == "stmp_reset" && l.contains("w32(") && !LOADER_BLOCK_RESET.contains(l) {
+            r.fail(format!("{tag}: stmp_reset() writes otherwise than as listed: `{l}`"));
+        }
+    }
+    for f in ["fn gpmi_start() -> Result<(), u32> {", "fn stmp_reset(bch: bool) -> Result<(), u32> {"] {
+        let i = code.iter().position(|l| *l == f);
+        let before: Vec<&str> = i.map(|i| code[i.saturating_sub(2)..i].to_vec()).unwrap_or_default();
+        if !before.contains(&"#[cfg(feature = \"ramtest\")]") {
+            r.fail(format!("{tag}: `{f}` missing, or not only in the RAM-test build (#[cfg(feature = \"ramtest\")])"));
+        }
+    }
+    for want in [
+        "pub const CS2CDR_ENFC_MASK: u32 = 0xfff << 15;",
+        "pub const CS2CDR_ENFC_22MHZ: u32 = (3 << 15) | (2 << 18) | (5 << 21);",
+    ] {
+        if !regs.contains(want) {
+            r.fail(format!("{tag}: regs.rs: `{want}` not found (the ENFC clock: its 12 bits, PLL2 PFD2 /3 /6)"));
         }
     }
     if r.is_ok() {
@@ -3291,7 +3331,13 @@ pub fn check_loader_layout(link: &str, menu: &str, loader_rs: &str) -> Report {
             r.fail(format!("{tag}: menu.x: `{want}` not found"));
         }
     }
-    for want in ["pub const MAX_PAGES: usize = 9;", "pub const MEM_END: u64 = 0x0090_F760;"] {
+    for want in [
+        "pub const MAX_PAGES: usize = 9;",
+        "pub const MEM_END: u64 = 0x0090_F760;",
+        // The RAM-test build is never installed: build() refuses its marker, for tests too.
+        "pub const RAMTEST_MARKER: &[u8] = b\"P1LD-RAMTEST!!!!\";",
+        "    if elf.segments.iter().any(|s| has(&s.data, RAMTEST_MARKER)) {\n        return Err(\"this is the RAM-TEST build of the loader (feature ramtest): never installed, refused\".into());",
+    ] {
         if !loader_rs.contains(want) {
             r.fail(format!("{tag}: tools/g2/install/src/loader.rs: `{want}` not found"));
         }
@@ -3299,7 +3345,7 @@ pub fn check_loader_layout(link: &str, menu: &str, loader_rs: &str) -> Report {
     if r.is_ok() {
         r.ok(format!(
             "{tag}: the first stage at most 9 NAND pages (one 18 KiB unit of the ROM's NAND load), its memory below \
-             0x0090f760 (as 4a's); the boot menu in DRAM below the framebuffer"
+             0x0090f760 (as 4a's); the boot menu in DRAM below the framebuffer; the RAM-test build refused by the installer"
         ));
     }
     r

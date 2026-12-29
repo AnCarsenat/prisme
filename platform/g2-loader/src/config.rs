@@ -193,6 +193,8 @@ pub enum ConfigError {
     Extent,
 }
 
+// Not inlined: one call per word instead of four byte loads each (the first stage's 9 pages).
+#[inline(never)]
 fn le32(b: &[u8], w: usize) -> u32 {
     u32::from_le_bytes([b[w * 4], b[w * 4 + 1], b[w * 4 + 2], b[w * 4 + 3]])
 }

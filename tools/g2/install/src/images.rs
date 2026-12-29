@@ -311,7 +311,7 @@ pub fn simulate(base: &mut dyn Flash, img: &Images) -> Result<(u32, Vec<u8>, dcd
     let cfg = img.config;
     let mut r = Reader::new(&cfg).ok_or("the loader's reader")?;
     let own: [u8; DATA] = img.loader.bytes[..DATA].try_into().expect("a page");
-    if boot::self_test(&cfg, &mut r, &mut ov, &own).is_none() {
+    if boot::self_test(&cfg, &mut r, &mut ov, &own).is_err() {
         return Err("the loader's self-test would fail on this chip".into());
     }
     let bad = boot::load_dbbt(&cfg, &mut r, &mut ov).map_err(|e| format!("DBBT: {e:?}"))?;

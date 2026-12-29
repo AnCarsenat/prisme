@@ -37,6 +37,7 @@ pub const KPP_KPDR: u32 = 0x020B_8006;
 /// GPMI (the NAND controller): CTRL0, its SET/CLR aliases, CTRL1 SET/CLR, ECCCTRL CLR, DATA.
 pub const GPMI: u32 = 0x0180_6000;
 pub const GPMI_CTRL0: u32 = GPMI;
+pub const GPMI_CTRL0_SET: u32 = GPMI + 0x04;
 pub const GPMI_CTRL0_CLR: u32 = GPMI + 0x08;
 pub const GPMI_ECCCTRL: u32 = GPMI + 0x20;
 pub const GPMI_ECCCTRL_SET: u32 = GPMI + 0x24;
@@ -50,6 +51,13 @@ pub const GPMI_STAT: u32 = GPMI + 0xb0;
 /// the ROM did not leave the controller running (a RAM test).
 pub const GPMI_TIMING0: u32 = GPMI + 0x70;
 pub const GPMI_TIMING1: u32 = GPMI + 0x80;
+/// The BCH engine's control register and its SET/CLR aliases: the GPMI start-up takes the engine
+/// out of reset as Linux's `gpmi_init` does on the i.MX6 (a full block reset; "we got failures
+/// otherwise"). The loader never enables it (its reads are raw, decoded in software).
+pub const BCH: u32 = 0x0180_8000;
+pub const BCH_CTRL: u32 = BCH;
+pub const BCH_CTRL_SET: u32 = BCH + 0x04;
+pub const BCH_CTRL_CLR: u32 = BCH + 0x08;
 /// CCM clock gates 0 (APBH-DMA, CG2: the GPMI's bus) and 4 (the GPMI and BCH clocks, CG12..15,
 /// and the PL301 bus to the BCH, CG6; U-Boot `setup_gpmi_io_clk`).
 pub const CCM_CCGR0: u32 = 0x020C_4068;
@@ -57,6 +65,23 @@ pub const CCM_CCGR4: u32 = 0x020C_4078;
 /// The CCGR bits the GPMI start-up turns on.
 pub const CCGR0_APBHDMA: u32 = 3 << 4;
 pub const CCGR4_GPMI: u32 = (0xff << 24) | (3 << 12);
+/// CCM_CS2CDR: the ENFC clock root, which is the GPMI's I/O clock (`gpmi_io`, CCGR4 CG14; Linux
+/// `clk-imx6ul.c`: `enfc_sel` bits 15..17, `enfc_pred` bits 18..20, `enfc_podf` bits 21..26, for the
+/// i.MX6UL and i.MX6ULL alike). The GPMI start-up sets it as Linux does for this NAND: the source
+/// PLL2 PFD2 (396 MHz, Linux `clk_set_parent(enfc_sel, pll2_pfd2_396m)`), divided to 22 MHz
+/// (`gpmi_nfc_compute_timings`: 22 MHz for the ONFI asynchronous modes 0..3): /3 then /6.
+/// Read-modify-write of those 12 bits only, with the GPMI's clocks gated meanwhile (i.MX6 erratum
+/// ERR007177, as U-Boot's `setup_gpmi_io_clk`).
+pub const CCM_CS2CDR: u32 = 0x020C_402C;
+pub const CS2CDR_ENFC_MASK: u32 = 0xfff << 15;
+pub const CS2CDR_ENFC_22MHZ: u32 = (3 << 15) | (2 << 18) | (5 << 21);
+/// Read only: PLL2 (the 528 MHz system PLL) and its phase fractional dividers, the source of the
+/// ENFC clock above: the start-up proceeds only if PLL2 is locked and PFD2 is not gated (it never
+/// writes the analog block).
+pub const ANALOG_PLL_SYS: u32 = 0x020C_8030;
+pub const ANALOG_PFD_528: u32 = 0x020C_8100;
+pub const PLL_LOCK: u32 = 1 << 31;
+pub const PFD2_CLKGATE: u32 = 1 << 23;
 /// The NAND pads (Linux `imx6ul-pinfunc.h`, `MX6UL_PAD_NAND_*__RAWNAND_*`, mux mode 0): 16
 /// consecutive mux registers from `NAND_PAD_MUX` (RE_B, WE_B, DATA00..07, ALE, WP_B, READY_B,
 /// CE0_B, CE1_B, CLE) and pad controls from `NAND_PAD_CTL`; the pad settings of the backup kit's
@@ -68,10 +93,11 @@ pub const NAND_PADS: usize = 16;
 pub const NAND_PAD_READY: usize = 12;
 pub const NAND_PAD_VALUE: u32 = 0xb0b1;
 pub const NAND_PAD_VALUE_READY: u32 = 0xb000;
-/// The GPMI's timing for the start-up: data setup 32, data hold 24, address setup 24 GPMI clock
-/// cycles (slow and safe whatever the controller's clock: ≥ 60 ns at up to 400 MHz), the busy
-/// timeout at its largest.
-pub const GPMI_TIMING0_SAFE: u32 = (24 << 16) | (24 << 8) | 32;
+/// The GPMI's timing for the start-up, at its 22 MHz I/O clock (45 ns a cycle, [`CS2CDR_ENFC_22MHZ`]):
+/// address setup 3 cycles (136 ns), data hold 2 (91 ns), data setup 4 (182 ns): every ONFI mode 0
+/// minimum (tALS/tCLS 50 ns, tDH 20 ns, tDS 40 ns, tRP/tWP 50 ns, tRC/tWC 100 ns) with margin, and
+/// tREA (40 ns at most) well inside the read strobe. The busy timeout at its largest (~12 s).
+pub const GPMI_TIMING0_SAFE: u32 = (3 << 16) | (2 << 8) | 4;
 pub const GPMI_TIMING1_SAFE: u32 = 0xffff << 16;
 /// SRC: control (warm reset enable), general purpose registers 9 and 10 (the ROM's boot-mode
 /// override and persistent secondary-boot bit).
@@ -84,7 +110,8 @@ pub const SRC_GPR10: u32 = 0x020D_8044;
 /// 0, after a low-power mode) and GPR9/GPR10 (the boot-mode override). They keep their value over
 /// a warm (watchdog) reset, as GPR9/GPR10 do, and are cleared by a power-on reset. Read over USB
 /// by `tools/g2/install/read-crumbs.sh` (the ROM's serial downloader) or by `tools/g2/facts`.
-/// Cleared again just before the loader jumps to HP (HP sees them as at power-on).
+/// Before the loader jumps to HP, GPR3..7 are cleared and GPR8 holds the start's record
+/// (`crate::evidence::record`), which the next start keeps as "the previous start".
 pub const CRUMB_GPRS: [u32; 6] = [0x020D_8028, 0x020D_802C, 0x020D_8030, 0x020D_8034, 0x020D_8038, 0x020D_803C];
 /// WDOG1 control (16-bit): only to request the software reset.
 pub const WDOG1_WCR: u32 = 0x020B_C000;
@@ -227,7 +254,7 @@ pub const WRITTEN: &[Reg] = &[
         addr: GPMI_CTRL1_SET,
         width: 4,
         name: "GPMI_CTRL1_SET",
-        why: "DEV_RESET put back if the ROM had left it set; at the GPMI start-up ATA_IRQRDY_POLARITY (ready high)",
+        why: "DEV_RESET put back if the ROM had left it set; at the GPMI start-up ATA_IRQRDY_POLARITY (ready high), BCH_MODE, DECOUPLE_CS, GANGED_RDYBUSY (as Linux's gpmi_init)",
     },
     Reg {
         addr: GPMI_ECCCTRL_CLR,
@@ -245,7 +272,7 @@ pub const WRITTEN: &[Reg] = &[
         addr: CRUMB_GPRS[0],
         width: 4,
         name: "SRC_GPR3..SRC_GPR8",
-        why: "the breadcrumb (CRUMB_GPRS); cleared before HP's entry",
+        why: "the breadcrumb (CRUMB_GPRS); before HP's entry GPR3..7 cleared, GPR8 = the start's record",
     },
     Reg {
         addr: CCM_CCGR0,
@@ -266,16 +293,28 @@ pub const WRITTEN: &[Reg] = &[
         why: "GPMI start-up only: the 16 NAND pads to the GPMI, the backup kit's pad settings",
     },
     Reg {
+        addr: CCM_CS2CDR,
+        width: 4,
+        name: "CCM_CS2CDR",
+        why: "GPMI start-up only: the ENFC (GPMI I/O) clock = PLL2 PFD2 /3 /6 = 22 MHz, as Linux (its 12 bits only, CS2CDR_ENFC_22MHZ)",
+    },
+    Reg {
         addr: GPMI_CTRL0_CLR,
         width: 4,
-        name: "GPMI_CTRL0_CLR",
-        why: "GPMI start-up only: the controller out of reset (SFTRST, then CLKGATE cleared)",
+        name: "GPMI_CTRL0_SET / CLR",
+        why: "GPMI start-up only: the controller's block reset (the mxs procedure: SFTRST and CLKGATE cleared, SFTRST set, then both cleared)",
+    },
+    Reg {
+        addr: BCH_CTRL_CLR,
+        width: 4,
+        name: "BCH_CTRL_SET / CLR",
+        why: "GPMI start-up only: the BCH engine's block reset, as Linux's gpmi_init (the engine stays disabled)",
     },
     Reg {
         addr: GPMI_TIMING0,
         width: 4,
         name: "GPMI_TIMING0 / TIMING1",
-        why: "GPMI start-up only: slow, safe bus timing (GPMI_TIMING0_SAFE, GPMI_TIMING1_SAFE)",
+        why: "GPMI start-up only: ONFI mode 0 bus timing at 22 MHz with margin (GPMI_TIMING0_SAFE, GPMI_TIMING1_SAFE)",
     },
     Reg {
         addr: GPMI_CTRL0,
@@ -346,7 +385,7 @@ mod tests {
             let dcd = crate::dcd::allowed(r.addr, r.width);
             assert_eq!(
                 dcd,
-                [CCM_CCGR0, CCM_CCGR4, CCM_CCGR5, IOMUXC, IOMUXC + NAND_PAD_MUX].contains(&r.addr),
+                [CCM_CCGR0, CCM_CCGR4, CCM_CCGR5, CCM_CS2CDR, IOMUXC, IOMUXC + NAND_PAD_MUX].contains(&r.addr),
                 "{}",
                 r.name
             );

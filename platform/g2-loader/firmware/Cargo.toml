@@ -36,6 +36,11 @@ required-features = ["qemu-test"]
 # TEST ONLY, never installed: the NAND is a raw image in DRAM, the keys a word in DRAM, progress
 # on UART1 (QEMU mcimx6ul-evk). tools/g2/install refuses to build install images from it.
 qemu-test = []
+# The RAM-TEST build (tools/g2/install/try-loader.sh), never installed: the first stage with the
+# GPMI start-up (the ROM's serial downloader leaves the NAND controller off) and the full evidence
+# of a failed NAND reader in the breadcrumb; no menu image loaded. Marked P1LD-RAMTEST!!!!:
+# tools/g2/install makes only the RAM test's image of it and refuses to install it.
+ramtest = []
 
 [dependencies]
 prisme-g2-loader = { path = ".." }

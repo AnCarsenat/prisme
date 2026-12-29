@@ -44,6 +44,10 @@ pub const MENU_ENTRY: u32 = prisme_g2_loader::boot::MENU_BASE + 0x800;
 pub const PAGE: usize = 2048;
 /// The marker of a QEMU test build (`firmware/src/qemu.rs`).
 pub const TEST_MARKER: &[u8] = b"P1LD-QEMU-TEST!!";
+/// The marker of the RAM-test build (feature `ramtest`, `firmware/src/main.rs`): the first stage
+/// with the GPMI start-up, for `try-loader.sh` only. Never installed: [`build`] refuses it; only
+/// [`build_ramtest`] makes an image of it, the RAM test's, with the RAM-test flag set.
+pub const RAMTEST_MARKER: &[u8] = b"P1LD-RAMTEST!!!!";
 
 /// The loader's image and what it is made of.
 #[derive(Debug, Clone)]
@@ -62,9 +66,33 @@ fn put(b: &mut [u8], at: usize, v: u32) {
     b[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
 
+fn has(data: &[u8], marker: &[u8]) -> bool {
+    data.windows(marker.len()).any(|w| w == marker)
+}
+
 /// Builds the image. `cfg.own_pages` is set here (to the image's pages). A test build is
-/// refused unless `allow_test`.
-pub fn build(elf: &Elf, mut cfg: Config, allow_test: bool) -> Result<(LoaderImage, Config), String> {
+/// refused unless `allow_test`; the RAM-test build always (it is never installed: see
+/// [`build_ramtest`]).
+pub fn build(elf: &Elf, cfg: Config, allow_test: bool) -> Result<(LoaderImage, Config), String> {
+    if elf.segments.iter().any(|s| has(&s.data, RAMTEST_MARKER)) {
+        return Err("this is the RAM-TEST build of the loader (feature ramtest): never installed, refused".into());
+    }
+    build_any(elf, cfg, allow_test)
+}
+
+/// The RAM test's image (`try-loader.sh`): the RAM-test build (feature `ramtest`, which must carry
+/// its marker) with the install's configuration `cfg` and the RAM-test flag set (word 24). Under
+/// the same size and memory limits as the install image. Never written to the NAND: nothing
+/// that installs takes this path.
+pub fn build_ramtest(elf: &Elf, cfg: Config) -> Result<LoaderImage, String> {
+    if !elf.segments.iter().any(|s| has(&s.data, RAMTEST_MARKER)) {
+        return Err("--ramtest-loader: not the RAM-test build of the loader (build-loader.sh builds it)".into());
+    }
+    let (img, _) = build_any(elf, Config { ram_test: true, ..cfg }, false)?;
+    Ok(img)
+}
+
+fn build_any(elf: &Elf, mut cfg: Config, allow_test: bool) -> Result<(LoaderImage, Config), String> {
     if elf.entry != ENTRY {
         return Err(format!("the loader's entry is {:#x}, expected {ENTRY:#x} (link.x)", elf.entry));
     }
@@ -225,6 +253,31 @@ mod tests {
             entry,
             segments: vec![Segment { paddr: ENTRY, filesz: len as u32, memsz: len as u32 + 64, data: vec![0x5a; len] }],
         }
+    }
+
+    #[test]
+    fn the_ramtest_build_is_never_installed_and_only_its_image_has_the_flag() {
+        let mut data = vec![0x5a; 6000];
+        data[100..116].copy_from_slice(RAMTEST_MARKER);
+        let rt = Elf {
+            entry: ENTRY,
+            segments: vec![Segment { paddr: ENTRY, filesz: 6000, memsz: 6064, data: data.clone() }],
+        };
+        assert!(build(&rt, cfg(), false).unwrap_err().contains("RAM-TEST"));
+        assert!(build(&rt, cfg(), true).unwrap_err().contains("RAM-TEST"), "not even for tests");
+        let img = build_ramtest(&rt, cfg()).unwrap();
+        let c = Config::decode(&img.bytes[0x440..0x4c0]).unwrap();
+        assert!(c.ram_test);
+        assert_eq!(c.own_pages, img.pages);
+        // Only the RAM-test build makes a RAM test's image; its limits are the install image's.
+        assert!(build_ramtest(&elf(6000, ENTRY), cfg()).unwrap_err().contains("not the RAM-test build"));
+        let mut big = data;
+        big.resize(9 * 2048, 0x5a);
+        let big = Elf {
+            entry: ENTRY,
+            segments: vec![Segment { paddr: ENTRY, filesz: 9 * 2048, memsz: 9 * 2048, data: big }],
+        };
+        assert!(build_ramtest(&big, cfg()).unwrap_err().contains("budget"));
     }
 
     #[test]
