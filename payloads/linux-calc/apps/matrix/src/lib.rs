@@ -21,7 +21,7 @@ extern crate alloc;
 
 use prisme_sdk::prelude::*;
 use prisme_sdk::ui::data::{self, list_size, Matrix};
-use prisme_sdk::ui::input::Input;
+use prisme_sdk::ui::input::{tap_line, Input};
 use prisme_sdk::ui::textbook;
 
 /// Width of the row numbers on the left of the grid.
@@ -515,8 +515,16 @@ impl Matrices {
                     self.sel[self.lists as usize] = i;
                 }
             }
+            Some(e) if e.editing => {
+                // On the line being typed: the cursor goes where the tap lands.
+                if !(ENTRY_Y - 2..ENTRY_Y + ROW + 2).contains(&p.y) {
+                    return AppAction::None;
+                }
+                let prefix = format!("{}=", self.cell_name(&e));
+                tap_line(&mut self.input, &prefix, p.x);
+            }
             Some(e) => {
-                if e.editing || p.y < GRID_TOP || p.y >= ENTRY_Y - 2 || p.x < GUTTER {
+                if p.y < GRID_TOP || p.y >= ENTRY_Y - 2 || p.x < GUTTER {
                     return AppAction::None;
                 }
                 let (top, left) = Self::scroll(&e);

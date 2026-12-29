@@ -196,3 +196,34 @@ fn esc_leaves_and_clear_empties_the_column() {
     h.press(Key::Esc);
     assert!(h.exited());
 }
+
+#[test]
+fn a_tap_on_the_line_being_typed_puts_the_cursor_there() {
+    let mut h = app();
+    h.keys(&[Key::D1, Key::D2]);
+    // After the "D1(1)=" prefix, between the 1 and the 2.
+    let x = LEFT + font::advance("D1(1)=") + 4 + font::advance("1");
+    assert_eq!(h.tap(x as u16, (BOTTOM - prisme_sdk::ui::HELP_H + 3) as u16), AppAction::Redraw);
+    h.keys(&[Key::D5, Key::Enter]);
+    assert_eq!(h.app.column(0), [152.0]);
+}
+
+#[test]
+fn a_pinch_zooms_the_axis_the_fingers_spread_along() {
+    let mut h = app();
+    h.press(Key::Plot);
+    let w0 = h.app.window();
+    let spans = |h: &Harness<Stats>| {
+        let w = h.app.window();
+        (w.xmax - w.xmin, w.ymax - w.ymin)
+    };
+    let (sx, sy) = spans(&h);
+    let pinch = |spread| Event::Pinch { x: 160, y: 120, scale_milli: 2000, spread, change: (0, 0) };
+    h.event(pinch((80, 0))); // side by side: x only
+    assert_eq!(spans(&h), (sx / 2.0, sy));
+    h.event(pinch((0, 80))); // one above the other: y only
+    assert_eq!(spans(&h), (sx / 2.0, sy / 2.0));
+    h.event(pinch((60, 60))); // diagonal: both
+    assert_eq!(spans(&h), (sx / 4.0, sy / 4.0));
+    assert_ne!(h.app.window(), w0);
+}

@@ -30,7 +30,7 @@ use alloc::collections::BTreeSet;
 
 use prisme_sdk::prelude::*;
 use prisme_sdk::ui::font::CH;
-use prisme_sdk::ui::input::draw_line_in;
+use prisme_sdk::ui::input::{draw_line_in, tap_line_in};
 
 use crate::equation::{shown, Equation};
 use crate::linear::Solution;
@@ -47,6 +47,13 @@ const SYMB_ROW: i32 = ROW + 6;
 /// Line pitch of the Numeric view and the grid.
 const NUM_ROW: i32 = ROW + 4;
 const NUM_ROWS: usize = ((BOTTOM - HELP_H - TOP - 2 - LROW) / NUM_ROW) as usize;
+/// Left edge of the values in the Num view.
+const NUM_X: i32 = 48;
+
+/// Left edge of the equation in Symb row `i` (after its "E1:" label), drawn or typed.
+fn symb_x(i: usize) -> i32 {
+    22 + font::width(&format!("E{}:", i + 1)) + 5
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -560,12 +567,46 @@ impl Solve {
 
     // ---- touch ----
 
+    /// Where the line being typed is drawn: its prefix, its left and right edges (as given to
+    /// `draw_line_in`), and the rows it covers. `None` when nothing is typed or it is off screen.
+    fn edit_line(&self) -> Option<(String, i32, i32, core::ops::Range<i32>)> {
+        self.edit.as_ref()?;
+        match (self.page, self.view) {
+            (Page::Linear, _) => {
+                let y = Grid::new(self.n).y(self.n) + 4;
+                let (r, c) = self.cell;
+                Some((format!("{}:", cell_name(r, c, self.n)), LEFT, W - 4, y - 2..y + ROW))
+            }
+            (_, View::Symb) => {
+                let y = TOP + self.symb_sel as i32 * SYMB_ROW;
+                Some((String::new(), symb_x(self.symb_sel), W - 7, y..y + SYMB_ROW))
+            }
+            (_, View::Num) => {
+                let k = self.num_sel.checked_sub(self.num_first).filter(|&k| k < NUM_ROWS)?;
+                let y = TOP + 2 + k as i32 * NUM_ROW;
+                Some((String::new(), NUM_X, W - 7, y..y + NUM_ROW))
+            }
+        }
+    }
+
     fn touch(&mut self, x: i32, y: i32, sys: &System) -> AppAction {
         if let Some(m) = &mut self.size_menu {
             let p = m.handle(Event::Touch { x: x as u16, y: y as u16, phase: TouchPhase::Up });
             return self.picked(p);
         }
-        if self.edit.is_some() || y < TOP {
+        if self.edit.is_some() {
+            // On the line being typed: the cursor goes where the tap lands.
+            if let Some((prefix, left, right, rows)) = self.edit_line() {
+                if rows.contains(&y) && x >= left - 3 {
+                    if let Some(inp) = &mut self.edit {
+                        tap_line_in(inp, &prefix, left, right, x);
+                    }
+                    return AppAction::Redraw;
+                }
+            }
+            return AppAction::None;
+        }
+        if y < TOP {
             return AppAction::None;
         }
         match (self.page, self.view) {
@@ -588,7 +629,12 @@ impl Solve {
                     let s = &mut self.slots[row];
                     s.on = !s.on && s.eq.is_some();
                 } else if row == self.symb_sel {
+                    // Edit it, the cursor where the tap landed on the text as it was shown.
                     self.start_edit(&self.slots[row].src.clone());
+                    if let Some(inp) = &mut self.edit {
+                        inp.set_cursor(0);
+                        tap_line_in(inp, "", symb_x(row), W - 7, x);
+                    }
                 }
                 self.symb_sel = row;
             }
@@ -631,7 +677,7 @@ impl Solve {
             let name = format!("E{}:", i + 1);
             let ty = mid - CH / 2;
             s.muted(22, ty, &name);
-            let lx = 22 + font::width(&name) + 5;
+            let lx = symb_x(i);
             match (&self.edit, &slot.error) {
                 (Some(inp), _) if sel => draw_line_in(s.fb, inp, "", lx, W - 7, ty, sys),
                 (_, Some(e)) => {
@@ -682,7 +728,7 @@ impl Solve {
             }
             let ty = mid - CH / 2;
             s.text(21, ty, &shown(v));
-            let lx = 48;
+            let lx = NUM_X;
             match &self.edit {
                 Some(inp) if sel => draw_line_in(s.fb, inp, "", lx, W - 7, ty, sys),
                 _ => {

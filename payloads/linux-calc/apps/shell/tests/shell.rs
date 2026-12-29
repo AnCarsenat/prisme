@@ -154,3 +154,25 @@ fn python_output_goes_to_a_file() {
     assert_eq!(out(&mut sh, &mut s, "cat r.txt"), (Kind::Output, "3".into()));
     assert_eq!(out(&mut sh, &mut s, "python -c 1/0 > r.txt").0, Kind::Error);
 }
+
+#[test]
+fn a_tap_on_the_entry_line_puts_the_cursor_there() {
+    use prisme_hal::{Event, Key, TouchPhase};
+    use prisme_ui::App;
+    let (mut sh, mut s) = (Shell::new(), sys());
+    let press = |sh: &mut Shell, s: &mut System, k: Key| sh.handle(Event::Key { key: k, pressed: true }, s);
+    // Small letters locked, "pd" typed; a tap after the p (fixed cells after the "~$" prompt).
+    for k in [Key::Shift, Key::Alpha, Key::Shift, Key::Alpha] {
+        press(&mut sh, &mut s, k);
+    }
+    for c in ['p', 'd'] {
+        press(&mut sh, &mut s, Key::for_alpha(c).unwrap());
+    }
+    let w = prisme_ui::font::MONO_W;
+    let x = (6 + 2 * w + 2 + w) as u16;
+    let y = (prisme_ui::CONTENT.top_left.y + prisme_ui::CONTENT.size.height as i32 - prisme_ui::font::ROW) as u16;
+    assert_eq!(sh.handle(Event::Touch { x, y, phase: TouchPhase::Up }, &mut s), AppAction::Redraw);
+    press(&mut sh, &mut s, Key::for_alpha('w').unwrap());
+    press(&mut sh, &mut s, Key::Enter);
+    assert_eq!(sh.lines().last().unwrap().1, "/home/user", "pwd ran");
+}

@@ -391,6 +391,32 @@ fn golden_calc_textbook() {
 }
 
 #[test]
+fn golden_calc_tap_moves_the_cursor() {
+    // As the simulator sends a mouse click: finger down, then up, through the launcher.
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D2));
+    let keys = [Key::D1, Key::Plus, Key::Xttn, Key::Divide, Key::D3, Key::Right, Key::Minus, Key::D2];
+    press(&mut h, &keys);
+    // Where Calc draws that line: its baseline on the bottom edge, growing upwards.
+    let mut m = prisme_ui::mathinput::MathInput::new();
+    for k in keys {
+        m.key(k);
+    }
+    let (_, _, down) = m.metrics();
+    let input_y = prisme_ui::CONTENT.top_left.y + prisme_ui::CONTENT.size.height as i32 - prisme_ui::font::ROW - 2;
+    let ch = prisme_ui::font::CH;
+    let base = (input_y + ch - 3).min(input_y + ch - down);
+    // The right of the x, over the fraction bar: the cursor goes after the x, in the numerator.
+    let x = 6 + prisme_ui::font::advance("1+") + 3 + prisme_ui::font::advance("x") - 1;
+    let y = base - ch / 3 - 3;
+    for phase in [TouchPhase::Down, TouchPhase::Up] {
+        h.handle(Event::Touch { x: x as u16, y: y as u16, phase });
+    }
+    press(&mut h, &[Key::Square]);
+    golden(&h, "calc-tap-cursor.png");
+}
+
+#[test]
 fn golden_calc_rpn() {
     let mut h = host(LIGHT);
     h.sys.entry = Entry::Rpn;
@@ -500,6 +526,19 @@ fn golden_graph_fcn() {
     golden(&h, "graph-fcn-menu.png");
     h.handle(key(Key::D2)); // intersection of sin(x) and x^2/5-1 nearest to x = 0
     golden(&h, "graph-intersection.png");
+}
+
+#[test]
+fn golden_graph_zoom() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D3));
+    h.handle(key(Key::Menu));
+    h.handle(tap(53 + 10, 230)); // zoom auto -> x&y
+    h.handle(tap(53 + 10, 230)); // -> x
+    h.handle(tap(10, 230)); // Zoom
+    golden(&h, "graph-zoom-menu.png");
+    h.handle(key(Key::D5)); // Y in
+    golden(&h, "graph-zoom-y-in.png");
 }
 
 // ---- CAS (with a stand-in engine answering like Giac; the real one needs the giac feature) ----

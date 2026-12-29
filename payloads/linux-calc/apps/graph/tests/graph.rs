@@ -1,4 +1,4 @@
-use prisme_graph::{Graph, View, Window};
+use prisme_graph::{Axes, Graph, View, Window};
 use prisme_hal::{Event, Key};
 use prisme_ui::{Angle, App, AppAction, System};
 
@@ -78,6 +78,144 @@ fn zoom_keys() {
     assert_eq!((g.win.xmin, g.win.xmax), (-5.0, 5.0));
     press(&mut g, &mut s, &[Key::Minus, Key::Minus]);
     assert_eq!((g.win.xmin, g.win.xmax), (-20.0, 20.0));
+}
+
+/// A pinch step: fingers `spread` apart (horizontally, vertically), distance × `milli`/1000.
+fn pinch(x: u16, y: u16, milli: u16, spread: (u16, u16)) -> Event {
+    Event::Pinch { x, y, scale_milli: milli, spread, change: (0, 0) }
+}
+
+fn x_span(w: &Window) -> f64 {
+    w.xmax - w.xmin
+}
+
+fn y_span(w: &Window) -> f64 {
+    w.ymax - w.ymin
+}
+
+fn mid(w: &Window) -> (f64, f64) {
+    ((w.xmin + w.xmax) / 2.0, (w.ymin + w.ymax) / 2.0)
+}
+
+/// The zoom-axes soft key cycles auto → x&y → x → y; + and − follow it, around the middle.
+#[test]
+fn plus_and_minus_zoom_the_chosen_axes() {
+    let (mut g, mut s) = (Graph::new(), System::default());
+    let w0 = Window::default();
+    assert_eq!(g.zoom_axes(), Axes::Auto);
+    assert_eq!(g.softkeys(&s)[1], "zoom auto");
+    for (axes, label, kx, ky) in [
+        (Axes::Auto, "zoom auto", 0.5, 0.5),
+        (Axes::Both, "zoom x&y", 0.5, 0.5),
+        (Axes::X, "zoom x", 0.5, 1.0),
+        (Axes::Y, "zoom y", 1.0, 0.5),
+    ] {
+        g.win = w0;
+        assert_eq!((g.zoom_axes(), g.softkeys(&s)[1]), (axes, label));
+        press(&mut g, &mut s, &[Key::Plus]);
+        assert!((x_span(&g.win) - x_span(&w0) * kx).abs() < 1e-12, "{label}: x in");
+        assert!((y_span(&g.win) - y_span(&w0) * ky).abs() < 1e-12, "{label}: y in");
+        assert_eq!(mid(&g.win), mid(&w0), "{label}: the middle stays");
+        press(&mut g, &mut s, &[Key::Minus, Key::Minus]);
+        assert!((x_span(&g.win) - x_span(&w0) / kx).abs() < 1e-12, "{label}: x out");
+        assert!((y_span(&g.win) - y_span(&w0) / ky).abs() < 1e-12, "{label}: y out");
+        g.softkey(1, &mut s);
+    }
+    assert_eq!(g.zoom_axes(), Axes::Auto, "and round again");
+}
+
+/// The Zoom soft key opens the HP-like Zoom menu: in, out, x in/out, y in/out, square, axes.
+#[test]
+fn the_zoom_menu() {
+    let (mut g, mut s) = (Graph::new(), System::default());
+    let w0 = Window::default();
+    let zoom = |g: &mut Graph, s: &mut System, digit: Key| {
+        g.softkey(0, s);
+        press(g, s, &[digit]);
+    };
+    for (digit, kx, ky) in [
+        (Key::D1, 0.5, 0.5),
+        (Key::D2, 2.0, 2.0),
+        (Key::D3, 0.5, 1.0),
+        (Key::D4, 2.0, 1.0),
+        (Key::D5, 1.0, 0.5),
+        (Key::D6, 1.0, 2.0),
+    ] {
+        g.win = w0;
+        zoom(&mut g, &mut s, digit);
+        assert!((x_span(&g.win) - x_span(&w0) * kx).abs() < 1e-12, "{digit:?}: x");
+        assert!((y_span(&g.win) - y_span(&w0) * ky).abs() < 1e-12, "{digit:?}: y");
+        assert_eq!(mid(&g.win), mid(&w0), "{digit:?}: the middle stays");
+        assert_eq!(g.softkey(0, &mut s), AppAction::Redraw, "the menu was closed: this opens it");
+        press(&mut g, &mut s, &[Key::Esc]);
+    }
+    // Square: after an x-only zoom, a unit is as tall as it is wide again, y around its middle.
+    g.win = w0;
+    zoom(&mut g, &mut s, Key::D3);
+    zoom(&mut g, &mut s, Key::D7);
+    assert!((x_span(&g.win) - 10.0).abs() < 1e-12, "x kept");
+    assert!((y_span(&g.win) - y_span(&w0) / 2.0).abs() < 1e-12, "y follows x");
+    assert_eq!(mid(&g.win), mid(&w0));
+    // The axes line cycles the mode and leaves the menu open, so 8 again goes on.
+    zoom(&mut g, &mut s, Key::D8);
+    assert_eq!(g.zoom_axes(), Axes::Both);
+    press(&mut g, &mut s, &[Key::D8]);
+    assert_eq!(g.zoom_axes(), Axes::X);
+    press(&mut g, &mut s, &[Key::Enter]);
+    assert_eq!(g.zoom_axes(), Axes::Y, "Enter on the selected (axes) line");
+    press(&mut g, &mut s, &[Key::Esc]);
+    assert_eq!(g.handle(Event::Key { key: Key::Esc, pressed: true }, &mut s), AppAction::Exit, "menu closed");
+}
+
+/// In auto, the pinch zooms the axis the fingers spread along; an explicit mode wins.
+#[test]
+fn pinch_zooms_the_axes_of_its_direction() {
+    let (mut g, mut s) = (Graph::new(), System::default());
+    let w0 = Window::default();
+    let (px, py) = (100u16, 60u16);
+    // The plane point under the fingers, which must stay there.
+    let under = |w: &Window| {
+        let (dx, dy) = (x_span(w) / 320.0, y_span(w) / (240.0 - 14.0));
+        (w.xmin + px as f64 * dx, w.ymax - (py as f64 - 14.0) * dy)
+    };
+    let p0 = under(&w0);
+    for (axes, spread, kx, ky) in [
+        (Axes::Auto, (80, 10), 0.5, 1.0), // side by side: x
+        (Axes::Auto, (10, 80), 1.0, 0.5), // one above the other: y
+        (Axes::Auto, (60, 60), 0.5, 0.5), // diagonal: both
+        (Axes::Auto, (0, 0), 0.5, 0.5),   // the wheel: both
+        (Axes::Both, (80, 0), 0.5, 0.5),
+        (Axes::X, (0, 80), 0.5, 1.0),
+        (Axes::Y, (80, 0), 1.0, 0.5),
+    ] {
+        while g.zoom_axes() != axes {
+            g.softkey(1, &mut s);
+        }
+        g.win = w0;
+        g.handle(pinch(px, py, 2000, spread), &mut s);
+        assert!((x_span(&g.win) - x_span(&w0) * kx).abs() < 1e-12, "{axes:?} {spread:?}: x");
+        assert!((y_span(&g.win) - y_span(&w0) * ky).abs() < 1e-12, "{axes:?} {spread:?}: y");
+        let p = under(&g.win);
+        assert!((p.0 - p0.0).abs() < 1e-9 && (p.1 - p0.1).abs() < 1e-9, "{axes:?}: the fingers' point stays");
+    }
+}
+
+/// However far an axis zooms, it never flips nor collapses to nothing.
+#[test]
+fn zoom_never_flips_or_collapses_an_axis() {
+    let (mut g, mut s) = (Graph::new(), System::default());
+    g.softkey(1, &mut s); // x&y
+    g.softkey(1, &mut s); // x
+    for _ in 0..200 {
+        press(&mut g, &mut s, &[Key::Plus]);
+        g.handle(pinch(10, 200, 65535, (90, 0)), &mut s);
+    }
+    assert!(g.win.xmax > g.win.xmin, "x not flipped: {:?}", g.win);
+    assert_eq!(y_span(&g.win), y_span(&Window::default()), "y untouched");
+    for _ in 0..200 {
+        g.handle(pinch(10, 200, 1, (90, 0)), &mut s);
+    }
+    assert!(g.win.xmax > g.win.xmin && x_span(&g.win).is_finite(), "{:?}", g.win);
 }
 
 // ---- v2: equation kinds, analysis, touch ----
@@ -206,7 +344,7 @@ fn touch_tap_traces_the_curve_drag_pans_pinch_zooms() {
     assert!(g.traced().is_none(), "a drag is not a tap");
     // Pinch out (fingers apart) zooms in around the fingers.
     let span = g.win.xmax - g.win.xmin;
-    g.handle(Event::Pinch { x: 160, y: 117, scale_milli: 2000 }, &mut s);
+    g.handle(pinch(160, 117, 2000, (0, 0)), &mut s);
     assert!((g.win.xmax - g.win.xmin - span / 2.0).abs() < 1e-9);
 }
 
@@ -284,4 +422,24 @@ fn num_scrolls_its_columns() {
     assert_ne!(draw(&g), before, "right shows the next column");
     press(&mut g, &mut s, &[Key::Left]);
     assert_eq!(draw(&g), before);
+}
+
+#[test]
+fn a_tap_in_an_equation_puts_the_cursor_there() {
+    use prisme_hal::TouchPhase;
+    let (mut g, mut s) = (Graph::new(), System::default());
+    press(&mut g, &mut s, &[Key::Symb]);
+    let tap = |g: &mut Graph, s: &mut System, x: i32| {
+        let y = (prisme_ui::CONTENT.top_left.y + prisme_graph::SYMB_ROW / 2) as u16;
+        g.handle(Event::Touch { x: x as u16, y, phase: TouchPhase::Down }, s);
+        g.handle(Event::Touch { x: x as u16, y, phase: TouchPhase::Up }, s)
+    };
+    // F1 is "sin(x)" and selected: a tap after "sin(" edits it with the cursor there.
+    let lx = 26 + prisme_ui::font::width("F1:") + 4;
+    tap(&mut g, &mut s, lx + prisme_ui::font::advance("sin("));
+    press(&mut g, &mut s, &[Key::D2]);
+    // While typing, a tap at the start of the line moves the cursor there.
+    assert_eq!(tap(&mut g, &mut s, lx), AppAction::Redraw);
+    press(&mut g, &mut s, &[Key::Minus, Key::Enter]);
+    assert_eq!(g.function(0), "-sin(2x)");
 }

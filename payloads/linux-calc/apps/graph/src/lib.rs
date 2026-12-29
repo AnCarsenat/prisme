@@ -7,8 +7,11 @@
 //!   box to hide or show it.
 //! - **Plot** — the curves; inequalities shaded. Arrows pan, + and − zoom, Enter traces y = f(x)
 //!   curves (←→ along, ↑↓ between). **Fcn** (soft key or Menu, digits 1–7): root, intersection,
-//!   extremum, slope, y-intercept, signed area, reset view. Touch: drag to pan, pinch (mouse wheel
-//!   in the simulator) to zoom, tap a curve to trace it there.
+//!   extremum, slope, y-intercept, signed area, reset view. **Zoom** (soft key, digits 1–8): in,
+//!   out, x in/out, y in/out, square, and the zoom axes ([`Axes`]: auto, x&y, x, y; also the soft
+//!   key next to it), which + and − and the pinch follow. Touch: drag to pan, pinch (mouse wheel
+//!   in the simulator) to zoom — in auto, fingers side by side zoom x, one above the other y —,
+//!   tap a curve to trace it there.
 //! - **Num** — a table of the y = f(x) lines. ↑↓ or drag scroll, step+/step− change the step.
 //!
 //! The angle mode applies everywhere. Esc closes a menu, leaves trace or editing, then the app.
@@ -31,8 +34,9 @@ use embedded_graphics::primitives::{Circle, Line, PrimitiveStyle, Rectangle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_math::format as fmt_num;
 use prisme_ui::form::{Field, Form, FormAction, Value};
-use prisme_ui::input::{draw_line_in, Alpha, Input, TextInput};
+use prisme_ui::input::{draw_line_in, tap_line_in, Alpha, Input, TextInput};
 use prisme_ui::softkeys;
+pub use prisme_ui::zoom::Axes;
 use prisme_ui::{text, text_width, Angle, App, AppAction, System, CONTENT, WIDTH_I};
 
 use crate::equation::{difference, full_turn, radians, Equation};
@@ -50,6 +54,11 @@ const H: i32 = CONTENT.size.height as i32;
 /// The plot uses the whole screen under the top bar (HP OS); the soft keys come with Menu.
 const PH: i32 = prisme_hal::HEIGHT as i32 - TOP;
 const W: i32 = WIDTH_I;
+
+/// Left edge of the equation in Symb row `i` (after its "F1:" label), drawn or typed.
+fn symb_text_x(i: usize) -> i32 {
+    26 + prisme_ui::font::width(&format!("F{}:", i + 1)) + 4
+}
 
 /// The visible part of the plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,14 +96,28 @@ impl Window {
         (self.xmin + px * self.dx(), self.ymax - (py - TOP as f64) * self.dy())
     }
 
-    /// Scale by `factor` keeping (cx, cy) at the same place on screen.
+    /// Scale both axes by `factor` keeping (cx, cy) at the same place on screen.
+    #[cfg(test)]
     fn zoom(&mut self, factor: f64, cx: f64, cy: f64) {
-        *self = Window {
-            xmin: cx - (cx - self.xmin) * factor,
-            xmax: cx + (self.xmax - cx) * factor,
-            ymin: cy - (cy - self.ymin) * factor,
-            ymax: cy + (self.ymax - cy) * factor,
-        };
+        self.zoom_axes(factor, cx, cy, (true, true));
+    }
+
+    /// Scale the axes chosen (x, y) by `factor` keeping (cx, cy) at the same place on screen;
+    /// never flipped nor collapsed ([`prisme_ui::zoom::range`]).
+    fn zoom_axes(&mut self, factor: f64, cx: f64, cy: f64, (x, y): (bool, bool)) {
+        if x {
+            (self.xmin, self.xmax) = prisme_ui::zoom::range(self.xmin, self.xmax, factor, cx);
+        }
+        if y {
+            (self.ymin, self.ymax) = prisme_ui::zoom::range(self.ymin, self.ymax, factor, cy);
+        }
+    }
+
+    /// Square pixels again (a unit as tall as it is wide), keeping x and the middle of y.
+    fn square(&mut self) {
+        let mid = (self.ymin + self.ymax) / 2.0;
+        let half = self.dx() * PH as f64 / 2.0;
+        (self.ymin, self.ymax) = (mid - half, mid + half);
     }
 
     fn shift(&mut self, ux: f64, uy: f64) {
@@ -154,6 +177,25 @@ pub enum View {
 /// The Fcn menu, like the Prime's.
 const FCN: [&str; 7] = ["Root", "Intersection", "Extremum", "Slope", "y-intercept", "Signed area", "Reset view"];
 
+/// The Zoom menu, like the Prime's: the last line shows and cycles the zoom axes.
+const ZOOM: [&str; 7] = ["In", "Out", "X in", "X out", "Y in", "Y out", "Square"];
+/// The Zoom menu's last line, per mode.
+fn zoom_line(a: Axes) -> &'static str {
+    match a {
+        Axes::Auto => "Axes: auto (pinch)",
+        Axes::Both => "Axes: x & y",
+        Axes::X => "Axes: x only",
+        Axes::Y => "Axes: y only",
+    }
+}
+
+/// A menu over the plot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlotMenu {
+    Fcn,
+    Zoom,
+}
+
 pub struct Graph {
     /// Any number of lines; the last one is always empty, ready for a new equation.
     funcs: Vec<Func>,
@@ -167,8 +209,10 @@ pub struct Graph {
     table_x0: f64,
     table_step: f64,
     table_row: usize,
-    /// Fcn menu open, with its selected item.
-    menu: Option<usize>,
+    /// Fcn or Zoom menu open, with its selected item.
+    menu: Option<(PlotMenu, usize)>,
+    /// What + and −, the Zoom menu and the pinch zoom (not persisted).
+    zoom: Axes,
     /// Fcn item chosen, run once the angle mode is known (after the event).
     pending: Option<usize>,
     /// Result of the last analysis, shown in the readout.
@@ -205,6 +249,7 @@ impl Default for Graph {
             table_step: 1.0,
             table_row: 0,
             menu: None,
+            zoom: Axes::default(),
             pending: None,
             info: None,
             area_mark: None,
@@ -521,10 +566,18 @@ impl Graph {
     }
 
     fn touch_symb(&mut self, x: u16, y: u16, phase: TouchPhase) -> AppAction {
-        if phase != TouchPhase::Up || self.edit.is_some() {
+        if phase != TouchPhase::Up {
             return AppAction::None;
         }
         let row = self.symb_first + ((y as i32 - TOP).max(0) / SYMB_ROW) as usize;
+        if let Some(inp) = &mut self.edit {
+            // On the line being typed: the cursor goes where the tap lands.
+            if row == self.sel && x >= 24 {
+                tap_line_in(inp, "", symb_text_x(row), W - 7, x as i32);
+                return AppAction::Redraw;
+            }
+            return AppAction::None;
+        }
         if row >= self.funcs.len() {
             return AppAction::None;
         }
@@ -532,7 +585,13 @@ impl Graph {
             let f = &mut self.funcs[row];
             f.on = !f.on && f.eq.is_some();
         } else if row == self.sel {
+            // Edit it, the cursor where the tap landed on the text as it was shown (from its
+            // start, not scrolled to the end).
             self.start_edit();
+            if let Some(inp) = &mut self.edit {
+                inp.set_cursor(0);
+                tap_line_in(inp, "", symb_text_x(row), W - 7, x as i32);
+            }
         }
         self.sel = row;
         AppAction::Redraw
@@ -586,8 +645,8 @@ impl Graph {
     // ---- Plot ----
 
     fn handle_plot(&mut self, key: Key) -> AppAction {
-        if let Some(i) = self.menu {
-            return self.handle_menu(key, i);
+        if let Some((m, i)) = self.menu {
+            return self.handle_menu(key, m, i);
         }
         let w = self.win;
         match (key, self.trace) {
@@ -599,8 +658,8 @@ impl Graph {
             (Key::Right, None) => self.win.shift((w.xmax - w.xmin) / 10.0, 0.0),
             (Key::Up, None) => self.win.shift(0.0, (w.ymax - w.ymin) / 10.0),
             (Key::Down, None) => self.win.shift(0.0, -(w.ymax - w.ymin) / 10.0),
-            (Key::Plus, _) => self.zoom_center(0.5),
-            (Key::Minus, _) => self.zoom_center(2.0),
+            (Key::Plus, _) => self.zoom_center(0.5, self.zoom.for_key()),
+            (Key::Minus, _) => self.zoom_center(2.0, self.zoom.for_key()),
             (Key::Enter, _) => self.toggle_trace(),
             (Key::Menu, _) => {
                 self.plot_menu = !self.plot_menu;
@@ -627,10 +686,16 @@ impl Graph {
         }
     }
 
-    fn zoom_center(&mut self, factor: f64) {
+    /// Zoom the axes chosen around the middle of the view, or the traced x.
+    fn zoom_center(&mut self, factor: f64, axes: (bool, bool)) {
         let cy = (self.win.ymin + self.win.ymax) / 2.0;
         let cx = self.trace.unwrap_or((self.win.xmin + self.win.xmax) / 2.0);
-        self.win.zoom(factor, cx, cy);
+        self.win.zoom_axes(factor, cx, cy, axes);
+    }
+
+    /// The axes + and −, the pinch and the zoom-axes soft key use.
+    pub fn zoom_axes(&self) -> Axes {
+        self.zoom
     }
 
     fn toggle_trace(&mut self) {
@@ -647,23 +712,66 @@ impl Graph {
         }
     }
 
-    fn handle_menu(&mut self, key: Key, i: usize) -> AppAction {
+    /// The lines of a menu over the plot.
+    fn menu_items(&self, m: PlotMenu) -> Vec<&'static str> {
+        match m {
+            PlotMenu::Fcn => FCN.to_vec(),
+            PlotMenu::Zoom => ZOOM.iter().copied().chain([zoom_line(self.zoom)]).collect(),
+        }
+    }
+
+    fn handle_menu(&mut self, key: Key, m: PlotMenu, i: usize) -> AppAction {
+        let n = self.menu_items(m).len();
         match key {
-            Key::Up => self.menu = Some((i + FCN.len() - 1) % FCN.len()),
-            Key::Down => self.menu = Some((i + 1) % FCN.len()),
-            Key::Enter => self.choose(i),
+            Key::Up => self.menu = Some((m, (i + n - 1) % n)),
+            Key::Down => self.menu = Some((m, (i + 1) % n)),
+            Key::Enter => self.choose(m, i),
             Key::Esc | Key::Menu => self.menu = None,
             k => match prisme_ui::menu::pick(k) {
-                Some(i) if i < FCN.len() => self.choose(i),
+                Some(i) if i < n => self.choose(m, i),
                 _ => return AppAction::None,
             },
         }
         AppAction::Redraw
     }
 
-    fn choose(&mut self, item: usize) {
+    /// Open the menu `m`, or close it if it is the one open.
+    fn toggle_menu(&mut self, m: PlotMenu) {
+        self.menu = match self.menu {
+            Some((open, _)) if open == m => None,
+            _ => Some((m, 0)),
+        };
+    }
+
+    fn choose(&mut self, m: PlotMenu, item: usize) {
         self.menu = None;
-        self.pending = Some(item);
+        match m {
+            PlotMenu::Fcn => self.pending = Some(item),
+            PlotMenu::Zoom => self.zoom_item(item),
+        }
+    }
+
+    /// Zoom menu line `item`. The axes line cycles the mode and leaves the menu open on it.
+    fn zoom_item(&mut self, item: usize) {
+        let (both, x, y) = ((true, true), (true, false), (false, true));
+        match item {
+            0 => self.zoom_center(0.5, both),
+            1 => self.zoom_center(2.0, both),
+            2 => self.zoom_center(0.5, x),
+            3 => self.zoom_center(2.0, x),
+            4 => self.zoom_center(0.5, y),
+            5 => self.zoom_center(2.0, y),
+            6 => self.win.square(),
+            _ => {
+                self.zoom = self.zoom.next();
+                self.menu = Some((PlotMenu::Zoom, ZOOM.len()));
+                return;
+            }
+        }
+        if self.area_mark.is_none() {
+            self.info = None;
+        }
+        self.keep_trace_visible();
     }
 
     /// Run Fcn item `item` on the selected y = f(x) line, near the traced x.
@@ -747,12 +855,14 @@ impl Graph {
     }
 
     fn touch_plot(&mut self, x: u16, y: u16, phase: TouchPhase, sys: &System) -> AppAction {
-        if self.menu.is_some() {
+        if let Some((m, _)) = self.menu {
             if phase == TouchPhase::Up {
-                let (mx, my, _, mrow) = menu_geom();
+                let items = self.menu_items(m);
+                let (mx, my, mw, mrow) = menu_geom(m, &items);
                 let row = (y as i32 - (my + 3)) / mrow;
-                if x as i32 >= mx && y as i32 >= my + 3 && (0..FCN.len() as i32).contains(&row) {
-                    self.choose(row as usize);
+                let inside = (mx..mx + mw).contains(&(x as i32)) && y as i32 >= my + 3;
+                if inside && (0..items.len() as i32).contains(&row) {
+                    self.choose(m, row as usize);
                 } else {
                     self.menu = None;
                 }
@@ -906,7 +1016,7 @@ impl Graph {
             let _ = boxr.into_styled(style).draw(fb);
             // Label, equation and kind share one baseline: the equation's.
             let name = format!("F{}:", i + 1);
-            let lx = 26 + text_width(&name, muted) + 4;
+            let lx = symb_text_x(i);
             let body_up = BODY.baseline as i32;
             let label_up = LABEL.baseline as i32;
             let text_base = mid - prisme_ui::font::CH / 2 + body_up;
@@ -1085,8 +1195,8 @@ impl Graph {
         } else if let Some(info) = &self.info {
             readout(fb, info, sys, bottom);
         }
-        if let Some(i) = self.menu {
-            draw_menu(fb, i, sys);
+        if let Some((m, i)) = self.menu {
+            draw_menu(fb, m, &self.menu_items(m), i, sys);
         }
         if !self.plot_menu {
             menu_tab(fb, sys);
@@ -1247,22 +1357,27 @@ fn menu_tab(fb: &mut Framebuffer, sys: &System) {
     );
 }
 
-/// Where the Fcn menu is: x, y, width, row height.
-fn menu_geom() -> (i32, i32, i32, i32) {
+/// Where a menu is: x, y, width, row height. Fcn on the right, Zoom on the left (above their
+/// soft keys).
+fn menu_geom(m: PlotMenu, items: &[&str]) -> (i32, i32, i32, i32) {
     let row = prisme_ui::font::ROW + 3;
-    let w = FCN.iter().map(|s| prisme_ui::font::width(s)).max().unwrap_or(50) + 30;
-    (W - w - 6, TOP + 16, w, row)
+    let w = items.iter().map(|s| prisme_ui::font::width(s)).max().unwrap_or(50) + 30;
+    let x = match m {
+        PlotMenu::Fcn => W - w - 6,
+        PlotMenu::Zoom => 6,
+    };
+    (x, TOP + 16, w, row)
 }
 
-/// The Fcn menu box.
-fn draw_menu(fb: &mut Framebuffer, sel: usize, sys: &System) {
+/// A menu box over the plot.
+fn draw_menu(fb: &mut Framebuffer, m: PlotMenu, items: &[&str], sel: usize, sys: &System) {
     let t = sys.theme;
-    let (x, y, w, row) = menu_geom();
-    let h = FCN.len() as i32 * row + 6;
+    let (x, y, w, row) = menu_geom(m, items);
+    let h = items.len() as i32 * row + 6;
     let r = Rectangle::new(Point::new(x, y), Size::new(w as u32, h as u32));
     let _ = r.into_styled(PrimitiveStyle::with_fill(t.paper)).draw(fb);
     let _ = r.into_styled(PrimitiveStyle::with_stroke(t.hair, 1)).draw(fb);
-    for (i, item) in FCN.iter().enumerate() {
+    for (i, item) in items.iter().enumerate() {
         let ry = y + 3 + i as i32 * row;
         let on = i == sel;
         if on {
@@ -1329,7 +1444,13 @@ impl App for Graph {
             View::Symb if self.edit.is_some() => ["", "", "", "", "cancel", "ok"],
             View::Symb => ["edit", "on/off", "delete", "", "plot", "num"],
             View::Plot => {
-                ["zoom+", "zoom-", if self.trace.is_some() { "untrace" } else { "trace" }, ">Fcn", "symb", "menu"]
+                let axes = match self.zoom {
+                    Axes::Auto => "zoom auto",
+                    Axes::Both => "zoom x&y",
+                    Axes::X => "zoom x",
+                    Axes::Y => "zoom y",
+                };
+                [">Zoom", axes, if self.trace.is_some() { "untrace" } else { "trace" }, ">Fcn", "symb", "menu"]
             }
             View::Num => ["step+", "step-", "", "", "symb", "plot"],
         }
@@ -1348,9 +1469,9 @@ impl App for Graph {
                 View::Plot => self.touch_plot(x, y, phase, sys),
                 View::Num => self.touch_num(y, phase),
             },
-            Event::Pinch { x, y, scale_milli } if self.view == View::Plot && scale_milli > 0 => {
+            Event::Pinch { x, y, scale_milli, spread, .. } if self.view == View::Plot && scale_milli > 0 => {
                 let (cx, cy) = self.win.plane(x as f64, y as f64);
-                self.win.zoom(1000.0 / scale_milli as f64, cx, cy);
+                self.win.zoom_axes(1000.0 / scale_milli as f64, cx, cy, self.zoom.for_pinch(spread));
                 AppAction::Redraw
             }
             _ => AppAction::None,
@@ -1386,11 +1507,11 @@ impl App for Graph {
                 AppAction::Redraw
             }
             (View::Plot, 0) => {
-                self.zoom_center(0.5);
+                self.toggle_menu(PlotMenu::Zoom);
                 AppAction::Redraw
             }
             (View::Plot, 1) => {
-                self.zoom_center(2.0);
+                self.zoom = self.zoom.next();
                 AppAction::Redraw
             }
             (View::Plot, 2) => {
@@ -1398,7 +1519,7 @@ impl App for Graph {
                 AppAction::Redraw
             }
             (View::Plot, 3) => {
-                self.menu = if self.menu.is_some() { None } else { Some(0) };
+                self.toggle_menu(PlotMenu::Fcn);
                 AppAction::Redraw
             }
             (View::Num, 0) => {

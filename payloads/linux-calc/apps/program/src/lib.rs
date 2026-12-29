@@ -31,7 +31,7 @@ use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_python_app::{PythonApp, PROGRAMS};
 use prisme_sysapps::Editor;
 use prisme_ui::font::{BODY, LABEL, LROW, ROW};
-use prisme_ui::input::{draw_line, Alpha, Input, TextInput};
+use prisme_ui::input::{draw_line, tap_line, Alpha, Input, TextInput};
 use prisme_ui::picker::{Picked, Picker};
 use prisme_ui::toolbox::Toolbox;
 use prisme_ui::{fill_rect, text, text_width, App, AppAction, System, CONTENT, WIDTH_I};
@@ -159,6 +159,8 @@ pub fn error_line(e: &str) -> Option<usize> {
 }
 
 const LIST_TOP: i32 = CONTENT.top_left.y + LROW + 6;
+/// The bottom line: the name being typed, a question or a message.
+const NAME_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - ROW - 4;
 const SHOWN: usize = ((CONTENT.size.height as i32 - LROW - 6 - ROW - 6) / ROW) as usize;
 
 impl Program {
@@ -413,6 +415,14 @@ impl App for Program {
                 _ => AppAction::None,
             },
             View::NewName(inp) => {
+                if let Event::Touch { x, y, phase: TouchPhase::Up } = ev {
+                    // On the line being typed: the cursor goes where the tap lands.
+                    if !(NAME_Y - 2..NAME_Y + ROW + 2).contains(&(y as i32)) {
+                        return AppAction::None;
+                    }
+                    tap_line(inp, "Name:", x as i32);
+                    return AppAction::Redraw;
+                }
                 let Some(k) = key else { return AppAction::None };
                 if k == Key::Esc {
                     self.back_to_catalog();
@@ -689,7 +699,7 @@ impl App for Program {
             text(fb, &info, Point::new(WIDTH_I - 6 - text_width(&info, st), y + 1), st);
         }
         // Bottom: the name being typed, a question, or a message.
-        let y = top + CONTENT.size.height as i32 - ROW - 4;
+        let y = NAME_Y;
         let band = Rectangle::new(Point::new(0, y - 2), Size::new(WIDTH_I as u32, ROW as u32 + 4));
         match &self.view {
             View::NewName(inp) => {

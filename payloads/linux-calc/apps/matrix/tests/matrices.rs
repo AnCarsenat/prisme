@@ -132,3 +132,16 @@ fn big_values_and_taps() {
     h.press(Key::Down);
     h.golden("tests/golden/matrix-big-values.png");
 }
+
+#[test]
+fn a_tap_on_the_line_being_typed_puts_the_cursor_there() {
+    let mut h = Harness::new(Matrices::new());
+    h.press(Key::D1); // edit M1
+    type_text(&mut h, "12");
+    // After the "M1(1,1)=" prefix, between the 1 and the 2.
+    let x = 6 + font::advance("M1(1,1)=") + 4 + font::advance("1");
+    let y = BOTTOM - prisme_sdk::ui::HELP_H - ROW - 1 + 3;
+    assert_eq!(h.tap(x as u16, y as u16), AppAction::Redraw);
+    type_text(&mut h, "5\n");
+    assert_eq!(h.sys.matrices[1].get(0, 0), Some(152.0));
+}

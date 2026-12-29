@@ -24,6 +24,24 @@ means nothing anywhere, so it can be taken by the launcher once for every app; a
 digits are free to number the keys, as HP's menus number their lines. A script waiting for keys
 sees the Shift (it was pressed), but not the Menu or the number after it.
 
+## Typing: tap to place the cursor
+
+In every entry line (Calc and CAS, in Textbook and one-line entry, RPN included; the Graph and
+Solve equations; Stats, Solve and Matrices cells being typed; Python and the built-in Shell;
+the name and search prompts of Files, the Editor and Program), a **tap on the text puts the
+cursor there**, at the nearest gap between two characters, and the next key types there. It
+measures the line as it is drawn, scrolled or not: a tap at the left edge of a scrolled line
+goes to the first character shown, and the line then scrolls back to show more.
+
+- **Textbook (2D)**: a tap over a fraction goes into its numerator (above the bar) or its
+  denominator (below); over an exponent, a root or a bracket, into it; on the line beside a
+  raised exponent, or on the edge of a bracket or a root, just before or after it.
+- **Graph and Solve, Symbolic view**: a tap on the selected equation starts editing it with the
+  cursor where the tap landed; while editing, taps on its line move the cursor.
+- A tap elsewhere does what it always did (choose a line, a cell, a completion); a drag on the
+  entry line does nothing yet (no selection). The real Shell (a terminal on the calculator)
+  keeps its own line editing.
+
 ## Shell (a real shell on the calculator)
 
 On the calculator (and in QEMU) the Shell app is a **real Linux shell**: BusyBox `ash`, as
@@ -61,6 +79,28 @@ touch rm mv cp`, `> file`, `date uname uptime whoami hostname battery`, `ps kill
 `python`, `settings`, `history clear help exit`. `prisme-sim --real-shell` (Linux) runs your own
 `$SHELL` in the terminal instead, starting in the simulator's home folder: a shell of your
 computer, as you.
+
+## Graph: zoom in the Plot view
+
+As on the HP Prime, **+** and **−** zoom in and out around the middle of the view (or the traced
+point), and the **Zoom** soft key (Menu shows the soft keys) opens the Zoom menu: 1 In, 2 Out,
+3 X in, 4 X out, 5 Y in, 6 Y out, 7 Square (a unit as tall as it is wide again, keeping x),
+8 the zoom axes. Each step halves or doubles a range.
+
+The zoom axes say what + and − and the pinch scale; the soft key next to Zoom shows them and
+cycles them (so does menu line 8, which stays open):
+
+- `zoom auto` (the default) — + and − zoom both axes; a pinch zooms the axis the fingers lie
+  along: side by side (the line through them within 30° of the horizontal) x only, one above the
+  other (within 30° of the vertical) y only, diagonally both. The mouse wheel in the simulator
+  has no direction: both.
+- `zoom x&y` — both axes, whatever the fingers.
+- `zoom x` — x only. `zoom y` — y only.
+
+A pinch zooms around the point between the fingers, which stays under them. No zoom ever flips
+an axis or shrinks it to nothing: a range stops at about 10⁻⁹ of its numbers (zoomed in) or
+10¹² (zoomed out). The choice lasts while Graph is open. Stats' plot zooms by pinch the same way
+(auto).
 
 ## Matrices (matrices M0–M9, lists L0–L9)
 
@@ -186,7 +226,8 @@ switches the mode; each mode keeps its own data. The three view keys work as on 
   the results and the plot.
 - **Plot** — full screen (Menu for the soft keys): histograms and box plots, or the points and
   the fitted curves. Enter traces (←→ along the bins, the box's five numbers or the points, ↑↓
-  between analyses); arrows pan; + and − zoom; a finger drags. The plot fits itself to the data
+  between analyses); arrows pan; + and − zoom; a finger drags; a pinch zooms x when the fingers
+  are side by side, y when one is above the other, else both. The plot fits itself to the data
   whenever the data changes; **Shift+Plot** sets the window and the histogram's bar width and
   start by hand, `auto` fits again.
 

@@ -30,7 +30,7 @@ home screen, Alpha + letter jumps to the app starting with it.
 | Alt | Alpha | | F8 / F9 / F10 / F11 | Menu / Vars / Toolbox / Template |
 | letters, digits, `. , space` | same | | F12 or Pause | **On** (suspend; any key wakes) |
 | `+ - * / ^` `=` `<` `>` | operators, relations | | `(` / `[` / `)` `]` | ( ) / [ ] (Shift+bracket) / step over |
-| left mouse / wheel | finger / pinch (zoom) | | Ctrl+S C T L G | SIN COS TAN LN LOG |
+| left mouse / wheel | finger (a click on an entry line puts the cursor there) / pinch (zoom) | | Ctrl+S C T L G | SIN COS TAN LN LOG |
 | | | | Ctrl+P Q N E X A | x^y, x², +/−, EEX, x t θ n, a b/c |
 | | | | Ctrl+1 … Ctrl+6 | soft key 1 … 6 (sends Shift, Menu, digit) |
 

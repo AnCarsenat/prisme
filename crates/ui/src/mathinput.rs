@@ -484,6 +484,15 @@ impl MathInput {
         let c = Colors { ink: sys.theme.ink, muted: sys.theme.muted, caret: sys.theme.accent };
         draw_row(fb, &self.root, x, base, false, &c, Some((&self.path, self.pos)), true);
     }
+
+    /// A tap at (`px`, `py`) on the expression drawn by [`MathInput::draw`] at `x`, `base`:
+    /// the cursor goes to the nearest place in the 2D layout (inside a numerator, a
+    /// denominator, an exponent, a root or a bracket when the tap is over it).
+    pub fn tap(&mut self, x: i32, base: i32, px: i32, py: i32) {
+        let (path, pos) = hit_row(&self.root, x, base, false, px, py);
+        self.path = path;
+        self.pos = pos;
+    }
 }
 
 struct Colors {
@@ -569,6 +578,72 @@ fn item_metrics(it: &Item, small: bool) -> (i32, i32, i32) {
 
 type Cursor<'a> = Option<(&'a [(usize, u8)], usize)>;
 
+/// Where slot `s` of `it` (drawn with its left edge at `x`, baseline `base`) goes: the row's
+/// left edge, its baseline, and whether it is in the small face. One place for drawing and
+/// tapping, so a tap finds the row where it is drawn.
+fn slot_origin(it: &Item, s: u8, x: i32, base: i32, small: bool) -> (i32, i32, bool) {
+    match it {
+        Item::Frac(n, d) => {
+            let (w, _, _) = item_metrics(it, small);
+            let bar = base - axis(small);
+            if s == 0 {
+                let (nw, _, nd) = row_metrics(n, small, false);
+                (x + (w - nw) / 2, bar - 2 - nd, small)
+            } else {
+                let (dw, du, _) = row_metrics(d, small, false);
+                (x + (w - dw) / 2, bar + 2 + du, small)
+            }
+        }
+        Item::Sup(_) => (x + 1, base - raise(small), true),
+        Item::Sqrt(_) => (x + 9, base, small),
+        Item::Paren(_) => (x + 4, base, small),
+        Item::Ch(_) => (x, base, small),
+    }
+}
+
+/// The cursor position in `row` (drawn at `x`, `base`) nearest to the point (`px`, `py`):
+/// the path into the row that holds it, and the position there. Walks the same layout as
+/// [`draw_row`]: over a template, the point goes into the slot drawn there (a fraction's
+/// numerator above the bar, its denominator below), unless it is nearer the template's own
+/// edge than the slot's, which puts the cursor just before or after the template; below a
+/// raised exponent (on the line) counts as beside it.
+fn hit_row(row: &[Item], x: i32, base: i32, small: bool, px: i32, py: i32) -> (Vec<(usize, u8)>, usize) {
+    let mut cx = x;
+    for (k, it) in row.iter().enumerate() {
+        let (w, _, _) = item_metrics(it, small);
+        if px < cx + w {
+            if it.slots() == 0 {
+                // A character: the nearer of its two sides.
+                return (Vec::new(), if px - cx < cx + w - px { k } else { k + 1 });
+            }
+            let s = match it {
+                Item::Frac(..) if py > base - axis(small) => 1,
+                _ => 0,
+            };
+            let (sx, sb, sm) = slot_origin(it, s, cx, base, small);
+            let (rw, _, rd) = row_metrics(it.slot(s), sm, false);
+            if matches!(it, Item::Sup(_)) && py > sb + rd {
+                // Below a raised exponent, on the line: beside it, not in it.
+                return (Vec::new(), if px - cx < cx + w - px { k } else { k + 1 });
+            }
+            if px < sx && px - cx < sx - px {
+                return (Vec::new(), k);
+            }
+            // The carets at the end of a row are drawn one pixel in: measure from those.
+            let end = sx + rw - 1;
+            if px > end && cx + w - 1 - px <= px - end {
+                return (Vec::new(), k + 1);
+            }
+            let (mut path, pos) = hit_row(it.slot(s), sx, sb, sm, px, py);
+            path.insert(0, (k, s));
+            return (path, pos);
+        }
+        cx += w;
+    }
+    // Past the end of the row (or before its start: the first item takes it).
+    (Vec::new(), row.len())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_row(fb: &mut Framebuffer, row: &[Item], x: i32, base: i32, small: bool, c: &Colors, cur: Cursor, top: bool) {
     let (_, up, down) = row_metrics(row, small, top);
@@ -638,15 +713,16 @@ fn draw_item<'a>(
         }
         Item::Frac(n, d) => {
             let (w, _, _) = item_metrics(it, small);
-            let (nw, _, nd) = row_metrics(n, small, false);
-            let (dw, du, _) = row_metrics(d, small, false);
             let bar = base - axis(small);
             line(fb, (x + 1, bar), (x + w - 2, bar));
-            draw_row(fb, n, x + (w - nw) / 2, bar - 2 - nd, small, c, child(0), false);
-            draw_row(fb, d, x + (w - dw) / 2, bar + 2 + du, small, c, child(1), false);
+            for (s, row) in [(0, n), (1, d)] {
+                let (sx, sb, sm) = slot_origin(it, s, x, base, small);
+                draw_row(fb, row, sx, sb, sm, c, child(s), false);
+            }
         }
         Item::Sup(r) => {
-            draw_row(fb, r, x + 1, base - raise(small), true, c, child(0), false);
+            let (sx, sb, sm) = slot_origin(it, 0, x, base, small);
+            draw_row(fb, r, sx, sb, sm, c, child(0), false);
         }
         Item::Sqrt(r) => {
             let (w, u, d) = item_metrics(it, small);
@@ -655,7 +731,8 @@ fn draw_item<'a>(
             line(fb, (x + 2, base - 4), (x + 4, bottom));
             line(fb, (x + 4, bottom), (x + 7, top));
             line(fb, (x + 7, top), (x + w - 1, top));
-            draw_row(fb, r, x + 9, base, small, c, child(0), false);
+            let (sx, sb, sm) = slot_origin(it, 0, x, base, small);
+            draw_row(fb, r, sx, sb, sm, c, child(0), false);
         }
         Item::Paren(r) => {
             let (w, u, d) = item_metrics(it, small);
@@ -667,7 +744,8 @@ fn draw_item<'a>(
             line(fb, (rx - 3, top), (rx - 1, top + 2));
             line(fb, (rx - 1, top + 2), (rx - 1, bottom - 2));
             line(fb, (rx - 1, bottom - 2), (rx - 3, bottom));
-            draw_row(fb, r, x + 4, base, small, c, child(0), false);
+            let (sx, sb, sm) = slot_origin(it, 0, x, base, small);
+            draw_row(fb, r, sx, sb, sm, c, child(0), false);
         }
     }
 }
@@ -675,6 +753,7 @@ fn draw_item<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     fn typed(keys: &[Key]) -> MathInput {
         let mut m = MathInput::new();
@@ -765,5 +844,136 @@ mod tests {
         assert_eq!(m.to_linear(), "((1))", "an empty bracket opens another");
         let m = typed(&[Key::Paren, Key::D2, Key::Plus, Key::Paren, Key::D1]);
         assert_eq!(m.to_linear(), "(2+(1))", "after an operator: a group");
+    }
+
+    /// Every place the cursor can be, in order (from the start, Right until the end).
+    fn places(m: &mut MathInput) -> Vec<(Vec<(usize, u8)>, usize)> {
+        m.path.clear();
+        m.pos = 0;
+        let mut out = vec![(m.path.clone(), m.pos)];
+        loop {
+            m.key(Key::Right);
+            let p = (m.path.clone(), m.pos);
+            if out.last() == Some(&p) {
+                return out;
+            }
+            out.push(p);
+        }
+    }
+
+    /// Where the caret is drawn: its column and its lowest pixel (the end of a row and the end
+    /// of an exponent at its end share a column; the row's caret reaches lower, to the line).
+    fn caret_point(m: &MathInput, x: i32, base: i32) -> (i32, i32) {
+        let sys = System::default();
+        let mut fb = Framebuffer::new();
+        m.draw(&mut fb, x, base, &sys);
+        let (mut cx, mut ys) = (None, Vec::new());
+        for y in 0..prisme_hal::HEIGHT {
+            for xx in 0..crate::WIDTH_I as u32 {
+                if fb.pixel(xx, y) == Some(sys.theme.accent) {
+                    cx = Some(xx as i32);
+                    ys.push(y as i32);
+                }
+            }
+        }
+        (cx.expect("a caret"), ys[ys.len() - 1])
+    }
+
+    #[test]
+    fn tapping_the_caret_finds_its_place() {
+        // Each place the keys can reach, tapped where its caret is drawn, is found again:
+        // fractions, exponents, roots, nested brackets, empty slots.
+        let exprs: &[&[Key]] = &[
+            &[Key::D1, Key::D2, Key::Plus, Key::D3, Key::D4],
+            &[Key::D1, Key::D2, Key::Divide, Key::D3, Key::Right, Key::Plus, Key::D4],
+            &[Key::D2, Key::Pow, Key::D1, Key::D0, Key::Right, Key::Minus, Key::D1],
+            &[Key::Shift, Key::Square, Key::D8, Key::Plus, Key::D1],
+            &[Key::Paren, Key::D1, Key::Plus, Key::Paren, Key::D2, Key::Multiply, Key::D3],
+            &[Key::Divide, Key::Divide, Key::D1],
+            &[Key::D1, Key::Divide, Key::Paren, Key::D2, Key::Plus, Key::Xttn, Key::Pow, Key::D2],
+        ];
+        for keys in exprs {
+            let mut m = typed(keys);
+            for (path, pos) in places(&mut m) {
+                m.path = path.clone();
+                m.pos = pos;
+                let (px, py) = caret_point(&m, 6, 120);
+                m.key(Key::Shift);
+                m.key(Key::Left); // somewhere else
+                m.tap(6, 120, px, py);
+                assert_eq!((&m.path, m.pos), (&path, pos), "{} at ({px},{py})", m.to_linear());
+            }
+        }
+    }
+
+    /// The left edge and width of item `k` of the top row drawn at x = 6.
+    fn span(m: &MathInput, k: usize) -> (i32, i32) {
+        let x = 6 + m.root[..k].iter().map(|it| item_metrics(it, false).0).sum::<i32>();
+        (x, item_metrics(&m.root[k], false).0)
+    }
+
+    #[test]
+    fn taps_on_a_line() {
+        let mut m = typed(&[Key::D1, Key::D2, Key::Plus, Key::D3]);
+        let base = 120;
+        m.tap(6, base, 0, base);
+        assert_eq!(m.cursor(), (0, 0), "before the start: the start");
+        m.tap(6, base, 300, base);
+        assert_eq!(m.cursor(), (0, 4), "past the end: the end");
+        let (x, w) = span(&m, 1);
+        m.tap(6, base, x + 1, base - 3);
+        assert_eq!(m.cursor(), (0, 1), "left half of the 2: before it");
+        m.tap(6, base, x + w - 1, base - 3);
+        assert_eq!(m.cursor(), (0, 2), "right half: after it");
+        m.key(Key::D9);
+        assert_eq!(m.to_linear(), "129+3", "typing goes where the tap put the cursor");
+    }
+
+    #[test]
+    fn taps_in_a_fraction_and_an_exponent() {
+        // 12/34 + 2^10
+        let mut m = typed(&[
+            Key::D1,
+            Key::D2,
+            Key::Divide,
+            Key::D3,
+            Key::D4,
+            Key::Right,
+            Key::Plus,
+            Key::D2,
+            Key::Pow,
+            Key::D1,
+        ]);
+        let base = 120;
+        let (fx, fw) = span(&m, 0);
+        let bar = base - axis(false);
+        m.tap(6, base, fx + fw / 2, bar - 4);
+        assert_eq!(m.path, vec![(0, 0)], "above the bar: the numerator");
+        m.tap(6, base, fx + fw / 2, bar + 4);
+        assert_eq!(m.path, vec![(0, 1)], "below the bar: the denominator");
+        m.key(Key::D7);
+        assert_eq!(m.to_linear(), "12/374+2^1");
+        let (sx, sw) = span(&m, 3);
+        m.tap(6, base, sx + sw - 1, base - raise(false) - 2);
+        assert_eq!((m.path.clone(), m.pos), (vec![(3, 0)], 1), "on the exponent: in it");
+        m.tap(6, base, sx + sw - 1, base + 1);
+        assert_eq!((m.path.clone(), m.pos), (vec![], 4), "on the line beside it: after it");
+    }
+
+    #[test]
+    fn taps_in_nested_brackets() {
+        // (1+(2·3))
+        let mut m = typed(&[Key::Paren, Key::D1, Key::Plus, Key::Paren, Key::D2, Key::Multiply, Key::D3]);
+        let base = 120;
+        let (x, w) = span(&m, 0);
+        m.tap(6, base, x, base - 3);
+        assert_eq!(m.cursor(), (0, 0), "on the opening bracket's edge: before the group");
+        m.tap(6, base, x + w - 1, base - 3);
+        assert_eq!(m.cursor(), (0, 1), "on the closing bracket's edge: after it");
+        // Just inside the inner bracket, right of its opening.
+        let Item::Paren(inner) = &m.root[0] else { panic!() };
+        let ix = x + 4 + inner[..2].iter().map(|it| item_metrics(it, false).0).sum::<i32>();
+        m.tap(6, base, ix + 4, base - 3);
+        assert_eq!((m.path.clone(), m.pos), (vec![(0, 0), (2, 0)], 0), "start of the inner group");
     }
 }
