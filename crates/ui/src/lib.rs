@@ -33,6 +33,7 @@ pub mod textbook;
 pub mod theme;
 pub mod toolbox;
 pub mod topbar;
+pub mod zoom;
 
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::Rgb565;
