@@ -6,7 +6,7 @@ Apps the owner installs, run as confined child processes that draw through a pip
 ## A bundle
 
 A folder `NAME.p1app` (NAME: 1–16 of `a-z 0-9 -`), installed as `/home/user/apps/NAME` by
-`pr1sme --install-app PATH` (copied, links refused, put in place with one rename; a reinstall
+`pr1sme --install-app PATH` (hard-linked when on the same file system, else copied; symbolic links refused; put in place with one rename; a reinstall
 keeps the installed app's `data` folder; refused while an exam keeps files aside):
 
 ```text

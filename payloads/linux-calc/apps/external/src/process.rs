@@ -232,7 +232,10 @@ fn drain(from: &mut impl Read, out: &mut Vec<u8>, keep: Option<usize>) -> bool {
 }
 
 /// Install the bundle folder `bundle` (`NAME.p1app`, with its `manifest`) as
-/// `root/home/user/apps/NAME`: copied (links refused), then put in place in one rename; an app
+/// `root/home/user/apps/NAME`: its files hard-linked (on the calculator the image's bundle and
+/// the apps' files are in the same RAM file system, which has no room for a second copy of
+/// Doom's 28 MiB), copied if they are on another file system (links refused), then put in
+/// place in one rename; an app
 /// already there is replaced, its `data` folder (saved games, the owner's files) kept. Refused
 /// while an exam keeps files aside (`exam_stores`, app paths under `root`). Returns the app's
 /// folder.
@@ -285,8 +288,9 @@ fn copy_tree(from: &Path, to: &Path, top: bool) -> io::Result<()> {
             if !(top && e.file_name() == "data") {
                 copy_tree(&e.path(), &dest, false)?;
             }
-        } else {
-            std::fs::copy(e.path(), &dest)?; // keeps the permissions (the program's x bit)
+        } else if std::fs::hard_link(e.path(), &dest).is_err() {
+            // Another file system: a copy (it keeps the permissions: the program's x bit).
+            std::fs::copy(e.path(), &dest)?;
         }
     }
     Ok(())

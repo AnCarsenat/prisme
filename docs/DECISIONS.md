@@ -526,7 +526,8 @@ runs as root unless something stops it.
   (format 1: name, about, icon, program, arguments, help line), its program and its files
   (`payloads/linux-calc/apps/external`). The launcher lists the valid ones after the built-in
   apps (as many as the grid's 15 cells hold) and logs the others once. A bundle `NAME.p1app`
-  is installed with `pr1sme --install-app PATH` (copied, links refused, one rename; its `data`
+  is installed with `pr1sme --install-app PATH` (hard-linked, or copied from another file
+  system; links refused; one rename; its `data`
   folder kept on reinstall; refused while an exam store exists). Uninstalling is deleting the
   folder.
 - **pr1sme keeps the screen and the keys.** The app's process gets two pipes: it sends 320 × 200
@@ -556,8 +557,9 @@ runs as root unless something stops it.
 
 **Consequences.**
 - The base image, kernel and kit budgets do not change; an image with the bundle is about
-  10 MiB larger compressed (29 MiB more in RAM until the bundle is installed, then twice until
-  the copy in `/usr/share` is no longer needed: a RAM-booted system).
+  10 MiB larger compressed and holds 29 MiB more in RAM. Installing links the bundle's files
+  (same RAM file system) instead of copying them: the initramfs has room for one Doom, not two
+  (a copy failed with "No space left on device" in QEMU's 256 MiB).
 - Any native program can be a custom app (the protocol is small: `proto.rs`); its icon is its
   own 12 × 12 pixel art in the manifest.
 - Tests: the manifest and the protocol; a fake app (a script) started confined, drawing,

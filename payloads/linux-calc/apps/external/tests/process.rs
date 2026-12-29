@@ -234,9 +234,18 @@ fn install_copies_keeps_data_and_refuses_during_exams() {
         use std::os::unix::fs::PermissionsExt;
         assert_ne!(std::fs::metadata(dest.join("run")).unwrap().permissions().mode() & 0o111, 0, "still a program");
     }
+    // Same file system: linked, not copied (no room for two copies in the calculator's RAM).
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            std::fs::metadata(dest.join("fake.py")).unwrap().ino(),
+            std::fs::metadata(src.join("fake.py")).unwrap().ino()
+        );
+    }
     // Saved games survive a reinstall.
     std::fs::create_dir_all(dest.join("data")).unwrap();
     std::fs::write(dest.join("data/save"), "kept").unwrap();
+    std::fs::remove_file(src.join("fake.py")).unwrap();
     std::fs::write(src.join("fake.py"), "# new version").unwrap();
     process::install(&root, &src, &["/var/exam-hidden"]).unwrap();
     assert_eq!(std::fs::read_to_string(dest.join("data/save")).unwrap(), "kept");

@@ -48,9 +48,9 @@ gone at power-off.
 ### Doom (Freedoom)
 
 The Doom bundle is the doomgeneric engine (Doom's GPL source, via Chocolate Doom) with
-**Freedoom: Phase 1** as its game, both free software; no id Software data is included. It runs
-at Doom's 35 frames a second in QEMU (the log says how many it drew: `app doom: ended (N frames
-in T s, F frames/s)`). No sound.
+**Freedoom: Phase 1** as its game, both free software; no id Software data is included. Doom draws
+at most 35 frames a second; in QEMU a session (title, menus, a game) averaged 29 (on the G2: not
+measured yet; the log says it: `app doom: ended (N frames in T s, F frames/s)`). No sound.
 
 | Key | In the game | In Doom's menus |
 |---|---|---|
@@ -90,7 +90,6 @@ goes to the first character shown, and the line then scrolls back to show more.
 - A tap elsewhere does what it always did (choose a line, a cell, a completion); a drag on the
   entry line does nothing yet (no selection). The real Shell (a terminal on the calculator)
   keeps its own line editing.
-
 
 ## Shell (a real shell on the calculator)
 
