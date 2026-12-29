@@ -23,7 +23,7 @@ use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_fs::{Fs, SharedFs};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_ui::font::{BODY, LABEL};
-use prisme_ui::input::{draw_line, modifier_key, typed_text, Alpha, Input, TextInput};
+use prisme_ui::input::{draw_line, modifier_key, tap_line, typed_text, Alpha, Input, TextInput};
 use prisme_ui::{fill_rect, text, text_width, App, AppAction, System, CONTENT, WIDTH_I};
 
 mod code;
@@ -35,6 +35,17 @@ const LINE_H: i32 = prisme_ui::font::ROW;
 const TEXT_TOP: i32 = TOP + prisme_ui::font::LROW + 5;
 const ROWS: usize = ((CONTENT.size.height as i32 - prisme_ui::font::LROW - 6) / LINE_H) as usize;
 const CHAR_W: i32 = prisme_ui::font::MONO_W;
+/// The bottom line: a prompt, a question or a message.
+const PROMPT_Y: i32 = TOP + CONTENT.size.height as i32 - prisme_ui::font::ROW - 4;
+
+/// A tap on the prompt line puts the cursor where it lands.
+fn tap_prompt(inp: &mut TextInput, prefix: &str, x: u16, y: u16) -> AppAction {
+    if !(PROMPT_Y - 2..PROMPT_Y + prisme_ui::font::ROW + 2).contains(&(y as i32)) {
+        return AppAction::None;
+    }
+    tap_line(inp, prefix, x as i32);
+    AppAction::Redraw
+}
 
 /// What to do once unsaved changes are dealt with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -531,6 +542,10 @@ impl App for Editor {
                 }
             }
             (Mode::Find(_) | Mode::GoTo(_), Event::Key { key, pressed: true }) => self.prompt_key(key),
+            // On the line being typed: the cursor goes where the tap lands.
+            (Mode::Find(inp), Event::Touch { x, y, phase: TouchPhase::Up }) => tap_prompt(inp, "Find:", x, y),
+            (Mode::GoTo(inp), Event::Touch { x, y, phase: TouchPhase::Up }) => tap_prompt(inp, "Go to line:", x, y),
+            (Mode::SaveAs(inp), Event::Touch { x, y, phase: TouchPhase::Up }) => tap_prompt(inp, "save as ~/", x, y),
             (Mode::Discard(a), Event::Key { key, pressed: true }) => {
                 let a = *a;
                 match key {
@@ -704,7 +719,7 @@ impl App for Editor {
         }
 
         // Bottom: a prompt, a question or a message.
-        let y = TOP + CONTENT.size.height as i32 - prisme_ui::font::ROW - 4;
+        let y = PROMPT_Y;
         match &self.mode {
             Mode::Find(inp) | Mode::GoTo(inp) => {
                 fill_rect(

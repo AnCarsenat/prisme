@@ -667,6 +667,15 @@ impl App for Shell {
     }
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
+        // A tap on the entry line puts the cursor where it lands.
+        if let Event::Touch { x, y, phase: prisme_hal::TouchPhase::Up } = ev {
+            let bottom = CONTENT.top_left.y + CONTENT.size.height as i32;
+            if (INPUT_Y - 2..bottom).contains(&(y as i32)) {
+                let prompt = self.prompt();
+                prisme_ui::input::tap_code_line(&mut self.input, &prompt, x as i32);
+                return AppAction::Redraw;
+            }
+        }
         let Event::Key { key, pressed: true } = ev else { return AppAction::None };
         match key {
             Key::Up | Key::Down => return self.recall(key),

@@ -151,3 +151,18 @@ fn every_template_runs() {
         assert_eq!(error, None, "{name}");
     }
 }
+
+#[test]
+fn a_tap_on_the_name_being_typed_puts_the_cursor_there() {
+    use prisme_hal::TouchPhase;
+    let (mut p, fs, _) = program();
+    let mut s = System::default();
+    p.softkey(1, &mut s); // new: asks for a name
+    press(&mut p, &mut s, &letters("qd"));
+    let x = 6 + prisme_ui::font::advance("Name:") + 4 + prisme_ui::font::advance("q");
+    let y = prisme_ui::CONTENT.top_left.y + prisme_ui::CONTENT.size.height as i32 - prisme_ui::font::ROW - 4 + 3;
+    p.handle(Event::Touch { x: x as u16, y: y as u16, phase: TouchPhase::Up }, &mut s);
+    press(&mut p, &mut s, &letters("ua"));
+    press(&mut p, &mut s, &[Key::Enter, Key::D3]);
+    assert!(fs.borrow().exists("/home/user/programs/quad.py"));
+}

@@ -43,7 +43,7 @@ use prisme_python::programs::{blocked, cas_number, expand, Function, Programs};
 use prisme_ui::complete::{Completed, Completion};
 use prisme_ui::font::{BODY, LABEL, LH};
 use prisme_ui::input::Alpha;
-use prisme_ui::input::{draw_line, Input, TextInput};
+use prisme_ui::input::{draw_line, tap_line, Input, TextInput};
 use prisme_ui::mathinput::MathInput;
 use prisme_ui::picker::{Picked, Picker};
 use prisme_ui::textbook::Lay;
@@ -288,15 +288,37 @@ impl CasApp {
         self.complete.set_call(call, true);
     }
 
+    /// Baseline of the 2D entry: it sits on the bottom edge and grows upwards.
+    fn math_base(&self) -> i32 {
+        let (_, _, down) = self.math.metrics();
+        let ch = prisme_ui::font::CH;
+        (INPUT_Y + ch - 3).min(INPUT_Y + ch - down)
+    }
+
     /// Top of the entry (the 2D line grows upwards from the bottom).
     fn entry_top(&self) -> i32 {
         if self.two_d {
-            let (_, up, down) = self.math.metrics();
-            let ch = prisme_ui::font::CH;
-            (INPUT_Y + ch - 3).min(INPUT_Y + ch - down) - up - 2
+            let (_, up, _) = self.math.metrics();
+            self.math_base() - up - 2
         } else {
             INPUT_Y - 2
         }
+    }
+
+    /// A tap on the entry line puts the cursor where it lands (and leaves the history).
+    /// False when the tap is elsewhere.
+    fn tap_entry(&mut self, x: i32, y: i32) -> bool {
+        let bottom = CONTENT.top_left.y + CONTENT.size.height as i32;
+        if y < self.entry_top() || y >= bottom {
+            return false;
+        }
+        if self.two_d {
+            self.math.tap(6, self.math_base(), x, y);
+        } else {
+            tap_line(&mut self.input, "", x);
+        }
+        self.browse = None;
+        true
     }
 
     /// The last answer (or error).
@@ -679,6 +701,13 @@ impl App for CasApp {
             }
             Completed::NotMine => {}
         }
+        // A tap on the entry line puts the cursor there (a drag does nothing there yet).
+        if let Event::Touch { x, y, phase: TouchPhase::Up } = ev {
+            if self.tap_entry(x as i32, y as i32) {
+                self.update_completion();
+                return AppAction::Redraw;
+            }
+        }
         let a = self.handle_key(ev, sys);
         self.update_completion();
         a
@@ -776,11 +805,7 @@ impl App for CasApp {
             let _ = Line::new(Point::new(6, sep), Point::new(WIDTH_I - 6, sep)).into_styled(hair).draw(fb);
         }
         if self.two_d {
-            let (_, up, down) = self.math.metrics();
-            let ch = prisme_ui::font::CH;
-            let base = (INPUT_Y + ch - 3).min(INPUT_Y + ch - down);
-            let _ = up;
-            self.math.draw(fb, 6, base, sys);
+            self.math.draw(fb, 6, self.math_base(), sys);
         } else {
             draw_line(fb, &self.input, "", INPUT_Y, sys);
         }

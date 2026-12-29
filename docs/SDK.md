@@ -118,6 +118,10 @@ Keep it dense: small text, thin lines, no boxes around everything. Look at the b
   Keys are named as on the G2 (`Key::Enter`, `Key::D7`, `Key::Sin`, `Key::Toolbox`...).
 - `TextInput` is a one-line entry with the Prime's typing rules (Alpha, Shift, cursor keys):
   give it keys with `input.key(k)`, draw it with `draw_line(fb, &input, "Value", y, sys)`.
+  A tap on the line should put the cursor where it lands: pass the tap's x to
+  `tap_line(&mut input, "Value", x)` (same prefix as the drawing; `tap_line_in` and
+  `tap_code_line` go with `draw_line_in` and `draw_code_line`, `MathInput::tap` with
+  `MathInput::draw`). They measure the line as the drawing does, scroll included.
 - `List` is a numbered list in the content area: ↑↓, Enter, a digit, or a tap pick a line;
   `list.handle(ev)` returns `Pick(i)`, `Redraw`, `Back` or `None`.
 - `Form` (HP-style input forms of number, choice and toggle fields) and `Picker` (a pop-up list)

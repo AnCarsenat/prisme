@@ -287,6 +287,9 @@ impl PythonApp {
             return self.dialog_step(step);
         }
         if self.wait == Some(Wait::Line) {
+            if self.tap_entry(ev) {
+                return AppAction::Redraw;
+            }
             let Event::Key { key, pressed: true } = ev else { return AppAction::None };
             if self.python_key(key) {
                 return AppAction::Redraw;
@@ -577,6 +580,9 @@ impl App for PythonApp {
             }
             return AppAction::None;
         }
+        if self.picker.is_none() && self.tap_entry(ev) {
+            return AppAction::Redraw;
+        }
         let Event::Key { key, pressed: true } = ev else { return AppAction::None };
         if self.picker.is_some() {
             return self.picker_key(key, sys);
@@ -664,6 +670,29 @@ impl App for PythonApp {
 }
 
 impl PythonApp {
+    /// What the entry line starts with: `>>>`, `...` in a block, input()'s question.
+    fn prompt(&self) -> &str {
+        match (self.running, self.wait) {
+            (true, Some(Wait::Line)) if !self.partial.trim().is_empty() => self.partial.trim_end(),
+            (true, Some(Wait::Line)) => "?",
+            (true, _) => "",
+            _ if self.block.is_empty() => ">>>",
+            _ => "...",
+        }
+    }
+
+    /// A tap on the entry line puts the cursor where it lands. False when the tap is elsewhere.
+    fn tap_entry(&mut self, ev: Event) -> bool {
+        let Event::Touch { x, y, phase: prisme_hal::TouchPhase::Up } = ev else { return false };
+        let bottom = CONTENT.top_left.y + CONTENT.size.height as i32;
+        if (y as i32) < INPUT_Y - 2 || y as i32 >= bottom {
+            return false;
+        }
+        let prompt = String::from(self.prompt());
+        prisme_ui::input::tap_code_line(&mut self.input, &prompt, x as i32);
+        true
+    }
+
     fn draw_console(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let _ = fb.clear(t.paper);
@@ -682,13 +711,7 @@ impl PythonApp {
             };
             text(fb, line, Point::new(6, top + i as i32 * LINE), MonoTextStyle::new(prisme_ui::font::CODE, ink));
         }
-        let prompt = match (self.running, self.wait) {
-            (true, Some(Wait::Line)) if !self.partial.trim().is_empty() => self.partial.trim_end(),
-            (true, Some(Wait::Line)) => "?",
-            (true, _) => "",
-            _ if self.block.is_empty() => ">>>",
-            _ => "...",
-        };
+        let prompt = self.prompt();
         if self.running && self.wait != Some(Wait::Line) {
             let st = MonoTextStyle::new(LABEL, t.muted);
             text(fb, "running: On or stop to stop it", Point::new(6, INPUT_Y), st);
@@ -801,6 +824,19 @@ mod tests {
     fn enter_line(a: &mut PythonApp, s: &str) {
         a.input.set(s);
         key(a, Key::Enter);
+    }
+
+    #[test]
+    fn a_tap_on_the_entry_line_puts_the_cursor_there() {
+        let (mut a, log) = app();
+        a.input.set("12");
+        // Fixed cells after the ">>>" prompt: between the 1 and the 2.
+        let x = 6 + 3 * prisme_ui::font::MONO_W + 2 + prisme_ui::font::MONO_W;
+        let up = Event::Touch { x: x as u16, y: (INPUT_Y + 2) as u16, phase: prisme_hal::TouchPhase::Up };
+        assert_eq!(a.handle(up, &mut System::default()), AppAction::Redraw);
+        key(&mut a, Key::Plus);
+        key(&mut a, Key::Enter);
+        assert_eq!(log.borrow().as_slice(), ["1+2"]);
     }
 
     #[test]

@@ -168,3 +168,67 @@ fn home_variables_store_and_use() {
     press(&mut c, &mut s, &[Key::D1, Key::Enter]);
     assert!(matches!(c.last_result(), Some(Err(e)) if e.starts_with("Home variables are A to Z")));
 }
+
+/// A finger down and up at (x, y).
+fn tap(c: &mut Calc, sys: &mut System, x: i32, y: i32) -> AppAction {
+    use prisme_hal::TouchPhase;
+    c.handle(Event::Touch { x: x as u16, y: y as u16, phase: TouchPhase::Down }, sys);
+    c.handle(Event::Touch { x: x as u16, y: y as u16, phase: TouchPhase::Up }, sys)
+}
+
+/// The entry line's text row (the one-line entry is drawn there; the 2D one sits on it).
+const LINE_Y: i32 = prisme_ui::CONTENT.top_left.y + prisme_ui::CONTENT.size.height as i32 - prisme_ui::font::ROW;
+
+#[test]
+fn a_tap_on_the_entry_line_puts_the_cursor_there() {
+    // Between the 1 and the 2 of "12+3", in each entry mode; typing then goes there.
+    let between = 6 + prisme_ui::font::advance("1");
+    for entry in [Entry::Textbook, Entry::Algebraic] {
+        let mut c = Calc::new();
+        let mut s = System { entry, ..System::default() };
+        press(&mut c, &mut s, &[Key::D1, Key::D2, Key::Plus, Key::D3]);
+        assert_eq!(tap(&mut c, &mut s, between, LINE_Y + 2), AppAction::Redraw);
+        press(&mut c, &mut s, &[Key::D9, Key::Enter]);
+        assert_eq!(c.last_result(), Some(&Ok("195".into())), "{entry:?}: 192+3");
+    }
+    // RPN: after its "RPN" prefix.
+    let (mut c, mut s) = rpn();
+    press(&mut c, &mut s, &[Key::D1, Key::D2]);
+    let x = 6 + prisme_ui::font::advance("RPN") + 4 + prisme_ui::font::advance("1");
+    tap(&mut c, &mut s, x, LINE_Y + 2);
+    press(&mut c, &mut s, &[Key::D9, Key::Enter]);
+    assert_eq!(c.stack(), [192.0]);
+}
+
+#[test]
+fn a_tap_above_the_entry_line_leaves_the_cursor() {
+    let mut c = Calc::new();
+    let mut s = System { entry: Entry::Algebraic, ..System::default() };
+    press(&mut c, &mut s, &[Key::D1, Key::D2]);
+    tap(&mut c, &mut s, 6, 60);
+    press(&mut c, &mut s, &[Key::D3, Key::Enter]);
+    assert_eq!(c.last_result(), Some(&Ok("123".into())));
+}
+
+#[test]
+fn a_tap_in_a_textbook_fraction_goes_into_it() {
+    use prisme_ui::mathinput::MathInput;
+    // 1/2 + 1, then a tap on the left of the numerator and a 3: 31/2 + 1.
+    let keys = [Key::D1, Key::Divide, Key::D2, Key::Right, Key::Plus, Key::D1];
+    let mut c = Calc::new();
+    let mut s = System::default();
+    press(&mut c, &mut s, &keys);
+    // The same expression, to know where the app draws it (on the line, growing upwards).
+    let mut m = MathInput::new();
+    for k in keys {
+        m.key(k);
+    }
+    let (_, _, down) = m.metrics();
+    let input_y = LINE_Y - 2;
+    let ch = prisme_ui::font::CH;
+    let base = (input_y + ch - 3).min(input_y + ch - down);
+    let bar = base - ch / 3;
+    tap(&mut c, &mut s, 6 + 4, bar - 3);
+    press(&mut c, &mut s, &[Key::D3, Key::Enter]);
+    assert_eq!(c.last_result(), Some(&Ok("16.5".into())), "the 3 went into the numerator");
+}

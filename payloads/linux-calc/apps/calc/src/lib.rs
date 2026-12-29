@@ -37,7 +37,7 @@ use prisme_math::{eval, parse, parse_display, Ctx, Node, Op, Rpn};
 use prisme_python::programs::{blocked, calc_number, expand, Function, Programs};
 use prisme_ui::complete::{Completed, Completion};
 use prisme_ui::font::{BODY, LABEL};
-use prisme_ui::input::{draw_line, Alpha, Input, TextInput};
+use prisme_ui::input::{draw_line, tap_line, Alpha, Input, TextInput};
 use prisme_ui::mathinput::MathInput;
 use prisme_ui::picker::{Picked, Picker};
 use prisme_ui::textbook::layout;
@@ -611,15 +611,36 @@ impl Calc {
         self.complete.set_call(call, false);
     }
 
+    /// Baseline of the 2D entry: it sits on the bottom edge and grows upwards.
+    fn math_base(&self) -> i32 {
+        let (_, _, down) = self.math.metrics();
+        let ch = prisme_ui::font::CH;
+        (INPUT_Y + ch - 3).min(INPUT_Y + ch - down)
+    }
+
     /// Top of the entry line (the completion list sits just above it).
     fn entry_top(&self, sys: &System) -> i32 {
         if sys.entry == Entry::Textbook {
-            let (_, up, down) = self.math.metrics();
-            let ch = prisme_ui::font::CH;
-            (INPUT_Y + ch - 3).min(INPUT_Y + ch - down) - up - 2
+            let (_, up, _) = self.math.metrics();
+            self.math_base() - up - 2
         } else {
             INPUT_Y - 2
         }
+    }
+
+    /// A tap on the entry line puts the cursor where it lands. False when the tap is elsewhere.
+    fn tap_entry(&mut self, x: i32, y: i32, sys: &System) -> bool {
+        let bottom = CONTENT.top_left.y + CONTENT.size.height as i32;
+        if self.timeline.is_some() || y < self.entry_top(sys) || y >= bottom {
+            return false;
+        }
+        match sys.entry {
+            Entry::Textbook => self.math.tap(6, self.math_base(), x, y),
+            Entry::Rpn => tap_line(&mut self.input, "RPN", x),
+            Entry::RpnPlus => tap_line(&mut self.input, "RPN+", x),
+            Entry::Algebraic => tap_line(&mut self.input, "", x),
+        }
+        true
     }
 
     fn handle_entry(&mut self, ev: Event, sys: &mut System) -> AppAction {
@@ -716,6 +737,13 @@ impl App for Calc {
                     return AppAction::Redraw;
                 }
                 Completed::NotMine => {}
+            }
+        }
+        // A tap on the entry line puts the cursor there (a drag does nothing there yet).
+        if let Event::Touch { x, y, phase: TouchPhase::Up } = ev {
+            if self.tap_entry(x as i32, y as i32, sys) {
+                self.update_completion();
+                return AppAction::Redraw;
             }
         }
         let a = self.handle_entry(ev, sys);
@@ -824,9 +852,8 @@ impl Calc {
             Entry::Rpn | Entry::RpnPlus => self.draw_rpn(fb, sys),
             Entry::Textbook => {
                 // The 2D line sits on the bottom edge and grows upwards; history goes above it.
-                let (_, up, down) = self.math.metrics();
-                let ch = prisme_ui::font::CH;
-                let base = (INPUT_Y + ch - 3).min(INPUT_Y + ch - down);
+                let (_, up, _) = self.math.metrics();
+                let base = self.math_base();
                 self.draw_algebraic(fb, sys, sys.textbook, base - up - 6);
                 self.math.draw(fb, 6, base, sys);
                 let mode = self.math.mode();

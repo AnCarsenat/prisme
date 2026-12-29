@@ -73,6 +73,25 @@ Saved games are in `/home/user/apps/doom/data/.savegame`.
 **Your own game**: put an IWAD you own (for example `DOOM.WAD` or `DOOM2.WAD`) in
 `/home/user/apps/doom/data/`: the first `*.wad` there, by name, is played instead of Freedoom.
 
+## Typing: tap to place the cursor
+
+In every entry line (Calc and CAS, in Textbook and one-line entry, RPN included; the Graph and
+Solve equations; Stats, Solve and Matrices cells being typed; Python and the built-in Shell;
+the name and search prompts of Files, the Editor and Program), a **tap on the text puts the
+cursor there**, at the nearest gap between two characters, and the next key types there. It
+measures the line as it is drawn, scrolled or not: a tap at the left edge of a scrolled line
+goes to the first character shown, and the line then scrolls back to show more.
+
+- **Textbook (2D)**: a tap over a fraction goes into its numerator (above the bar) or its
+  denominator (below); over an exponent, a root or a bracket, into it; on the line beside a
+  raised exponent, or on the edge of a bracket or a root, just before or after it.
+- **Graph and Solve, Symbolic view**: a tap on the selected equation starts editing it with the
+  cursor where the tap landed; while editing, taps on its line move the cursor.
+- A tap elsewhere does what it always did (choose a line, a cell, a completion); a drag on the
+  entry line does nothing yet (no selection). The real Shell (a terminal on the calculator)
+  keeps its own line editing.
+
+
 ## Shell (a real shell on the calculator)
 
 On the calculator (and in QEMU) the Shell app is a **real Linux shell**: BusyBox `ash`, as
