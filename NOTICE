@@ -1,0 +1,31 @@
+Pr1sme
+Copyright (C) the Pr1sme contributors. Licensed under the GNU General Public License,
+version 3 (see LICENSE).
+
+This file records third-party work imported into or built by Pr1sme, with its source,
+revision and license (AGENTS.md, "Reusing third-party code"). Per-file details are in the
+README next to each import.
+
+HP Prime G2 board support (tools/image/external/board/g2)
+  Adapted from zephray's HP Prime G2 ports (details: tools/image/external/board/g2/README.md
+  and linux/patches/README.md):
+  - zephray/uboot, branch imx_v2018.03_4.14.98_2.0.0_ga,
+    commit 83c84d5e5b7a72855f4455c499b23ee6ead4f74d: DCD (imximage.cfg DATA lines).
+    GPL-2.0-or-later.
+  - zephray/linux-imx-pne, branch imx_4.14.98_2.0.0_ga,
+    commit 371433a62906e13328dd50818e5206cec6b33ce3: pin data, keypad positions, I2C
+    addresses, interrupt lines, display/backlight/SPI wiring
+    (arch/arm/boot/dts/imx6ull-14x14-prime-nobbt.dts). GPL-2.0-only (separate DTB,
+    ADR-0008 aggregation).
+  - zephray/linux-imx-pne, commits e066c6db... and 371433a6...: Linux patches (serial RGB
+    in DRM mxsfb, panel-hp-prime-g2). GPL-2.0-or-later.
+
+doomgeneric (tools/image/external/package/pr1sme-doom; optional Doom custom-app bundle)
+  https://github.com/ozkl/doomgeneric, commit e257a09527062bfb986b6e5e0780839b6cbd5b71
+  Copyright (C) 1993-1996 Id Software, Inc.; Copyright (C) 2005-2014 Simon Howard
+  (Chocolate Doom); doomgeneric contributors. GPL-2.0-or-later.
+
+Freedoom Phase 1, release 0.13.0 (tools/image/external/package/pr1sme-freedoom; optional
+Doom bundle)
+  https://freedoom.github.io
+  Copyright (C) 2001-2024 Contributors to the Freedoom project. BSD-3-Clause.
