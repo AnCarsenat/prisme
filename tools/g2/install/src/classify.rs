@@ -15,7 +15,8 @@ pub enum State {
     /// Byte for byte the install image the computer would write now.
     Installed,
     /// An FCB of ours from this backup (HP's, four fields changed) and a loader of `n` pages,
-    /// readable: written by an install with another loader version.
+    /// readable (and, from phase 4b's fix, a readable boot menu image from page 16): written by an
+    /// install with another loader version.
     Ours(u32),
     /// Every byte 0xFF: an install or uninstall interrupted after the erase.
     Erased,
@@ -61,9 +62,15 @@ pub fn classify(block: u32, raw: &[u8], backup: &[u8], image: Option<&[u8]>, hp:
     }
     let g = hp.fcb.geometry();
     let Ok(codes) = g.codes() else { return State::Unknown };
+    let menu = crate::loader::MENU_PAGE as usize;
+    // From page 16: the boot menu's pages (readable), then erased; none = erased.
+    let mut menu_end = menu;
+    while menu_end < PPB && raw[menu_end * RAW..(menu_end + 1) * RAW].iter().any(|b| *b != 0xFF) {
+        menu_end += 1;
+    }
     for p in 1..PPB {
         let page = &raw[p * RAW..(p + 1) * RAW];
-        if p as u32 <= n {
+        if p as u32 <= n || (menu..menu_end).contains(&p) {
             if !decode_page(&g, &codes, page).good() {
                 return State::Unknown;
             }

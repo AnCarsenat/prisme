@@ -23,7 +23,7 @@ import tty
 COMMANDS = [
     ("SRC_SCR SRC_SBMR1 SRC_SRSR (reset status: bit 0 POR_B, 3 user reset, 4 WDOG1, 7 WDOG3)", "md.l 0x020d8000 3"),
     ("SRC_SBMR2", "md.l 0x020d801c 1"),
-    ("SRC_GPR1..GPR10 (GPR9/GPR10: boot-mode override, bit 30 persistent secondary boot)", "md.l 0x020d8020 10"),
+    ("SRC_GPR1..GPR10 (GPR3..GPR8: the loader's breadcrumb, read-crumbs.sh decodes it; GPR9/GPR10: boot-mode override, bit 30 persistent secondary boot)", "md.l 0x020d8020 10"),
     ("SNVS 0x00..0xbf (HPSR at 0x14: BTN bit 6; LPCR 0x38; LPSR 0x4c; LPGPR 0x68, 0x90..0x9c)", "md.l 0x020cc000 0x30"),
     ("WDOG1 WCR WSR WRSR WICR WMCR (16-bit; WRSR: reset reason)", "md.w 0x020bc000 5"),
     ("KPP KPCR KPSR KDDR KPDR (16-bit)", "md.w 0x020b8000 4"),
@@ -31,7 +31,7 @@ COMMANDS = [
     ("OCRAM 0x00900000..0x009000ff (the ROM's area)", "md.l 0x00900000 0x40"),
     ("OCRAM 0x00907000..0x009070ff (the loader image's first bytes, if still there)", "md.l 0x00907000 0x40"),
     ("OCRAM 0x00907400..0x009074cf (the loader's IVT and configuration, if still there)", "md.l 0x00907400 0x34"),
-    ("OCRAM 0x00918000 (the loader's breadcrumb: P1LD, step, choice, error, self-test, entry, GPR10, keys)", "md.l 0x00918000 8"),
+    ("OCRAM 0x00918000 (where loaders before the 4b fix kept their breadcrumb; the ROM's MMU table area)", "md.l 0x00918000 8"),
     ("OCRAM 0x0091f000..0x0091ffff (the top: U-Boot's early stack)", "md.l 0x0091f000 0x40"),
 ]
 

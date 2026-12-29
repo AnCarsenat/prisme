@@ -1,5 +1,6 @@
-# Pr1sme's NAND chain-loader for the HP Prime G2 (phase 4a), the bare-metal program: started by
-# the i.MX boot ROM from the boot area (Firmware 1 of the new FCB) in the on-chip RAM. The boot
+# Pr1sme's NAND chain-loader for the HP Prime G2 (phases 4a, 4b), the bare-metal programs: p1ld,
+# started by the i.MX boot ROM from the boot area (Firmware 1 of the new FCB) in the on-chip RAM,
+# and p1ld-menu, the boot menu, which p1ld loads into DRAM when it is asked for. The boot
 # logic is the `prisme-g2-loader` library (../, tested on the host); this crate adds the start-up,
 # the hardware (KPP, GPMI reads, SRC/WDOG reset) and the hand-over to HP. Built for
 # armv7a-none-eabi, so it is kept out of the host workspace (as the boot probe). Build:
@@ -15,6 +16,12 @@ publish = false
 [[bin]]
 name = "p1ld"
 path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "p1ld-menu"
+path = "src/menu_main.rs"
 test = false
 bench = false
 
@@ -36,7 +43,8 @@ prisme-g2-loader = { path = ".." }
 [workspace]
 
 [profile.release]
-opt-level = "s"
+# "z": the first stage must fit 9 NAND pages (link.x).
+opt-level = "z"
 panic = "abort"
 debug = false
 lto = true

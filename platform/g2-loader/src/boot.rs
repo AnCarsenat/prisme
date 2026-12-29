@@ -66,6 +66,9 @@ pub enum BootError {
     Range,
     Image(ImageError),
     Dcd(DcdError),
+    /// The boot menu's image: not where the configuration says, or not the one it names (its
+    /// hash).
+    Menu,
 }
 
 /// A page reader with its buffers.
@@ -79,7 +82,9 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// A reader for `cfg`'s layout (the configuration was checked: t ≤ 4).
+    /// A reader for `cfg`'s layout (the configuration was checked: t ≤ 4). Inlined: built in
+    /// place in the caller's frame (one copy of its ~6 KiB on the loader's stack, not two).
+    #[inline(always)]
     pub fn new(cfg: &Config) -> Option<Reader> {
         Some(Reader {
             layout: cfg.layout(),
@@ -109,8 +114,10 @@ impl Reader {
 
     /// The first page at or after `page` that is not in a bad block.
     pub fn next_good(&self, mut page: u32, bad: &BadBlocks) -> u32 {
-        while page < CHIP_PAGES && bad.contains(page / self.ppb) {
-            page = (page / self.ppb + 1) * self.ppb;
+        // ppb is 64 (`Config::check`): shifts, no division.
+        let shift = self.ppb.trailing_zeros();
+        while page < CHIP_PAGES && bad.contains(page >> shift) {
+            page = ((page >> shift) + 1) << shift;
         }
         page
     }
@@ -158,6 +165,7 @@ pub fn load_dbbt<N: Nand>(cfg: &Config, r: &mut Reader, nand: &mut N) -> Result<
 
 /// Reads the first page of HP's image `fw` (bad blocks skipped) and checks its headers and its
 /// DCD's commands (not run): the plan, and the DCD's counts (`None`: no DCD).
+#[inline(never)]
 pub fn first_page<N: Nand>(
     fw: FwRef,
     r: &mut Reader,
@@ -176,12 +184,13 @@ pub fn first_page<N: Nand>(
 
 /// Copies HP's image `fw` (`plan` from [`first_page`]) to `plan.start`, page by page from its
 /// first, skipping bad blocks; every page must decode. Returns the entry.
-pub fn copy<N: Nand, M: Memory>(
+#[inline(never)]
+pub fn copy<N: Nand>(
     fw: FwRef,
     plan: &image::Plan,
     r: &mut Reader,
     nand: &mut N,
-    mem: &mut M,
+    mem: &mut dyn Memory,
     bad: &BadBlocks,
 ) -> Result<u32, BootError> {
     let pages = image::pages_of(plan.length, DATA);
@@ -204,6 +213,7 @@ pub fn copy<N: Nand, M: Memory>(
 /// Loads HP's image `fw` as the ROM would (steps 2 to 4 of the module docs) and returns its
 /// entry: [`first_page`], the DCD run on `bus` (polls of a check without a count bounded by
 /// `limit`), [`copy`].
+#[inline(never)]
 pub fn load<N: Nand, B: Bus + Memory>(
     fw: FwRef,
     r: &mut Reader,
@@ -228,6 +238,70 @@ pub fn self_test<N: Nand>(cfg: &Config, r: &mut Reader, nand: &mut N, own: &[u8;
         matches!(r.read(nand, k * cfg.pages_per_block + 1), Ok(Status::Clean | Status::Corrected(_)))
             && r.payload == *own
     })
+}
+
+// --- The boot menu's image (the second stage, phase 4b) -------------------------------------------
+
+/// Where the boot menu's image runs (its boot data `start`; `platform/g2-loader/firmware/menu.x`):
+/// DRAM, below the framebuffer (`display::FB`), away from where HP's images load.
+pub const MENU_BASE: u32 = 0x8E00_0000;
+/// Its largest size: 48 pages (the rest of a 64-page block after the loader).
+pub const MENU_MAX_PAGES: u32 = 48;
+
+/// The FNV-1a hash's start value.
+pub const FNV_INIT: u32 = 0x811C_9DC5;
+
+/// FNV-1a (32 bits) of `data`, continuing from `h` ([`FNV_INIT`] at first): the menu image's
+/// identity in the configuration block (ECC already guards against bit errors; this ties the
+/// second stage to the first stage it was installed with).
+pub fn fnv1a(mut h: u32, data: &[u8]) -> u32 {
+    for b in data {
+        h = (h ^ u32::from(*b)).wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// A memory that hashes what is copied through it.
+struct Hashing<'a> {
+    inner: &'a mut dyn Memory,
+    h: u32,
+}
+
+impl Memory for Hashing<'_> {
+    fn copy_to(&mut self, addr: u32, data: &[u8]) {
+        self.h = fnv1a(self.h, data);
+        self.inner.copy_to(addr, data)
+    }
+}
+
+/// Loads the boot menu's image from `block` (where the self-test found the loader) as HP's
+/// are loaded ([`load`]: headers, its DCD (Pr1sme's DRAM set-up) under the ROM's rules, the
+/// copy), and checks it is the one the configuration names: loaded at [`MENU_BASE`], exactly
+/// `pages` whole pages, the same hash. Returns its entry.
+pub fn load_menu<N: Nand, B: Bus + Memory>(
+    cfg: &Config,
+    block: u32,
+    r: &mut Reader,
+    nand: &mut N,
+    bus: &mut B,
+    limit: u32,
+) -> Result<u32, BootError> {
+    let m = cfg.menu.ok_or(BootError::Menu)?;
+    let fw = FwRef { start: block * cfg.pages_per_block + m.page, pages: m.pages };
+    let (plan, _) = first_page(fw, r, nand, &BadBlocks::NONE)?;
+    if plan.start != MENU_BASE || plan.length != m.pages * DATA as u32 {
+        return Err(BootError::Menu);
+    }
+    if let Some((at, len)) = plan.dcd {
+        // The first page is still in the reader's buffer (as in `load`).
+        dcd::execute(&r.payload[at..at + len], bus, limit).map_err(BootError::Dcd)?;
+    }
+    let mut h = Hashing { inner: bus, h: FNV_INIT };
+    let entry = copy(fw, &plan, r, nand, &mut h, &BadBlocks::NONE)?;
+    if h.h != m.hash {
+        return Err(BootError::Menu);
+    }
+    Ok(entry)
 }
 
 #[cfg(test)]
@@ -429,5 +503,60 @@ pub(crate) mod tests {
         assert_eq!(self_test(&cfg, &mut r, &mut chip, &own_arr), None);
         let mut chip = Chip { dead: true, ..Default::default() };
         assert_eq!(self_test(&cfg, &mut r, &mut chip, &own_arr), None);
+    }
+
+    /// A menu-shaped image: IVT at 0x400 for MENU_BASE, `dcd`, `pages` pages.
+    fn menu_image(pages: u32, dcd: &[u8]) -> Vec<u8> {
+        let mut img = hp_image(pages as usize * 2048, dcd, 7);
+        let put = |p: &mut Vec<u8>, at: usize, v: u32| p[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        let base = MENU_BASE;
+        put(&mut img, 0x404, base + 0x800);
+        put(&mut img, 0x40c, if dcd.is_empty() { 0 } else { base + 0x440 });
+        put(&mut img, 0x410, base + 0x420);
+        put(&mut img, 0x414, base + 0x400);
+        put(&mut img, 0x420, base);
+        img
+    }
+
+    #[test]
+    fn the_menu_image_is_loaded_from_the_loaders_block_and_checked() {
+        use crate::config::MenuRef;
+        let d = mkdcd(&[(0xCC, 4, &[0x020C_4068, 0xffff_ffff])]);
+        let img = menu_image(6, &d);
+        let hash = fnv1a(FNV_INIT, &img);
+        let cfg = Config { menu: Some(MenuRef { page: 16, pages: 6, hash }), ..g2() };
+        let mut chip = Chip::default();
+        put_image(&mut chip, 2 * 64 + 16, &img, &[]);
+        let mut r = Reader::new(&cfg).unwrap();
+        let mut m = ram();
+        assert_eq!(load_menu(&cfg, 2, &mut r, &mut chip, &mut m, 10), Ok(MENU_BASE + 0x800));
+        assert_eq!(copied(&m, MENU_BASE, img.len()), img);
+        assert_eq!(m.bus.writes, vec![(0x020C_4068, 4, 0xffff_ffff)], "its DCD ran");
+        assert!(chip.reads.iter().all(|p| (2 * 64 + 16..2 * 64 + 22).contains(p)), "{:?}", chip.reads);
+        let mut other = img.clone();
+        other[5000] ^= 1;
+        // Another image than the one named: refused (after its DCD and copy, before any jump).
+        let mut chip = Chip::default();
+        put_image(&mut chip, 2 * 64 + 16, &other, &[]);
+        assert_eq!(load_menu(&cfg, 2, &mut r, &mut chip, &mut ram(), 10), Err(BootError::Menu));
+        // Elsewhere than MENU_BASE, another size, no menu configured, nothing there.
+        let mut moved = img.clone();
+        for at in [0x404usize, 0x40c, 0x410, 0x414, 0x420] {
+            let v = u32::from_le_bytes(moved[at..at + 4].try_into().unwrap()) - 0x1000;
+            moved[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut chip = Chip::default();
+        put_image(&mut chip, 16, &moved, &[]);
+        let mut m = ram();
+        assert_eq!(load_menu(&cfg, 0, &mut r, &mut chip, &mut m, 10), Err(BootError::Menu));
+        assert!(m.bus.writes.is_empty() && m.mem.is_empty(), "refused before its DCD");
+        let short = Config { menu: Some(MenuRef { page: 16, pages: 7, hash }), ..g2() };
+        let mut chip = Chip::default();
+        put_image(&mut chip, 16, &img, &[]);
+        assert_eq!(load_menu(&short, 0, &mut r, &mut chip, &mut ram(), 10), Err(BootError::Menu));
+        assert_eq!(load_menu(&g2(), 0, &mut r, &mut chip, &mut ram(), 10), Err(BootError::Menu));
+        let mut empty = Chip::default();
+        assert_eq!(load_menu(&cfg, 0, &mut r, &mut empty, &mut ram(), 10), Err(BootError::Image(ImageError::NoIvt)));
+        assert_eq!(fnv1a(FNV_INIT, b"a"), 0xE40C_292C);
     }
 }

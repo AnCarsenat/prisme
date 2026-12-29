@@ -2,7 +2,7 @@
 //! and `uninstall.sh`).
 //!
 //! ```text
-//! prisme-g2-install images    --backup DIR --loader ELF --out DIR [--hp-start loader|rom] [--menu-on-reset REG:MASK:VALUE] [--write-chip FILE]
+//! prisme-g2-install images    --backup DIR --loader ELF [--menu ELF] --out DIR [--hp-start loader|rom] [--menu-on-reset REG:MASK:VALUE] [--write-chip FILE]
 //! prisme-g2-install hello     --backup DIR [--loader ELF] [--port PATH|auto] [--wait SECS]
 //! prisme-g2-install install   --backup DIR --loader ELF --confirm "INSTALL LOADER" [--hp-start loader|rom]
 //!                             [--port PATH|auto] [--wait SECS] [--log FILE] [--stop-after N]
@@ -16,7 +16,8 @@
 //! `images` builds and checks blocks 0..3 (no device). `hello` asks the calculator what blocks
 //! 0..3 hold (no write). `install` / `uninstall` check, write, check again. Common options:
 //! `--chip-blocks N` (a chip of N blocks of the G2's block size: tests), `--allow-test-loader`
-//! (a QEMU test build of the loader: tests only). `--stop-after N` stops an install after N
+//! (a QEMU test build of the loader: tests only), `--menu ELF` (with `--loader`: the boot menu's
+//! image, `p1ld-menu`, phase 4b; without it 3 held gives the USB loading mode, as in 4a). `--stop-after N` stops an install after N
 //! blocks (a test aid: an interruption). `make-test-chip` writes a synthetic backup folder
 //! (tests). Exit status: 0 all good, 1 refused or failed, 2 bad usage.
 
@@ -33,23 +34,24 @@ use prisme_g2_install::images::{self, Images, BLOCKS};
 use prisme_g2_install::session::{
     check_info, postcheck, precheck, write_plan, Mode, Session, CONFIRM_INSTALL, CONFIRM_UNINSTALL,
 };
-use prisme_g2_install::{elf, synth};
+use prisme_g2_install::{elf, loader, synth};
 use prisme_g2_layout::analysis::analyse;
 use prisme_g2_layout::flash::{Chip, FileFlash};
 use prisme_g2_loader::config::{HpStart, ResetRule};
 
-const USAGE: &str = "usage: prisme-g2-install images --backup DIR --loader ELF --out DIR [--hp-start loader|rom] [--write-chip FILE]
+const USAGE: &str = "usage: prisme-g2-install images --backup DIR --loader ELF [--menu ELF] --out DIR [--hp-start loader|rom] [--write-chip FILE]
        prisme-g2-install hello --backup DIR [--loader ELF] [--port PATH|auto] [--wait SECS]
        prisme-g2-install install --backup DIR --loader ELF --confirm \"INSTALL LOADER\" [--hp-start loader|rom] [--menu-on-reset REG:MASK:VALUE] [--port PATH|auto] [--log FILE]
        prisme-g2-install uninstall --backup DIR --confirm \"UNINSTALL LOADER\" [--loader ELF] [--allow-unknown] [--port PATH|auto] [--log FILE]
        prisme-g2-install make-test-chip --out DIR [--blocks N] [--fake-hp ELF] [--no-bad-block] [--bad-dcd-fw1] [--bad-dcd-fw2] [--fw1-pages N]
        prisme-g2-install find-port
-  (all: [--chip-blocks N] [--allow-test-loader]; install: [--stop-after N])";
+  (all: [--chip-blocks N] [--allow-test-loader] [--menu ELF]; install: [--stop-after N])";
 
 #[derive(Default)]
 struct Args {
     backup: Option<PathBuf>,
     loader: Option<PathBuf>,
+    menu: Option<PathBuf>,
     out: Option<PathBuf>,
     write_chip: Option<PathBuf>,
     hp_start: Option<String>,
@@ -102,6 +104,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         match k.as_str() {
             "--backup" => a.backup = Some(v.into()),
             "--loader" => a.loader = Some(v.into()),
+            "--menu" => a.menu = Some(v.into()),
             "--out" => a.out = Some(v.into()),
             "--write-chip" => a.write_chip = Some(v.into()),
             "--hp-start" => a.hp_start = Some(v.clone()),
@@ -198,15 +201,36 @@ fn prepare(a: &Args, backup: &BootBlocks) -> Result<(Images, String), String> {
     let elf_path = a.loader.as_ref().ok_or("--loader ELF is required (tools/g2/install/build-loader.sh)")?;
     let bytes = std::fs::read(elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
     let elf = elf::parse(&bytes).map_err(|e| format!("{}: {e}", elf_path.display()))?;
-    let img = images::build_with(&backup.raw, &elf, hp_start(a)?, menu_on_reset(a)?, a.allow_test)?;
+    let menu_elf = match &a.menu {
+        Some(p) => {
+            let b = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            Some(elf::parse(&b).map_err(|e| format!("{}: {e}", p.display()))?)
+        }
+        None => None,
+    };
+    let img = images::build_with(&backup.raw, &elf, menu_elf.as_ref(), hp_start(a)?, menu_on_reset(a)?, a.allow_test)?;
     let mut t = String::new();
     t.push_str(&format!(
-        "  loader: {} pages ({} bytes of code and data, budget 32 pages), image SHA-256 {}{}\n",
+        "  loader: {} pages ({} bytes of code and data, budget 9 pages: one 18 KiB unit of the ROM's NAND load), \
+         image SHA-256 {}{}\n",
         img.loader.pages,
         img.loader.code,
         hex(&sha256(&img.loader.bytes)),
         if img.loader.test_build { "  (QEMU TEST BUILD)" } else { "" }
     ));
+    match &img.menu {
+        Some(m) => t.push_str(&format!(
+            "  boot menu: {} pages at pages {}..{} of each block ({} bytes of code and data), image SHA-256 {}, hash {:08x}{}\n",
+            m.pages,
+            loader::MENU_PAGE,
+            loader::MENU_PAGE + m.pages - 1,
+            m.code,
+            hex(&sha256(&m.bytes)),
+            m.hash,
+            if m.test_build { "  (QEMU TEST BUILD)" } else { "" }
+        )),
+        None => t.push_str("  boot menu: none (3 held gives the USB loading mode, as in 4a)\n"),
+    }
     t.push_str(&format!(
         "  how HP starts: {}\n",
         match img.config.hp_start {
@@ -300,6 +324,19 @@ fn prepare(a: &Args, backup: &BootBlocks) -> Result<(Images, String), String> {
             ));
         }
     }
+    // The boot menu's image, as the first stage would load it from each block.
+    let mut menu_ok = true;
+    match images::simulate_menu(&mut f, &img) {
+        Ok(Some((entry, writes))) => t.push_str(&format!(
+            "  ok    the boot menu's image as the first stage loads it, from each of blocks 0..3: headers, Pr1sme's DCD \
+             under the loader's rules ({writes} writes), the copy, the hash; entry {entry:#x}\n"
+        )),
+        Ok(None) => {}
+        Err(e) => {
+            menu_ok = false;
+            t.push_str(&format!("  FAIL  the boot menu's image: {e}\n"));
+        }
+    }
     // Firmware 2's DCD (the loader's second choice): counts only.
     let mut r = prisme_g2_loader::boot::Reader::new(&img.config).ok_or("reader")?;
     let mut ov = images::Overlay { base: &mut f, blocks: vec![] };
@@ -318,7 +355,7 @@ fn prepare(a: &Args, backup: &BootBlocks) -> Result<(Images, String), String> {
             "  note  HP's firmware 2 would be refused by the loader ({e:?}): the ROM's secondary boot remains\n"
         )),
     }
-    if !v.ok() || !same {
+    if !v.ok() || !same || !menu_ok {
         return Err(format!("{t}the install images FAILED their checks (above): nothing may be written"));
     }
     Ok((img, t))
@@ -339,6 +376,19 @@ fn cmd_images(a: &Args) -> Result<(), String> {
     }
     std::fs::write(out.join("loader.img"), &img.loader.bytes).map_err(|e| e.to_string())?;
     sums.push_str(&format!("{}  loader.img\n", hex(&sha256(&img.loader.bytes))));
+    if let Some(m) = &img.menu {
+        std::fs::write(out.join("menu.img"), &m.bytes).map_err(|e| e.to_string())?;
+        sums.push_str(&format!("{}  menu.img\n", hex(&sha256(&m.bytes))));
+    }
+    // The RAM-test image (try-loader.sh): the same first stage with the configuration's RAM-test
+    // flag set (word 24), so that it proves its NAND reader on HP's own image instead of its own
+    // pages, which are not in the NAND then.
+    let mut ram = img.loader.bytes.clone();
+    let cfg = prisme_g2_loader::config::Config { ram_test: true, ..img.config };
+    ram[prisme_g2_loader::config::OFFSET..prisme_g2_loader::config::OFFSET + prisme_g2_loader::config::LEN]
+        .copy_from_slice(&cfg.encode());
+    std::fs::write(out.join("loader-ramtest.img"), &ram).map_err(|e| e.to_string())?;
+    sums.push_str(&format!("{}  loader-ramtest.img\n", hex(&sha256(&ram))));
     std::fs::write(out.join("SHA256SUMS"), &sums).map_err(|e| e.to_string())?;
     std::fs::write(out.join("images.txt"), &text).map_err(|e| e.to_string())?;
     if let Some(chip) = &a.write_chip {
@@ -348,7 +398,10 @@ fn cmd_images(a: &Args) -> Result<(), String> {
         }
         std::fs::write(chip, raw).map_err(|e| format!("{}: {e}", chip.display()))?;
     }
-    println!("{text}  images written to {} (blocks 0..3, loader.img, SHA256SUMS)", out.display());
+    println!(
+        "{text}  images written to {} (blocks 0..3, loader.img, menu.img, loader-ramtest.img, SHA256SUMS)",
+        out.display()
+    );
     Ok(())
 }
 

@@ -3024,7 +3024,21 @@ pub fn check_nandinstall_source(src: &str) -> Report {
 /// The functions of the loader's `hw.rs` that may contain `write_volatile`: the two register
 /// writers (whose addresses are the documented list, `Reg`), the breadcrumb, HP's DCD (only at
 /// `dcd::allowed` addresses) and the copy of HP's image (only inside DRAM).
-pub const LOADER_WRITERS: &[&str] = &["w32", "w16", "crumb", "dcd_write", "dram_copy"];
+pub const LOADER_WRITERS: &[&str] = &["w32", "w16", "dcd_write", "dram_copy"];
+
+/// The registers only the GPMI start-up (`gpmi_start`: the ROM did not leave the NAND controller
+/// running, a RAM test) may write, and only so: clocks OR-ed on, the NAND pads, the controller
+/// out of reset, its timing.
+pub const LOADER_GPMI_START: &[&str] = &[
+    "w32(Reg::CcmCcgr0, r32(regs::CCM_CCGR0) | regs::CCGR0_APBHDMA);",
+    "w32(Reg::CcmCcgr4, r32(regs::CCM_CCGR4) | regs::CCGR4_GPMI);",
+    "w32(Reg::NandPadCtl(i), v);",
+    "w32(Reg::NandPadMux(i), 0);",
+    "w32(Reg::GpmiCtrl0Clr, CTRL0_SFTRST);",
+    "w32(Reg::GpmiCtrl0Clr, CTRL0_CLKGATE);",
+    "w32(Reg::GpmiTiming0, regs::GPMI_TIMING0_SAFE);",
+    "w32(Reg::GpmiTiming1, regs::GPMI_TIMING1_SAFE);",
+];
 
 /// The only lines of the loader's firmware that may name the SNVS (phase 4b).
 pub const LOADER_SNVS_LINES: &[&str] = &[
@@ -3036,8 +3050,11 @@ pub const LOADER_SNVS_LINES: &[&str] = &[
 ];
 
 /// Check the NAND chain-loader's firmware sources (`platform/g2-loader/firmware/src`): `hw` is
-/// its file of hardware access, `main` its start-up, `regs` the library's register list.
+/// its file of hardware access (both stages'), `main` its start-ups (the first stage's `main.rs`
+/// and the boot menu's `menu_main.rs`, one after the other), `regs` the library's register list.
 /// - `write_volatile` only in [`LOADER_WRITERS`]; none in `main`;
+/// - the breadcrumb only in `SRC_GPR3..GPR8` (`regs::CRUMB_GPRS`, through `w32`), never in memory;
+/// - the GPMI start-up's registers written only by `gpmi_start`, only as [`LOADER_GPMI_START`];
 /// - `dcd_write` and `dram_copy` start by refusing an address outside their range;
 /// - the `Reg` enum's addresses are all `regs::` constants;
 /// - the NAND commands: an enum of exactly `READ0` and `READSTART` (`regs::NAND_READ0` = 0x00,
@@ -3047,8 +3064,8 @@ pub const LOADER_SNVS_LINES: &[&str] = &[
 /// - phase 4b: the SNVS named only in [`LOADER_SNVS_LINES`] (`SNVS_LPCR` written once, in
 ///   `power_off`, OR-ed with DP_EN | TOP; `SNVS_HPSR`/`SNVS_LPSR` read for `--menu-on-reset`);
 ///   the panel's SPI lines (`GPIO4_DR`) driven only by the bus's `sck`/`select`/`mosi` and their
-///   idle levels; one `panel::write` call; the framebuffer proven in DRAM; Pr1sme's DCD through
-///   `dcd_write`.
+///   idle levels; one `panel::write` call; the framebuffer proven in DRAM; Pr1sme's DRAM set-up
+///   only as the menu image's DCD, run through `SocBus` (`dcd_write`), never played directly.
 pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
     let mut r = Report::default();
     let tag = "loader (firmware/src)";
@@ -3192,14 +3209,97 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
     if !body_of("framebuffer").iter().any(|l| l.contains("display::FB >= DRAM_START")) {
         r.fail(format!("{tag}: framebuffer() does not prove the framebuffer lies in DRAM"));
     }
-    if !body_of("dram_init").iter().any(|l| l.starts_with("dcd_write(addr, 4, value);")) {
-        r.fail(format!("{tag}: dram_init() does not go through dcd_write (the DCD's ranges)"));
+    // Pr1sme's DRAM set-up is the menu image's DCD: every DCD write goes through SocBus::write,
+    // which is dcd_write (the DCD's ranges); nothing plays the table itself.
+    if body_of("write").first() != Some(&"dcd_write(addr, width, value);") {
+        r.fail(format!("{tag}: SocBus::write() is not dcd_write (the DCD's ranges)"));
+    }
+    if code.iter().chain(&main_code).any(|l| l.contains("PRISME_DCD")) {
+        r.fail(format!("{tag}: Pr1sme's DCD played outside a DCD (PRISME_DCD named in the firmware)"));
+    }
+    // The breadcrumb: SRC_GPR3..8 through w32, nowhere in memory (the on-chip RAM at 0x00918000
+    // is the ROM's MMU table area).
+    let crumb_regs = "pub const CRUMB_GPRS: [u32; 6] = [0x020D_8028, 0x020D_802C, 0x020D_8030, 0x020D_8034, 0x020D_8038, 0x020D_803C];";
+    if !regs.contains(crumb_regs) {
+        r.fail(format!("{tag}: regs.rs: the breadcrumb is not SRC_GPR3..GPR8 (`{crumb_regs}`)"));
+    }
+    if body_of("crumb").first() != Some(&"w32(Reg::Crumb(word), v);")
+        || !code.contains(&"Reg::Crumb(i) => regs::CRUMB_GPRS[i],")
+    {
+        r.fail(format!("{tag}: crumb() does not write SRC_GPR3..8 through w32(Reg::Crumb)"));
+    }
+    if code.iter().chain(&main_code).any(|l| l.contains("0x0091_8") || l.contains("0x00918")) {
+        r.fail(format!("{tag}: names the on-chip RAM at 0x00918000 (the ROM's MMU table area)"));
+    }
+    // The GPMI start-up: its registers only in gpmi_start(), only as listed.
+    let mut cur = String::new();
+    for l in &code {
+        if let Some(n) = fn_name(l) {
+            cur = n;
+        }
+        let names = ["Reg::CcmCcgr0", "Reg::CcmCcgr4", "Reg::NandPad", "Reg::GpmiCtrl0Clr", "Reg::GpmiTiming"];
+        if names.iter().any(|n| l.contains(n))
+            && !l.contains(" => regs::")
+            && (cur != "gpmi_start" || !LOADER_GPMI_START.contains(l))
+        {
+            r.fail(format!("{tag}: a GPMI start-up register written in {cur}(): `{l}` (only gpmi_start, as listed)"));
+        }
     }
     if r.is_ok() {
         r.ok(format!(
             "{tag}: memory written only by {LOADER_WRITERS:?}; registers from the documented list; NAND commands READ0 and \
              READSTART only; no watchdog timeout, I2C or fuse access; of the SNVS only LPCR |= DP_EN | TOP (power off); the \
-             panel's bus only through the allow-listed panel::write"
+             panel's bus only through the allow-listed panel::write; the breadcrumb in SRC_GPR3..8; the GPMI start-up as \
+             listed; Pr1sme's DRAM set-up only as a DCD"
+        ));
+    }
+    r
+}
+
+/// The lines of the first stage's linker script (`platform/g2-loader/firmware/link.x`) that hold
+/// it to the 4b incident's limits (install-design §9).
+pub const LOADER_LAYOUT_LINES: &[&str] = &[
+    "MEMORY { OCRAM : ORIGIN = 0x00907000, LENGTH = 0x8760 }",
+    "ASSERT(__image_end - 0x00907000 <= 9 * 2048, \"the first stage is over its budget of 9 NAND pages (one 18 KiB unit of the ROM's NAND load)\")",
+    "ASSERT(__stack_top <= 0x0090f760, \"the first stage's memory must end where 4a's did (0x0090f760)\")",
+];
+
+/// Check the loader's memory layout: the first stage (`link`, `link.x`) as the image the ROM
+/// loads, at most 9 NAND pages (one 18 KiB unit of the ROM's NAND load) from 0x00907000, its
+/// whole memory (image, .bss, stack) below 0x0090f760 (where 4a's ended; under the ROM's data at
+/// 0x00910000 and its MMU table area at 0x00918000); the boot menu (`menu`, `menu.x`) in DRAM
+/// below the framebuffer; the installer's budget (`loader_rs`, `tools/g2/install/src/loader.rs`)
+/// the same 9 pages.
+pub fn check_loader_layout(link: &str, menu: &str, loader_rs: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "loader memory layout (link.x, menu.x)";
+    let lines: Vec<&str> = link.lines().map(str::trim).collect();
+    for want in LOADER_LAYOUT_LINES {
+        if !lines.contains(want) {
+            r.fail(format!("{tag}: link.x: `{want}` not found"));
+        }
+    }
+    if lines.iter().any(|l| l.starts_with("MEMORY") && *l != LOADER_LAYOUT_LINES[0]) {
+        r.fail(format!("{tag}: link.x: a second memory region"));
+    }
+    let m: Vec<&str> = menu.lines().map(str::trim).collect();
+    for want in [
+        "MEMORY { DRAM : ORIGIN = 0x8E000000, LENGTH = 0x40000 }",
+        "ASSERT(__stack_top <= 0x8F000000, \"the menu's stack runs into the framebuffer\")",
+    ] {
+        if !m.contains(&want) {
+            r.fail(format!("{tag}: menu.x: `{want}` not found"));
+        }
+    }
+    for want in ["pub const MAX_PAGES: usize = 9;", "pub const MEM_END: u64 = 0x0090_F760;"] {
+        if !loader_rs.contains(want) {
+            r.fail(format!("{tag}: tools/g2/install/src/loader.rs: `{want}` not found"));
+        }
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: the first stage at most 9 NAND pages (one 18 KiB unit of the ROM's NAND load), its memory below \
+             0x0090f760 (as 4a's); the boot menu in DRAM below the framebuffer"
         ));
     }
     r

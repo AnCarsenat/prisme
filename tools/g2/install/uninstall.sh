@@ -56,7 +56,7 @@ echo "== 1. the backup: $BACKUP"
 echo "  ok    every file matches SHA256SUMS"
 (cd "$ROOT" && CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} cargo build -q --release --locked -p prisme-g2-install) ||
     die "could not build prisme-g2-install"
-TOOL=$ROOT/target/release/prisme-g2-install
+TOOL=${CARGO_TARGET_DIR:-$ROOT/target}/release/prisme-g2-install
 
 CPID=
 if [ "$RAMBOOT" = 1 ]; then

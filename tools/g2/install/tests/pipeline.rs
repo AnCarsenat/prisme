@@ -40,6 +40,20 @@ fn elf() -> Elf {
     }
 }
 
+/// A boot-menu ELF stand-in (one segment at the menu's entry, in DRAM).
+fn menu_elf() -> Elf {
+    let data: Vec<u8> = (0..11000u32).map(|i| (i * 7 % 253) as u8).collect();
+    Elf {
+        entry: loader::MENU_ENTRY,
+        segments: vec![Segment {
+            paddr: loader::MENU_ENTRY,
+            filesz: data.len() as u32,
+            memsz: data.len() as u32 + 64,
+            data,
+        }],
+    }
+}
+
 fn boot_blocks(raw: &[u8]) -> Vec<Vec<u8>> {
     (0..BLOCKS as usize).map(|b| raw[b * GEO.raw_block()..(b + 1) * GEO.raw_block()].to_vec()).collect()
 }
@@ -286,15 +300,51 @@ fn menu_on_reset_changes_only_the_configuration_block() {
     let c = chip();
     let backup = boot_blocks(&c.raw);
     let plain = images::build(&backup, &elf(), HpStart::Loader, false).unwrap();
-    let off = images::build_with(&backup, &elf(), HpStart::Loader, None, false).unwrap();
+    let off = images::build_with(&backup, &elf(), None, HpStart::Loader, None, false).unwrap();
     assert_eq!(plain.blocks, off.blocks);
     assert_eq!(plain.loader.bytes, off.loader.bytes);
     let rule = ResetRule::parse("srsr:8:8").unwrap();
-    let on = images::build_with(&backup, &elf(), HpStart::Loader, Some(rule), false).unwrap();
+    let on = images::build_with(&backup, &elf(), None, HpStart::Loader, Some(rule), false).unwrap();
     assert_eq!(on.config.menu_on_reset, Some(rule));
     let (a, b) = (&plain.loader.bytes, &on.loader.bytes);
     assert_eq!(a.len(), b.len());
     let differ: Vec<usize> = (0..a.len()).filter(|i| a[*i] != b[*i]).collect();
     assert!(!differ.is_empty() && differ.iter().all(|i| (OFFSET + 19 * 4..OFFSET + LEN).contains(i)), "{differ:?}");
     assert_eq!(Config::decode(&b[OFFSET..OFFSET + LEN]).unwrap().menu_on_reset, Some(rule));
+}
+
+/// The boot menu's image (phase 4b's second stage): in pages 16.. of each of blocks 0..3, named in
+/// the configuration block (page, pages, hash); the first stage unchanged otherwise. Installed
+/// and uninstalled byte-exact; an install with a menu is recognised by an uninstall made with
+/// another version (or none).
+#[test]
+fn the_menu_image_goes_after_the_first_stage_and_uninstalls() {
+    use prisme_g2_loader::config::{Config, MenuRef, LEN, OFFSET};
+    let c = chip();
+    let backup = boot_blocks(&c.raw);
+    let plain = images::build(&backup, &elf(), HpStart::Loader, false).unwrap();
+    let m = images::build_with(&backup, &elf(), Some(&menu_elf()), HpStart::Loader, None, false).unwrap();
+    let menu = m.menu.as_ref().unwrap();
+    assert_eq!(menu.pages, 7);
+    assert_eq!(m.config.menu, Some(MenuRef { page: 16, pages: 7, hash: menu.hash }));
+    assert_eq!(Config::decode(&m.loader.bytes[OFFSET..OFFSET + LEN]).unwrap().menu, m.config.menu);
+    for k in 0..BLOCKS as usize {
+        let (a, b) = (&plain.blocks[k], &m.blocks[k]);
+        // Pages 0..15: the same but the loader's configuration block (page 1); 16..22 the menu.
+        for p in 0..64 {
+            let (x, y) = (&a[p * RAW..(p + 1) * RAW], &b[p * RAW..(p + 1) * RAW]);
+            match p {
+                1 => assert_ne!(x, y),
+                16..=22 => assert!(x.iter().all(|v| *v == 0xFF) && y.iter().any(|v| *v != 0xFF)),
+                _ => assert_eq!(x, y, "block {k} page {p}"),
+            }
+        }
+    }
+    let (ok, plan, f) = run(FakeFlash::new(GEO, c.raw.clone()), Mode::Install, &backup, &m.blocks, None);
+    assert_eq!((ok, plan), (Ok(true), vec![3, 2, 1, 0]));
+    assert_eq!(blocks_now(&f), m.blocks);
+    // An uninstall that knows another loader (no menu): the blocks are recognised as ours.
+    let (ok, plan, f) = run(f, Mode::Uninstall { allow_unknown: false }, &backup, &plain.blocks, None);
+    assert_eq!((ok, plan.len()), (Ok(true), 4));
+    assert_eq!(f.raw, c.raw);
 }
