@@ -512,14 +512,10 @@ mod tests {
         if ROM_CS2CDR.is_none() {
             assert_eq!(RAMTEST_ENFC, CS2CDR_ENFC_22MHZ);
         }
-        // The facts' registers: the GPMI's and the APBH-DMA's, none written by the production
-        // loader (TIMING2 and APBH only by the RAM-test start-up, `tools/g2/check`).
+        // The facts' registers (4 + RESET reads them: `tools/g2/check` holds gpmi_facts to reads),
+        // and the RAM-test build's evidence registers.
         assert_eq!((GPMI_DEBUG2, GPMI_DEBUG3), (0x0180_60e0, 0x0180_60f0));
         assert_eq!(APBH_CTRL0 + 0x6000, GPMI);
         assert_eq!(GPMI_FACTS, [0x0180_6000, 0x0180_6060, 0x0180_6070, 0x0180_6080, 0x0180_0000, 0x020C_402C]);
-        // None of them written by the production loader but the GPMI's CTRL0 (one PIO transfer).
-        assert!(GPMI_FACTS
-            .iter()
-            .all(|a| !WRITTEN.iter().any(|r| r.addr == *a) || *a == GPMI_CTRL0 || *a == CCM_CS2CDR));
     }
 }
