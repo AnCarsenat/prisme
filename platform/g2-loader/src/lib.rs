@@ -6,11 +6,12 @@
 //! 1. reads the keypad (hardware: `firmware/`), and decides ([`keys::decide`]): no key, or `1`
 //!    held → **HP**; `2` held → **USB loading mode**; `3` held →
 //!    the boot menu (phase 4b, [`menu`], drawn with [`display`] after Pr1sme's own DRAM set-up);
+//!    `4` the GPMI facts, `5` the dry run of HP's start (diagnostics, [`evidence`]);
 //! 2. for HP, starts HP's own boot image the way the ROM would ([`boot`]): its IVT, boot data
 //!    and DCD headers read from NAND with the FCB's page layout ([`page`], [`bch`]), the DCD run
 //!    as an opaque list of documented commands under the ROM's address rules ([`dcd`]), the
 //!    image copied to its load address skipping the DBBT's bad blocks, then a jump to its entry;
-//!    HP's firmware 2 if firmware 1 fails; the ROM's own secondary boot if both fail.
+//!    HP's firmware 2 if firmware 1 fails; the USB loading mode, the breadcrumb kept, if both fail.
 //!
 //! Everything here is `no_std`, allocation-free and tested on the host against the layout
 //! crate's encoder (`tools/g2/layout`, itself checked against kobs and U-Boot) and synthetic

@@ -51,6 +51,24 @@ pub const GPMI_STAT: u32 = GPMI + 0xb0;
 /// the ROM did not leave the controller running (a RAM test).
 pub const GPMI_TIMING0: u32 = GPMI + 0x70;
 pub const GPMI_TIMING1: u32 = GPMI + 0x80;
+/// GPMI_DEBUG2 and GPMI_DEBUG3 (read only, the RAM-test build's evidence: the main and pin state
+/// machines, the BCH data handshake, and the device/APB word counters; U-Boot `regs-gpmi.h`).
+pub const GPMI_DEBUG2: u32 = GPMI + 0xe0;
+pub const GPMI_DEBUG3: u32 = GPMI + 0xf0;
+/// 4 + RESET: the registers read into `SRC_GPR3..8` (`crate::evidence`), in that order. Reads
+/// only. Not GPMI_TIMING2 (offset 0x90): on the i.MX6 it times the ONFI synchronous and Toggle
+/// (DDR) modes only, which neither the ROM's asynchronous boot nor the loader uses (Linux never
+/// writes it for these modes); the APBH-DMA's control register instead.
+pub const GPMI_FACTS: [u32; 6] = [GPMI_CTRL0, GPMI_CTRL1, GPMI_TIMING0, GPMI_TIMING1, APBH_CTRL0, CCM_CS2CDR];
+/// The APBH-DMA's control register (the GPMI's DMA engine and bus bridge, 0x0180_0000 on the
+/// i.MX6ULL): SFTRST 31, CLKGATE 30, APB_BURST8_EN 29, APB_BURST_EN 28, the channels' resets
+/// 16..23 and clock gates 0..15. Read by the facts (4 + RESET). Its block reset (Linux
+/// `mxs_dma_init`: `stmp_reset_block`, then the two burst bits) only in the RAM-test start-up.
+pub const APBH_CTRL0: u32 = 0x0180_0000;
+pub const APBH_CTRL0_SET: u32 = APBH_CTRL0 + 0x04;
+pub const APBH_CTRL0_CLR: u32 = APBH_CTRL0 + 0x08;
+/// APB_BURST_EN | APB_BURST8_EN (Linux `mxs_dma_init`, for the APBH).
+pub const APBH_BURST: u32 = (1 << 28) | (1 << 29);
 /// The BCH engine's control register and its SET/CLR aliases: the GPMI start-up takes the engine
 /// out of reset as Linux's `gpmi_init` does on the i.MX6 (a full block reset; "we got failures
 /// otherwise"). The loader never enables it (its reads are raw, decoded in software).
@@ -99,6 +117,45 @@ pub const NAND_PAD_VALUE_READY: u32 = 0xb000;
 /// tREA (40 ns at most) well inside the read strobe. The busy timeout at its largest (~12 s).
 pub const GPMI_TIMING0_SAFE: u32 = (3 << 16) | (2 << 8) | 4;
 pub const GPMI_TIMING1_SAFE: u32 = 0xffff << 16;
+/// What Linux's `gpmi_init` sets in GPMI_CTRL1 besides DEV_RESET (which the loader keeps clear:
+/// the write-protect pin asserted): ATA_IRQRDY_POLARITY (ready high, 2), BCH_MODE (18),
+/// GANGED_RDYBUSY (19), DECOUPLE_CS (24).
+pub const GPMI_CTRL1_LINUX: u32 = (1 << 2) | (1 << 18) | (1 << 24) | (1 << 19);
+
+// --- The ROM's GPMI set-up, as recorded on the owner's G2 (4 + RESET, `read-crumbs.sh --gpmi-facts`)
+//
+// `None` until the owner's reading is pasted here (docs/GUIDE.md, "The GPMI facts"): the values the
+// ROM leaves after its own NAND boot, the state in which the loader's NAND reader is known to work.
+// The RAM-test start-up (only in the RAM-test build) then uses them instead of the reasoned
+// defaults below. Only the RAM-test build reads these; the production loader never writes them.
+
+/// GPMI_CTRL1 as the ROM left it (`read-crumbs.sh --gpmi-facts`: "CTRL1").
+pub const ROM_GPMI_CTRL1: Option<u32> = None;
+/// GPMI_TIMING0 (its bits 23..0: "TIMING0").
+pub const ROM_GPMI_TIMING0: Option<u32> = None;
+/// GPMI_TIMING1 (its bits 31..16: "TIMING1").
+pub const ROM_GPMI_TIMING1: Option<u32> = None;
+/// CCM_CS2CDR's ENFC bits 26..15 ("CS2CDR"; only those 12 bits are used).
+pub const ROM_CS2CDR: Option<u32> = None;
+
+/// The RAM-test start-up's values: the ROM's where recorded, else the reasoned defaults
+/// (Linux's CTRL1 bits, ONFI mode 0 timing at 22 MHz, the ENFC clock at 22 MHz).
+pub const RAMTEST_CTRL1: u32 = match ROM_GPMI_CTRL1 {
+    Some(v) => v,
+    None => GPMI_CTRL1_LINUX,
+};
+pub const RAMTEST_TIMING0: u32 = match ROM_GPMI_TIMING0 {
+    Some(v) => v & 0x00ff_ffff,
+    None => GPMI_TIMING0_SAFE,
+};
+pub const RAMTEST_TIMING1: u32 = match ROM_GPMI_TIMING1 {
+    Some(v) => v & 0xffff_0000,
+    None => GPMI_TIMING1_SAFE,
+};
+pub const RAMTEST_ENFC: u32 = match ROM_CS2CDR {
+    Some(v) => v & CS2CDR_ENFC_MASK,
+    None => CS2CDR_ENFC_22MHZ,
+};
 /// SRC: control (warm reset enable), general purpose registers 9 and 10 (the ROM's boot-mode
 /// override and persistent secondary-boot bit).
 pub const SRC_SCR: u32 = 0x020D_8000;
@@ -110,8 +167,10 @@ pub const SRC_GPR10: u32 = 0x020D_8044;
 /// 0, after a low-power mode) and GPR9/GPR10 (the boot-mode override). They keep their value over
 /// a warm (watchdog) reset, as GPR9/GPR10 do, and are cleared by a power-on reset. Read over USB
 /// by `tools/g2/install/read-crumbs.sh` (the ROM's serial downloader) or by `tools/g2/facts`.
-/// Before the loader jumps to HP, GPR3..7 are cleared and GPR8 holds the start's record
-/// (`crate::evidence::record`), which the next start keeps as "the previous start".
+/// Before the loader jumps to HP all six are cleared again (HP sees them as at power-on, as
+/// with #90's loader, which started HP; #92 left a record in GPR8 for HP, install-design §9.6).
+/// On the owner's G2 the RESET button clears them (a power-on reset); the loader's own resets
+/// (the USB loading mode) and Pr1sme's `reboot` (USB loading mode) keep them.
 pub const CRUMB_GPRS: [u32; 6] = [0x020D_8028, 0x020D_802C, 0x020D_8030, 0x020D_8034, 0x020D_8038, 0x020D_803C];
 /// WDOG1 control (16-bit): only to request the software reset.
 pub const WDOG1_WCR: u32 = 0x020B_C000;
@@ -272,7 +331,7 @@ pub const WRITTEN: &[Reg] = &[
         addr: CRUMB_GPRS[0],
         width: 4,
         name: "SRC_GPR3..SRC_GPR8",
-        why: "the breadcrumb (CRUMB_GPRS); before HP's entry GPR3..7 cleared, GPR8 = the start's record",
+        why: "the breadcrumb (CRUMB_GPRS), or with 4 held the ROM's GPMI set-up (evidence::gpmi_facts); all cleared before HP's entry",
     },
     Reg {
         addr: CCM_CCGR0,
@@ -296,7 +355,7 @@ pub const WRITTEN: &[Reg] = &[
         addr: CCM_CS2CDR,
         width: 4,
         name: "CCM_CS2CDR",
-        why: "GPMI start-up only: the ENFC (GPMI I/O) clock = PLL2 PFD2 /3 /6 = 22 MHz, as Linux (its 12 bits only, CS2CDR_ENFC_22MHZ)",
+        why: "GPMI start-up only: the ENFC (GPMI I/O) clock: the ROM's recorded ENFC bits (ROM_CS2CDR), else PLL2 PFD2 /3 /6 = 22 MHz as Linux (its 12 bits only, RAMTEST_ENFC)",
     },
     Reg {
         addr: GPMI_CTRL0_CLR,
@@ -314,7 +373,19 @@ pub const WRITTEN: &[Reg] = &[
         addr: GPMI_TIMING0,
         width: 4,
         name: "GPMI_TIMING0 / TIMING1",
-        why: "GPMI start-up only: ONFI mode 0 bus timing at 22 MHz with margin (GPMI_TIMING0_SAFE, GPMI_TIMING1_SAFE)",
+        why: "GPMI start-up only: the ROM's recorded timing (ROM_GPMI_*), else ONFI mode 0 at 22 MHz with margin (GPMI_TIMING0_SAFE, GPMI_TIMING1_SAFE)",
+    },
+    Reg {
+        addr: GPMI_CTRL1_CLR,
+        width: 4,
+        name: "GPMI_CTRL1_CLR / SET (start-up)",
+        why: "GPMI start-up only: CTRL1 = the ROM's recorded value (ROM_GPMI_CTRL1), else Linux's bits (GPMI_CTRL1_LINUX); DEV_RESET kept clear",
+    },
+    Reg {
+        addr: APBH_CTRL0_CLR,
+        width: 4,
+        name: "APBH_CTRL0_SET / CLR",
+        why: "GPMI start-up only: the APBH-DMA's block reset and its burst bits, as Linux's mxs_dma_init (no DMA channel is ever started)",
     },
     Reg {
         addr: GPMI_CTRL0,
@@ -422,5 +493,33 @@ mod tests {
             assert_eq!(*a, 0x020D_8020 + 4 * (k as u32 + 2), "SRC_GPR{}", k + 3);
         }
         assert!(!CRUMB_GPRS.contains(&SRC_GPR9) && !CRUMB_GPRS.contains(&SRC_GPR10));
+    }
+
+    #[test]
+    fn the_ram_tests_gpmi_values_are_the_roms_or_the_reasoned_defaults() {
+        // Only the fields of each register; DEV_RESET (the write-protect pin) is cleared by the
+        // start-up whatever the ROM left.
+        assert_eq!(RAMTEST_TIMING0 & 0xff00_0000, 0);
+        assert_eq!(RAMTEST_TIMING1 & 0xffff, 0);
+        assert_eq!(RAMTEST_ENFC & !CS2CDR_ENFC_MASK, 0);
+        assert_eq!(RAMTEST_CTRL1 & 1, 0, "GPMI_MODE: NAND");
+        if ROM_GPMI_CTRL1.is_none() {
+            assert_eq!(RAMTEST_CTRL1, 0x010c_0004);
+        }
+        if ROM_GPMI_TIMING0.is_none() {
+            assert_eq!((RAMTEST_TIMING0, RAMTEST_TIMING1), (0x0003_0204, 0xffff_0000));
+        }
+        if ROM_CS2CDR.is_none() {
+            assert_eq!(RAMTEST_ENFC, CS2CDR_ENFC_22MHZ);
+        }
+        // The facts' registers: the GPMI's and the APBH-DMA's, none written by the production
+        // loader (TIMING2 and APBH only by the RAM-test start-up, `tools/g2/check`).
+        assert_eq!((GPMI_DEBUG2, GPMI_DEBUG3), (0x0180_60e0, 0x0180_60f0));
+        assert_eq!(APBH_CTRL0 + 0x6000, GPMI);
+        assert_eq!(GPMI_FACTS, [0x0180_6000, 0x0180_6060, 0x0180_6070, 0x0180_6080, 0x0180_0000, 0x020C_402C]);
+        // None of them written by the production loader but the GPMI's CTRL0 (one PIO transfer).
+        assert!(GPMI_FACTS
+            .iter()
+            .all(|a| !WRITTEN.iter().any(|r| r.addr == *a) || *a == GPMI_CTRL0 || *a == CCM_CS2CDR));
     }
 }

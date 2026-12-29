@@ -5,12 +5,14 @@
 # READ_REGISTER command). ONLY READS: nothing is written to the calculator's memory, NAND, fuses or
 # PMIC, nothing is started. A human runs this (docs/GUIDE.md, "After a hang: the breadcrumb").
 #
-#   tools/g2/install/read-crumbs.sh [--dry-run] [--decode FILE]
+#   tools/g2/install/read-crumbs.sh [--gpmi-facts] [--dry-run] [--decode FILE]
 #
-# Before: the calculator in Serial Download mode (USB 15a2:0080): after a hang, the BOOT_MODE1 pad
-# short while pressing RESET; or after the loader's own USB loading mode (2 held, or try-loader.sh).
-# Whether RESET keeps the SRC's registers is hardware fact H1 (install-design §8.2): if it is a
-# power-on reset, they read zero and the breadcrumb is lost (the script says so).
+# Before: the calculator in Serial Download mode (USB 15a2:0080) BY THE LOADER ITSELF: every failure
+# of its HP start ends there now, as do 2 held, 4 held (the GPMI facts) and 5 held (the dry run),
+# and try-loader.sh. These are warm resets, which keep SRC_GPR3..8. RESET on the owner's G2 is a
+# power-on reset (H1, install-design §9.6): it clears them, so read before pressing it.
+# --gpmi-facts: decode the six words as the ROM's GPMI set-up that 4 + RESET records (with the
+# lines to paste into platform/g2-loader/src/regs.rs for the RAM-test build).
 # --dry-run prints the uuu script and stops (no USB). --decode FILE decodes uuu output saved
 # earlier (no USB).
 set -euo pipefail
@@ -18,18 +20,20 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 DRY=0
 DECODE=
+FACTS=()
 while [ $# -gt 0 ]; do
     case $1 in
+        --gpmi-facts) FACTS=(--gpmi-facts); shift ;;
         --dry-run) DRY=1; shift ;;
         --decode) DECODE=$2; shift 2 ;;
-        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
 die() { echo "read-crumbs: $*" >&2; exit 1; }
 [ "$(id -u)" != 0 ] || die "do not run this as root (docs/GUIDE.md: the udev rule gives your user the access)."
 if [ -n "$DECODE" ]; then
-    exec python3 -I "$HERE/crumbs.py" "$DECODE"
+    exec python3 -I "$HERE/crumbs.py" "${FACTS[@]}" "$DECODE"
 fi
 
 T=$(mktemp -d)
@@ -70,7 +74,7 @@ node=$(printf '/dev/bus/usb/%03d/%03d' "$(cat "${found[0]}/busnum")" "$(cat "${f
 UUU=$("$ROOT/tools/g2/ramboot/build-uuu.sh")
 echo "== reading SRC_GPR3..GPR10, SRC_SRSR, SRC_SBMR2 and the GPMI's clocks (uuu SDP: rdmem; nothing is written)"
 (cd "$T" && timeout 60 "$UUU" crumbs.uu) > "$T/out.txt" 2>&1 || true
-python3 -I "$HERE/crumbs.py" "$T/out.txt" || {
+python3 -I "$HERE/crumbs.py" "${FACTS[@]}" "$T/out.txt" || {
     st=$?
     [ $st = 3 ] && exit 0
     cat "$T/out.txt" >&2

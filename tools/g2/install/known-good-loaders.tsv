@@ -1,0 +1,9 @@
+# Loaders that were INSTALLED on the owner's G2 and started HP OS with no key held (and gave the USB
+# loading mode with 2 held), for install.sh --loader-commit: a pinned older loader, built from its
+# own commit with that commit's tools, so that going back to it never needs the BOOT_MODE1 pads.
+# Columns (tab-separated): commit, name, loader.img SHA-256 and menu.img SHA-256 ("-": none) as
+# install.sh made them from the owner's backup (they depend on the backup's FCB: on another
+# calculator they differ, and install.sh then asks for --untested-loader), what was seen.
+# Only the commits listed here are accepted by --loader-commit.
+278d97a	phase 4a (#85)	e9dccfc90fd66159ec5e06f1bc22ba852c69abb1f484b49f552d9649752271d6	-	installed 2026-12-28 (twice): no key -> HP OS, 2 + RESET -> USB loading mode
+dc12b17	#90 (4b fix)	8f8afaf705f1aee8deeaf260f9620fec8e736926fbed6fa569b298bf76c981b3	2c9b532ba012f0a4b3fec0ac7fa08e596af1f1ccd82a4aa432dc28f75925b735	installed 2026-12-29: no key -> HP OS, 2 + RESET -> USB loading mode; 3 + RESET -> HP (no menu)

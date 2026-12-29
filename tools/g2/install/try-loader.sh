@@ -10,8 +10,9 @@
 #   tools/g2/install/try-loader.sh --backup DIR [--hp-start loader|rom] [--menu-on-reset RULE] [--step N] [--dry-run]
 #
 # The steps (each starts with the calculator's ROM in Serial Download mode, USB 15a2:0080: the
-# first one after the BOOT_MODE1 pad short while pressing RESET, the next ones after the loader's
-# own USB loading mode):
+# first one from Pr1sme's USB loading mode (Settings > System > USB loading mode, or `reboot -s`),
+# or 2 held at RESET with a loader installed, or the BOOT_MODE1 pad short while pressing RESET; the
+# next ones after the loader's own USB loading mode):
 #   1. 2 held: the first stage must give the USB loading mode (checked here: the ROM comes back on
 #      USB, and the breadcrumb says so);
 #   2. 3 held: the first stage must give the USB loading mode too (a RAM test has no menu image in
@@ -138,7 +139,8 @@ need_rom() {
     local r
     r=$(rom)
     [ -n "$r" ] || die "no (or more than one) USB device 15a2:0080: the calculator is not in Serial Download mode.
-Short BOOT_MODE1 while pressing RESET (docs/GUIDE.md), then run try-loader.sh again."
+From Pr1sme: Settings > System > USB loading mode (or reboot -s); with a loader installed: 2 held at
+RESET; else the BOOT_MODE1 short while pressing RESET (docs/GUIDE.md). Then run try-loader.sh again."
     local node
     node=$(printf '/dev/bus/usb/%03d/%03d' ${r% *} ${r#* })
     [ -r "$node" ] && [ -w "$node" ] || die "no permission on $node. Add the udev rule from docs/GUIDE.md, replug."

@@ -6,7 +6,13 @@
 # device.
 #
 #   python3 -I tools/g2/install/crumbs.py UUU_OUTPUT_FILE
+#   python3 -I tools/g2/install/crumbs.py --gpmi-facts UUU_OUTPUT_FILE
 #   python3 -I tools/g2/install/crumbs.py --self-test
+#
+# --gpmi-facts: the six words are the ROM's GPMI set-up that 4 + RESET records instead of the
+# breadcrumb (evidence.rs: GPMI CTRL0, CTRL1, TIMING0, TIMING1, APBH CTRL0, CCM_CS2CDR), decoded,
+# with the lines to paste into platform/g2-loader/src/regs.rs (ROM_GPMI_*, ROM_CS2CDR) for the
+# RAM-test build (docs/GUIDE.md, "The GPMI facts").
 #
 # Exit status: 0 a breadcrumb was found and decoded; 3 the registers read all zero (the RESET that
 # brought up the ROM was a power-on reset, which clears them, or no loader ran); 1 no readings.
@@ -22,7 +28,7 @@ NAMES = {
     0x020D8030: "SRC_GPR5 (error / self-test)",
     0x020D8034: "SRC_GPR6 (keys / IVT bytes)",
     0x020D8038: "SRC_GPR7 (GPR10 at entry / GPMI)",
-    0x020D803C: "SRC_GPR8 (the previous start)",
+    0x020D803C: "SRC_GPR8 (the previous start / DEBUG3)",
     0x020D8040: "SRC_GPR9 (now)",
     0x020D8044: "SRC_GPR10 (now)",
     0x020D8008: "SRC_SRSR (reset status now)",
@@ -51,9 +57,11 @@ STEPS = {
     15: "boot menu image loaded, started",
     16: "boot menu running",
     17: "boot menu shown",
+    18: "dry run (5 held): HP's image loaded, the jump NOT taken, USB loading mode instead",
 }
-CHOICES = {0: "(none yet)", 1: "HP (no key, or not exactly one of 1/2/3)", 2: "HP once 1 is up",
-           3: "USB loading mode (2)", 4: "boot menu (3)", 6: "boot menu (--menu-on-reset)"}
+CHOICES = {0: "(none yet)", 1: "HP (no key, or not exactly one of 1..5)", 2: "HP once 1 is up",
+           3: "USB loading mode (2)", 4: "boot menu (3)", 6: "boot menu (--menu-on-reset)",
+           7: "the GPMI facts (4)", 8: "dry run of HP's start (5)"}
 ERRORS = {0: "none", 0x10: "configuration block refused", 0x11: "no boot menu image installed",
           0x12: "RAM test: no menu image in the NAND",
           0x20: "NAND controller not running (the ROM left it off; the production build has no start-up)",
@@ -65,6 +73,7 @@ ERRORS = {0: "none", 0x10: "configuration block refused", 0x11: "no boot menu im
           0x26: "GPMI start-up: PLL2 not locked or its PFD2 gated (the ENFC clock's source); nothing written",
           0x27: "GPMI start-up: done, but the ENFC clock did not read back or the GPMI is not running",
           0x28: "GPMI busy before the first read",
+          0x29: "GPMI start-up: the APBH-DMA's block reset failed",
           0x30: "self-test failed (the NAND reader is not trusted)",
           0x40: "DBBT refused", 0xE0: "CPU exception (first stage)", 0xE1: "CPU exception (boot menu)",
           0xEE: "panic (first stage)", 0xEF: "panic (boot menu)"}
@@ -138,17 +147,31 @@ def record(v):
 def decode(crumbs):
     """Lines describing the six words (words 0..5)."""
     step, choice, err, keys, gpr10, prev = crumbs
+    # The full evidence (word 1 the clocks, words 3/4 the GPMI's) only from the RAM-test build,
+    # which marks that its start-up ran (word 0 bit 13).
+    evidence = reader_failed(err) and step >> 13 & 1
+    stalled = evidence and 0x31 <= (err & 0xff) <= 0x34
     out = ["last step:  %d, %s" % (step & 0xff, STEPS.get(step & 0xff, "?"))]
     out += ["            " + f for f in flags(step)]
     out.append("choice:     %d, %s" % (choice & 0xff, CHOICES.get(choice & 0xff, "?")))
     out.append("error:      0x%x, %s" % (err & 0xff, error(err)))
-    if reader_failed(err):
+    if evidence:
         c = choice >> 8
         out.append("clocks:     ENFC (the GPMI's I/O clock): %s /%d /%d (wanted: PLL2 PFD2 396 MHz /3 /6 = 22 MHz); "
                    "CCGR4 gates 31..24 0x%02x (0xff: all on), per_bch %d; PLL2 PFD2 %s" % (
                        ENFC_SRC.get(c & 7, "?"), (c >> 3 & 7) + 1, (c >> 6 & 0x3f) + 1, c >> 12 & 0xff,
                        c >> 20 & 3, "GATED" if c >> 22 & 1 else "on"))
-        if 0x30 <= (err & 0xff) < 0x40:
+        if stalled:
+            out.append("            with one byte per data read: %s" % OUTCOMES.get(err >> 8 & 0xf, "?"))
+            out.append("stopped:    the first read stopped in the controller after %d bytes of the page's 2112%s" % (
+                err >> 12 & 0xfff, " (only 'no data' counts them)" if (err & 0xff) != 0x33 else ""))
+            out.append("            GPMI_DEBUG2 0x%08x: main state %s, pin state %s, busy %d, UDMA state %d; BCH "
+                       "handshake 0x%02x; RDN tap %d" % (
+                           keys, MSM.get(keys >> 16 & 0xf, "?"), PSM.get(keys >> 20 & 7, "?"), keys >> 23 & 1,
+                           keys >> 24 & 0xf, keys >> 8 & 0xff, keys & 0x3f))
+            out.append("            GPMI_DEBUG3 0x%08x: APB word counter %d, device word counter %d" % (
+                prev, prev >> 16, prev & 0xffff))
+        elif 0x30 <= (err & 0xff) < 0x40:
             out.append("            with one byte per data read: %s" % OUTCOMES.get(err >> 8 & 0xf, "?"))
             sv = err >> 12 & 0xfff
             out.append("raw page:   BCH blocks %s; bits it would correct: %d" % (
@@ -168,9 +191,70 @@ def decode(crumbs):
                    "2 = 0x40000000)" % keys)
         out.append("GPR10 then: 0x%08x (bit 28: a boot-mode override, the USB loading mode's; bit 30: the ROM's "
                    "secondary boot had come back)" % gpr10)
-    first = record(prev)
-    out.append("previous:   " + first[0])
-    out += ["            " + x for x in first[1:]]
+    if not stalled:
+        first = record(prev)
+        out.append("previous:   " + first[0])
+        out += ["            " + x for x in first[1:]]
+    return out
+
+
+# GPMI_DEBUG2's state machines (U-Boot arch/arm/include/asm/mach-imx/regs-gpmi.h).
+MSM = {0: "IDLE", 1: "BYTCNT", 2: "WAITFE", 3: "WAITFR", 4: "DMAREQ", 5: "DMAACK", 6: "WAITFF", 7: "LDFIFO",
+       8: "LDDMAR", 9: "RDCMP", 10: "DONE"}
+PSM = {0: "IDLE", 1: "BYTCNT", 2: "ADDR", 3: "STALL", 4: "STROBE", 5: "ATARDY", 6: "DHOLD", 7: "DONE"}
+
+# GPMI_CTRL1's bits (Linux gpmi-regs.h, U-Boot regs-gpmi.h; 25..31 from the i.MX6 reference
+# manual's register description).
+CTRL1_BITS = [(0, "GPMI_MODE (1: ATA)"), (1, "CAMERA_MODE"), (2, "ATA_IRQRDY_POLARITY (ready high)"),
+              (3, "DEV_RESET (write-protect released)"), (7, "ABORT_WAIT_REQUEST"), (8, "BURST_EN"),
+              (9, "TIMEOUT_IRQ"), (10, "DEV_IRQ"), (11, "DMA2ECC_MODE"), (16, "HALF_PERIOD"), (17, "DLL_ENABLE"),
+              (18, "BCH_MODE"), (19, "GANGED_RDYBUSY"), (20, "TIMEOUT_IRQ_EN"), (21, "TEST_TRIGGER"),
+              (24, "DECOUPLE_CS"), (25, "SSYNCMODE"), (26, "UPDATE_CS"), (27, "GPMI_CLK_DIV2_EN"),
+              (28, "TOGGLE_MODE"), (29, "WRITE_CLK_STOP"), (30, "SSYNC_CLK_STOP"), (31, "DEV_CLK_STOP")]
+ENFC_MHZ = {0: 352.0, 1: 528.0, 2: 480.0, 3: 396.0, 4: 454.7}
+GATED = 0xDEADDEAD
+
+
+def enfc(cs2cdr):
+    sel, pred, podf = cs2cdr >> 15 & 7, (cs2cdr >> 18 & 7) + 1, (cs2cdr >> 21 & 0x3f) + 1
+    src = ENFC_SRC.get(sel, "no source (%d: 'dummy' in Linux clk-imx6ul.c)" % sel)
+    mhz = ENFC_MHZ[sel] / pred / podf if sel in ENFC_MHZ else None
+    return src, pred, podf, mhz
+
+
+def facts(words):
+    """Lines describing 4 + RESET's six words (evidence.rs, regs::GPMI_FACTS)."""
+    ctrl0, ctrl1, t0, t1, apbh, cs2cdr = words
+    src, pred, podf, mhz = enfc(cs2cdr)
+    out = ["CCM_CS2CDR 0x%08x: ENFC (the GPMI's I/O clock) = %s /%d /%d%s" % (
+        cs2cdr, src, pred, podf, " = %.1f MHz (nominal source frequency)" % mhz if mhz else "")]
+    if words[:5] == [GATED] * 5:
+        out.append("GPMI and APBH: NOT READ: their clocks were off (CCGR4 CG12..15 or CCGR0 CG2): the ROM did not "
+                   "leave the NAND controller running")
+        return out
+    out.append("GPMI_CTRL0 0x%08x: SFTRST %d, CLKGATE %d, RUN %d, LOCK_CS %d, command mode %d (%s), %s-bit, CS %d, "
+               "address %d (%s), address increment %d, XFER_COUNT %d" % (
+                   ctrl0, ctrl0 >> 31, ctrl0 >> 30 & 1, ctrl0 >> 29 & 1, ctrl0 >> 27 & 1, ctrl0 >> 24 & 3,
+                   ("write", "read", "read and compare", "wait for ready")[ctrl0 >> 24 & 3],
+                   "8" if ctrl0 >> 23 & 1 else "16", ctrl0 >> 20 & 7, ctrl0 >> 17 & 7,
+                   {0: "data", 1: "CLE", 2: "ALE"}.get(ctrl0 >> 17 & 7, "?"), ctrl0 >> 16 & 1, ctrl0 & 0xffff))
+    on = [n for b, n in CTRL1_BITS if ctrl1 >> b & 1]
+    out.append("GPMI_CTRL1 0x%08x: %s; RDN_DELAY %d, WRN_DLY_SEL %d, ABORT_WAIT_FOR_READY_CHANNEL %d" % (
+        ctrl1, ", ".join(on) or "no flag set", ctrl1 >> 12 & 0xf, ctrl1 >> 22 & 3, ctrl1 >> 4 & 7))
+    ns = (lambda c: " (%d ns)" % round(c * 1000 / mhz)) if mhz else (lambda c: "")
+    out.append("GPMI_TIMING0 0x%08x: address setup %d%s, data hold %d%s, data setup %d%s cycles" % (
+        t0, t0 >> 16 & 0xff, ns(t0 >> 16 & 0xff), t0 >> 8 & 0xff, ns(t0 >> 8 & 0xff), t0 & 0xff, ns(t0 & 0xff)))
+    out.append("GPMI_TIMING1 0x%08x: busy timeout %d x 4096 cycles" % (t1, t1 >> 16))
+    out.append("APBH_CTRL0 0x%08x: SFTRST %d, CLKGATE %d, APB_BURST8_EN %d, APB_BURST_EN %d, channel resets 0x%02x, "
+               "channel clock gates 0x%04x" % (apbh, apbh >> 31, apbh >> 30 & 1, apbh >> 29 & 1, apbh >> 28 & 1,
+                                               apbh >> 16 & 0xff, apbh & 0xffff))
+    out.append("")
+    out.append("To use them in the RAM-test build, set in platform/g2-loader/src/regs.rs:")
+    out.append("  pub const ROM_GPMI_CTRL1: Option<u32> = Some(0x%08x);" % ctrl1)
+    out.append("  pub const ROM_GPMI_TIMING0: Option<u32> = Some(0x%08x);" % t0)
+    out.append("  pub const ROM_GPMI_TIMING1: Option<u32> = Some(0x%08x);" % t1)
+    out.append("  pub const ROM_CS2CDR: Option<u32> = Some(0x%08x);" % cs2cdr)
+    out.append("then rebuild and RAM-test (try-loader.sh); see docs/GUIDE.md, \"The GPMI facts\".")
     return out
 
 
@@ -178,18 +262,29 @@ def decode(crumbs):
 EXAMPLES = [
     ([0x5031_1003, 0x3_1103, 0x100, 0x0040_0000, 0x1000_0000, 0xa010_0303],
      ["last step:  3,", "GPR10 bit 28 at entry", "choice:     3,", "keys down: 1", "proven (block 0)", "previous:   step 3"]),
-    ([0x5031_0005, (0x3f_f147 << 8) | 1, 0x31 | 2 << 8, 0x4120_00D1, 0x0501_0c00, 0xa100_0109],
-     ["error:      0x31", "PLL2 PFD2 396 MHz /3 /6", "gates 31..24 0xff", "never said ready", "d1 00 20 41",
+    ([0x5031_2005, (0x3f_f147 << 8) | 1, 0x35 | 2 << 8, 0x4120_00D1, 0x0501_0c00, 0xa100_0109],
+     ["error:      0x35", "PLL2 PFD2 396 MHz /3 /6", "gates 31..24 0xff", "never said ready", "d1 00 20 41",
       "STAT ready lines 0x01", "itself started HP's firmware 1"]),
     ([0x5031_0003, 0x1, 0x26, 0, 0, 0xa920_0109], ["PLL2 not locked", "keys down: 2", "NEVER SETTLED"]),
     ([0x5031_0003, 0x1001, 0xe0, 0, 0, 0xa00e_010a], ["CPU exception", "previous:   step 10"]),
+    # The RAM-test build, a read stopped in the controller (evidence::stall_word): 4 bytes got.
+    ([0x5031_2003, (0x3f_f147 << 8) | 1, 0x4133, 0x0023_0000, 0x0501_2100, 0x0000_0001],
+     ["after 4 bytes", "main state WAITFR", "pin state ADDR", "device word counter 1", "busy at a command"]),
+    ([0x5031_0012, 0x8 | 1 << 8 | 3 << 12, 0x101, 1, 0, 0], ["last step:  18", "jump NOT taken", "dry run of HP's start (5)"]),
+]
+# 4 + RESET (evidence.rs's test and QEMU's): decoded as.
+FACT_EXAMPLES = [
+    ([0x2080_0840, 0x010c_0004, 0x0001_0203, 0x0500_0000, 0x3000_0001, 0x00a9_b6c1],
+     ["PLL2 PFD2 396 MHz /3 /6 = 22.0 MHz", "RUN 1", "8-bit", "XFER_COUNT 2112", "BCH_MODE", "DECOUPLE_CS",
+      "data setup 3 (136 ns)", "busy timeout 1280", "APB_BURST_EN 1", "ROM_GPMI_CTRL1: Option<u32> = Some(0x010c0004)"]),
+    ([GATED] * 5 + [0x0007_36c1], ["NOT READ", "no source (6"]),
 ]
 
 
 def self_test():
     ok = True
-    for words, want in EXAMPLES:
-        text = "\n".join(decode(words))
+    for (words, want), fn in [(e, decode) for e in EXAMPLES] + [(e, facts) for e in FACT_EXAMPLES]:
+        text = "\n".join(fn(words))
         for w in want:
             if w not in text:
                 print("crumbs.py self-test: %r not in:\n%s" % (w, text))
@@ -201,7 +296,8 @@ def self_test():
 def main():
     if sys.argv[1:] == ["--self-test"]:
         return self_test()
-    text = open(sys.argv[1], errors="replace").read()
+    want_facts = sys.argv[1] == "--gpmi-facts"
+    text = open(sys.argv[-1], errors="replace").read()
     vals = {}
     for m in re.finditer(r"Value of address 0x([0-9A-Fa-f]{8}): 0x([0-9A-Fa-f]{8})", text):
         vals[int(m.group(1), 16)] = int(m.group(2), 16)
@@ -211,6 +307,18 @@ def main():
     for a in sorted(vals):
         print("  %-44s 0x%08x" % (NAMES.get(a, "0x%08x" % a), vals[a]))
     crumbs = [vals.get(GPR3 + 4 * i, 0) for i in range(6)]
+    if want_facts:
+        if crumbs[0] >> 16 == 0x5031:
+            print("\nSRC_GPR3 has the breadcrumb's \"P1\" mark: these are not the GPMI facts (4 was not seen at")
+            print("RESET?). Decoded as a breadcrumb instead (without --gpmi-facts).")
+            return 1
+        if not any(crumbs):
+            print("\nSRC_GPR3..8 are all zero: no facts (a power-on reset since, or the loader did not run).")
+            return 3
+        print("\nThe ROM's GPMI set-up, as the loader found it (4 + RESET):")
+        for line in facts(crumbs):
+            print("  " + line)
+        return 0
     if not any(crumbs):
         print("\nSRC_GPR3..8 are all zero: the RESET that brought the ROM up was a power-on reset (it clears")
         print("them; hardware fact H1: then RESET cannot keep a breadcrumb), or no loader ran since power-on.")

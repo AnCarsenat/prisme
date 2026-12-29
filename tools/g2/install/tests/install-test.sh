@@ -91,17 +91,42 @@ expect "read-crumbs --dry-run: SDP reads only, no USB" 0 "read-crumbs --dry-run:
 python3 -I "$ROOT/tools/g2/install/crumbs.py" --self-test | grep -q "self-test: ok" &&
     echo "ok    crumbs.py decodes the evidence words as platform/g2-loader/src/evidence.rs packs them" ||
     { echo "FAIL  crumbs.py --self-test"; fails=$((fails + 1)); }
-printf 'Value of address 0x020D8028: 0x50312005\nValue of address 0x020D802C: 0x3ff14701\nValue of address 0x020D8030: 0x00010232\nValue of address 0x020D8034: 0x412000d1\nValue of address 0x020D8038: 0x05000c00\nValue of address 0x020D803C: 0xa1000109\n' > "$T/crumbs-ready.txt"
-expect "read-crumbs --decode: RAM test, the chip never ready, the GPMI evidence, the previous start" 0 "never said ready" -- "$RC" --decode "$T/crumbs-ready.txt"
+printf 'Value of address 0x020D8028: 0x50312005\nValue of address 0x020D802C: 0x3ff14701\nValue of address 0x020D8030: 0x00010235\nValue of address 0x020D8034: 0x412000d1\nValue of address 0x020D8038: 0x05000c00\nValue of address 0x020D803C: 0xa1000109\n' > "$T/crumbs-ready.txt"
+expect "read-crumbs --decode: RAM test, the page not decodable, the GPMI evidence, an older loader's previous start" 0 "never said ready" -- "$RC" --decode "$T/crumbs-ready.txt"
 "$RC" --decode "$T/crumbs-ready.txt" | grep -q "the loader itself started HP's firmware 1" && "$RC" --decode "$T/crumbs-ready.txt" | grep -q "GPMI start-up ran" &&
     echo "ok    read-crumbs --decode: the previous start's record and the start-up flag" ||
     { echo "FAIL  read-crumbs --decode: record/flags"; fails=$((fails + 1)); }
+# RAM test 2's case with this loader: no data, the controller stuck: the bytes got, DEBUG2/DEBUG3.
+printf 'Value of address 0x020D8028: 0x50312005\nValue of address 0x020D802C: 0x3ff14701\nValue of address 0x020D8030: 0x00000133\nValue of address 0x020D8034: 0x00230000\nValue of address 0x020D8038: 0x05ff2100\nValue of address 0x020D803C: 0x00000000\n' > "$T/crumbs-stall.txt"
+expect "read-crumbs --decode: a read stuck in the controller (0 bytes got, its state machines)" 0 "after 0 bytes" -- "$RC" --decode "$T/crumbs-stall.txt"
+"$RC" --decode "$T/crumbs-stall.txt" | grep -q "main state WAITFR" && ! "$RC" --decode "$T/crumbs-stall.txt" | grep -q "raw page:" &&
+    echo "ok    read-crumbs --decode: no raw-page line for a read that stopped (the page was not read again)" ||
+    { echo "FAIL  read-crumbs --decode: stall"; fails=$((fails + 1)); }
+# 4 + RESET: the GPMI facts.
+printf 'Value of address 0x020D8028: 0x00800000\nValue of address 0x020D802C: 0x010c0004\nValue of address 0x020D8030: 0x00010203\nValue of address 0x020D8034: 0x05000000\nValue of address 0x020D8038: 0x30000001\nValue of address 0x020D803C: 0x00a9b6c1\n' > "$T/facts.txt"
+expect "read-crumbs --gpmi-facts --decode: the ROM's GPMI set-up and the regs.rs lines" 0 "pub const ROM_GPMI_CTRL1: Option<u32> = Some(0x010c0004);" -- "$RC" --gpmi-facts --decode "$T/facts.txt"
+expect "read-crumbs --gpmi-facts on a breadcrumb: refused" 1 "these are not the GPMI facts" -- "$RC" --gpmi-facts --decode "$T/crumbs-stall.txt"
 printf 'Value of address 0x020D8028: 0x50310003\nValue of address 0x020D802C: 0x00000003\nValue of address 0x020D8030: 0x00000000\nValue of address 0x020D8034: 0x40000000\nValue of address 0x020D8038: 0x00000000\nValue of address 0x020D803C: 0x00c50078\n' > "$T/crumbs-usb.txt"
 expect "read-crumbs --decode: step 3 (USB loading mode) from key 2" 0 "last step:  3, USB loading mode" -- "$RC" --decode "$T/crumbs-usb.txt"
 printf 'Value of address 0x020D8028: 0x5031000a\nValue of address 0x020D802C: 0x00000001\nValue of address 0x020D8030: 0x00000056\n' > "$T/crumbs-dcd.txt"
 expect "read-crumbs --decode: HP's firmware 1 refused (its DCD), secondary boot" 0 "HP's firmware 1 refused: DCD" -- "$RC" --decode "$T/crumbs-dcd.txt"
 printf 'Value of address 0x020D8028: 0x00000000\nValue of address 0x020D802C: 0x00000000\n' > "$T/crumbs-zero.txt"
 expect "read-crumbs --decode: all zero (a power-on reset, H1)" 3 "power-on reset" -- "$RC" --decode "$T/crumbs-zero.txt"
+
+# --loader-commit: only the known-good loaders (known-good-loaders.tsv).
+expect "install --loader-commit: a commit not in known-good-loaders.tsv: refused" 1 "not in tools/g2/install/known-good-loaders.tsv" -- "$IS" --backup "$T/good" --loader-commit f9c9631 --kit "$T/nokit"
+expect "install --loader-commit: --menu-on-reset with a pinned loader: refused" 1 "not for a pinned older loader" -- "$IS" --backup "$T/good" --loader-commit 278d97a --menu-on-reset srsr:1:1 --kit "$T/nokit"
+if git -C "$ROOT" cat-file -e '278d97a^{commit}' 2>/dev/null; then
+    # Phase 4a built from its own commit with its own tools; on this synthetic backup its images are
+    # not the listed ones (they depend on the backup): the RAM-test rule then applies.
+    out=$("$IS" --backup "$T/good" --loader-commit 278d97a --dry-run --kit "$T/nokit" 2>&1)
+    grep -q "pinned loader: phase 4a (#85), commit 278d97a" <<<"$out" && grep -q "install.sh (without --dry-run) will refuse these images" <<<"$out" &&
+        [ -f "$T/good-loader-images/loader.img" ] && [ ! -f "$T/good-loader-images/menu.img" ] &&
+        echo "ok    install --loader-commit 278d97a: 4a built and its images made by its own tools (no menu image); not the listed bytes on another backup: the RAM-test rule" ||
+        { echo "FAIL  --loader-commit 278d97a"; echo "$out" | tail -20; fails=$((fails + 1)); }
+else
+    echo "note  commit 278d97a not in this clone (shallow?): the pinned build was skipped"
+fi
 
 expect "install: no --backup: refused" 1 "--backup DIR is required" -- "$IS" --dry-run --kit "$KIT"
 expect "install: no such backup: refused" 1 "no such backup folder" -- "$IS" --backup "$T/none" --dry-run --kit "$KIT"

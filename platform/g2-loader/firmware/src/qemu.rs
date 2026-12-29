@@ -63,6 +63,15 @@ pub fn hp_once_preset() {
     }
 }
 
+/// 4 + RESET on QEMU (mailbox flag 0x100): the GPMI's clocks gated first (CCGR4 CG12..15), as
+/// after a power-on: QEMU models no GPMI (a read of it faults), so the test sees the facts' guard.
+pub fn facts_preset() {
+    if mb(0) == u32::from_le_bytes(*b"KEYS") && mb(4) & 0x100 != 0 {
+        let a = prisme_g2_loader::regs::CCM_CCGR4 as usize as *mut u32;
+        unsafe { write_volatile(a, read_volatile(a) & 0x00ff_ffff) };
+    }
+}
+
 pub fn trap_test() {
     if mb(0) == u32::from_le_bytes(*b"KEYS") && mb(4) & 2 != 0 {
         log("P1LD: test: undefined instruction\n");
@@ -146,6 +155,21 @@ pub fn nand() -> Result<RamNand, u32> {
 /// The "GPMI_STAT" of the stand-in: its last fault.
 pub fn stat(n: &RamNand) -> u32 {
     n.fault
+}
+
+/// The stand-in's "bytes got before the controller stopped": 4 (one word), so that the QEMU test
+/// sees the RAM-test evidence's field.
+pub fn got(_: &RamNand, o: u32) -> u32 {
+    if o == prisme_g2_loader::boot::outcome::NO_DATA {
+        4
+    } else {
+        0
+    }
+}
+
+/// The stand-in's GPMI_DEBUG2/3: fixed markers.
+pub fn debug(_: &RamNand) -> (u32, u32) {
+    (0xD2D2_D2D2, 0xD3D3_D3D3)
 }
 
 /// The stand-in's GPMI evidence (never called: the QEMU test build records the codes only, as the

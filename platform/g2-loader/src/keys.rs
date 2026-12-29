@@ -11,9 +11,11 @@
 //! | 1 | 5 | 5 |
 //! | 2 | 6 | 7 |
 //! | 3 | 6 | 6 |
+//! | 4 | 6 | 5 |
+//! | 5 | 6 | 4 |
 //!
-//! The decision ([`decide`]), conservative: **HP unless exactly one of the digit keys 2 or 3
-//! is down alone**.
+//! The decision ([`decide`]), conservative: **HP unless exactly one of the digit keys 1..5 is
+//! down alone**.
 //!
 //! | Held | Choice |
 //! |---|---|
@@ -21,6 +23,8 @@
 //! | `1` alone | [`Choice::HpAfterRelease`]: HP once the key is up (HP's bootloader never sees it) |
 //! | `2` alone | [`Choice::Usb`]: the ROM's USB loading mode (Pr1sme from the computer) |
 //! | `3` alone | [`Choice::Menu`]: the boot menu (phase 4b, [`crate::menu`]) |
+//! | `4` alone | [`Choice::Facts`]: the ROM's GPMI set-up recorded in the breadcrumb's registers, then the USB loading mode (install-design §9.5) |
+//! | `5` alone | [`Choice::DryRun`]: HP's start up to the jump (configuration, self-test, DBBT, HP's image loaded), then the USB loading mode instead of the jump (install-design §9.6) |
 //! | any other key or keys (HP's own power-on combinations: Symb, C+F+O...) | [`Choice::Hp`] at once, the keys still down for HP |
 //! | more than one key | [`Choice::Hp`] at once (a misread matrix never leaves HP) |
 
@@ -38,8 +42,12 @@ pub const KEY_2: Key = Key { row: 6, col: 7 };
 /// The digit 3.
 pub const KEY_3: Key = Key { row: 6, col: 6 };
 
-/// The digit 4 (the menu's fourth entry).
+/// The digit 4 (the menu's fourth entry; at RESET: the GPMI facts).
 pub const KEY_4: Key = Key { row: 6, col: 5 };
+/// The digit 5 (at RESET: the dry run of HP's start). `MATRIX_KEY(6, 4, KEY_KP5)` in the G2's
+/// device tree (`tools/image/external/board/g2/linux/imx6ull-hp-prime-g2.dts`), as 2..4 (row 6,
+/// columns 7..5) are there.
+pub const KEY_5: Key = Key { row: 6, col: 4 };
 /// Up, Down, Enter (the menu; positions from the same keymap: `MATRIX_KEY(5, 4, KEY_UP)`,
 /// `MATRIX_KEY(4, 5, KEY_DOWN)`, `MATRIX_KEY(7, 0, KEY_ENTER)`).
 pub const KEY_UP: Key = Key { row: 5, col: 4 };
@@ -53,11 +61,19 @@ pub const COLS: u8 = 0xff;
 
 /// What the loader does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The values are the breadcrumb's choice codes (word 1 bits 7..0; 6 is the menu by the
+/// `--menu-on-reset` rule, which [`decide`] does not make).
+#[repr(u32)]
 pub enum Choice {
-    Hp,
-    HpAfterRelease,
-    Usb,
-    Menu,
+    Hp = 1,
+    HpAfterRelease = 2,
+    Usb = 3,
+    Menu = 4,
+    /// 4 alone: record the ROM's GPMI set-up, then the USB loading mode.
+    Facts = 7,
+    /// 5 alone: HP's start without the jump, then the USB loading mode (the breadcrumb says how
+    /// far it got).
+    DryRun = 8,
 }
 
 /// One scan: per column, the rows down.
@@ -84,6 +100,10 @@ pub fn decide(m: &Matrix) -> Choice {
         Choice::Menu
     } else if down(m, KEY_1) {
         Choice::HpAfterRelease
+    } else if down(m, KEY_4) {
+        Choice::Facts
+    } else if down(m, KEY_5) {
+        Choice::DryRun
     } else {
         Choice::Hp
     }
@@ -130,6 +150,14 @@ mod tests {
         assert_eq!(decide(&with(&[KEY_1])), Choice::HpAfterRelease);
         assert_eq!(decide(&with(&[KEY_2])), Choice::Usb);
         assert_eq!(decide(&with(&[KEY_3])), Choice::Menu);
+        assert_eq!(decide(&with(&[KEY_4])), Choice::Facts);
+        assert_eq!(decide(&with(&[KEY_5])), Choice::DryRun);
+        assert_eq!(decide(&with(&[KEY_4, KEY_5])), Choice::Hp);
+        // 4 and 5 are row 6 as 2 and 3 are, columns 5 and 4.
+        assert_eq!((KEY_4.row, KEY_4.col, KEY_5.row, KEY_5.col), (6, 5, 6, 4));
+        // The breadcrumb's choice codes (crumbs.py's CHOICES).
+        let codes = [Choice::Hp, Choice::HpAfterRelease, Choice::Usb, Choice::Menu, Choice::Facts, Choice::DryRun];
+        assert_eq!(codes.map(|c| c as u32), [1, 2, 3, 4, 7, 8]);
         // Symb (row 4, column 2) alone: HP at once, the key still down for HP's recovery.
         assert_eq!(decide(&with(&[Key { row: 4, col: 2 }])), Choice::Hp);
         // Two keys, even 2 among them: HP.

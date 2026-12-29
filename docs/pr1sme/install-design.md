@@ -673,3 +673,106 @@ or a power-on's trace; after installing this PR's loader, the same again shows t
 open: whether a NAND that was never sent RESET (0xFF) since power-on answers READ0 (if the evidence
 says "never ready" or all ones after a power-on, that is the next question; the loader still sends
 only READ0/READSTART, and adding RESET is the owner's decision).
+
+### 9.5 RAM test 2 (#92): the controller stuck in a read; the GPMI facts
+
+**The reading** (`try-loader.sh --step 3`, #92's RAM-test build; nothing written): the start-up ran
+(the serial downloader had left the GPMI off), every clock as wanted (ENFC = PLL2 PFD2 396 MHz /3 /6
+= 22 MHz, CCGR4 31..24 0xff, per_bch on, PFD2 ungated); **error 0x33**: READ0, the five address
+cycles and READSTART went through (each PIO write ended: RUN cleared), the wait for ready ended with
+the ready line high, then the 2112-byte read (CTRL0 31..24 = 0x21: RUN, COMMAND_MODE read) **never
+put a byte into the data FIFO** (STAT 0x05: PRESENT, FIFO_EMPTY) and RUN stayed set. Two things in
+that report were not evidence: "with one byte per data read: busy at a command" (the second way
+started with RUN still set from the first: it never ran), and the `raw page:` line (the page could
+not be read again; the decoder printed zero fields).
+
+**Analysis** (sources: Linux 6.18 `drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c` and `gpmi-regs.h`,
+`drivers/dma/mxs-dma.c`; U-Boot 2026.10 `drivers/mtd/nand/raw/mxs_nand.c` and
+`arch/arm/include/asm/mach-imx/regs-gpmi.h`; the i.MX6ULL reference manual's register map as those
+headers give it). Neither Linux nor U-Boot use PIO data transfers: every command and data phase is
+an APBH-DMA descriptor whose PIO words load CTRL0 (`gpmi_chain_command`: WRITE, 8-bit, CS, LOCK_CS,
+CLE, ADDRESS_INCREMENT, XFER_COUNT = address bytes + 1; `gpmi_chain_data_read`: READ, 8-bit, CS,
+LOCK_CS, data, XFER_COUNT = the bytes). NXP documents the GPMI in terms of DMA only (an NXP community
+thread asking for PIO documentation got none). The loader's PIO path is known to work only in the
+state the ROM's NAND boot leaves. Candidates for "a PIO read that never fills the FIFO", by what the
+documents allow:
+
+| Candidate | Verdict |
+|---|---|
+| The GPMI's I/O clock (ENFC) | excluded (high): the PIO writes and the wait for ready completed, which needs it |
+| The NAND pads (mux, pad control) | excluded as the cause of an empty FIFO (high): the controller samples the data lines whatever drives them (wrong pads give wrong bytes, not none); these pads have no daisy register |
+| TIMING1 busy timeout, TIMING2 | excluded (high): the busy timeout bounds only the wait for ready, which ended; TIMING2 times the ONFI synchronous/Toggle modes only |
+| CTRL1 RDN_DELAY / DLL / HALF_PERIOD | unlikely (medium-high): after the block reset the DLL is off, as Linux leaves it for ONFI mode 0 at 22 MHz (`gpmi_nfc_compute_timings`: sample delay (tREA 40 ns + 4 − tRP 45 ns) × 8 < 0 → no DLL) |
+| The data register's width (four bytes vs one per 32-bit read), XFER_COUNT | unlikely for *no* data (medium): a mismatch would stop the read part-way ("busy after", or no data after some bytes), not leave the FIFO empty from the start; whether it stopped at byte 0 is now recorded |
+| **The APBH-DMA held in reset** | **candidate 1 (medium-low)**: after a power-on its CTRL0 has SFTRST and CLKGATE set; the ROM's NAND boot (DMA) leaves it out of reset; Linux resets it (`mxs_dma_init`: `stmp_reset_block`, then APB_BURST_EN, APB_BURST8_EN) before any GPMI transfer; the GPMI's main state machine has DMA request/acknowledge states (`GPMI_DEBUG2` MSM_DMAREQ, MSM_DMAACK, MSM_WAITFF, MSM_LDFIFO), so a read may wait on a handshake the held APBH never gives. Not documented either way |
+| **CTRL1 bits the ROM sets otherwise** | **candidate 2 (low-medium)**: #92 set Linux's BCH_MODE, DECOUPLE_CS, GANGED_RDYBUSY (U-Boot sets BCH_MODE only); what the ROM leaves is unknown |
+
+**Root cause: not identified from documents.** What is certain: the start-up does not reproduce the
+state the ROM's NAND boot leaves, in which the same reader works. So the loader now **records that
+state** and the RAM-test build **uses it**:
+
+- **4 + RESET** (production loader, reads only): `GPMI_CTRL0`, `CTRL1`, `TIMING0`, `TIMING1`,
+  `APBH_CTRL0`, `CCM_CS2CDR` into `SRC_GPR3..8` before anything touches the GPMI (the GPMI's and
+  APBH's only if their clock gates are on, else `0xDEADDEAD`), then the USB loading mode
+  (`evidence.rs`, `regs::GPMI_FACTS`; `read-crumbs.sh --gpmi-facts` decodes them and prints the
+  `regs.rs` lines). Cost: 152 bytes of the 9 pages.
+- **The RAM-test start-up** now resets the APBH-DMA as Linux does (candidate 1), and takes CTRL1,
+  TIMING0, TIMING1 and the ENFC bits from `regs::ROM_GPMI_*` / `ROM_CS2CDR` once recorded
+  (`RAMTEST_*`: the ROM's fields, else the reasoned defaults); `tools/g2/check` holds the values to
+  those fields and DEV_RESET (the write-protect pin) to clear.
+- **A stuck first read**: the start-up runs again before the second way, so it is a real test; the
+  breadcrumb records the bytes got before the stop and `GPMI_DEBUG2`/`DEBUG3` (main and pin state
+  machines, the BCH data handshake, the APB/device word counters), decoded by `crumbs.py`
+  (`stopped:` lines).
+
+### 9.6 #92 installed: white screen with no key (2026-12-29)
+
+**What happened**: the #92 images installed (`--untested-loader`; verified byte for byte). RESET with
+no key: **white screen, HP OS did not start** (once the computer saw `15a2:0080` for ~12 s, unclear
+after which press). 2 + RESET: the USB loading mode; `read-crumbs.sh` then: step 3, choice 3, one key
+down, 3 scans, column 7 0x40 (the key scan works); **previous: none, GPR8 0**: the white-screen
+start's breadcrumb did not survive the RESET. With #90's loader, installed the same day, no key
+started HP.
+
+**H1 answered**: on the owner's G2, RESET is (most likely) a **power-on reset**: it clears
+`SRC_GPR3..8`. (The other reading, that HP's own code cleared them, is possible but changes nothing
+below.) The loader's own resets (USB loading mode) and Pr1sme's `reboot -s` are warm resets and keep
+them.
+
+**#90 and #92 compared on the no-key path of a NAND boot** (sources of dc12b17 and f9c9631; the
+production ELFs' symbols):
+
+| | #90 (started HP) | #92 (white screen) |
+|---|---|---|
+| What HP finds in `SRC_GPR3..8` | all zero | GPR3..7 zero, **GPR8 = the start's record (0xA1…109)** |
+| Key scan | 1 000/2 000 turns per column, 20 000 settle, 30 scans | 10 000/20 000, 400 000 settle, 60 scans (a few ms more before HP) |
+| Self-test, DBBT, HP's image, DCD, copy, jump | `boot::self_test` (Option) | the same reads and decisions (`Result` with the outcome; host-tested) |
+| Image | 17 968 bytes, 9 pages | 18 372 bytes, 9 pages; same entry, stack top; no RAM-test code (checked: no `gpmi_start`/`stmp_reset` symbol) |
+| A failure before the jump | the ROM's secondary boot | the same |
+
+**Cause, as far as it can be shown without the calculator**: the only difference HP can observe is
+`SRC_GPR8` non-zero at its entry. On the multi-core i.MX6 these registers are cores 1..3's entry and
+argument; what HP's boot code does with them is not known (its code is not read, ADR-0003). A
+failure of the loader before the jump would have gone to the ROM's secondary boot, which starts HP's
+firmware 1 with the ROM's own driver: a white screen then means the jump was taken (or the ROM's
+secondary boot failed too). **Confidence: medium** that GPR8 is the cause; **low** for the key-scan
+timing; **none of the HP-loading code changed in behaviour**. Not provable without the dry run below.
+
+**What changed** (this PR):
+
+1. Before the jump the loader clears **all six** registers: HP finds them as #90 left them (QEMU
+   test: `HP finds SRC_GPR3..8 all zero`). The previous-start record is gone (useless when RESET
+   clears it; it also saved the bytes the GPMI facts need).
+2. **Every failure of HP's start ends in the USB loading mode** with the breadcrumb (no longer the
+   ROM's secondary boot, whose HP start hid the breadcrumb; `--hp-start rom` still uses it).
+3. **5 + RESET, the dry run**: the whole HP start (configuration, self-test, DBBT, HP's firmware 1
+   or 2 loaded: headers, DCD, copy) and then the USB loading mode instead of the jump (step 18, the
+   firmware in word 3). Reached: the loader's part works on the calculator, and a remaining white
+   screen is after the jump.
+4. `install.sh --loader-commit COMMIT`: a loader of `tools/g2/install/known-good-loaders.tsv`
+   (278d97a: 4a; dc12b17: #90), built from its own commit with its own tools, its images accepted
+   without a RAM-test record when byte for byte the ones that ran here. With `uninstall.sh` and
+   `--no-ramboot`, from Pr1sme's USB loading mode: back to a working loader with no pads.
+
+The owner's steps: docs/GUIDE.md, "The #92 white screen: back to a known-good loader, then the next
+tests".

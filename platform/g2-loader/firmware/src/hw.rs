@@ -56,6 +56,8 @@ pub enum Reg {
     GpmiCtrl0Set,
     BchCtrlSet,
     BchCtrlClr,
+    ApbhCtrl0Set,
+    ApbhCtrl0Clr,
     /// NAND pad `i`: its mux, its pad control.
     NandPadMux(usize),
     NandPadCtl(usize),
@@ -120,6 +122,8 @@ impl Reg {
             Reg::GpmiCtrl0Set => regs::GPMI_CTRL0_SET,
             Reg::BchCtrlSet => regs::BCH_CTRL_SET,
             Reg::BchCtrlClr => regs::BCH_CTRL_CLR,
+            Reg::ApbhCtrl0Set => regs::APBH_CTRL0_SET,
+            Reg::ApbhCtrl0Clr => regs::APBH_CTRL0_CLR,
             Reg::NandPadMux(i) => regs::IOMUXC + regs::NAND_PAD_MUX + 4 * (i as u32 & 15),
             Reg::NandPadCtl(i) => regs::IOMUXC + regs::NAND_PAD_CTL + 4 * (i as u32 & 15),
             Reg::SrcGpr9 => regs::SRC_GPR9,
@@ -216,8 +220,8 @@ pub mod crumb {
     /// SRC_GPR10 at entry (bit 28: a boot-mode override, the USB loading mode's; bit 30: the
     /// ROM's secondary boot came back); `evidence::gpmi_word` when the reader failed.
     pub const GPR10_AT_ENTRY: usize = 4;
-    /// The previous start's record (`evidence::previous`); before the jump to HP, this start's
-    /// (`evidence::record`), the only word left set.
+    /// Zero (loaders up to #92 kept the previous start's record here, `evidence::previous`); in
+    /// the RAM-test build `GPMI_DEBUG3` when a read stopped in the controller.
     pub const PREVIOUS: usize = 5;
     /// `"P1"`.
     pub const MAGIC: u32 = 0x5031 << 16;
@@ -251,6 +255,8 @@ pub mod step {
     /// The menu image (second stage) running, and its display on.
     pub const MENU_RUN: u32 = 16;
     pub const MENU_SHOWN: u32 = 17;
+    /// 5 held: HP's image loaded, the jump not taken (USB loading mode instead).
+    pub const DRY_RUN: u32 = 18;
 }
 
 /// Records one breadcrumb word.
@@ -269,9 +275,9 @@ pub fn crumb_read(word: usize) -> u32 {
     r32(regs::CRUMB_GPRS[word])
 }
 
-/// Words 0..4 to zero (word 5, the record, is set by the caller).
+/// All six words to zero (at entry the caller then sets word 5, the previous start's record).
 pub fn crumbs_clear() {
-    for w in 0..crumb::PREVIOUS {
+    for w in 0..regs::CRUMB_GPRS.len() {
         crumb(w, 0);
     }
 }
@@ -399,11 +405,6 @@ const STAT_READY_CS0: u32 = 1 << 24;
 /// The mxs blocks' soft reset and clock gate (CTRL0 of the GPMI, CTRL of the BCH).
 const SFTRST: u32 = 1 << 31;
 const CLKGATE: u32 = 1 << 30;
-const CTRL1_GPMI_MODE: u32 = 1 << 0;
-/// What Linux's `gpmi_init` sets in CTRL1 besides DEV_RESET (which stays clear here: the
-/// write-protect pin asserted): ready active high, BCH (not legacy) ECC, chip select from CTRL0,
-/// every ready line from chip 0's.
-const CTRL1_LINUX: u32 = (1 << 2) | (1 << 18) | (1 << 24) | (1 << 19);
 
 /// The only NAND commands the loader can send.
 #[derive(Clone, Copy)]
@@ -432,6 +433,8 @@ pub struct Gpmi {
     /// Why the last read failed (`boot::outcome::BUSY` .. `BUSY_AFTER`), and GPMI_STAT then.
     fault: u32,
     pub stat: u32,
+    /// Bytes the last read got from the data register before it stopped.
+    pub got: u32,
 }
 
 const TIMEOUT: u32 = 200_000;
@@ -452,18 +455,27 @@ fn gpmi_running() -> bool {
     gpmi_clocked() && r32(regs::GPMI_CTRL0) & (SFTRST | CLKGATE) == 0
 }
 
-/// The mxs block reset (U-Boot `mxs_reset_block`, Linux `gpmi_reset_block` for the i.MX6) of the
-/// GPMI (`bch` false) or the BCH engine: SFTRST cleared, CLKGATE cleared; SFTRST set, which gates
-/// the clock once the block has reset (CLKGATE set: this needs the block's clock running); then
-/// both cleared again. `Err`: the breadcrumb's code of the step that never completed (0x22 SFTRST
-/// stuck, 0x23 CLKGATE never set: the block's clock does not run, 0x24 not out of reset).
+/// The blocks [`stmp_reset`] resets (the RAM-test start-up).
+#[cfg(feature = "ramtest")]
+#[derive(Clone, Copy)]
+enum Block {
+    Gpmi,
+    Bch,
+    Apbh,
+}
+
+/// The mxs block reset (U-Boot `mxs_reset_block`, Linux `gpmi_reset_block` / `stmp_reset_block`)
+/// of the GPMI, the BCH engine or the APBH-DMA: SFTRST cleared, CLKGATE cleared; SFTRST set, which
+/// gates the clock once the block has reset (CLKGATE set: this needs the block's clock running);
+/// then both cleared again. `Err`: the breadcrumb's code of the step that never completed (0x22
+/// SFTRST stuck, 0x23 CLKGATE never set: the block's clock does not run, 0x24 not out of reset).
 #[cfg(feature = "ramtest")]
 #[inline(never)]
-fn stmp_reset(bch: bool) -> Result<(), u32> {
-    let (ctrl, set, clr) = if bch {
-        (regs::BCH_CTRL, Reg::BchCtrlSet, Reg::BchCtrlClr)
-    } else {
-        (regs::GPMI_CTRL0, Reg::GpmiCtrl0Set, Reg::GpmiCtrl0Clr)
+fn stmp_reset(block: Block) -> Result<(), u32> {
+    let (ctrl, set, clr) = match block {
+        Block::Bch => (regs::BCH_CTRL, Reg::BchCtrlSet, Reg::BchCtrlClr),
+        Block::Apbh => (regs::APBH_CTRL0, Reg::ApbhCtrl0Set, Reg::ApbhCtrl0Clr),
+        Block::Gpmi => (regs::GPMI_CTRL0, Reg::GpmiCtrl0Set, Reg::GpmiCtrl0Clr),
     };
     let wait = |mask: u32, want: u32| (0..TIMEOUT).any(|_| r32(ctrl) & mask == want);
     w32(clr, SFTRST);
@@ -485,20 +497,26 @@ fn stmp_reset(bch: bool) -> Result<(), u32> {
 }
 
 /// The GPMI start-up, for a loader the ROM did not start from NAND (a RAM test,
-/// `tools/g2/install/try-loader.sh`), as Linux's `gpmi-nand` (with the clock framework's
-/// `clk-imx6ul.c`) starts this controller on the backup kit, which read this NAND: the ENFC clock
-/// (the GPMI's I/O clock) from PLL2 PFD2 at 22 MHz, with the GPMI's clocks gated meanwhile
-/// (ERR007177); every GPMI, BCH and APBH clock on; the NAND pads to the GPMI (the backup kit's
-/// settings); the GPMI's and the BCH's block resets; NAND mode and Linux's CTRL1 bits; ONFI mode 0
-/// timing. The write-protect pin stays asserted (DEV_RESET clear). Never after the ROM's NAND
-/// boot (the controller is running then). `Err`: the breadcrumb's code 0x22..0x27.
+/// `tools/g2/install/try-loader.sh`), as Linux (`gpmi-nand`, `mxs-dma`, `clk-imx6ul.c`) starts
+/// this controller on the backup kit, which read this NAND, and as close as known to what the
+/// ROM's NAND boot leaves (`regs::ROM_GPMI_*`, recorded by 4 + RESET; the reasoned defaults
+/// until then): the ENFC clock (the GPMI's I/O clock: `regs::RAMTEST_ENFC`, 22 MHz from PLL2
+/// PFD2 by default) set with the GPMI's clocks gated (ERR007177); every GPMI, BCH and APBH clock
+/// on; the NAND pads to the GPMI (the backup kit's settings); the APBH-DMA's block reset and its
+/// burst bits (Linux `mxs_dma_init`: after a power-on it is held in reset, after the ROM's NAND
+/// boot it is not, install-design §9.5), the GPMI's and the BCH's block resets; CTRL1 =
+/// `regs::RAMTEST_CTRL1` (Linux's bits by default), the timing (`regs::RAMTEST_TIMING0/1`; TIMING2,
+/// the synchronous modes', stays at its reset value as Linux leaves it). The write-protect pin stays asserted (DEV_RESET clear). Never
+/// after the ROM's NAND boot (the controller is running then). Run again before the second way
+/// of reading when the first left the controller stuck ([`gpmi_unstick`]). `Err`: the
+/// breadcrumb's code 0x22..0x27, 0x29 (the APBH-DMA's reset).
 #[cfg(feature = "ramtest")]
 fn gpmi_start() -> Result<(), u32> {
     if r32(regs::ANALOG_PLL_SYS) & regs::PLL_LOCK == 0 || r32(regs::ANALOG_PFD_528) & regs::PFD2_CLKGATE != 0 {
         return Err(0x26);
     }
     w32(Reg::CcmCcgr4, r32(regs::CCM_CCGR4) & !regs::CCGR4_GPMI);
-    w32(Reg::CcmCs2cdr, (r32(regs::CCM_CS2CDR) & !regs::CS2CDR_ENFC_MASK) | regs::CS2CDR_ENFC_22MHZ);
+    w32(Reg::CcmCs2cdr, (r32(regs::CCM_CS2CDR) & !regs::CS2CDR_ENFC_MASK) | regs::RAMTEST_ENFC);
     w32(Reg::CcmCcgr0, r32(regs::CCM_CCGR0) | regs::CCGR0_APBHDMA);
     w32(Reg::CcmCcgr4, r32(regs::CCM_CCGR4) | regs::CCGR4_GPMI);
     for i in 0..regs::NAND_PADS {
@@ -506,16 +524,46 @@ fn gpmi_start() -> Result<(), u32> {
         w32(Reg::NandPadCtl(i), v);
         w32(Reg::NandPadMux(i), 0);
     }
-    stmp_reset(false)?;
-    stmp_reset(true).map_err(|_| 0x25u32)?;
-    w32(Reg::GpmiCtrl1Clr, CTRL1_GPMI_MODE | CTRL1_DEV_RESET);
-    w32(Reg::GpmiCtrl1Set, CTRL1_LINUX);
-    w32(Reg::GpmiTiming0, regs::GPMI_TIMING0_SAFE);
-    w32(Reg::GpmiTiming1, regs::GPMI_TIMING1_SAFE);
-    if r32(regs::CCM_CS2CDR) & regs::CS2CDR_ENFC_MASK != regs::CS2CDR_ENFC_22MHZ || !gpmi_running() {
+    stmp_reset(Block::Apbh).map_err(|_| 0x29u32)?;
+    w32(Reg::ApbhCtrl0Set, regs::APBH_BURST);
+    stmp_reset(Block::Gpmi)?;
+    stmp_reset(Block::Bch).map_err(|_| 0x25u32)?;
+    w32(Reg::GpmiCtrl1Clr, !0);
+    w32(Reg::GpmiCtrl1Set, regs::RAMTEST_CTRL1 & !CTRL1_DEV_RESET);
+    w32(Reg::GpmiTiming0, regs::RAMTEST_TIMING0);
+    w32(Reg::GpmiTiming1, regs::RAMTEST_TIMING1);
+    if r32(regs::CCM_CS2CDR) & regs::CS2CDR_ENFC_MASK != regs::RAMTEST_ENFC || !gpmi_running() {
         return Err(0x27);
     }
     Ok(())
+}
+
+/// The RAM-test build, after the first way of reading failed: if that left a transfer running
+/// (CTRL0 RUN stuck: no data came), the start-up again (block resets included), so that the
+/// second way is a real test and not "busy at the first command" (RAM test 2, install-design
+/// §9.5). `false`: it did not come back (the second way is not tried).
+#[cfg(feature = "ramtest")]
+pub fn gpmi_unstick() -> bool {
+    r32(regs::GPMI_CTRL0) & CTRL0_RUN == 0 || gpmi_start().is_ok()
+}
+
+/// The RAM-test build's evidence of a read that stopped in the controller: `GPMI_DEBUG2` (the
+/// main and pin state machines, the BCH data handshake) and `GPMI_DEBUG3` (the device and APB
+/// word counters).
+#[cfg(feature = "ramtest")]
+pub fn gpmi_debug() -> (u32, u32) {
+    // (Only after a read: the start-up proved the GPMI clocked.)
+    (r32(regs::GPMI_DEBUG2), r32(regs::GPMI_DEBUG3))
+}
+
+/// 4 + RESET: the ROM's GPMI set-up as the loader finds it (nothing of the GPMI, the APBH-DMA or
+/// their clocks has been touched yet), into `SRC_GPR3..8` (`evidence::gpmi_facts`): reads only,
+/// of the GPMI and the APBH only if their clocks are on. Then the caller's USB loading mode.
+pub fn gpmi_facts() {
+    let on = gpmi_clocked();
+    for (i, a) in regs::GPMI_FACTS.iter().enumerate() {
+        crumb(i, if on || *a == regs::CCM_CS2CDR { r32(*a) } else { prisme_g2_loader::evidence::FACT_GATED });
+    }
 }
 
 /// The evidence of the GPMI and its clocks (the breadcrumb's words 1 and 4, `prisme_g2_loader::
@@ -567,7 +615,7 @@ impl Gpmi {
         // The write-protect pin asserted while the loader reads; the BCH engine off (raw).
         w32(Reg::GpmiCtrl1Clr, CTRL1_DEV_RESET);
         w32(Reg::GpmiEccctrlClr, ECCCTRL_ENABLE);
-        Ok(Gpmi { ctrl1, eccctrl, packing: Packing::Four, fault: 0, stat: 0 })
+        Ok(Gpmi { ctrl1, eccctrl, packing: Packing::Four, fault: 0, stat: 0, got: 0 })
     }
 
     /// Puts the two bits [`Gpmi::begin`] changed back as the ROM left them: the write-protect
@@ -620,6 +668,10 @@ impl Gpmi {
         let mut i = 0;
         while i < RAW {
             if !(0..TIMEOUT).any(|_| r32(regs::GPMI_STAT) & STAT_FIFO_EMPTY == 0) {
+                #[cfg(feature = "ramtest")]
+                {
+                    self.got = i as u32;
+                }
                 return outcome::NO_DATA;
             }
             let w = r32(regs::GPMI_DATA);

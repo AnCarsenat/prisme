@@ -4,7 +4,7 @@
 # ("Phase 4a: installing the loader"). Never run by automation (AGENTS.md).
 #
 #   tools/g2/install/install.sh --backup DIR [--kit DIR] [--hp-start loader|rom] [--menu-on-reset RULE] [--no-ramboot] [--dry-run]
-#                               [--untested-loader]
+#                               [--untested-loader] [--loader-commit COMMIT]
 #
 # RAM TEST FIRST (the owner's rule since the 4b incident, install-design §9): the loader images
 # must have been RAM-tested on this calculator with tools/g2/install/try-loader.sh, which records
@@ -37,7 +37,17 @@
 # --menu-on-reset REG:MASK:VALUE (phase 4b, off by default): a plain RESET opens the boot menu when
 # (REG & MASK) == VALUE, REG srsr, hpsr or lpsr; only from your H2 readings (docs/GUIDE.md, "The
 # boot menu"). Without it RESET starts HP as On does, and the menu is 3 held at RESET.
-# The undo: tools/g2/install/uninstall.sh --backup DIR.
+# --loader-commit COMMIT: install a PINNED OLDER loader, one listed in known-good-loaders.tsv (installed
+# on the owner's G2 before and seen to start HP OS): its first stage (and menu, if it has one) built
+# from that commit's own sources with that commit's build-loader.sh and prisme-g2-install (a copy
+# of the commit from this clone's git, `git archive`; nothing in this clone changes), its images
+# made and checked by that commit's installer. The RAM-test record is not needed when the images
+# are exactly the ones the list names (the same bytes ran from NAND on this calculator); otherwise
+# --untested-loader. E.g. back to phase 4a without the pads (docs/GUIDE.md, "Back to a known-good
+# loader"): Pr1sme's USB loading mode, uninstall.sh, then install.sh --no-ramboot --loader-commit 278d97a.
+#
+# The undo: tools/g2/install/uninstall.sh --backup DIR. Pad-free: from Pr1sme (Settings > System > USB
+# loading mode, or `reboot -s` in its shell), or 2 held at RESET with an installed loader.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
@@ -48,7 +58,14 @@ RULE=()
 DRY=0
 RAMBOOT=1
 UNTESTED=0
+PIN=
 CPID=
+OLD=
+cleanup() {
+    [ -z "$CPID" ] || kill "$CPID" 2>/dev/null || true
+    [ -z "$OLD" ] || rm -rf "$OLD"
+}
+trap cleanup EXIT
 TESTED=${PRISME_LOADER_TESTED:-${PRISME_DATA:-$HOME/.local/share/pr1sme}/loader-tested.txt}
 while [ $# -gt 0 ]; do
     case $1 in
@@ -59,7 +76,8 @@ while [ $# -gt 0 ]; do
         --no-ramboot) RAMBOOT=0; shift ;;
         --dry-run) DRY=1; shift ;;
         --untested-loader) UNTESTED=1; shift ;;
-        -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
+        --loader-commit) PIN=$2; shift 2 ;;
+        -h|--help) sed -n '2,49p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -87,18 +105,49 @@ echo "  ok    every file matches SHA256SUMS"
 echo "== 2. the loader and the install images (checked on this computer)"
 LOADER=$(mktemp -d)/p1ld.elf
 MENU=$(dirname "$LOADER")/p1ld-menu.elf
-"$HERE/build-loader.sh" --out "$LOADER" --menu-out "$MENU" || die "the loader did not build"
-(cd "$ROOT" && CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} cargo build -q --release --locked -p prisme-g2-install) ||
-    die "could not build prisme-g2-install"
-TOOL=${CARGO_TARGET_DIR:-$ROOT/target}/release/prisme-g2-install
-"$TOOL" images --backup "$BACKUP" --loader "$LOADER" --menu "$MENU" --hp-start "$HPSTART" "${RULE[@]}" --out "$IMAGES" ||
+MARGS=(--menu "$MENU")
+KNOWN=
+if [ -n "$PIN" ]; then
+    # A pinned older loader (known-good-loaders.tsv), built from its own commit with its own tools.
+    KNOWN=$(grep -v '^#' "$HERE/known-good-loaders.tsv" | awk -F'\t' -v c="$PIN" 'length(c) >= 7 && index($1, c) == 1 || index(c, $1) == 1' | head -1)
+    [ -n "$KNOWN" ] || die "--loader-commit $PIN: not in tools/g2/install/known-good-loaders.tsv (only loaders installed
+on the owner's G2 and seen to start HP OS are accepted). Nothing was sent."
+    PFULL=$(git -C "$ROOT" rev-parse --verify --quiet "$(cut -f1 <<<"$KNOWN")^{commit}") ||
+        die "--loader-commit $PIN: commit $(cut -f1 <<<"$KNOWN") is not in this clone (git fetch origin). Nothing was sent."
+    [ -z "${RULE[*]}" ] || die "--menu-on-reset is not for a pinned older loader. Nothing was sent."
+    OLD=$(mktemp -d)
+    echo "  pinned loader: $(cut -f2 <<<"$KNOWN"), commit $PFULL (known-good-loaders.tsv: $(cut -f5 <<<"$KNOWN"))"
+    git -C "$ROOT" archive "$PFULL" | tar -x -C "$OLD" || die "could not copy commit $PFULL out of git"
+    if grep -q -- '--menu-out' "$OLD/tools/g2/install/build-loader.sh"; then
+        PRISME_FW_TARGET_DIR=$OLD/target-fw "$OLD/tools/g2/install/build-loader.sh" --out "$LOADER" --menu-out "$MENU" ||
+            die "the pinned loader did not build"
+    else
+        PRISME_FW_TARGET_DIR=$OLD/target-fw "$OLD/tools/g2/install/build-loader.sh" --out "$LOADER" ||
+            die "the pinned loader did not build"
+        MARGS=()
+    fi
+    (cd "$OLD" && CARGO_TARGET_DIR=$OLD/target CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} cargo build -q --release --locked -p prisme-g2-install) ||
+        die "could not build that commit's prisme-g2-install"
+    TOOL=$OLD/target/release/prisme-g2-install
+else
+    "$HERE/build-loader.sh" --out "$LOADER" --menu-out "$MENU" || die "the loader did not build"
+    (cd "$ROOT" && CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} cargo build -q --release --locked -p prisme-g2-install) ||
+        die "could not build prisme-g2-install"
+    TOOL=${CARGO_TARGET_DIR:-$ROOT/target}/release/prisme-g2-install
+fi
+rm -f "$IMAGES/menu.img"
+"$TOOL" images --backup "$BACKUP" --loader "$LOADER" "${MARGS[@]}" --hp-start "$HPSTART" "${RULE[@]}" --out "$IMAGES" ||
     die "the install images failed their checks (above). Nothing was sent."
 
 # 2b. The RAM test (try-loader.sh) of exactly these images on this calculator.
 LSUM=$(sha256sum "$IMAGES/loader.img" | cut -d' ' -f1)
-MSUM=$(sha256sum "$IMAGES/menu.img" | cut -d' ' -f1)
+MSUM=-
+[ ! -f "$IMAGES/menu.img" ] || MSUM=$(sha256sum "$IMAGES/menu.img" | cut -d' ' -f1)
 echo "== 2b. the RAM-test record ($TESTED)"
-if [ -f "$TESTED" ] && grep -q "^$LSUM $MSUM [^ ]* ok\( \|$\)" "$TESTED"; then
+if [ -n "$KNOWN" ] && [ "$(cut -f3 <<<"$KNOWN")" = "$LSUM" ] && [ "$(cut -f4 <<<"$KNOWN")" = "$MSUM" ]; then
+    echo "  ok    a known-good loader: these images (loader.img $LSUM, menu.img $MSUM) are byte for byte the"
+    echo "        ones that were installed on this calculator and started HP OS (known-good-loaders.tsv)"
+elif [ -f "$TESTED" ] && grep -q "^$LSUM $MSUM [^ ]* ok\( \|$\)" "$TESTED"; then
     echo "  ok    these images (loader.img $LSUM, menu.img $MSUM) were RAM-tested OK on this calculator:"
     grep "^$LSUM $MSUM " "$TESTED" | tail -1 | sed 's/^/          /'
 elif [ "$UNTESTED" = 1 ]; then
@@ -164,14 +213,13 @@ if [ "$RAMBOOT" = 1 ]; then
         die "the RAM boot did not complete (nothing but RAM was loaded). Remove the short, press RESET: HP OS starts as before."
     python3 -I "$ROOT/tools/g2/ramboot/console.py" --log "$CLOG" --no-input > /dev/null 2>&1 &
     CPID=$!
-    trap '[ -z "$CPID" ] || kill "$CPID" 2>/dev/null || true' EXIT
 else
     echo "== 4. --no-ramboot: talking to the install kit that is running (its data port must be there)"
 fi
 
 # 5. What the calculator holds now.
 echo "== 5. blocks 0..3 on the calculator (nothing is written yet)"
-"$TOOL" hello --backup "$BACKUP" --loader "$LOADER" --menu "$MENU" --hp-start "$HPSTART" "${RULE[@]}" --log "$LOG.hello" ||
+"$TOOL" hello --backup "$BACKUP" --loader "$LOADER" "${MARGS[@]}" --hp-start "$HPSTART" "${RULE[@]}" --log "$LOG.hello" ||
     die "not writing (above). Nothing was written. Press RESET (without the short): HP OS starts as before.
 Send $LOG.hello and $CLOG."
 
@@ -185,7 +233,7 @@ read -r answer
 # 7. The install and the checks.
 echo "== 7. the install"
 set +e
-"$TOOL" install --backup "$BACKUP" --loader "$LOADER" --menu "$MENU" --hp-start "$HPSTART" "${RULE[@]}" --confirm "$answer" --log "$LOG"
+"$TOOL" install --backup "$BACKUP" --loader "$LOADER" "${MARGS[@]}" --hp-start "$HPSTART" "${RULE[@]}" --confirm "$answer" --log "$LOG"
 rc=$?
 set -e
 sleep 2
@@ -193,8 +241,8 @@ sleep 2
 if [ -n "$CPID" ]; then
     kill "$CPID" 2>/dev/null || true
     wait "$CPID" 2>/dev/null || true
+    CPID=
 fi
-trap - EXIT
 echo
 echo "Log: $LOG"
 echo "Console: $CLOG"
@@ -204,7 +252,11 @@ if [ $rc = 0 ]; then
 Phase 4a done: the loader is installed. Remove the short (if any) and press RESET with no key held:
 HP OS should start as before. Then try: hold 2, press RESET, keep 2 held for a second: the
 computer should show USB 15a2:0080 (lsusb); a RAM boot then works without opening the case.
-If HP does not start: hold 2 at RESET (USB mode) and run uninstall.sh, or use the BOOT_MODE1 short.
+If HP does not start: hold 2 at RESET (USB mode) and run uninstall.sh, or use the BOOT_MODE1 short;
+then, with the install kit still running (no RESET), a loader known to start HP, without the pads:
+  tools/g2/install/install.sh --backup $BACKUP --no-ramboot --loader-commit 278d97a
+Before that, with this PR's loader: 5 held at RESET (the dry run: HP's start without the jump, then
+the USB loading mode) and tools/g2/install/read-crumbs.sh at once (docs/GUIDE.md).
 
 Send back (an issue on the Pr1sme repository): the log files above (block hashes and the kernel's
 messages, none of HP's bytes or your data). NOT the backup, NOT the images folder.

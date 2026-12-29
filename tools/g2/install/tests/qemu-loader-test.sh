@@ -19,7 +19,7 @@
 # try-loader.sh) and the boot menu's image started on its own (as the ROM would over USB) too.
 #
 # The production build (no qemu-test) is also started: with no NAND or keypad answering it must end
-# in the ROM's secondary boot (a reset), touching no register but the KPP pads' (logged by QEMU).
+# in the USB loading mode (a warm reset, the breadcrumb kept), touching no register but the KPP pads' (logged by QEMU).
 #
 #   tools/g2/install/tests/qemu-loader-test.sh
 set -uo pipefail
@@ -230,6 +230,14 @@ stack_ok() { # name: the stack stayed inside its range, at least 1 KiB never tou
         bad "  the first stage's stack: $u bytes, past its range"
 }
 step() { printf '0x5031%04x' "$1"; }
+usb() { # name, what: the USB loading mode (a warm reset, the breadcrumb kept), step 3
+    local n=$1 what=$2
+    local g9 g10; g9=$(word "$n" 1); g10=$(word "$n" 2)
+    [ "$(res "$n" state)" = reset ] && [ "$g9" = 0x00000020 ] && [ $((g10 & (1 << 28))) != 0 ] && [ $((g10 & (1 << 30))) = 0 ] &&
+        [ "$(word "$n" 3)" = "$(step 3)" ] &&
+        ok "$what: the USB loading mode, the breadcrumb kept (GPR9 $g9, GPR10 $g10, step 3)" ||
+        { bad "$what: state $(res "$n" state) words $(res "$n" words)"; console "$n"; }
+}
 secondary() { # name, what
     local n=$1 what=$2
     local g10; g10=$(word "$n" 2)
@@ -239,11 +247,14 @@ secondary() { # name, what
 }
 console() { tr -d '\r' < "$D/$1.console"; }
 
-# Matrices: per column (0..7), the rows down. 1 = row 5 col 5, 2 = row 6 col 7, 3 = row 6 col 6.
+# Matrices: per column (0..7), the rows down. 1 = row 5 col 5, 2 = row 6 col 7, 3 = row 6 col 6,
+# 4 = row 6 col 5, 5 = row 6 col 4.
 K23=$(python3 -I -c "m=[0]*8; m[7]|=1<<6; m[6]|=1<<6; print(bytes(m).hex())")
 K1=$(python3 -I -c "m=[0]*8; m[5]|=1<<5; print(bytes(m).hex())")
 K2=$(python3 -I -c "m=[0]*8; m[7]|=1<<6; print(bytes(m).hex())")
 K3=$(python3 -I -c "m=[0]*8; m[6]|=1<<6; print(bytes(m).hex())")
+K4=$(python3 -I -c "m=[0]*8; m[5]|=1<<6; print(bytes(m).hex())")
+K5=$(python3 -I -c "m=[0]*8; m[4]|=1<<6; print(bytes(m).hex())")
 SYMB=$(python3 -I -c "m=[0]*8; m[2]|=1<<4; print(bytes(m).hex())")
 # The menu's keys, as script words (column | row << 8).
 S_UP=0x504; S_DOWN=0x405; S_ENTER=0x700; S_1=0x505; S_2=0x607; S_3=0x606; S_4=0x605
@@ -258,11 +269,11 @@ cpsr=$(sed 's/.*cpsr=\([0-9a-f]*\).*/\1/' <<<"$line"); sctlr=$(sed 's/.*sctlr=\(
 [ $((0x$cpsr & 0xdf)) = $((0xd3)) ] && ok "entered in SVC mode, IRQ and FIQ masked (cpsr $cpsr)" || bad "cpsr $cpsr"
 [ $((0x$sctlr & 0x5)) = 0 ] && ok "MMU and data cache off (sctlr $sctlr)" || bad "sctlr $sctlr"
 grep -q "r0-r3=00000000" <<<"$line" && ok "r0..r3 zero" || bad "r0..r3"
-# What HP finds in SRC_GPR3..8: zero but GPR8, the loader's record (evidence::record: tag 0xA,
-# firmware 1, step 9 "jumped", choice 1, no key), which the next start keeps as "the previous".
+# What HP finds in SRC_GPR3..8: all zero, as #90's loader (which started HP on the calculator)
+# left them; #92 left a record in GPR8 (install-design §9.6).
 gprs=$(sed 's/.*gpr3-8=//' <<<"$line")
-[ "$gprs" = "00000000,00000000,00000000,00000000,00000000,a1000109" ] &&
-    ok "HP finds SRC_GPR3..7 zero and SRC_GPR8 = the loader's record a1000109 (it started HP's firmware 1 itself)" ||
+[ "$gprs" = "00000000,00000000,00000000,00000000,00000000,00000000" ] &&
+    ok "HP finds SRC_GPR3..8 all zero (as at power-on, as #90's loader left them)" ||
     bad "SRC_GPR3..8 at HP's entry: $gprs"
 console t1 | grep -q "self-test ok" && ok "the self-test read the loader's own page back from the NAND first" || bad "self-test"
 
@@ -290,6 +301,37 @@ for k in 2; do
         ok "key $k: no NAND read before the USB mode (breadcrumb in SRC_GPR3/4: step $step, choice $choice)" || bad "key $k breadcrumb $step $choice"
     stack_ok "u$k"
 done
+
+echo "== 4 + RESET: the ROM's GPMI set-up (install-design §9.5)"
+run k4 "$D/iA.chip" "$D/iA/loader.img" "$K4" 0 256
+# The facts replace the breadcrumb, then the USB loading mode; no NAND read. QEMU models no GPMI
+# (a read of it faults): the test gates its clocks first (flag 0x100), as a power-on leaves them,
+# and sees the guard: SRC_GPR3..7 = 0xdeaddead, SRC_GPR8 = CCM_CS2CDR as QEMU's model has it.
+f=$(res k4 words | awk '{print $3,$4,$5,$6,$7}')
+cs=$(word k4 8)
+[ "$(res k4 state)" = reset ] && [ "$(word k4 1)" = 0x00000020 ] && ! console k4 | grep -q "self-test" &&
+    console k4 | grep -q "key 4: the GPMI facts" && ! console k4 | grep -q "CPU exception" &&
+    [ "$f" = "0xdeaddead 0xdeaddead 0xdeaddead 0xdeaddead 0xdeaddead" ] && [ "$cs" != 0x00000000 ] &&
+    ok "key 4, the GPMI's clocks off: SRC_GPR3..7 = 0xdeaddead (nothing of the GPMI read), SRC_GPR8 = CCM_CS2CDR $cs (QEMU's), then the USB loading mode; no NAND read" ||
+    { bad "key 4: $(res k4 words)"; console k4; }
+run k4q "$D/iA.chip" "$D/iA/loader.img" "$K4" 0 0
+[ "$(res k4q state)" = reset ] && [ "$(word k4q 1)" = 0x00000020 ] && console k4q | grep -q "CPU exception" &&
+    [ "$(word k4q 5)" = 0x000000e0 ] &&
+    ok "key 4, the clocks on but no GPMI in QEMU's model: the read faults, caught: the USB loading mode, error 0xe0 (on the G2 the GPMI is there)" ||
+    { bad "key 4 on QEMU's missing GPMI: $(res k4q words)"; console k4q; }
+stack_ok k4
+
+echo "== 5 + RESET: the dry run of HP's start (install-design §9.6)"
+run k5 "$D/iA.chip" "$D/iA/loader.img" "$K5" 0 0
+[ "$(res k5 state)" = reset ] && [ "$(word k5 1)" = 0x00000020 ] && [ "$(word k5 3)" = "$(step 18)" ] &&
+    [ "$(word k5 6)" = 0x00000001 ] && [ $(( $(word k5 5) & 0x100 )) != 0 ] &&
+    console k5 | grep -q "HP firmware 1 loaded" && console k5 | grep -q "dry run" && ! console k5 | grep -q "FAKE-HP" &&
+    ok "key 5: the self-test, DBBT, HP's firmware 1 loaded (its DCD run, the copy done), then the USB loading mode instead of the jump: step 18, firmware 1, error $(word k5 5)" ||
+    { bad "key 5: $(res k5 words)"; console k5; }
+stack_ok k5
+run k5c "$D/iC.chip" "$D/iC/loader.img" "$K5" 0 0
+usb k5c "key 5, both of HP's images refused"
+[ "$(word k5c 5)" = 0x00000066 ] && ok "  error 0x66 (firmware 2's DCD), the breadcrumb readable at once" || bad "k5c error $(word k5c 5)"
 
 echo "== the boot menu (phase 4b)"
 GOLDEN=$ROOT/platform/g2-loader/tests/golden/menu.png
@@ -367,13 +409,13 @@ run rc "$D/C/nand-raw.bin" "$D/iC/loader-ramtest.img" $NONE 0 0
     ok "both of HP's images refused in a RAM test: the USB loading mode, not the ROM's secondary boot (which would start HP and hide the breadcrumb)" ||
     { bad "RAM test fallback: $(res rc words)"; console rc; }
 run r0 "$D/A/nand-raw.bin" "$D/iA/loader.img" $NONE 0 0
-console r0 | grep -q "self-test failed" && secondary r0 "the install image (no RAM-test flag) over a NAND without it: the self-test fails" ||
+console r0 | grep -q "self-test failed" && usb r0 "the install image (no RAM-test flag) over a NAND without it: the self-test fails" ||
     { bad "install image in RAM"; console r0; }
 e=$(word r0 5)
 [ $((e & 0xf0)) = $((0x30)) ] && [ $((e & 0xff)) -ge $((0x35)) ] &&
     ok "  its sub-code $e: the pages were read (0x35..0x37), so the reader is not at fault" || bad "r0 sub-code $e"
 # The NAND reader's sub-codes (boot::outcome), the stand-in's faults (qemu.rs flags 4..128), in
-# a RAM test (every fallback the USB loading mode) and on a NAND boot (the secondary boot).
+# a RAM test and on a NAND boot (both: the USB loading mode).
 for c in "4 0x31 busy" "16 0x32 never-ready" "32 0x33 no-data" "64 0x35 wrong-bytes" "128 0x36 all-ones"; do
     set -- $c
     run "s$1" "$D/A/nand-raw.bin" "$D/iA/loader-ramtest.img" $NONE 0 "$1"
@@ -382,7 +424,7 @@ for c in "4 0x31 busy" "16 0x32 never-ready" "32 0x33 no-data" "64 0x35 wrong-by
         { bad "RAM test $3: $(res "s$1" words)"; console "s$1"; }
 done
 run s1n "$D/iA.chip" "$D/iA/loader.img" $NONE 0 16
-[ "$(word s1n 5)" = 0x00000032 ] && secondary s1n "NAND boot, the chip never ready: error 0x32, then" || bad "s1n $(res s1n words)"
+[ "$(word s1n 5)" = 0x00000032 ] && usb s1n "NAND boot, the chip never ready: error 0x32, then" || bad "s1n $(res s1n words)"
 
 echo "== fallbacks"
 run f1 "$D/iB.chip" "$D/iB/loader.img" $NONE 0 0
@@ -390,7 +432,7 @@ console f1 | grep -q "HP firmware 1 refused" && console f1 | grep -q "FAKE-HP: .
     ok "firmware 1's DCD writes the SRC: refused before any of it runs; HP's firmware 2 started (checksum $(sum B fw2))" ||
     { bad "fw1 DCD fallback"; console f1; }
 run f2 "$D/iC.chip" "$D/iC/loader.img" $NONE 0 0
-secondary f2 "both of HP's images refused"
+usb f2 "both of HP's images refused (no longer the ROM's secondary boot, whose start hid the breadcrumb)"
 stack_ok f2
 run f3 "$D/iC.chip" "$D/iC/loader.img" $NONE 0 1
 g10=$(word f3 2)
@@ -398,13 +440,13 @@ g10=$(word f3 2)
     ok "both refused and the secondary boot already came back: USB loading mode, never a reset loop (GPR10 $g10)" ||
     { bad "no loop: GPR10 $g10"; console f3; }
 run f4 "$D/iA.chip" "$D/iA/loader.img" $NONE 0 4
-secondary f4 "a NAND controller that does not answer"
+usb f4 "a NAND controller that does not answer"
 [ "$(word f4 5)" = 0x00000031 ] && ok "  error 0x31 (the controller busy)" || bad "f4 sub-code $(word f4 5)"
 run f5 "$D/iX.chip" "$D/iA/loader.img" $NONE 0 0
-console f5 | grep -q "self-test failed" && secondary f5 "the loader's own pages unreadable (self-test)" || bad "self-test failure"
+console f5 | grep -q "self-test failed" && usb f5 "the loader's own pages unreadable (self-test)" || bad "self-test failure"
 [ "$(word f5 5)" = 0x00000035 ] && ok "  error 0x35 (read, does not decode)" || bad "f5 sub-code $(word f5 5)"
 run f6 "$D/iA.chip" "$D/iA/loader.img" $NONE 0 2
-console f6 | grep -q "CPU exception" && [ "$(word f6 5)" = 0x000000e0 ] && secondary f6 "a CPU exception (undefined instruction)" ||
+console f6 | grep -q "CPU exception" && [ "$(word f6 5)" = 0x000000e0 ] && usb f6 "a CPU exception (undefined instruction)" ||
     { bad "exception"; console f6; }
 run f7 "$D/iR.chip" "$D/iR/loader.img" $NONE 0 0
 console f7 | grep -q "configured for the ROM's start" && ! console f7 | grep -q "self-test" &&
@@ -415,9 +457,9 @@ console f8 | grep -q "FAKE-HP: .* sum=$(sum A fw1)" && ok "--hp-start rom, the s
 
 echo "== the production build (QEMU maps no KPP: its first keypad access faults)"
 run h1 - "$D/iH/loader.img" $NONE 0 0
-secondary h1 "production build: the fault caught by the loader's vectors"
-[ "$(word h1 3)" = "$(step 10)" ] && [ "$(word h1 5)" = 0x000000e0 ] && [ "$(word h1 8)" = 0x00000000 ] &&
-    ok "its breadcrumb in SRC_GPR3..8: \"P1\" step 10 (secondary boot), error 0xe0 (CPU exception), no previous start (QEMU's power-on)" || bad "breadcrumb $(res h1 words)"
+usb h1 "production build: the fault caught by the loader's vectors"
+[ "$(word h1 5)" = 0x000000e0 ] && [ "$(word h1 8)" = 0x00000000 ] &&
+    ok "its breadcrumb in SRC_GPR3..8: \"P1\" step 3 (USB loading mode), error 0xe0 (CPU exception)" || bad "breadcrumb $(res h1 words)"
 offs=$(sed -n 's/^iomuxc: unimplemented device \(read \|write\) *(size 4, offset 0x\([0-9a-f]*\).*/\2/p' "$D/h1.unimp" | sort -u | tr '\n' ' ')
 want=$(python3 -I -c "print(' '.join(sorted({'%03x' % o for p in [(0xc8,0x354,0x5c4),(0xcc,0x358,0x5d4),(0xd0,0x35c,0x5c8),(0xd4,0x360,0x5d8),(0xd8,0x364,0x5cc)] + [(0xdc+4*i,0x368+4*i,0) for i in range(10)] for o in p if o})) + ' ')")
 other=$(grep -vc "^iomuxc: unimplemented device" "$D/h1.unimp" || true)

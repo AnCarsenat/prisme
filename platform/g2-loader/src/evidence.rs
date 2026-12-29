@@ -14,10 +14,31 @@
 //! | 4 | `SRC_GPR7` | `SRC_GPR10` at entry | [`gpmi_word`] |
 //! | 5 | `SRC_GPR8` | the previous start's [`record`] ([`previous`]) | the same |
 //!
-//! Before the jump to HP the loader clears words 0..4 and leaves word 5 = its own [`record`]
-//! (step 9, the firmware it started): the next start (2 + RESET, say) finds it and keeps it as
-//! "the previous start", so the computer can tell whether the loader started HP itself, or the
-//! ROM's secondary boot did (step 10 then), or the reset in between was a power-on (zero).
+//! In the RAM-test build, when the first way's read stopped in the controller (outcomes 1..4: a
+//! command, ready, no data, busy after), the raw page could not be read again: word 2 bits 23..12
+//! hold instead the bytes the reader got before it stopped ([`stall_word`]), word 3 `GPMI_DEBUG2`
+//! and word 5 `GPMI_DEBUG3` (the controller's state machines and word counters).
+//!
+//! Before the jump to HP the loader clears all six words (HP sees them as at power-on, as with
+//! #90's loader). A start that ends in the USB loading mode (2 held, 5 held: the dry run, or any
+//! failure) leaves them for `read-crumbs.sh`, and the next start keeps that as "the previous
+//! start" ([`previous`]) in word 5. The RESET button clears them on the owner's G2 (a power-on
+//! reset); the loader's own resets and Pr1sme's `reboot` (USB loading mode) keep them.
+//!
+//! **4 + RESET** ([`gpmi_facts`]) writes, instead of the breadcrumb, the ROM's GPMI set-up as
+//! the loader finds it (before it touches the GPMI or its clocks), then the USB loading mode:
+//!
+//! | Word | Register | Holds (`crate::regs::GPMI_FACTS`) |
+//! |---|---|---|
+//! | 0 | `SRC_GPR3` | `GPMI_CTRL0` |
+//! | 1 | `SRC_GPR4` | `GPMI_CTRL1` |
+//! | 2 | `SRC_GPR5` | `GPMI_TIMING0` |
+//! | 3 | `SRC_GPR6` | `GPMI_TIMING1` |
+//! | 4 | `SRC_GPR7` | `APBH_CTRL0` (the APBH-DMA: SFTRST 31, CLKGATE 30, the burst bits 29..28, the channels' clock gates 15..0) |
+//! | 5 | `SRC_GPR8` | `CCM_CS2CDR` (always read: the CCM is always clocked) |
+//!
+//! Words 0..4 are [`FACT_GATED`] when the GPMI's or the APBH's clocks were off (their registers
+//! are then not read).
 
 use crate::page::{Layout, RAW};
 
@@ -81,6 +102,16 @@ pub fn clock_word(cs2cdr: u32, ccgr4: u32, pfd528: u32) -> u32 {
     ((cs2cdr >> 15) & 0xfff) | ((ccgr4 >> 24) << 12) | (((ccgr4 >> 12) & 3) << 20) | (((pfd528 >> 23) & 1) << 22)
 }
 
+/// 4 + RESET, words 0..4 when the GPMI's clocks (CCGR4 CG12..15) or the APBH's (CCGR0 CG2) were
+/// off: nothing of the GPMI was read.
+pub const FACT_GATED: u32 = 0xDEAD_DEAD;
+
+/// The RAM-test build's word 2 when the first way's read stopped in the controller: the code
+/// (bits 11..0) and the bytes the reader got before it stopped (bits 23..12, at most 4095).
+pub fn stall_word(code: u32, got: u32) -> u32 {
+    (code & 0xfff) | (got.min(0xfff) << 12)
+}
+
 /// One start's record (word 5), from its step, its words 1 (choice and keys) and 2 (error) and
 /// HP's firmware the loader jumped to (1 or 2; 0: none): the step 7..0, the choice 11..8, the
 /// error's low byte 19..12, the keys down 23..20 (at most 15), the firmware 25..24, bit 27 = the
@@ -135,6 +166,13 @@ mod tests {
         assert_eq!(previous(0x5031_0003, 0x00ff_ff01, 0x31, 0), 0xa003_1103, "no keys from a clock word");
         assert_eq!(previous(0, 0, 0, 0xa100_0109), 0xa100_0109);
         assert_eq!(previous(0, 0, 0, 0x1234), 0);
+        assert_eq!(stall_word(0x133, 4), 0x4133);
+        assert_eq!(stall_word(0x133, 9999), 0xfff133);
+        // A facts reading is never taken for a breadcrumb or a record by the next start: word 0
+        // is GPMI_CTRL0 ("P1" would be CLKGATE | DEV_IRQ_EN | CS 3 | ALE...), word 5 CS2CDR
+        // (bits 31..27 reserved, zero).
+        assert_eq!(previous(0x2080_0840, 0x010c_0004, 0x0001_0203, 0x0007_36c1), 0);
+        assert_eq!(previous(FACT_GATED, FACT_GATED, FACT_GATED, 0x0007_36c1), 0);
     }
 
     #[test]
