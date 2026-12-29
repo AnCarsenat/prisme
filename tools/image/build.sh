@@ -23,6 +23,11 @@
 # Environment:
 #   PRISME_BIN=path     use this ARM binary as /usr/bin/pr1sme instead of building prisme-device
 #   PRISME_NO_GIAC=1    build pr1sme without Giac
+#   PRISME_APPS=doom    qemu, g2: also put these custom apps' bundles in the image, in
+#                       /usr/share/pr1sme/apps/NAME.p1app, NOT installed (the owner installs one
+#                       with `pr1sme --install-app`, payloads/linux-calc/apps/external). Without it
+#                       the image has none; the bundles are always in images/apps/ (doom.p1app:
+#                       about 29 MiB, 10 MiB more in the compressed rootfs when included).
 #   PRISME_G2_DISPLAY=file  g2: display values to build into the kit (default
 #                       $PRISME_CACHE/g2-display.txt if it exists; lines KEY=VALUE as printed by
 #                       pr1sme-display --save on the calculator; applied at boot)
@@ -140,6 +145,18 @@ if [ "$G2" = 1 ]; then
     fi
 fi
 
+# Custom apps' bundles to put in the image (not installed): only the known ones.
+APPS=${PRISME_APPS:-}
+for a in $APPS; do
+    case $a in
+        doom) ;;
+        *) echo "PRISME_APPS: unknown app '$a' (known: doom)" >&2; exit 2 ;;
+    esac
+done
+case $TARGET in qemu|g2) ;; *) [ -z "$APPS" ] || { echo "PRISME_APPS: only for the qemu and g2 images" >&2; exit 2; } ;; esac
+# The Freedoom bundle's zip is unpacked by Buildroot with the system's unzip.
+command -v unzip >/dev/null || { echo "build.sh needs unzip (Freedoom's release is a zip)" >&2; exit 1; }
+
 # Buildroot, with a clean environment (it refuses some variables, and its PATH must be sane).
 BIN=
 NDUMP=
@@ -148,7 +165,7 @@ NINSTALL=
 br() {
     env -i HOME="$HOME" TERM="${TERM:-dumb}" LANG=C.UTF-8 \
         PATH="$HOSTTOOLS/bin:/usr/local/bin:/usr/bin:/bin" \
-        PRISME_TC="$TC" PRISME_BIN="$BIN" PRISME_MICROPYTHON="$MPY" PRISME_G2_DISPLAY="$DISPLAY_CONF" BR2_DL_DIR="$DL" \
+        PRISME_TC="$TC" PRISME_BIN="$BIN" PRISME_MICROPYTHON="$MPY" PRISME_G2_DISPLAY="$DISPLAY_CONF" PRISME_APPS="$APPS" BR2_DL_DIR="$DL" \
         PRISME_NANDDUMP="$NDUMP" PRISME_NANDRESTORE="$NRESTORE" PRISME_NANDINSTALL="$NINSTALL" \
         make -C "$BR" O="$OUT" BR2_EXTERNAL="$HERE/external" BR2_JLEVEL="$JOBS" "$@"
 }
@@ -362,6 +379,11 @@ case $TARGET in
 esac
 for f in $FILES; do
     printf '  %-24s %8s KiB\n' "$f" $(( $(stat -c %s "$I/$f") / 1024 ))
+done
+for b in "$I"/apps/*.p1app; do
+    if [ -d "$b" ]; then
+        printf '  %-24s %8s KiB\n' "apps/$(basename "$b")" "$(du -sk --apparent-size "$b" | cut -f1)"
+    fi
 done
 printf '  %-24s %8s KiB\n' "(rootfs unpacked)" "$(du -sk --apparent-size "$OUT/target" | cut -f1)"
 [ ! -f "$OUT/target/usr/bin/pr1sme" ] ||

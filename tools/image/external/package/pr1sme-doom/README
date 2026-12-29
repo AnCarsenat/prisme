@@ -1,0 +1,28 @@
+Doom for Pr1sme: a custom app (payloads/linux-calc/apps/external).
+
+Install: copy this folder (doom.p1app) to the calculator, then in the Shell app or the console
+  pr1sme --install-app /path/to/doom.p1app
+which puts it in /home/user/apps/doom. Uninstall: delete that folder. Like every file in the
+home folder it is hidden (or erased) when exam mode starts, so Doom is never there during an
+exam. Controls and details: docs/GUIDE.md, "Doom".
+
+What is in it:
+- pr1sme-doom: doomgeneric, https://github.com/ozkl/doomgeneric, commit
+  e257a09527062bfb986b6e5e0780839b6cbd5b71: Doom as released by id Software
+  (Copyright (C) 1993-1996 Id Software, Inc.) through Chocolate Doom (Copyright (C) 2005-2014
+  Simon Howard and others) and doomgeneric (ozkl and contributors), under the GNU General
+  Public License, version 2 or (at your option) any later version: LICENSE. The copyright
+  notices are in each source file. Pr1sme adds one file, source/doomgeneric_pr1sme.c (same
+  licence), its platform layer: the game sends its frames to pr1sme through a pipe and gets
+  the keys back; it opens no device. Complete source: Pr1sme's repository,
+  tools/image/external/package/pr1sme-doom (the pinned commit and its SHA-256), and the
+  doomgeneric commit above.
+- freedoom1.wad: Freedoom: Phase 1, release 0.13.0, https://freedoom.github.io,
+  Copyright (C) 2001-2024 Contributors to the Freedoom project, BSD-3-Clause:
+  freedoom/COPYING.txt, freedoom/CREDITS.txt.
+- manifest: the app's name, icon and program for Pr1sme's launcher.
+
+Your own game: put an IWAD (for example a DOOM.WAD you own) in /home/user/apps/doom/data; the
+first *.wad there by name is played instead of Freedoom. Saved games are in data/.savegame.
+
+"Doom" is a trademark of id Software; this is not an id Software product. No sound.

@@ -15,6 +15,18 @@ if [ -z "${PRISME_MICROPYTHON:-}" ] || [ ! -x "$PRISME_MICROPYTHON" ]; then
     exit 1
 fi
 install -D -m 0755 "$PRISME_MICROPYTHON" "$TARGET_DIR/usr/bin/micropython"
+# Custom apps' bundles (tools/image/build.sh PRISME_APPS, built by their packages into the
+# images folder): in the image but not installed (`pr1sme --install-app`); none without it.
+rm -rf "$TARGET_DIR/usr/share/pr1sme/apps"
+for app in ${PRISME_APPS:-}; do
+    bundle=${BINARIES_DIR:?}/apps/$app.p1app
+    if [ ! -f "$bundle/manifest" ]; then
+        echo "post-build: PRISME_APPS has $app but $bundle was not built" >&2
+        exit 1
+    fi
+    mkdir -p "$TARGET_DIR/usr/share/pr1sme/apps"
+    cp -a "$bundle" "$TARGET_DIR/usr/share/pr1sme/apps/"
+done
 # Files under /home/user belong to the user the launcher will run as (root for now).
 chmod 0755 "$TARGET_DIR/usr/sbin/pr1sme-session"
 # `reboot -s` must reach the kernel's USB-loading restart (package/pr1sme-reboot-usb): the

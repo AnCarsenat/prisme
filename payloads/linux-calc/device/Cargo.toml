@@ -17,6 +17,7 @@ prisme-fs = { workspace = true, features = ["std"] }
 prisme-hal-linux = { workspace = true }
 prisme-launcher = { workspace = true }
 prisme-python = { workspace = true, features = ["std"] }
+prisme-external = { workspace = true }
 
 [features]
 # Link Giac in (needs PRISME_GIAC_DIR, see crates/cas).

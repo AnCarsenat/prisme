@@ -1,0 +1,19 @@
+# Pr1sme custom app, manifest format 1 (payloads/linux-calc/apps/external/README.md).
+format=1
+name=Doom
+about=Freedoom on doomgeneric
+exec=pr1sme-doom
+args=-mb 16
+help=Esc menu  Enter fire  Space use  Alpha run  ( , strafe  Plot map
+icon=............
+icon=............
+icon=..########..
+icon=.#........#.
+icon=#..#....*..#
+icon=#.###..*.*.#
+icon=#..#....*..#
+icon=#....##....#
+icon=.#..#..#..#.
+icon=..##....##..
+icon=............
+icon=............

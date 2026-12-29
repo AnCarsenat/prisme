@@ -59,6 +59,9 @@ pub enum AppId {
     Matrix,
     Solve,
     Stats,
+    /// A custom app installed in `/home/user/apps` ([`prisme_external`]): its folder's
+    /// [`prisme_external::id_of`].
+    Custom(u32),
 }
 
 struct AppInfo {
@@ -88,6 +91,8 @@ const APPS: [AppInfo; 13] = [
 const CELL: i32 = 64;
 const COLS: usize = 5;
 const GRID_ROWS: i32 = 3;
+/// Cells on the home screen: the built-in apps, then the custom apps that fit.
+const CELLS: usize = COLS * GRID_ROWS as usize;
 const GRID_TOP: i32 = BAR_H;
 const GRID_BOTTOM: i32 = GRID_TOP + GRID_ROWS * CELL;
 
@@ -143,11 +148,20 @@ pub struct Launcher {
     recent: Vec<AppId>,
     /// Reset asked, waiting for OK.
     asking_reset: bool,
+    /// Custom apps installed (by folder name), after the built-in ones; none during an exam.
+    custom: Vec<prisme_external::Installed>,
 }
 
 impl Default for Launcher {
     fn default() -> Self {
-        Self { selected: 0, alpha: false, sort: Sort::Fixed, recent: Vec::new(), asking_reset: false }
+        Self {
+            selected: 0,
+            alpha: false,
+            sort: Sort::Fixed,
+            recent: Vec::new(),
+            asking_reset: false,
+            custom: Vec::new(),
+        }
     }
 }
 
@@ -157,7 +171,56 @@ impl Launcher {
     }
 
     pub fn selected(&self) -> AppId {
-        APPS[self.order()[self.selected]].id
+        self.id_at(self.order()[self.selected])
+    }
+
+    /// How many apps are on the home screen: the built-in ones and the custom ones that fit.
+    pub fn count(&self) -> usize {
+        (APPS.len() + self.custom.len()).min(CELLS)
+    }
+
+    /// The custom apps listed (installed and not hidden by an exam).
+    pub fn custom(&self) -> &[prisme_external::Installed] {
+        &self.custom
+    }
+
+    /// The custom apps found in `/home/user/apps` (none during an exam: they are hidden with
+    /// the home folder). Keeps the selection on the same app when it can.
+    pub fn set_custom(&mut self, list: Vec<prisme_external::Installed>) {
+        if list == self.custom {
+            return;
+        }
+        let was = self.selected();
+        self.custom = list;
+        let order = self.order();
+        self.selected = order.iter().position(|&j| self.id_at(j) == was).unwrap_or(0);
+    }
+
+    /// The app at index `j` (built-in apps first, then the custom ones).
+    fn id_at(&self, j: usize) -> AppId {
+        match APPS.get(j) {
+            Some(a) => a.id,
+            None => AppId::Custom(self.custom[j - APPS.len()].id()),
+        }
+    }
+
+    fn name_at(&self, j: usize) -> &str {
+        match APPS.get(j) {
+            Some(a) => a.name,
+            None => &self.custom[j - APPS.len()].manifest.name,
+        }
+    }
+
+    fn about_at(&self, j: usize) -> &str {
+        match APPS.get(j) {
+            Some(a) => a.about,
+            None => &self.custom[j - APPS.len()].manifest.about,
+        }
+    }
+
+    /// The custom app with launcher id `id`, if it is listed.
+    pub fn custom_app(&self, id: u32) -> Option<&prisme_external::Installed> {
+        self.custom.iter().find(|c| c.id() == id)
     }
 
     pub fn sort(&self) -> Sort {
@@ -166,11 +229,13 @@ impl Launcher {
 
     /// Indexes into `APPS`, in display order.
     fn order(&self) -> Vec<usize> {
-        let mut o: Vec<usize> = (0..APPS.len()).collect();
+        let mut o: Vec<usize> = (0..self.count()).collect();
         match self.sort {
             Sort::Fixed => {}
-            Sort::Alphabetical => o.sort_by_key(|&i| APPS[i].name),
-            Sort::Recent => o.sort_by_key(|&i| self.recent.iter().position(|r| *r == APPS[i].id).unwrap_or(usize::MAX)),
+            Sort::Alphabetical => o.sort_by(|&i, &j| self.name_at(i).cmp(self.name_at(j))),
+            Sort::Recent => {
+                o.sort_by_key(|&i| self.recent.iter().position(|r| *r == self.id_at(i)).unwrap_or(usize::MAX))
+            }
         }
         o
     }
@@ -205,7 +270,7 @@ impl Launcher {
             (false, 1) => {
                 let id = self.selected();
                 self.sort = self.sort.next();
-                self.selected = self.order().iter().position(|&j| APPS[j].id == id).unwrap_or(0);
+                self.selected = self.order().iter().position(|&j| self.id_at(j) == id).unwrap_or(0);
             }
             (false, 5) => return self.launch(self.selected),
             _ => return Action::None,
@@ -219,14 +284,14 @@ impl Launcher {
     }
 
     /// Which app cell is at (x, y), if any.
-    pub fn hit(x: u16, y: u16) -> Option<usize> {
+    pub fn hit(&self, x: u16, y: u16) -> Option<usize> {
         let (x, y) = (x as i32, y as i32);
         if !(GRID_TOP..GRID_BOTTOM).contains(&y) || x >= WIDTH as i32 {
             return None;
         }
         let i = ((y - GRID_TOP) / CELL) as usize * COLS + (x / CELL) as usize;
         // Position in display order.
-        (i < APPS.len()).then_some(i)
+        (i < self.count()).then_some(i)
     }
 
     pub fn handle(&mut self, ev: Event) -> Action {
@@ -241,7 +306,7 @@ impl Launcher {
                 if let Some(i) = softkeys::hit(x, y) {
                     return self.softkey(i);
                 }
-                match Self::hit(x, y) {
+                match self.hit(x, y) {
                     Some(i) if !self.asking_reset => self.launch(i),
                     _ => Action::None,
                 }
@@ -251,7 +316,7 @@ impl Launcher {
     }
 
     fn key(&mut self, key: Key) -> Action {
-        let n = APPS.len();
+        let n = self.count();
         if key == Key::Alpha {
             self.alpha = !self.alpha;
             return Action::None;
@@ -262,7 +327,7 @@ impl Launcher {
         if core::mem::take(&mut self.alpha) {
             // Alpha + letter: select the first app whose name starts with it.
             let Some(c) = key.alpha() else { return Action::None };
-            return match self.order().iter().position(|&j| APPS[j].name.starts_with(c)) {
+            return match self.order().iter().position(|&j| self.name_at(j).starts_with(c)) {
                 Some(j) if j != self.selected => {
                     self.selected = j;
                     Action::Redraw
@@ -307,10 +372,10 @@ impl Launcher {
         let order = self.order();
 
         let _center = TextStyleBuilder::new().alignment(Alignment::Center).baseline(Baseline::Top).build();
-        for (i, app) in order.iter().map(|&j| &APPS[j]).enumerate() {
+        for (i, &j) in order.iter().enumerate() {
             let at = Self::cell(i);
             let on = i == self.selected;
-            let blocked = sys.exam && exam_blocked(app.id, sys);
+            let blocked = sys.exam && exam_blocked(self.id_at(j), sys);
             let (ink, muted) = match (on, blocked) {
                 (true, _) => (t.sel_ink, t.sel_ink),
                 (false, true) => (t.hair, t.hair),
@@ -330,10 +395,17 @@ impl Launcher {
                     MonoTextStyle::new(LABEL, muted),
                 );
             }
-            icons::draw(fb, app.icon, at + Point::new((CELL - 12) / 2, 19), ink, t.accent);
+            let icon_at = at + Point::new((CELL - 12) / 2, 19);
+            match APPS.get(j) {
+                Some(app) => icons::draw(fb, app.icon, icon_at, ink, t.accent),
+                None => {
+                    prisme_external::draw_icon(fb, &self.custom[j - APPS.len()].manifest.icon, icon_at, ink, t.accent)
+                }
+            }
             let name = MonoTextStyle::new(BODY, ink);
-            let nx = CELL / 2 - prisme_ui::text_width(app.name, name) / 2;
-            prisme_ui::text(fb, app.name, at + Point::new(nx, 38), name);
+            let label = self.name_at(j);
+            let nx = CELL / 2 - prisme_ui::text_width(label, name) / 2;
+            prisme_ui::text(fb, label, at + Point::new(nx, 38), name);
         }
 
         // Hairline grid.
@@ -349,15 +421,15 @@ impl Launcher {
         }
 
         // Bottom line: what the selection is, and how to open things.
-        let app = &APPS[order[self.selected]];
+        let j = order[self.selected];
         let y = GRID_BOTTOM + 6;
-        let x = prisme_ui::text(fb, app.name, Point::new(6, y), MonoTextStyle::new(BODY, t.ink));
+        let x = prisme_ui::text(fb, self.name_at(j), Point::new(6, y), MonoTextStyle::new(BODY, t.ink));
         if !self.asking_reset {
             let about = MonoTextStyle::new(LABEL, t.muted);
-            prisme_ui::text(fb, app.about, Point::new(x + 6, y), about);
+            prisme_ui::text(fb, self.about_at(j), Point::new(x + 6, y), about);
         }
         let hint = if self.asking_reset {
-            format!("Reset {}? Its data is lost.", app.name)
+            format!("Reset {}? Its data is lost.", self.name_at(j))
         } else {
             format!("{}, 1-9 0 open", self.sort.name())
         };
@@ -413,6 +485,10 @@ fn info(id: AppId) -> &'static AppInfo {
 
 /// Blocked while exam mode is on (the list is shown in Settings > Exam).
 pub fn exam_blocked(id: AppId, sys: &System) -> bool {
+    // Custom apps: never (their files are hidden or erased with the home folder anyway).
+    if let AppId::Custom(_) = id {
+        return true;
+    }
     // Programs are Python: they are blocked with it.
     sys.exam_cfg.blocks(if id == AppId::Program { "Python" } else { info(id).name })
 }
@@ -455,6 +531,8 @@ pub fn open(id: AppId, fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> Box<dyn
         AppId::Matrix => Box::new(prisme_matrix::Matrices::new()),
         AppId::Solve => Box::new(prisme_solve::Solve::new()),
         AppId::Stats => Box::new(prisme_stats::Stats::new(fs.clone())),
+        // Opened by the host, which has the list of custom apps ([`Host::open`]).
+        AppId::Custom(_) => Box::new(Placeholder(info(AppId::About), "custom apps open from the home screen")),
     }
 }
 
@@ -496,6 +574,8 @@ pub struct Host {
     terminal: Option<prisme_hal::PtySpawn>,
     /// Shift+On asked "Turn the calculator off?" and waits for the answer.
     off_ask: bool,
+    /// Custom app folders already logged as not valid (each is logged once).
+    bad_apps: Vec<alloc::string::String>,
 }
 
 /// The question Shift+On asks before turning the calculator off. Pr1sme runs from RAM: a real
@@ -581,6 +661,7 @@ impl Host {
             restart: None,
             terminal: None,
             off_ask: false,
+            bad_apps: Vec::new(),
         };
         if !h.sys.exam {
             // A restart ends exam mode (ADR-0016): files an exam kept aside come back.
@@ -752,7 +833,14 @@ impl Host {
 
     /// Carry out `kill` requests, drop what exam mode blocks, publish the process list.
     fn sync(&mut self) {
+        let was_exam = self.was_exam;
         self.exam_transitions();
+        // The custom apps: looked for on the home screen and whenever exam mode changes; none
+        // during an exam (their files are hidden or erased with the home folder, and an app
+        // still listed would be refused anyway).
+        if self.app.is_none() || was_exam != self.was_exam {
+            self.refresh_custom();
+        }
         let kill = core::mem::take(&mut self.procs.borrow_mut().kill);
         self.background.retain(|k| !kill.contains(&k.pid));
         if self.app.is_some() && kill.contains(&self.fg.1) {
@@ -778,6 +866,34 @@ impl Host {
         }
         list.sort_by_key(|p| p.pid);
         self.procs.borrow_mut().list = list;
+    }
+
+    /// Look for custom apps again; drop kept ones that are gone (uninstalled, or hidden by an
+    /// exam).
+    fn refresh_custom(&mut self) {
+        let list = if self.sys.exam {
+            Vec::new()
+        } else {
+            let (ok, bad) = prisme_external::scan(&*self.fs.borrow());
+            for (folder, why) in bad {
+                if !self.bad_apps.contains(&folder) {
+                    self.log.push(format!("apps: {}/{folder} left out: {why}", prisme_external::APPS_DIR));
+                    self.bad_apps.push(folder);
+                }
+            }
+            ok
+        };
+        let listed = |id: &AppId| match id {
+            AppId::Custom(c) => list.iter().any(|a| a.id() == *c),
+            _ => true,
+        };
+        self.background.retain(|k| listed(&k.id));
+        if self.fg.0.is_some_and(|id| !listed(&id)) {
+            self.app = None;
+            self.fg = (None, 0);
+            self.toolbox = None;
+        }
+        self.home.set_custom(list);
     }
 
     /// The session's filesystem (tests; the Shell and Files see the same one).
@@ -926,6 +1042,26 @@ impl Host {
 
     /// Open an app: the kept one if it ran before (with its data), else a new one.
     pub fn open(&mut self, id: AppId) {
+        if let AppId::Custom(c) = id {
+            // Only a listed app, never during an exam (fail closed: not even a kept one).
+            let Some(inst) = self.home.custom_app(c).filter(|_| !self.sys.exam).cloned() else {
+                self.log.push("apps: a custom app was refused (not installed, or exam mode)".into());
+                return;
+            };
+            self.leave();
+            self.home.used(id);
+            if let Some(i) = self.background.iter().position(|k| k.id == id) {
+                let k = self.background.remove(i);
+                self.app = Some(k.app);
+                self.fg = (Some(id), k.pid);
+            } else {
+                self.app = Some(Box::new(prisme_external::ExternalApp::new(inst)));
+                let pid = self.pid();
+                self.fg = (Some(id), pid);
+            }
+            self.sync();
+            return;
+        }
         self.leave();
         self.home.used(id);
         if self.sys.exam && exam_blocked(id, &self.sys) {
