@@ -14,6 +14,8 @@ embedded-graphics = { workspace = true }
 prisme-calc = { workspace = true }
 prisme-cas = { workspace = true }
 prisme-cas-app = { workspace = true }
+# Custom apps (/home/user/apps): child processes drawing through a pipe.
+prisme-external = { workspace = true }
 prisme-graph = { workspace = true }
 prisme-matrix = { workspace = true }
 prisme-fs = { workspace = true }

@@ -82,7 +82,13 @@ pub fn abi() -> Option<u32> {
 #[repr(C)]
 struct RulesetAttr {
     handled_access_fs: u64,
+    /// Landlock 4+: TCP rights handled (so refused, none being granted).
+    handled_access_net: u64,
 }
+
+/// Landlock 4+: binding and connecting TCP sockets.
+const NET_BIND_TCP: u64 = 1 << 0;
+const NET_CONNECT_TCP: u64 = 1 << 1;
 
 #[repr(C, packed)]
 struct PathBeneath {
@@ -98,6 +104,9 @@ pub struct Grants {
     pub read: Vec<PathBuf>,
     /// Read and write single files (`/dev/null`).
     pub devices: Vec<PathBuf>,
+    /// Refuse TCP (binding and connecting) where Landlock can (version 4+); custom apps
+    /// (`prisme-external`). Python keeps its sockets.
+    pub no_network: bool,
 }
 
 /// The grants for a script whose home folder is `home`, run by `interpreter` (its path, if
@@ -116,7 +125,7 @@ pub fn grants(home: &Path, interpreter: Option<&Path>, extra: &[PathBuf], privat
     read.retain(|d| !private.iter().any(|p| p.starts_with(d)));
     read.dedup();
     let devices = ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"].iter().map(PathBuf::from).collect();
-    Grants { home: home.to_path_buf(), read, devices }
+    Grants { home: home.to_path_buf(), read, devices, no_network: false }
 }
 
 fn open_path(p: &Path) -> io::Result<File> {
@@ -154,16 +163,15 @@ fn add(ruleset: &OwnedFd, path: &Path, rights: u64, handled: u64) -> io::Result<
 pub fn ruleset(g: &Grants) -> io::Result<OwnedFd> {
     let abi = abi().ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))?;
     let handled = handled(abi);
-    let attr = RulesetAttr { handled_access_fs: handled };
-    // SAFETY: attr lives for the call.
-    let fd = unsafe {
-        libc::syscall(
-            SYS_LANDLOCK_CREATE_RULESET,
-            &attr as *const RulesetAttr,
-            core::mem::size_of::<RulesetAttr>(),
-            0u32,
-        )
+    let net = g.no_network && abi >= 4;
+    let attr = RulesetAttr {
+        handled_access_fs: handled,
+        handled_access_net: if net { NET_BIND_TCP | NET_CONNECT_TCP } else { 0 },
     };
+    // Versions before 4 know only the first field: give them its size.
+    let size = if net { core::mem::size_of::<RulesetAttr>() } else { core::mem::size_of::<u64>() };
+    // SAFETY: attr lives for the call, and is at least `size` bytes.
+    let fd = unsafe { libc::syscall(SYS_LANDLOCK_CREATE_RULESET, &attr as *const RulesetAttr, size, 0u32) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }

@@ -165,13 +165,13 @@ fn digits_open_directly_and_alpha_jumps_by_letter() {
 fn tap_opens_the_cell_under_the_finger() {
     let mut l = Launcher::new();
     assert_eq!(l.handle(tap(10, 90)), Action::Launch(AppId::Editor));
-    assert_eq!(Launcher::hit(10, 5), None, "top bar");
-    assert_eq!(Launcher::hit(300, 90), Some(9), "Program");
-    assert_eq!(Launcher::hit(10, 150), Some(10), "Matrices");
-    assert_eq!(Launcher::hit(100, 150), Some(11), "Solve");
-    assert_eq!(Launcher::hit(150, 150), Some(12), "Stats");
-    assert_eq!(Launcher::hit(200, 150), None, "empty cell");
-    assert_eq!(Launcher::hit(10, 220), None, "bottom line");
+    assert_eq!(Launcher::new().hit(10, 5), None, "top bar");
+    assert_eq!(Launcher::new().hit(300, 90), Some(9), "Program");
+    assert_eq!(Launcher::new().hit(10, 150), Some(10), "Matrices");
+    assert_eq!(Launcher::new().hit(100, 150), Some(11), "Solve");
+    assert_eq!(Launcher::new().hit(150, 150), Some(12), "Stats");
+    assert_eq!(Launcher::new().hit(200, 150), None, "empty cell");
+    assert_eq!(Launcher::new().hit(10, 220), None, "bottom line");
 }
 
 // ---- global behaviour, like the HP Prime ----
