@@ -6,13 +6,17 @@
 # on-chip RAM, the configuration block, the self-test, the DBBT, the BCH decoding (with bit errors),
 # HP's headers, the DCD under the ROM's rules, the copy across a bad block, the jump in the ROM's CPU
 # state, and the SRC/watchdog resets (QEMU models both; -no-reboot turns the reset into a stop, and
-# the monitor then reads the SRC's GPR9/GPR10 and the loader's breadcrumb).
+# the monitor then reads the SRC's GPR9/GPR10 and the loader's breadcrumb in SRC_GPR3..8). The boot
+# menu is the second stage (p1ld-menu): the first stage loads it from the chip into DRAM, runs its
+# DCD and checks its hash. The first stage's stack is painted before each run and its high-water
+# mark checked to stay inside its range (link.x: below 0x0090f760, as 4a's).
 #
 # The chips are synthetic (tools/g2/install make-test-chip: HP's documented FCB, DBBT and header
 # layout, a pattern, and a stand-in program at HP's entry, firmware/src/fake_hp.rs, which reports
 # the CPU state it was entered in and a checksum of the image the loader copied); the install images
 # are made by the real installer (prisme-g2-install images), the loader image is what the ROM would
-# load (IVT at 0x400, at 0x00907000).
+# load (IVT at 0x400, at 0x00907000, entry 0x009074c0). The RAM test's image (loader-ramtest.img,
+# try-loader.sh) and the boot menu's image started on its own (as the ROM would over USB) too.
 #
 # The production build (no qemu-test) is also started: with no NAND or keypad answering it must end
 # in the ROM's secondary boot (a reset), touching no register but the KPP pads' (logged by QEMU).
@@ -34,9 +38,11 @@ FWT=${CARGO_TARGET_DIR:-$FW/target}
 FWT_FW=${PRISME_FW_TARGET_DIR:-$FWT-fw}
 (cd "$FW" && CARGO_TARGET_DIR=$FWT_FW cargo build -q --release --locked --features qemu-test) || exit 1
 cp "$FWT_FW/armv7a-none-eabi/release/p1ld" "$D/p1ld-test.elf"
+cp "$FWT_FW/armv7a-none-eabi/release/p1ld-menu" "$D/menu-test.elf"
 cp "$FWT_FW/armv7a-none-eabi/release/fake-hp" "$D/fake-hp.elf"
 (cd "$FW" && CARGO_TARGET_DIR=$FWT_FW cargo build -q --release --locked) || exit 1
 cp "$FWT_FW/armv7a-none-eabi/release/p1ld" "$D/p1ld-hw.elf"
+cp "$FWT_FW/armv7a-none-eabi/release/p1ld-menu" "$D/menu-hw.elf"
 (cd "$ROOT" && cargo build -q --release --locked -p prisme-g2-install) || exit 1
 T=${CARGO_TARGET_DIR:-$ROOT/target}/release/prisme-g2-install
 
@@ -54,15 +60,35 @@ images() { # chip, out, loader, extra...
 chip A || exit 1
 chip B --bad-dcd-fw1 || exit 1
 chip C --bad-dcd-fw1 --bad-dcd-fw2 || exit 1
-images A iA "$D/p1ld-test.elf" || exit 1
-images B iB "$D/p1ld-test.elf" || exit 1
-images C iC "$D/p1ld-test.elf" || exit 1
-images A iR "$D/p1ld-test.elf" --hp-start rom || exit 1
+M=(--menu "$D/menu-test.elf")
+images A iA "$D/p1ld-test.elf" "${M[@]}" || exit 1
+images B iB "$D/p1ld-test.elf" "${M[@]}" || exit 1
+images C iC "$D/p1ld-test.elf" "${M[@]}" || exit 1
+images A iR "$D/p1ld-test.elf" "${M[@]}" --hp-start rom || exit 1
 # --menu-on-reset: QEMU's SRC_SRSR reads 0x1 after its reset (ipp_reset_b, as a power-on): a rule
 # that matches it stands for "RESET was pressed", one that does not for "On".
-images A iM "$D/p1ld-test.elf" --menu-on-reset srsr:1:1 || exit 1
-images A iN "$D/p1ld-test.elf" --menu-on-reset srsr:1:0 || exit 1
-images A iH "$D/p1ld-hw.elf" --allow-test-loader || exit 1
+images A iM "$D/p1ld-test.elf" "${M[@]}" --menu-on-reset srsr:1:1 || exit 1
+images A iN "$D/p1ld-test.elf" "${M[@]}" --menu-on-reset srsr:1:0 || exit 1
+images A iZ "$D/p1ld-test.elf" || exit 1
+images A iH "$D/p1ld-hw.elf" --menu "$D/menu-hw.elf" --allow-test-loader || exit 1
+grep -q "loader: 9 pages\|loader: [1-8] pages" "$D/iH.images.txt" &&
+    ok "the production first stage: $(grep -o 'loader: [0-9]* pages' "$D/iH.images.txt") (at most 9: one 18 KiB unit of the ROM's NAND load)" ||
+    bad "the production first stage is over 9 pages: $(grep 'loader:' "$D/iH.images.txt")"
+grep -q "the boot menu's image as the first stage loads it, from each of blocks 0..3" "$D/iA.images.txt" &&
+    ok "the installer loads the boot menu's image from each block as the first stage would (headers, Pr1sme's DCD, hash)" ||
+    bad "installer: the menu image"
+# A chip whose menu pages are another build's (the production menu in place of the test one): the
+# first stage must refuse it (its hash, or its size) and give the USB loading mode.
+python3 -I - "$D/iA.chip" "$D/iH.chip" "$D/iD.chip" <<'EOF2'
+import sys
+a = bytearray(open(sys.argv[1], 'rb').read())
+h = open(sys.argv[2], 'rb').read()
+for k in range(4):
+    for p in range(16, 64):
+        at = (k * 64 + p) * 2112
+        a[at:at + 2112] = h[at:at + 2112]
+open(sys.argv[3], 'wb').write(a)
+EOF2
 grep -q "the loader's own logic over that chip.*= tools/g2/layout's reading: yes" "$D/iA.images.txt" &&
     ok "the installer's checks of the installed chip pass (and the loader's logic, on the host, reads HP's image as the layout crate)" ||
     bad "installer checks"
@@ -92,15 +118,20 @@ open(sys.argv[2], 'wb').write(b)
 EOF
 
 # run NAME CHIP LOADER_IMG MATRIX_HEX STAYS FLAGS [SCRIPT [DUMP]]: QEMU, its console, then
-# the monitor reads GPR9, GPR10, the breadcrumb and SNVS_LPCR (if the guest reset or powered off
-# instead of exiting). SCRIPT: the boot menu's keys after the first matrix (comma-separated words,
+# the monitor reads GPR9, GPR10, the breadcrumb (SRC_GPR3..8), SNVS_LPCR and SRC_SCR, and saves the
+# first stage's stack (painted 0xa5 before the start) to NAME.stack (if the guest reset or powered
+# off instead of exiting). IMG_AT / ENTRY (environment): where the image goes and where the CPU
+# starts (default: the first stage, 0x00907000 / 0x009074c0). SCRIPT: the boot menu's keys after the first matrix (comma-separated words,
 # column | row << 8). DUMP=1: once the menu is shown, the monitor saves the framebuffer (DRAM
 # 0x8f000000, 300 KiB) to NAME.fb and QEMU's own screen to NAME.ppm, and the run ends there.
 run() {
     local name=$1 chipf=$2 img=$3 matrix=$4 stays=$5 flags=$6 script=${7:-} dump=${8:-0}
-    python3 -I - "$D" "$name" "$chipf" "$img" "$matrix" "$stays" "$flags" "$script" "$dump" <<'EOF'
+    python3 -I - "$D" "$name" "$chipf" "$img" "$matrix" "$stays" "$flags" "$script" "$dump" "${IMG_AT:-0x00907000}" "${ENTRY:-0x009074c0}" <<'EOF'
 import os, re, socket, struct, subprocess, sys, time
-d, name, chipf, img, matrix, stays, flags, script, dump = sys.argv[1:10]
+d, name, chipf, img, matrix, stays, flags, script, dump, img_at, entry = sys.argv[1:12]
+paint = os.path.join(d, 'stack-paint.bin')
+if not os.path.exists(paint):
+    open(paint, 'wb').write(b'\xa5' * (0x0090f760 - 0x0090b800))
 mb = os.path.join(d, name + '.mb')
 keys = [int(k, 0) for k in script.split(',') if k]
 open(mb, 'wb').write(b'KEYS' + bytes.fromhex(matrix) + struct.pack('<III', int(stays), int(flags), 80 * 64)
@@ -111,11 +142,12 @@ args = ['qemu-system-arm', '-M', 'mcimx6ul-evk', '-m', '512M', '-display', 'none
         '-no-reboot', '-no-shutdown', '-monitor', 'unix:%s,server=on,wait=off' % mon,
         '-semihosting-config', 'enable=on,target=native',
         '-d', 'unimp,guest_errors', '-D', os.path.join(d, name + '.unimp'),
-        '-device', 'loader,file=%s,addr=0x00907000,force-raw=on' % img,
+        '-device', 'loader,file=%s,addr=0x0090b800,force-raw=on' % paint,
+        '-device', 'loader,file=%s,addr=%s,force-raw=on' % (img, img_at),
         '-device', 'loader,file=%s,addr=0x87f00000,force-raw=on' % mb]
 if chipf != '-':
     args += ['-device', 'loader,file=%s,addr=0x88000000,force-raw=on' % chipf]
-args += ['-device', 'loader,addr=0x00907800,cpu-num=0']
+args += ['-device', 'loader,addr=%s,cpu-num=0' % entry]
 p = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
 def monitor(cmds):
     s = socket.socket(socket.AF_UNIX)
@@ -164,8 +196,10 @@ while state == 'timeout' and time.time() - t0 < 60:
 res = open(os.path.join(d, name + '.result'), 'w')
 res.write('state=%s\n' % state)
 if state == 'reset':
-    out = monitor(['xp /1wx 0x020d8040', 'xp /1wx 0x020d8044', 'xp /8wx 0x00918000', 'xp /1wx 0x020cc038',
-                   'xp /1wx 0x020d8000'])
+    out = monitor(['xp /1wx 0x020d8040', 'xp /1wx 0x020d8044', 'xp /6wx 0x020d8028', 'xp /1wx 0x020cc038',
+                   'xp /1wx 0x020d8000',
+                   'pmemsave 0x0090b800 %d "%s"' % (0x0090f760 - 0x0090b800, os.path.join(d, name + '.stack'))])
+    time.sleep(0.5)
     words = []
     for line in re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', out).splitlines():
         if re.match(r'^[0-9a-f]{8,16}: 0x', line):
@@ -182,7 +216,27 @@ p.wait()
 EOF
 }
 res() { grep "^$2=" "$D/$1.result" | cut -d= -f2-; }
-word() { res "$1" words | awk -v i="$2" '{print $i}'; } # 1: GPR9, 2: GPR10, 3..10: breadcrumb, 11: SNVS_LPCR, 12: SRC_SCR
+word() { res "$1" words | awk -v i="$2" '{print $i}'; } # 1: GPR9, 2: GPR10, 3..8: breadcrumb (step, choice, error, keys, GPR10 at entry, SCTLR), 9: SNVS_LPCR, 10: SRC_SCR
+# The first stage's stack: bytes used (from its top, 0x0090f760, down to the lowest byte that is
+# no longer the paint), of the 16224 bytes from 0x0090b800.
+stack_used() { python3 -I -c "
+import sys
+b = open(sys.argv[1], 'rb').read()
+i = next((k for k, x in enumerate(b) if x != 0xa5), len(b))
+print(len(b) - i)" "$D/$1.stack"; }
+stack_ok() { # name: the stack stayed inside its range, at least 1 KiB never touched
+    local u; u=$(stack_used "$1")
+    [ "$u" -le $((0x0090f760 - 0x0090b800 - 1024)) ] && ok "  the first stage's stack: $u bytes used, inside 0x0090b800..0x0090f760" ||
+        bad "  the first stage's stack: $u bytes, past its range"
+}
+step() { printf '0x5031%04x' "$1"; }
+secondary() { # name, what
+    local n=$1 what=$2
+    local g10; g10=$(word "$n" 2)
+    [ "$(res "$n" state)" = reset ] && [ $((g10 & (1 << 30))) != 0 ] && [ $((g10 & (1 << 28))) = 0 ] &&
+        ok "$what: the ROM's secondary boot (warm reset, SRC_GPR10 = $g10, bit 30)" ||
+        { bad "$what: state $(res "$n" state) GPR10 $g10"; console "$n"; }
+}
 console() { tr -d '\r' < "$D/$1.console"; }
 
 # Matrices: per column (0..7), the rows down. 1 = row 5 col 5, 2 = row 6 col 7, 3 = row 6 col 6.
@@ -222,29 +276,34 @@ echo "== USB loading mode"
 for k in 2; do
     m=$K2
     run "u$k" "$D/iA.chip" "$D/iA/loader.img" "$m" 0 0
-    g9=$(word "u$k" 1); g10=$(word "u$k" 2); step=$(word "u$k" 4); choice=$(word "u$k" 5)
+    g9=$(word "u$k" 1); g10=$(word "u$k" 2); step=$(word "u$k" 3); choice=$(word "u$k" 4)
     [ "$(res "u$k" state)" = reset ] && [ "$g9" = 0x00000020 ] && [ $((g10 & (1 << 28))) != 0 ] && [ $((g10 & (1 << 30))) = 0 ] &&
         ok "key $k: warm reset with SRC_GPR9 = $g9, SRC_GPR10 = $g10 (bit 28: the ROM's serial downloader)" ||
         { bad "key $k: state $(res "u$k" state) GPR9 $g9 GPR10 $g10"; console "u$k"; }
-    [ "$step" = 0x00000003 ] && ! console "u$k" | grep -q "self-test" && ok "key $k: no NAND read before the USB mode (breadcrumb step $step, choice $choice)" || bad "key $k breadcrumb $step"
+    [ "$step" = "$(step 3)" ] && [ "$choice" = 0x00000003 ] && ! console "u$k" | grep -q "self-test" &&
+        ok "key $k: no NAND read before the USB mode (breadcrumb in SRC_GPR3/4: step $step, choice $choice)" || bad "key $k breadcrumb $step $choice"
+    stack_ok "u$k"
 done
 
 echo "== the boot menu (phase 4b)"
 GOLDEN=$ROOT/platform/g2-loader/tests/golden/menu.png
 run mshow "$D/iA.chip" "$D/iA/loader.img" "$K3" 4 0 "" 1
-[ "$(res mshow state)" = dumped ] && console mshow | grep -q "key 3: the boot menu" && ! console mshow | grep -q "self-test" &&
-    ok "key 3: the boot menu shown (Pr1sme's DRAM set-up, the display), no NAND read" || { bad "menu shown: $(res mshow state)"; console mshow; }
+[ "$(res mshow state)" = dumped ] && console mshow | grep -q "key 3: the boot menu" && console mshow | grep -q "self-test ok" &&
+    console mshow | grep -q "menu image loaded, starting it" && console mshow | grep -q "menu image running" &&
+    ! console mshow | grep -q "HP firmware" &&
+    ok "key 3: the first stage proves its reader, loads the boot menu's image (its DCD, Pr1sme's DRAM set-up) into DRAM, checks it, starts it; the menu shown; none of HP's images read" ||
+    { bad "menu shown: $(res mshow state)"; console mshow; }
 d=$(python3 -I "$ROOT/tools/g2/install/tests/fb-vs-png.py" "$D/mshow.fb" "$GOLDEN") &&
     ok "the framebuffer the loader drew on QEMU is the golden image, pixel for pixel (platform/g2-loader/tests/golden/menu.png)" ||
     bad "framebuffer vs golden: $d"
 [ -s "$D/mshow.ppm" ] && ok "QEMU's screen dump taken ($(head -c 15 "$D/mshow.ppm" | tr '\n' ' '))" || echo "note  no QEMU screen dump"
 
 run mhp "$D/iA.chip" "$D/iA/loader.img" "$K3" 4 0 "$S_1"
-g9=$(word mhp 1); g10=$(word mhp 2); scr=$(word mhp 12)
+g9=$(word mhp 1); g10=$(word mhp 2); scr=$(word mhp 10)
 [ "$(res mhp state)" = reset ] && [ "$g9" = 0x50483150 ] && [ $((g10 & (5 << 28))) = 0 ] && [ $((scr & 1)) = 0 ] &&
     ok "menu, 1 (the 3 held at RESET ignored): HP once in SRC_GPR9 ($g9), GPR10 bits 28/30 clear, a cold reset (SRC_SCR $scr)" ||
     { bad "menu 1: state $(res mhp state) GPR9 $g9 GPR10 $g10 SCR $scr"; console mhp; }
-console mhp | grep -q "menu: HP OS" && ! console mhp | grep -q "self-test" && ok "  no NAND read and no HP DCD before that reset" || bad "menu 1 console"
+console mhp | grep -q "menu: HP OS" && ! console mhp | grep -q "HP firmware" && ok "  none of HP's images read, no HP DCD before that reset" || bad "menu 1 console"
 run mhp2 "$D/iA.chip" "$D/iA/loader.img" "$K3" 0 8
 console mhp2 | grep -q "HP once (chosen in the menu)" && console mhp2 | grep -q "FAKE-HP: .* sum=$(sum A fw1)" && ! console mhp2 | grep -q "boot menu" &&
     ok "after that reset (\"HP once\" in GPR9, 3 still held): HP at once, the keys and the menu not consulted" || { bad "HP once"; console mhp2; }
@@ -252,11 +311,12 @@ run mu "$D/iA.chip" "$D/iA/loader.img" "$K3" 4 0 "$S_DOWN,$S_DOWN,$S_ENTER"
 g9=$(word mu 1); g10=$(word mu 2)
 [ "$(res mu state)" = reset ] && [ "$g9" = 0x00000020 ] && [ $((g10 & (1 << 28))) != 0 ] && console mu | grep -q "menu: USB loading mode" &&
     ok "menu, Down Down Enter: USB loading mode (GPR9 $g9, GPR10 $g10)" || { bad "menu USB: $(res mu state) $g9 $g10"; console mu; }
+stack_ok mu
 run mp "$D/iA.chip" "$D/iA/loader.img" "$K3" 4 0 "$S_UP,$S_UP,$S_DOWN,$S_2"
 [ "$(res mp state)" = reset ] && [ "$(word mp 1)" = 0x00000020 ] && ok "menu, Up Up Down then 2 (Pr1sme): USB loading mode, Pr1sme comes from the computer" ||
     { bad "menu Pr1sme"; console mp; }
 run moff "$D/iA.chip" "$D/iA/loader.img" "$K3" 4 0 "$S_4"
-lpcr=$(word moff 11)
+lpcr=$(word moff 9)
 console moff | grep -q "menu: power off" && [ $((lpcr & 0x60)) = $((0x60)) ] &&
     ok "menu, 4: power off, SNVS_LPCR = $lpcr (DP_EN | TOP), QEMU state $(res moff state)" || { bad "power off: LPCR $lpcr state $(res moff state)"; console moff; }
 run mo "$D/iM.chip" "$D/iM/loader.img" $NONE 1 0 "$S_ENTER"
@@ -269,20 +329,48 @@ run ms "$D/iM.chip" "$D/iM/loader.img" "$SYMB" 0 0
 console ms | grep -q "FAKE-HP: .* sum=$(sum A fw1)" && ! console ms | grep -q "menu" &&
     ok "--menu-on-reset, Symb held (HP's own key): HP at once, never the menu" || { bad "menu on reset, Symb"; console ms; }
 
+run mz "$D/iZ.chip" "$D/iZ/loader.img" "$K3" 0 0
+[ "$(res mz state)" = reset ] && [ "$(word mz 1)" = 0x00000020 ] && [ "$(word mz 5)" = 0x00000011 ] && ! console mz | grep -q "self-test" &&
+    ok "installed without a menu image: 3 gives the USB loading mode at once, as in 4a (error 0x11), no NAND read" ||
+    { bad "no menu image: $(res mz words)"; console mz; }
+run md "$D/iD.chip" "$D/iA/loader.img" "$K3" 0 0
+[ "$(res md state)" = reset ] && [ "$(word md 1)" = 0x00000020 ] && [ "$(word md 5)" = 0x00000077 ] &&
+    console md | grep -q "menu image refused" && ! console md | grep -q "menu image running" &&
+    ok "another build's menu image in the chip: refused (not the one the configuration names), never started: USB loading mode (error 0x77)" ||
+    { bad "foreign menu image: $(res md words)"; console md; }
+
+echo "== the boot menu's image on its own (as try-loader.sh sends it: the ROM starts it at its entry)"
+IMG_AT=0x8e000000 ENTRY=0x8e000800 run mram - "$D/iA/menu.img" "$K3" 4 0 "" 1
+[ "$(res mram state)" = dumped ] && console mram | grep -q "menu image running" &&
+    d=$(python3 -I "$ROOT/tools/g2/install/tests/fb-vs-png.py" "$D/mram.fb" "$GOLDEN") &&
+    ok "started on its own, the menu draws the golden image too" || { bad "menu on its own: $(res mram state) $d"; console mram; }
+IMG_AT=0x8e000000 ENTRY=0x8e000800 run mram2 - "$D/iA/menu.img" "$K3" 4 0 "$S_DOWN,$S_DOWN,$S_ENTER"
+[ "$(res mram2 state)" = reset ] && [ "$(word mram2 1)" = 0x00000020 ] && ok "  and its USB loading mode" || { bad "menu on its own, USB"; console mram2; }
+
+echo "== the RAM test's image (try-loader.sh: the first stage over USB, the NAND as HP left it)"
+run r1 "$D/A/nand-raw.bin" "$D/iA/loader-ramtest.img" $NONE 0 0
+console r1 | grep -q "self-test ok" && console r1 | grep -q "FAKE-HP: .* sum=$(sum A fw1)" &&
+    ok "no key: the reader proven on HP's firmware 1 (the loader is not in that NAND), HP started" || { bad "RAM test, HP"; console r1; }
+run r3 "$D/A/nand-raw.bin" "$D/iA/loader-ramtest.img" "$K3" 0 0
+[ "$(res r3 state)" = reset ] && [ "$(word r3 1)" = 0x00000020 ] && [ "$(word r3 5)" = 0x00000012 ] &&
+    ok "3 held: no menu image in that NAND: USB loading mode (error 0x12); the menu is tested on its own" || { bad "RAM test, 3"; console r3; }
+run rc "$D/C/nand-raw.bin" "$D/iC/loader-ramtest.img" $NONE 0 0
+[ "$(res rc state)" = reset ] && [ "$(word rc 1)" = 0x00000020 ] && [ "$(word rc 3)" = "$(step 3)" ] &&
+    console rc | grep -q "HP firmware 2 refused" &&
+    ok "both of HP's images refused in a RAM test: the USB loading mode, not the ROM's secondary boot (which would start HP and hide the breadcrumb)" ||
+    { bad "RAM test fallback: $(res rc words)"; console rc; }
+run r0 "$D/A/nand-raw.bin" "$D/iA/loader.img" $NONE 0 0
+console r0 | grep -q "self-test failed" && secondary r0 "the install image (no RAM-test flag) over a NAND without it: the self-test fails" ||
+    { bad "install image in RAM"; console r0; }
+
 echo "== fallbacks"
 run f1 "$D/iB.chip" "$D/iB/loader.img" $NONE 0 0
 console f1 | grep -q "HP firmware 1 refused" && console f1 | grep -q "FAKE-HP: .* sum=$(sum B fw2)" &&
     ok "firmware 1's DCD writes the SRC: refused before any of it runs; HP's firmware 2 started (checksum $(sum B fw2))" ||
     { bad "fw1 DCD fallback"; console f1; }
-secondary() { # name, what
-    local n=$1 what=$2
-    local g10; g10=$(word "$n" 2)
-    [ "$(res "$n" state)" = reset ] && [ $((g10 & (1 << 30))) != 0 ] && [ $((g10 & (1 << 28))) = 0 ] &&
-        ok "$what: the ROM's secondary boot (warm reset, SRC_GPR10 = $g10, bit 30)" ||
-        { bad "$what: state $(res "$n" state) GPR10 $g10"; console "$n"; }
-}
 run f2 "$D/iC.chip" "$D/iC/loader.img" $NONE 0 0
 secondary f2 "both of HP's images refused"
+stack_ok f2
 run f3 "$D/iC.chip" "$D/iC/loader.img" $NONE 0 1
 g10=$(word f3 2)
 [ "$(res f3 state)" = reset ] && [ $((g10 & (1 << 28))) != 0 ] && [ $((g10 & (1 << 30))) = 0 ] &&
@@ -293,7 +381,7 @@ secondary f4 "a NAND controller that does not answer"
 run f5 "$D/iX.chip" "$D/iA/loader.img" $NONE 0 0
 console f5 | grep -q "self-test failed" && secondary f5 "the loader's own pages unreadable (self-test)" || bad "self-test failure"
 run f6 "$D/iA.chip" "$D/iA/loader.img" $NONE 0 2
-console f6 | grep -q "CPU exception" && [ "$(word f6 6)" = 0x000000e0 ] && secondary f6 "a CPU exception (undefined instruction)" ||
+console f6 | grep -q "CPU exception" && [ "$(word f6 5)" = 0x000000e0 ] && secondary f6 "a CPU exception (undefined instruction)" ||
     { bad "exception"; console f6; }
 run f7 "$D/iR.chip" "$D/iR/loader.img" $NONE 0 0
 console f7 | grep -q "configured for the ROM's start" && ! console f7 | grep -q "self-test" &&
@@ -305,8 +393,8 @@ console f8 | grep -q "FAKE-HP: .* sum=$(sum A fw1)" && ok "--hp-start rom, the s
 echo "== the production build (QEMU maps no KPP: its first keypad access faults)"
 run h1 - "$D/iH/loader.img" $NONE 0 0
 secondary h1 "production build: the fault caught by the loader's vectors"
-[ "$(word h1 3)" = 0x444c3150 ] && [ "$(word h1 4)" = 0x0000000a ] && [ "$(word h1 6)" = 0x000000e0 ] &&
-    ok "its breadcrumb at 0x00918000: P1LD, step 10 (secondary boot), error 0xe0 (CPU exception)" || bad "breadcrumb $(res h1 words)"
+[ "$(word h1 3)" = "$(step 10)" ] && [ "$(word h1 5)" = 0x000000e0 ] && [ "$(word h1 8)" != 0x00000000 ] &&
+    ok "its breadcrumb in SRC_GPR3..8: \"P1\" step 10 (secondary boot), error 0xe0 (CPU exception), the ROM's SCTLR $(word h1 8)" || bad "breadcrumb $(res h1 words)"
 offs=$(sed -n 's/^iomuxc: unimplemented device \(read \|write\) *(size 4, offset 0x\([0-9a-f]*\).*/\2/p' "$D/h1.unimp" | sort -u | tr '\n' ' ')
 want=$(python3 -I -c "print(' '.join(sorted({'%03x' % o for p in [(0xc8,0x354,0x5c4),(0xcc,0x358,0x5d4),(0xd0,0x35c,0x5c8),(0xd4,0x360,0x5d8),(0xd8,0x364,0x5cc)] + [(0xdc+4*i,0x368+4*i,0) for i in range(10)] for o in p if o})) + ' ')")
 other=$(grep -vc "^iomuxc: unimplemented device" "$D/h1.unimp" || true)

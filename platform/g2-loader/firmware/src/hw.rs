@@ -1,16 +1,19 @@
-//! The loader's hardware: every register it writes goes through [`w32`] / [`w16`] and the
-//! [`Reg`] enum, whose addresses are `prisme_g2_loader::regs` (the documented list);
-//! HP's DCD through [`SocBus`] (only [`dcd::allowed`] addresses) and the copy of HP's image
-//! through [`SocBus::copy_to`] (only DRAM). `tools/g2/check` (`check_loader_source`) holds this
-//! file to that: `write_volatile` appears in those functions and the breadcrumb only.
+//! The loader's hardware, both stages' (the first stage `main.rs`, the boot menu `menu_main.rs`):
+//! every register it writes goes through [`w32`] / [`w16`] and the [`Reg`] enum, whose addresses
+//! are `prisme_g2_loader::regs` (the documented list), the breadcrumb included (`SRC_GPR3..8`);
+//! the DCDs (HP's, and the menu image's: Pr1sme's DRAM set-up) through [`SocBus`] (only
+//! [`dcd::allowed`] addresses) and the copy of an image through [`SocBus::copy_to`] (only DRAM).
+//! `tools/g2/check` (`check_loader_source`) holds this file to that: `write_volatile` appears in
+//! those functions only.
 //!
 //! Untested on hardware: the KPP scan and the GPMI reads below are written from the i.MX6ULL
 //! reference manual's register descriptions and Linux's drivers (`imx_keypad.c`,
 //! `gpmi-nand`), not run on a G2 yet. The loader proves its NAND reader before trusting it
 //! (`boot::self_test`: its own first page read back through it), and every wait is bounded.
-//! (Phase 4a has since worked on the owner's G2.) Phase 4b's display code (Pr1sme's DCD, the
-//! clocks, the panel over its bus, the LCDIF, the backlight, power-off) is untested on hardware:
-//! it plays back `prisme_g2_loader::display`'s values, those of Pr1sme's Linux on the G2.
+//! (Phase 4a has since worked on the owner's G2.) Untested on hardware: the GPMI start-up (only
+//! when the ROM left the GPMI off: a RAM test), and phase 4b's display code (the clocks, the
+//! panel over its bus, the LCDIF, the backlight, power-off), which plays back
+//! `prisme_g2_loader::display`'s values, those of Pr1sme's Linux on the G2.
 
 use core::ptr::{read_volatile, write_volatile};
 
@@ -35,12 +38,23 @@ pub enum Reg {
     KppKddr,
     KppKpdr,
     GpmiCtrl0,
+    GpmiCtrl0Clr,
+    GpmiTiming0,
+    GpmiTiming1,
     GpmiCtrl1Set,
     GpmiCtrl1Clr,
     GpmiEccctrlSet,
     GpmiEccctrlClr,
     GpmiData,
     SrcScr,
+    /// Breadcrumb word `i` (`regs::CRUMB_GPRS`: SRC_GPR3..SRC_GPR8).
+    Crumb(usize),
+    // The GPMI start-up (only when the ROM left the GPMI off: a RAM test).
+    CcmCcgr0,
+    CcmCcgr4,
+    /// NAND pad `i`: its mux, its pad control.
+    NandPadMux(usize),
+    NandPadCtl(usize),
     SrcGpr9,
     SrcGpr10,
     Wdog1Wcr,
@@ -73,6 +87,9 @@ pub enum Reg {
 }
 
 impl Reg {
+    // Inlined: every write of a constant register becomes one store to a constant address (no
+    // table of all the registers in the image).
+    #[inline(always)]
     fn addr(self) -> usize {
         (match self {
             Reg::CcmCcgr5 => regs::CCM_CCGR5,
@@ -83,12 +100,20 @@ impl Reg {
             Reg::KppKddr => regs::KPP_KDDR,
             Reg::KppKpdr => regs::KPP_KPDR,
             Reg::GpmiCtrl0 => regs::GPMI_CTRL0,
+            Reg::GpmiCtrl0Clr => regs::GPMI_CTRL0_CLR,
+            Reg::GpmiTiming0 => regs::GPMI_TIMING0,
+            Reg::GpmiTiming1 => regs::GPMI_TIMING1,
             Reg::GpmiCtrl1Set => regs::GPMI_CTRL1_SET,
             Reg::GpmiCtrl1Clr => regs::GPMI_CTRL1_CLR,
             Reg::GpmiEccctrlSet => regs::GPMI_ECCCTRL_SET,
             Reg::GpmiEccctrlClr => regs::GPMI_ECCCTRL_CLR,
             Reg::GpmiData => regs::GPMI_DATA,
             Reg::SrcScr => regs::SRC_SCR,
+            Reg::Crumb(i) => regs::CRUMB_GPRS[i],
+            Reg::CcmCcgr0 => regs::CCM_CCGR0,
+            Reg::CcmCcgr4 => regs::CCM_CCGR4,
+            Reg::NandPadMux(i) => regs::IOMUXC + regs::NAND_PAD_MUX + 4 * (i as u32 & 15),
+            Reg::NandPadCtl(i) => regs::IOMUXC + regs::NAND_PAD_CTL + 4 * (i as u32 & 15),
             Reg::SrcGpr9 => regs::SRC_GPR9,
             Reg::SrcGpr10 => regs::SRC_GPR10,
             Reg::Wdog1Wcr => regs::WDOG1_WCR,
@@ -120,14 +145,14 @@ impl Reg {
 }
 
 /// Writes a 32-bit register of the list.
-#[inline(never)]
+#[inline(always)]
 pub fn w32(r: Reg, v: u32) {
     // SAFETY: a documented i.MX6ULL register of the list (`Reg`); the loader runs alone.
     unsafe { write_volatile(r.addr() as *mut u32, v) }
 }
 
 /// Writes a 16-bit register of the list (KPP, WDOG).
-#[inline(never)]
+#[inline(always)]
 pub fn w16(r: Reg, v: u16) {
     // SAFETY: as `w32`.
     unsafe { write_volatile(r.addr() as *mut u16, v) }
@@ -158,31 +183,70 @@ pub fn spin(n: u32) {
     }
 }
 
-// --- The breadcrumb: why the loader did what it did, for the facts step -----------------------
+// --- The breadcrumb: why the loader did what it did ------------------------------------------------
 
-/// Where the loader leaves its breadcrumb (on-chip RAM, outside its image and stack): magic
-/// `P1LD`, then the step, the choice, the error, the block the self-test found, the entry.
-/// Read after a reset with U-Boot's `md.l 0x00918000 8` (`tools/g2/facts`), if the on-chip RAM
-/// survived (H3). Not at the top of the on-chip RAM: U-Boot keeps its early stack and global data
-/// there.
-pub const CRUMB: usize = 0x0091_8000;
-
-/// Breadcrumb word indices.
+/// The breadcrumb: six words in `SRC_GPR3..SRC_GPR8` (`regs::CRUMB_GPRS`), which survive a warm
+/// reset and which neither the ROM nor U-Boot use on the i.MX6ULL. Read after a hang with
+/// `tools/g2/install/read-crumbs.sh` (the pad short and RESET, then the ROM's serial downloader
+/// reads them over USB), if RESET is a warm reset (H1); or after a RAM boot by `tools/g2/facts`.
+/// (Phases 4a and 4b kept it in the on-chip RAM at 0x00918000, under the ROM's own MMU table
+/// area, where it could not be read back.)
 pub mod crumb {
-    pub const MAGIC: usize = 0;
-    pub const STEP: usize = 1;
-    pub const CHOICE: usize = 2;
-    pub const ERROR: usize = 3;
-    pub const SELF_TEST: usize = 4;
-    pub const ENTRY: usize = 5;
-    pub const GPR10_AT_ENTRY: usize = 6;
-    pub const KEYS: usize = 7;
+    /// `"P1"` in bits 16..31 ([`MAGIC`]), the step in bits 0..7 (`step`).
+    pub const STEP: usize = 0;
+    /// The choice made from the keys (1 HP, 2 HP after 1 is up, 3 USB, 4 menu, 6 menu by the
+    /// `--menu-on-reset` rule).
+    pub const CHOICE: usize = 1;
+    /// The last error code (below 0x100), or 0x100 | the block where the self-test found the
+    /// loader (the NAND reader proven, no error since).
+    pub const ERROR: usize = 2;
+    /// The keys seen (columns 4..7 of the matrix).
+    pub const KEYS: usize = 3;
+    /// SRC_GPR10 at entry (bit 30: the ROM's secondary boot came back).
+    pub const GPR10_AT_ENTRY: usize = 4;
+    /// SCTLR at entry: the ROM's (MMU bit 0, data cache bit 2, instruction cache bit 12).
+    pub const SCTLR: usize = 5;
+    /// `"P1"`.
+    pub const MAGIC: u32 = 0x5031 << 16;
+}
+
+/// Breadcrumb steps (both stages).
+pub mod step {
+    pub const START: u32 = 1;
+    pub const KEYS: u32 = 2;
+    pub const USB: u32 = 3;
+    pub const CONFIG: u32 = 4;
+    pub const SELF_TEST: u32 = 5;
+    pub const DBBT: u32 = 6;
+    pub const FW1: u32 = 7;
+    pub const FW2: u32 = 8;
+    pub const JUMP: u32 = 9;
+    pub const SECONDARY: u32 = 10;
+    pub const EXCEPTION: u32 = 11;
+    pub const MENU: u32 = 12;
+    pub const HP_ONCE: u32 = 13;
+    pub const POWER_OFF: u32 = 14;
+    pub const MENU_JUMP: u32 = 15;
+    /// The menu image (second stage) running, and its display on.
+    pub const MENU_RUN: u32 = 16;
+    pub const MENU_SHOWN: u32 = 17;
 }
 
 /// Records one breadcrumb word.
 pub fn crumb(word: usize, v: u32) {
-    // SAFETY: the breadcrumb area of the on-chip RAM, owned by the loader (link.x).
-    unsafe { write_volatile((CRUMB + 4 * word) as *mut u32, v) }
+    w32(Reg::Crumb(word), v);
+}
+
+/// The step, with the magic.
+pub fn crumb_step(step: u32) {
+    crumb(crumb::STEP, crumb::MAGIC | step);
+}
+
+/// All six words to zero.
+pub fn crumbs_clear() {
+    for w in 0..regs::CRUMB_GPRS.len() {
+        crumb(w, 0);
+    }
 }
 
 // --- KPP: the keypad -----------------------------------------------------------------------------
@@ -287,8 +351,10 @@ const CTRL1_DEV_RESET: u32 = 1 << 3; // 1 = write-protect pin released
 const ECCCTRL_ENABLE: u32 = 1 << 12;
 const STAT_FIFO_EMPTY: u32 = 1 << 2;
 const STAT_READY_CS0: u32 = 1 << 24;
-/// CCM_CCGR4: the GPMI's clocks (gpmi_bch_apb, gpmi_bch, gpmi_io, gpmi_apb: bits 24..31).
-const CCM_CCGR4: u32 = 0x020C_4078;
+const CTRL0_SFTRST: u32 = 1 << 31;
+const CTRL0_CLKGATE: u32 = 1 << 30;
+const CTRL1_GPMI_MODE: u32 = 1 << 0;
+const CTRL1_ATA_IRQRDY_POLARITY: u32 = 1 << 2;
 
 /// The only NAND commands the loader can send.
 #[derive(Clone, Copy)]
@@ -322,12 +388,49 @@ fn wait_idle() -> bool {
     (0..TIMEOUT).any(|_| r32(regs::GPMI_CTRL0) & CTRL0_RUN == 0)
 }
 
+/// Whether the ROM left the GPMI running (its NAND boot, which uses the APBH-DMA): its clocks and
+/// its bus's on, out of reset. Its registers are read only once its clocks are known to be on.
+fn gpmi_running() -> bool {
+    let g = r32(regs::CCM_CCGR4) >> 24;
+    (0..4).all(|k| (g >> (2 * k)) & 3 != 0)
+        && r32(regs::CCM_CCGR0) & regs::CCGR0_APBHDMA != 0
+        && r32(regs::GPMI_CTRL0) & (CTRL0_SFTRST | CTRL0_CLKGATE) == 0
+}
+
+/// The GPMI start-up, for a loader the ROM did not start from NAND (a RAM test,
+/// `tools/g2/install/try-loader.sh`): clocks on, the NAND pads to the GPMI (the backup kit's
+/// settings), the controller out of reset (U-Boot `mxs_reset_block`'s clears), NAND mode with
+/// ready active high, slow timing. The write-protect pin stays asserted (DEV_RESET clear).
+/// Nothing of it runs after the ROM's NAND boot.
+fn gpmi_start() -> bool {
+    w32(Reg::CcmCcgr0, r32(regs::CCM_CCGR0) | regs::CCGR0_APBHDMA);
+    w32(Reg::CcmCcgr4, r32(regs::CCM_CCGR4) | regs::CCGR4_GPMI);
+    for i in 0..regs::NAND_PADS {
+        let v = if i == regs::NAND_PAD_READY { regs::NAND_PAD_VALUE_READY } else { regs::NAND_PAD_VALUE };
+        w32(Reg::NandPadCtl(i), v);
+        w32(Reg::NandPadMux(i), 0);
+    }
+    w32(Reg::GpmiCtrl0Clr, CTRL0_SFTRST);
+    if !(0..TIMEOUT).any(|_| r32(regs::GPMI_CTRL0) & CTRL0_SFTRST == 0) {
+        return false;
+    }
+    w32(Reg::GpmiCtrl0Clr, CTRL0_CLKGATE);
+    if !(0..TIMEOUT).any(|_| r32(regs::GPMI_CTRL0) & CTRL0_CLKGATE == 0) {
+        return false;
+    }
+    w32(Reg::GpmiCtrl1Clr, CTRL1_GPMI_MODE | CTRL1_DEV_RESET);
+    w32(Reg::GpmiCtrl1Set, CTRL1_ATA_IRQRDY_POLARITY);
+    w32(Reg::GpmiTiming0, regs::GPMI_TIMING0_SAFE);
+    w32(Reg::GpmiTiming1, regs::GPMI_TIMING1_SAFE);
+    gpmi_running()
+}
+
 impl Gpmi {
-    /// `None` when the GPMI's clocks are off (the ROM did not leave the controller usable):
-    /// nothing is touched then.
+    /// `None` when the controller does not become usable. After the ROM's NAND boot it is running
+    /// and nothing is changed but the two bits [`Gpmi::end`] puts back; otherwise (the loader came
+    /// over USB: a RAM test) [`gpmi_start`] first.
     pub fn begin() -> Option<Gpmi> {
-        let g = r32(CCM_CCGR4) >> 24;
-        if (0..4).any(|k| (g >> (2 * k)) & 3 == 0) {
+        if !gpmi_running() && !gpmi_start() {
             return None;
         }
         let ctrl1 = r32(regs::GPMI_CTRL1);
@@ -552,22 +655,14 @@ pub fn secondary_boot() -> ! {
 
 // --- Phase 4b: DRAM, the display, power-off (the menu only) ----------------------------------------
 
-/// Pr1sme's own DRAM set-up (`display::PRISME_DCD`, the RAM-boot kit's DCD), each write through
-/// [`dcd_write`]: only inside the DCD's ranges.
-pub fn dram_init() {
-    for (addr, value) in display::PRISME_DCD {
-        dcd_write(addr, 4, value);
-    }
-}
-
-/// The framebuffer in DRAM (after [`dram_init`]).
+/// The framebuffer in DRAM (set up by the menu image's DCD, Pr1sme's DRAM set-up).
 pub fn framebuffer() -> &'static mut [u32] {
     const _: () = assert!(
         display::FB >= DRAM_START
             && display::FB as u64 + display::FB_BYTES as u64 <= DRAM_END
             && display::FB.is_multiple_of(64)
     );
-    // SAFETY: 300 KiB of DRAM (checked above at build time), set up by `dram_init`, used by
+    // SAFETY: 300 KiB of DRAM (checked above at build time), set up by the menu image's DCD, used by
     // nothing else while the menu runs.
     unsafe { core::slice::from_raw_parts_mut(display::FB as usize as *mut u32, display::WIDTH * display::HEIGHT) }
 }

@@ -58,11 +58,24 @@ pub fn gf_mul(mut a: u16, mut b: u16) -> u16 {
     r
 }
 
+/// `e mod N` without a division (`N` = 2^13 - 1: fold the high bits onto the low ones), which
+/// keeps a division routine out of the loader's image.
+fn mod_n(mut e: usize) -> usize {
+    while e > N {
+        e = (e & N) + (e >> M);
+    }
+    if e == N {
+        0
+    } else {
+        e
+    }
+}
+
 /// `a^e` in GF(2^13).
-pub fn gf_pow(a: u16, mut e: usize) -> u16 {
+pub fn gf_pow(a: u16, e: usize) -> u16 {
     let mut base = a;
     let mut r: u16 = 1;
-    e %= N;
+    let mut e = mod_n(e);
     while e != 0 {
         if e & 1 != 0 {
             r = gf_mul(r, base);
@@ -155,7 +168,7 @@ impl Bch {
                 }
                 coeffs = next;
                 len += 1;
-                j = (j * 2) % N;
+                j = mod_n(j * 2);
                 if j == i || len > M as usize + 1 {
                     break;
                 }
@@ -327,7 +340,7 @@ impl Bch {
         let mut step = [0u16; T_MAX as usize + 1];
         for i in 0..=l {
             term[i] = c[i];
-            step[i] = gf_pow(ALPHA, (N - i % N) % N);
+            step[i] = gf_pow(ALPHA, mod_n(N - mod_n(i)));
         }
         let mut found = 0usize;
         for p in 0..total {

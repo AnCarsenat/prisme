@@ -302,7 +302,10 @@ closed would be 0xcc) and state 0x66 is `HAB_STATE_NONSECURE`. "Secure boot disa
 `doc/imx/habv4/guides/mx6_mx7_secure_boot.txt` §1.7: "Once the fuse is programmed, the chip does
 not load an image that has not been signed"; NXP AN4581); it is not programmed. The six HAB events
 logged are the ROM failing to authenticate our unsigned SDP-loaded image, which an open part
-records and runs anyway (it did run). Both HP boot images carry **no CSF** (CSF pointer 0): HP's
+records and runs anyway (it did run). The sixth names **`0x00910000`, length `0x1e8`** — the
+length of the RAM-boot kit's DCD (60 writes): the ROM's own copy of the DCD, i.e. **the ROM keeps
+data in the on-chip RAM at `0x00910000`** while it boots (install-design §9: the 4b loader's stack
+reached past it, 4a's did not). Both HP boot images carry **no CSF** (CSF pointer 0): HP's
 own boot does not use HAB either. **Consequence: an unsigned boot image of ours, placed where an
 FCB points, is booted by the ROM from NAND.** **H** for this unit (fuse read + `hab_status`).
 Other boot fuses read on the same boot: bank 0 word 5 (BOOT_CFG fuses) 0, BT_FUSE_SEL (word 6
@@ -331,7 +334,7 @@ The install design that follows from this layout: [`docs/pr1sme/install-design.m
 14. What clock and core voltages does the ARM run at after our RAM boot (pr1sme's `cpu:` log line, U-Boot's `CPU: … (running at N MHz)`), and how long do frames take (`PRISME_TRACE`)? (§1.3)
 15. Boot selection (phase 4, `docs/pr1sme/install-design.md` §8.2): what do SRC_SRSR (`0x020d8008`), SNVS_HPSR and SNVS_LPSR read after an On power-up, a RESET press and a watchdog restart (read-only `md.l` in the RAM-boot kit's U-Boot; the On case with the BOOT_MODE1 short held)? Does a marker in OCRAM survive RESET and vanish after Off/On? Are keys held while pressing RESET still held when a loader runs? Which SNVS low-power general-purpose registers does HP OS leave untouched?
 16. Phase 3 (`tools/g2/restore`): does the GPMI raw write of block 3 with the write-protect pin released only for the operation succeed, and does block 3 read back byte for byte? The probe's `pr1sme: write window blocks 3..3 …, write-protect pin asserted` line and the restore log answer it. *One unit: yes (2026-12-28, `RESTORE PROVEN`).*
-17. Phase 4a (`platform/g2-loader`): does the GPMI deliver raw pages by programmed I/O (the loader's self-test reads its own page back: the breadcrumb at `0x00918000` says whether it passed, and with which data-register packing)? Does the ROM honour `SRC_GPR10` bit 30 (persistent secondary boot) from NAND after the loader's WDOG reset? Does HP's bootloader start from the loader's hand-over (DCD run by the loader, IVT/boot data as the ROM's) as it does from the ROM's? How much later does HP start? Is the KPP readable by the loader at the moment it runs, and are 1, 2, 3 at the positions above? The first install answers them (with the backup and `uninstall.sh` ready).
+17. Phase 4a (`platform/g2-loader`): does the GPMI deliver raw pages by programmed I/O (the loader's self-test reads its own page back: the breadcrumb, since the 4b fix in `SRC_GPR3..8` and read by `tools/g2/install/read-crumbs.sh`, says whether it passed and in which block)? (4a: yes in practice, HP started through the loader. 4b, 13 pages, hung before its code could be seen to run: install-design §9; the boot ROM of this silicon revision 1.1 is one NXP lists as rounding NAND images up to 18 KiB units against its free on-chip RAM.) Does the ROM honour `SRC_GPR10` bit 30 (persistent secondary boot) from NAND after the loader's WDOG reset? Does HP's bootloader start from the loader's hand-over (DCD run by the loader, IVT/boot data as the ROM's) as it does from the ROM's? How much later does HP start? Is the KPP readable by the loader at the moment it runs, and are 1, 2, 3 at the positions above? The first install answers them (with the backup and `uninstall.sh` ready).
 
 ## Recommended safe first test (human-run, gated per ADR-0007)
 

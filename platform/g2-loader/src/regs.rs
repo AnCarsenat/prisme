@@ -37,6 +37,7 @@ pub const KPP_KPDR: u32 = 0x020B_8006;
 /// GPMI (the NAND controller): CTRL0, its SET/CLR aliases, CTRL1 SET/CLR, ECCCTRL CLR, DATA.
 pub const GPMI: u32 = 0x0180_6000;
 pub const GPMI_CTRL0: u32 = GPMI;
+pub const GPMI_CTRL0_CLR: u32 = GPMI + 0x08;
 pub const GPMI_ECCCTRL: u32 = GPMI + 0x20;
 pub const GPMI_ECCCTRL_SET: u32 = GPMI + 0x24;
 pub const GPMI_ECCCTRL_CLR: u32 = GPMI + 0x28;
@@ -45,11 +46,46 @@ pub const GPMI_CTRL1_SET: u32 = GPMI + 0x64;
 pub const GPMI_CTRL1_CLR: u32 = GPMI + 0x68;
 pub const GPMI_DATA: u32 = GPMI + 0xa0;
 pub const GPMI_STAT: u32 = GPMI + 0xb0;
+/// GPMI timing (bus cycles) and the busy timeout: set only by the firmware's GPMI start-up, when
+/// the ROM did not leave the controller running (a RAM test).
+pub const GPMI_TIMING0: u32 = GPMI + 0x70;
+pub const GPMI_TIMING1: u32 = GPMI + 0x80;
+/// CCM clock gates 0 (APBH-DMA, CG2: the GPMI's bus) and 4 (the GPMI and BCH clocks, CG12..15,
+/// and the PL301 bus to the BCH, CG6; U-Boot `setup_gpmi_io_clk`).
+pub const CCM_CCGR0: u32 = 0x020C_4068;
+pub const CCM_CCGR4: u32 = 0x020C_4078;
+/// The CCGR bits the GPMI start-up turns on.
+pub const CCGR0_APBHDMA: u32 = 3 << 4;
+pub const CCGR4_GPMI: u32 = (0xff << 24) | (3 << 12);
+/// The NAND pads (Linux `imx6ul-pinfunc.h`, `MX6UL_PAD_NAND_*__RAWNAND_*`, mux mode 0): 16
+/// consecutive mux registers from `NAND_PAD_MUX` (RE_B, WE_B, DATA00..07, ALE, WP_B, READY_B,
+/// CE0_B, CE1_B, CLE) and pad controls from `NAND_PAD_CTL`; the pad settings of the backup kit's
+/// device tree (`pinctrl_gpmi_nand`: 0xb0b1, READY_B 0xb000), with which Linux read this NAND.
+pub const NAND_PAD_MUX: u32 = 0x0178;
+pub const NAND_PAD_CTL: u32 = 0x0404;
+pub const NAND_PADS: usize = 16;
+/// Index of READY_B among them.
+pub const NAND_PAD_READY: usize = 12;
+pub const NAND_PAD_VALUE: u32 = 0xb0b1;
+pub const NAND_PAD_VALUE_READY: u32 = 0xb000;
+/// The GPMI's timing for the start-up: data setup 32, data hold 24, address setup 24 GPMI clock
+/// cycles (slow and safe whatever the controller's clock: ≥ 60 ns at up to 400 MHz), the busy
+/// timeout at its largest.
+pub const GPMI_TIMING0_SAFE: u32 = (24 << 16) | (24 << 8) | 32;
+pub const GPMI_TIMING1_SAFE: u32 = 0xffff << 16;
 /// SRC: control (warm reset enable), general purpose registers 9 and 10 (the ROM's boot-mode
 /// override and persistent secondary-boot bit).
 pub const SRC_SCR: u32 = 0x020D_8000;
 pub const SRC_GPR9: u32 = 0x020D_8040;
 pub const SRC_GPR10: u32 = 0x020D_8044;
+/// SRC_GPR3..SRC_GPR8: the loader's breadcrumb (six words). General purpose registers of the
+/// reset controller: on the multi-core i.MX6 they hold the entry and argument of cores 1..3, which
+/// the i.MX6ULL (one core) does not have; its ROM reads only GPR1/GPR2 (the resume entry of core
+/// 0, after a low-power mode) and GPR9/GPR10 (the boot-mode override). They keep their value over
+/// a warm (watchdog) reset, as GPR9/GPR10 do, and are cleared by a power-on reset. Read over USB
+/// by `tools/g2/install/read-crumbs.sh` (the ROM's serial downloader) or by `tools/g2/facts`.
+/// Cleared again just before the loader jumps to HP (HP sees them as at power-on).
+pub const CRUMB_GPRS: [u32; 6] = [0x020D_8028, 0x020D_802C, 0x020D_8030, 0x020D_8034, 0x020D_8038, 0x020D_803C];
 /// WDOG1 control (16-bit): only to request the software reset.
 pub const WDOG1_WCR: u32 = 0x020B_C000;
 
@@ -185,13 +221,13 @@ pub const WRITTEN: &[Reg] = &[
         addr: GPMI_CTRL1_CLR,
         width: 4,
         name: "GPMI_CTRL1_CLR",
-        why: "the write-protect pin asserted (DEV_RESET cleared) while the loader reads",
+        why: "the write-protect pin asserted (DEV_RESET cleared) while the loader reads; at the GPMI start-up also GPMI_MODE (NAND)",
     },
     Reg {
         addr: GPMI_CTRL1_SET,
         width: 4,
         name: "GPMI_CTRL1_SET",
-        why: "DEV_RESET put back if the ROM had left it set",
+        why: "DEV_RESET put back if the ROM had left it set; at the GPMI start-up ATA_IRQRDY_POLARITY (ready high)",
     },
     Reg {
         addr: GPMI_ECCCTRL_CLR,
@@ -204,6 +240,42 @@ pub const WRITTEN: &[Reg] = &[
         width: 4,
         name: "GPMI_ECCCTRL_SET",
         why: "ENABLE_ECC put back if the ROM had left it set",
+    },
+    Reg {
+        addr: CRUMB_GPRS[0],
+        width: 4,
+        name: "SRC_GPR3..SRC_GPR8",
+        why: "the breadcrumb (CRUMB_GPRS); cleared before HP's entry",
+    },
+    Reg {
+        addr: CCM_CCGR0,
+        width: 4,
+        name: "CCM_CCGR0",
+        why: "GPMI start-up only (the ROM left the GPMI off: a RAM test): APBH-DMA clock on (CCGR0_APBHDMA)",
+    },
+    Reg {
+        addr: CCM_CCGR4,
+        width: 4,
+        name: "CCM_CCGR4",
+        why: "GPMI start-up only: the GPMI and BCH clocks on (CCGR4_GPMI)",
+    },
+    Reg {
+        addr: IOMUXC + NAND_PAD_MUX,
+        width: 4,
+        name: "IOMUXC (NAND pads)",
+        why: "GPMI start-up only: the 16 NAND pads to the GPMI, the backup kit's pad settings",
+    },
+    Reg {
+        addr: GPMI_CTRL0_CLR,
+        width: 4,
+        name: "GPMI_CTRL0_CLR",
+        why: "GPMI start-up only: the controller out of reset (SFTRST, then CLKGATE cleared)",
+    },
+    Reg {
+        addr: GPMI_TIMING0,
+        width: 4,
+        name: "GPMI_TIMING0 / TIMING1",
+        why: "GPMI start-up only: slow, safe bus timing (GPMI_TIMING0_SAFE, GPMI_TIMING1_SAFE)",
     },
     Reg {
         addr: GPMI_CTRL0,
@@ -272,7 +344,12 @@ mod tests {
         for r in WRITTEN {
             // The KPP, SRC, WDOG and GPMI are none of the DCD's ranges; the CCM and IOMUXC are.
             let dcd = crate::dcd::allowed(r.addr, r.width);
-            assert_eq!(dcd, r.addr == CCM_CCGR5 || r.addr == IOMUXC, "{}", r.name);
+            assert_eq!(
+                dcd,
+                [CCM_CCGR0, CCM_CCGR4, CCM_CCGR5, IOMUXC, IOMUXC + NAND_PAD_MUX].contains(&r.addr),
+                "{}",
+                r.name
+            );
         }
         // The menu's: the CCM, CCM analog and IOMUXC are DCD ranges, nothing else is; none is
         // the GPMI, the OCOTP (0x021BC000) or an I2C controller.
@@ -296,5 +373,15 @@ mod tests {
         assert_eq!(crate::display::gpio::GPIO4 + crate::display::gpio::DR, GPIO4_DR);
         assert_eq!(KPP_PADS.iter().filter(|p| p.2 != 0).count(), 5);
         assert!(KPP_PADS.iter().all(|p| p.0 < 0x200 && (0x300..0x400).contains(&p.1)));
+        // The NAND pads: none of the KPP's; the breadcrumb: SRC_GPR3..8, not GPR1/2 (the ROM's
+        // resume entry) nor GPR9/10 (the ROM's boot mode).
+        let nand = |i: usize| (NAND_PAD_MUX + 4 * i as u32, NAND_PAD_CTL + 4 * i as u32);
+        assert!((0..NAND_PADS).all(|i| KPP_PADS.iter().all(|p| p.0 != nand(i).0 && p.1 != nand(i).1)));
+        assert_eq!(nand(NAND_PADS - 1), (0x01b4, 0x0440)); // NAND_CLE
+        assert_eq!(nand(NAND_PAD_READY), (0x01a8, 0x0434)); // NAND_READY_B
+        for (k, a) in CRUMB_GPRS.iter().enumerate() {
+            assert_eq!(*a, 0x020D_8020 + 4 * (k as u32 + 2), "SRC_GPR{}", k + 3);
+        }
+        assert!(!CRUMB_GPRS.contains(&SRC_GPR9) && !CRUMB_GPRS.contains(&SRC_GPR10));
     }
 }

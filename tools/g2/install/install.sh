@@ -4,13 +4,22 @@
 # ("Phase 4a: installing the loader"). Never run by automation (AGENTS.md).
 #
 #   tools/g2/install/install.sh --backup DIR [--kit DIR] [--hp-start loader|rom] [--menu-on-reset RULE] [--no-ramboot] [--dry-run]
+#                               [--untested-loader]
+#
+# RAM TEST FIRST (the owner's rule since the 4b incident, install-design §9): the loader images
+# must have been RAM-tested on this calculator with tools/g2/install/try-loader.sh, which records
+# their SHA-256s in ${PRISME_DATA:-~/.local/share/pr1sme}/loader-tested.txt after you confirm the
+# outcome. install.sh refuses any other loader; --untested-loader overrides that, with a warning
+# (never for a first install of a new loader).
 #
 # What it does, in order, stopping at the first problem:
 #   1. checks the backup folder (its SHA256SUMS; blocks 0..3 vouched for by blocks.tsv);
-#   2. builds the loader (build-loader.sh) and the install images from the backup (HP's FCB with
-#      four fields changed, the loader's pages), and checks them on this computer: the whole chip
-#      after the install decoded by tools/g2/layout, the loader's own logic run over it (it must read
-#      HP's image exactly as the layout crate does); the images go next to the backup folder;
+#   2. builds the loader (build-loader.sh: its first stage and its boot menu) and the install images
+#      from the backup (HP's FCB with four fields changed, the loader's pages, the menu's pages),
+#      and checks them on this computer: the whole chip after the install decoded by
+#      tools/g2/layout, the loader's own logic run over it (it must read HP's image exactly as the
+#      layout crate does, and its menu image from each block); the images go next to the backup
+#      folder; then the RAM-test record (above): refused unless these images were RAM-tested;
 #   3. checks the NAND install kit (tools/g2/check.sh: the window is blocks 0..3 in the device tree,
 #      the kernel configuration and both kernel patches) and refuses any other kit;
 #   4. runs the RAM boot (tools/g2/ramboot/ramboot.sh --no-console) and logs the USB console,
@@ -35,18 +44,22 @@ ROOT=$(cd "$HERE/../../.." && pwd)
 KIT=${PRISME_CACHE:-$HOME/.cache/prisme}/image/out-g2-install/kit
 BACKUP=
 HPSTART=loader
-MENU=()
+RULE=()
 DRY=0
 RAMBOOT=1
+UNTESTED=0
+CPID=
+TESTED=${PRISME_LOADER_TESTED:-${PRISME_DATA:-$HOME/.local/share/pr1sme}/loader-tested.txt}
 while [ $# -gt 0 ]; do
     case $1 in
         --backup) BACKUP=$2; shift 2 ;;
         --kit) KIT=$2; shift 2 ;;
         --hp-start) HPSTART=$2; shift 2 ;;
-        --menu-on-reset) MENU=(--menu-on-reset "$2"); shift 2 ;;
+        --menu-on-reset) RULE=(--menu-on-reset "$2"); shift 2 ;;
         --no-ramboot) RAMBOOT=0; shift ;;
         --dry-run) DRY=1; shift ;;
-        -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+        --untested-loader) UNTESTED=1; shift ;;
+        -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -73,12 +86,42 @@ echo "  ok    every file matches SHA256SUMS"
 # 2. The loader and the images.
 echo "== 2. the loader and the install images (checked on this computer)"
 LOADER=$(mktemp -d)/p1ld.elf
-"$HERE/build-loader.sh" --out "$LOADER" || die "the loader did not build"
+MENU=$(dirname "$LOADER")/p1ld-menu.elf
+"$HERE/build-loader.sh" --out "$LOADER" --menu-out "$MENU" || die "the loader did not build"
 (cd "$ROOT" && CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} cargo build -q --release --locked -p prisme-g2-install) ||
     die "could not build prisme-g2-install"
-TOOL=$ROOT/target/release/prisme-g2-install
-"$TOOL" images --backup "$BACKUP" --loader "$LOADER" --hp-start "$HPSTART" "${MENU[@]}" --out "$IMAGES" ||
+TOOL=${CARGO_TARGET_DIR:-$ROOT/target}/release/prisme-g2-install
+"$TOOL" images --backup "$BACKUP" --loader "$LOADER" --menu "$MENU" --hp-start "$HPSTART" "${RULE[@]}" --out "$IMAGES" ||
     die "the install images failed their checks (above). Nothing was sent."
+
+# 2b. The RAM test (try-loader.sh) of exactly these images on this calculator.
+LSUM=$(sha256sum "$IMAGES/loader.img" | cut -d' ' -f1)
+MSUM=$(sha256sum "$IMAGES/menu.img" | cut -d' ' -f1)
+echo "== 2b. the RAM-test record ($TESTED)"
+if [ -f "$TESTED" ] && grep -q "^$LSUM $MSUM [^ ]* ok\( \|$\)" "$TESTED"; then
+    echo "  ok    these images (loader.img $LSUM, menu.img $MSUM) were RAM-tested OK on this calculator:"
+    grep "^$LSUM $MSUM " "$TESTED" | tail -1 | sed 's/^/          /'
+elif [ "$UNTESTED" = 1 ]; then
+    cat <<EOF2 >&2
+
+  WARNING: --untested-loader. These images (loader.img $LSUM, menu.img $MSUM) were NOT
+  RAM-tested OK on this calculator (no line in $TESTED). The 4b loader passed every
+  test on QEMU and still hung on the calculator (white screen, no USB): only the RAM test runs the
+  loader on the real chip before its blocks are written. Recovery after a hang needs the case
+  opened (the BOOT_MODE1 pads) and uninstall.sh.
+
+EOF2
+else
+    if [ "$DRY" = 1 ]; then
+        echo "  NOTE  not RAM-tested on this calculator yet: install.sh (without --dry-run) will refuse these images"
+        echo "        until tools/g2/install/try-loader.sh --backup $BACKUP records them as tested OK."
+    else
+        die "these loader images were never RAM-tested OK on this calculator (no line for loader.img $LSUM
+and menu.img $MSUM in $TESTED). Run first:
+  tools/g2/install/try-loader.sh --backup $BACKUP
+(the loader runs from RAM over USB; nothing is written to the NAND). Nothing was sent."
+    fi
+fi
 
 # 3. The kit.
 echo "== 3. safety check of the NAND install kit"
@@ -121,14 +164,14 @@ if [ "$RAMBOOT" = 1 ]; then
         die "the RAM boot did not complete (nothing but RAM was loaded). Remove the short, press RESET: HP OS starts as before."
     python3 -I "$ROOT/tools/g2/ramboot/console.py" --log "$CLOG" --no-input > /dev/null 2>&1 &
     CPID=$!
-    trap 'kill $CPID 2>/dev/null || true' EXIT
+    trap '[ -z "$CPID" ] || kill "$CPID" 2>/dev/null || true' EXIT
 else
     echo "== 4. --no-ramboot: talking to the install kit that is running (its data port must be there)"
 fi
 
 # 5. What the calculator holds now.
 echo "== 5. blocks 0..3 on the calculator (nothing is written yet)"
-"$TOOL" hello --backup "$BACKUP" --loader "$LOADER" --hp-start "$HPSTART" "${MENU[@]}" --log "$LOG.hello" ||
+"$TOOL" hello --backup "$BACKUP" --loader "$LOADER" --menu "$MENU" --hp-start "$HPSTART" "${RULE[@]}" --log "$LOG.hello" ||
     die "not writing (above). Nothing was written. Press RESET (without the short): HP OS starts as before.
 Send $LOG.hello and $CLOG."
 
@@ -142,12 +185,15 @@ read -r answer
 # 7. The install and the checks.
 echo "== 7. the install"
 set +e
-"$TOOL" install --backup "$BACKUP" --loader "$LOADER" --hp-start "$HPSTART" "${MENU[@]}" --confirm "$answer" --log "$LOG"
+"$TOOL" install --backup "$BACKUP" --loader "$LOADER" --menu "$MENU" --hp-start "$HPSTART" "${RULE[@]}" --confirm "$answer" --log "$LOG"
 rc=$?
 set -e
 sleep 2
-kill $CPID 2>/dev/null || true
-wait $CPID 2>/dev/null || true
+# The console logger runs only after a RAM boot (not with --no-ramboot).
+if [ -n "$CPID" ]; then
+    kill "$CPID" 2>/dev/null || true
+    wait "$CPID" 2>/dev/null || true
+fi
 trap - EXIT
 echo
 echo "Log: $LOG"

@@ -60,7 +60,9 @@ Each FCB copy points at the loader in its own block, so a damaged block 0 (FCB o
 blocks 1..3 to boot from.
 
 Size: N ≤ 63 pages (one block, 126 KiB); in practice the loader must fit the i.MX6ULL's 128 KiB
-OCRAM next to the ROM's own use, so **N ≈ 32 pages (≤ 64 KiB)**.
+OCRAM next to the ROM's own use, so **N ≈ 32 pages (≤ 64 KiB)**. *Since the 4b incident (§9): the
+image the ROM loads is at most 9 pages (18 KiB), its whole memory below `0x0090F760`; anything
+bigger is a second stage the loader loads itself.*
 
 Byte 2048 of the new FCB pages (the marker position, outside the FCB layout): HP's writer left
 0x00 there, which makes Linux and U-Boot think blocks 0..3 are bad. We would write **0xFF**, as
@@ -154,8 +156,9 @@ layout).
 
 The loader is `platform/g2-loader` (Rust `no_std`: the logic is a host-tested library, the firmware
 adds start-up, hardware access and the hand-over). Its image: IVT at `0x400`, boot data start
-`0x00907000` in OCRAM, entry `0x00907800`, no DCD, no CSF, a configuration block at `0x440` (HP's FCB
-geometry and HP's two images, written by the installer), about 9 pages of the 32-page budget. What
+`0x00907000` in OCRAM, entry `0x00907800` (`0x009074c0` since the §9 fix), no DCD, no CSF, a
+configuration block at `0x440` (HP's FCB geometry and HP's two images, written by the installer),
+9 pages (since §9 also the budget: 9 pages). What
 it does at every power-on/RESET:
 
 1. If `SRC_GPR10` bit 30 (the ROM's persistent secondary boot) is set, the ROM came back to the
@@ -250,7 +253,9 @@ shows HP leaves it alone; `SRC_GPR9` is not suitable (it is cleared by a power-o
 cannot remember a choice across Off/On). The "HP once" marker lives in `SRC_GPR9` only between
 the menu's reset and the loader's next start.
 
-**Size**: 13 pages of the 32 (about 24 KiB of code; 4a: 9 pages): no second stage. **Registers**:
+**Size** (as first installed): 13 pages of the 32 (about 24 KiB of code; 4a: 9 pages), no second
+stage. **It hung on the calculator: §9.** Since the fix, the menu is a second stage (§9.3).
+**Registers**:
 `regs::MENU_WRITTEN` (CCM_CBCMR, CCM_CSCDR2, CCM_ANALOG_PLL_VIDEO (+CLR, NUM, DENOM),
 CCM_ANALOG_MISC2_CLR, the display pads in IOMUXC, GPIO2/3/4 DR and GDIR, PWM7, LCDIF, SNVS_LPCR,
 SRC_GPR9), plus Pr1sme's DCD, the framebuffer and the panel's allow-listed registers.
@@ -482,3 +487,103 @@ Open hardware facts for 8.2: **H1** RESET wiring, **H2** SRSR/SNVS after On, RES
 OCRAM retention over RESET, **H4** free OCRAM after the ROM, **H5** eLCDIF 8-bit LUT, **H6** keys
 still held when the loader runs, **H7** SNVS general-purpose registers free of HP's use. H2, H3,
 H6 and H7 are read-only experiments with the RAM-boot kit; H4 and H5 are reference-manual reading.
+
+## 9. The 4b incident (2026-12-28/29): the hang, its cause, the fix
+
+### 9.1 What happened
+
+Phase 4a's loader (commit 278d97a, 9 pages, image SHA-256 `e9dccfc9…`) was installed and worked:
+no key → HP OS; 2 + RESET → the ROM's USB loading mode (`15a2:0080`). Phase 4b's (#87, commit
+44aad44: 13 pages, 26 624 bytes loaded at `0x00907000`, entry `0x00907800`, stack top
+`0x009117e0`, breadcrumb at `0x00918000`) was installed by the same procedure; the install wrote
+and read back blocks 0..3 correctly. On RESET: **a white screen and nothing on USB**, with no key
+and also with 2 held; not even a USB connect event. Recovered with the BOOT_MODE1 pads and
+`uninstall.sh`. The breadcrumb at `0x00918000` could not be read (U-Boot, started by the RAM boot,
+uses that area; and it is the ROM's own MMU table area, below). Every QEMU test had passed.
+
+### 9.2 The cause (evidence and confidence)
+
+**What the binaries prove.** The two release images were rebuilt from their commits and
+disassembled (`llvm-objdump`). The code that runs before the key decision and on the 2-held path —
+`_start`, the vectors, `loader_main` up to the key scan, `platform::keys` (the KPP scan, identical
+instruction for instruction but the address of its pad table), `usb_mode`, `wdog_reset` — is the
+same in both but for: the "HP once" check (two reads of `SRC_GPR9`/`GPR10`, a write only when GPR9
+holds the marker, never after a power-on) and the larger `Reg` jump table. No relocations (a
+statically linked image at a fixed address, as 4a's), no `.data` to copy (none in either image:
+`.rodata` and `.text` only, `.bss` 12 bytes zeroed by `_start`), the vectors 32-byte aligned. If
+the ROM had started 4b's code, 2 held would have given the USB loading mode exactly as 4a's did.
+**So 4b's code was, with high confidence, never running correctly: what changed is what the ROM
+had to do to start it, and where it lived.** Two differences, both outside what QEMU models:
+
+1. **The image size.** 4a's image is 9 pages = **18 432 bytes = exactly 18 KiB**; 4b's 13 pages =
+   26 624 bytes. NXP documents (community note "Maximum size that SD/EMMC and NAND can load on
+   certain i.MX chip revisions") that on some silicon revisions the boot ROM, before loading an
+   image into OCRAM, rounds its size **up to 18 KiB units for NAND** and checks the result against
+   its free OCRAM, and lists the **i.MX6ULL tape-out 1.1** among the affected parts. The G2 is an
+   i.MX6ULL **silicon rev 1.1** (the RAM-boot kit's Linux: "CPU identified as i.MX6ULL, silicon rev
+   1.1"). 4a fits one unit exactly; 4b needed two (36 KiB, `0x00907000..0x00910000`).
+2. **The memory above `0x00910000`.** 4a's stack ended at `0x0090f760`; 4b's at `0x009117e0`. The
+   ROM keeps data of its own there: the HAB event log of every RAM boot on this calculator names
+   `0x00910000`, length `0x1e8` = the size of the DCD the ROM just ran, i.e. the ROM's copy of a DCD
+   (`HAB_INV_ASSERTION` at `0x00910000`); and U-Boot's documentation of the i.MX6 boot ROM places
+   its MMU table at `0x00918000` (where 4a and 4b kept the breadcrumb) and its stack at
+   `0x0091ffb8`.
+
+**Root cause, as far as it can be proven without the calculator**: the 4b image left the region
+the i.MX6ULL 1.1 ROM proved safe for 4a — one 18 KiB NAND load unit and memory below
+`0x00910000` — and the ROM did not hand over to a working loader (a ROM fault during the larger
+load, or the loader's stack and image over the ROM's own data, which it uses before or at the
+hand-over). Which of the two exactly is **not provable** from here (the ROM's code is not read,
+ADR-0003, and the hang left no readable trace). **Confidence: high** that the cause is the size and
+placement (the code paths that 2 held exercises are identical to 4a's, and both NXP's note and the
+HAB log point at exactly these two limits); **unknown** which of the two. A third candidate was
+ruled out: SRC_GPR9 on a cold boot (the only new access before the key scan) is 0 after a power-on
+(as the RAM boot's diagnostics read it) and is then only read.
+
+Also examined and not the cause: the configuration block (128 bytes at `0x440` in both; words
+19..21 zero without `--menu-on-reset`, no overflow); the FCB (`PagesInFirmware1` 13 = the boot
+data's length, both verified by decoding); the IVT `self`/boot data `start` (same rule as 4a);
+the instruction cache (enabled identically); long branches and literal pools (all within the image).
+
+### 9.3 The fix
+
+Both limits are kept, by construction and by checks:
+
+- **The first stage** (`p1ld`, `link.x`): the image the ROM loads is **at most 9 NAND pages
+  (18 KiB, one unit)** — `ASSERT` in `link.x`, `MAX_PAGES = 9` in the installer, a
+  `tools/g2/check` rule on both — and **all its memory (image, `.bss`, stack) below
+  `0x0090f760`**, where 4a's ended. To fit, the code starts right after the configuration block
+  (entry `0x009074c0`), the release build is size-optimised, generic code is shared rather than
+  duplicated, and division routines are gone: code and data end at byte 17 968 of the 9 pages'
+  18 432; the stack (`0x0090b640..0x0090f760`, 16.3 KiB) reaches at most 11.6 KiB (QEMU test,
+  painted stack). The 4a paths are
+  unchanged in what they do.
+- **The boot menu is a second stage** (`p1ld-menu`, `menu.x`): an i.MX boot image like HP's, in
+  pages 16.. of each of blocks 0..3 (the ROM never reads it), at `0x8E000000` in DRAM, with
+  Pr1sme's DRAM set-up as its DCD. With 3 held (or `--menu-on-reset`), the first stage proves its
+  NAND reader (self-test), loads the menu image as it loads HP's (headers, the DCD under the same
+  rules, the copy), checks it is the image the configuration block names (its page, size and
+  FNV-1a hash, words 22..23), and starts it; any failure gives the USB loading mode. The menu sets
+  its own vectors (an exception: USB loading mode).
+- **The breadcrumb** moved to **`SRC_GPR3..GPR8`** (six words: step, choice, error/self-test, keys,
+  `SRC_GPR10` at entry, the ROM's SCTLR), which a warm reset keeps and neither the ROM nor U-Boot
+  uses on the i.MX6ULL (on the multi-core i.MX6 they hold cores 1..3's entry and argument; the ROM
+  reads GPR1/GPR2 as core 0's resume entry, GPR9/GPR10 as its boot-mode override). Read over USB
+  by `tools/g2/install/read-crumbs.sh` (uuu `SDP: rdmem`, the serial downloader's READ_REGISTER;
+  reads only). They are cleared before the jump to HP (HP sees them as at power-on). Whether RESET
+  keeps them (a warm reset) or clears them (a power-on reset) is H1; SNVS LPGPR is not used (H7).
+- **The RAM test before every install** (the owner's rule): `tools/g2/install/try-loader.sh` runs
+  the exact install images from RAM over USB (`SDP: boot`), four steps (2, 3, HP, then the menu on
+  its own, last so that HP's DCD never runs over Pr1sme's DRAM set-up), and records their SHA-256s once the owner confirms; `install.sh` refuses images without that
+  record (`--untested-loader` overrides, with a warning). Differences from a NAND boot: the ROM
+  loads over USB (its NAND load — the very thing that failed — is not exercised, hence the size
+  limits above); the image sent carries the configuration's RAM-test flag (word 24: its NAND reader
+  is proven on HP's firmware 1, since the loader is not in the NAND; every fallback is the USB
+  loading mode, so the breadcrumb can be read); the ROM did not start the GPMI, so the loader does
+  (clocks, the backup kit's NAND pads, out of reset, slow timing: only when the ROM left it off, so
+  never on the NAND-boot path); the menu is sent on its own (the ROM runs its DCD).
+
+**Still to learn on the calculator**: whether the fixed loader runs (the RAM test, then the
+install); H1 (does RESET keep `SRC_GPR3..8`); whether the GPMI start-up reads this NAND after a
+power-on without a NAND RESET command (the loader sends none: only READ0/READSTART).
+

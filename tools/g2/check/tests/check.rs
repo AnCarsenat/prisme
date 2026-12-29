@@ -1619,7 +1619,7 @@ fn the_repository_install_sources_follow_the_rules() {
 #[test]
 fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
     let hw = repo("platform/g2-loader/firmware/src/hw.rs");
-    let main = repo("platform/g2-loader/firmware/src/main.rs");
+    let main = repo("platform/g2-loader/firmware/src/main.rs") + &repo("platform/g2-loader/firmware/src/menu_main.rs");
     let regs = repo("platform/g2-loader/src/regs.rs");
     let r = check_loader_source(&hw, &main, &regs);
     assert!(r.is_ok(), "{r:#?}");
@@ -1707,8 +1707,57 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
         &swap("pub fn display_off() {", "pub fn display_off() {\n    let _ = panel::write(&mut PanelBus, 0x42, 1);"),
         "panel::write",
     );
-    refused(&swap("        dcd_write(addr, 4, value);\n", "        w32(Reg::SrcGpr9, value);\n"), "dram_init()");
+    // Pr1sme's DRAM set-up: only as a DCD through SocBus (dcd_write).
+    refused(
+        &swap(
+            "    fn write(&mut self, addr: u32, width: u8, value: u32) {\n        dcd_write(addr, width, value);",
+            "    fn write(&mut self, addr: u32, width: u8, value: u32) {\n        dram_copy(addr, &value.to_le_bytes());",
+        ),
+        "SocBus::write()",
+    );
+    refused(
+        &swap(
+            "pub fn framebuffer() -> &'static mut [u32] {",
+            "pub fn dram_init() {\n    for (a, v) in display::PRISME_DCD {\n        dcd_write(a, 4, v);\n    }\n}\npub fn framebuffer() -> &'static mut [u32] {",
+        ),
+        "PRISME_DCD",
+    );
+    // The breadcrumb: SRC_GPR3..8 through w32, never the on-chip RAM.
+    refused(
+        &swap(
+            "    w32(Reg::Crumb(word), v);",
+            "    unsafe { write_volatile((0x0091_8000 + 4 * word) as *mut u32, v) }",
+        ),
+        "`write_volatile` in crumb()",
+    );
+    refused(
+        &check_loader_source(&hw, &main, &regs.replace("0x020D_8028, 0x020D_802C", "0x020D_8020, 0x020D_802C")),
+        "SRC_GPR3..GPR8",
+    );
+    // The GPMI start-up's registers: only in gpmi_start, only as listed.
+    refused(
+        &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::GpmiTiming0, 0);"),
+        "GPMI start-up register written in display_off()",
+    );
+    refused(&swap("w32(Reg::NandPadMux(i), 0);", "w32(Reg::NandPadMux(i), 5);"), "only gpmi_start, as listed");
     refused(&swap("display::FB >= DRAM_START", "display::FB >= 0"), "framebuffer()");
+}
+
+#[test]
+fn the_loaders_first_stage_stays_within_4as_image_and_memory() {
+    let link = repo("platform/g2-loader/firmware/link.x");
+    let menu = repo("platform/g2-loader/firmware/menu.x");
+    let loader = repo("tools/g2/install/src/loader.rs");
+    let r = check_loader_layout(&link, &menu, &loader);
+    assert!(r.is_ok(), "{r:#?}");
+    refused(&check_loader_layout(&link.replace("<= 9 * 2048", "<= 13 * 2048"), &menu, &loader), "9 * 2048");
+    refused(&check_loader_layout(&link.replace("<= 0x0090f760,", "<= 0x00918000,"), &menu, &loader), "0x0090f760");
+    refused(&check_loader_layout(&link.replace("LENGTH = 0x8760", "LENGTH = 0x11000"), &menu, &loader), "MEMORY");
+    refused(
+        &check_loader_layout(&link, &menu, &loader.replace("MAX_PAGES: usize = 9;", "MAX_PAGES: usize = 32;")),
+        "MAX_PAGES",
+    );
+    refused(&check_loader_layout(&link, &menu.replace("<= 0x8F000000", "<= 0x90000000"), &loader), "framebuffer");
 }
 
 #[test]

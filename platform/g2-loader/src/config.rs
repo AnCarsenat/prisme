@@ -24,7 +24,10 @@
 //! | 18 | the loader's own pages per copy (N; each copy at page `64·k + 1` of block k) |
 //! | 19 | `--menu-on-reset` ([`ResetRule`], phase 4b): 0 = off (the 4a behaviour); else bit 0 set, the register in bits 8..15 ([`ResetSource`]) |
 //! | 20, 21 | the rule's mask and value (both 0 when off) |
-//! | 22..30 | 0 |
+//! | 22 | the boot menu's image (second stage, phase 4b): 0 = none (3 held gives the USB loading mode, as in 4a); else its first page inside the loader's block in bits 0..7 and its pages in bits 16..23 ([`MenuRef`]) |
+//! | 23 | the menu image's FNV-1a hash ([`crate::boot::fnv1a`], over its `pages` · 2048 bytes) |
+//! | 24 | 1 = a RAM test (`tools/g2/install/try-loader.sh`: the image came over USB, the NAND holds HP's own layout, the menu image is already in DRAM); 0 in every installed image |
+//! | 25..30 | 0 |
 //! | 31 | checksum: the one's complement of the byte sum of bytes 0..124 (as the FCB's) |
 
 /// Offset of the block in the loader's image.
@@ -135,6 +138,19 @@ pub struct FwRef {
     pub pages: u32,
 }
 
+/// The boot menu's image (the second stage, phase 4b): pages `page .. page + pages` of the block
+/// the loader was found in (each of blocks 0..3 holds a copy), an i.MX boot image (IVT, boot data,
+/// Pr1sme's DRAM set-up as its DCD) that runs in DRAM. Kept out of the first stage so that the image
+/// the ROM loads stays the size of 4a's (install-design §9, the 4b incident).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuRef {
+    /// First page inside the block.
+    pub page: u32,
+    pub pages: u32,
+    /// [`crate::boot::fnv1a`] of its `pages` · 2048 bytes.
+    pub hash: u32,
+}
+
 /// The configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
@@ -158,6 +174,10 @@ pub struct Config {
     pub own_pages: u32,
     /// `--menu-on-reset` (phase 4b): `None`, the default, keeps a plain RESET on the 4a path.
     pub menu_on_reset: Option<ResetRule>,
+    /// The boot menu's image, if installed.
+    pub menu: Option<MenuRef>,
+    /// A RAM test (word 24): never in an installed image.
+    pub ram_test: bool,
 }
 
 /// Why a block was refused.
@@ -220,6 +240,11 @@ impl Config {
             put(20, r.mask);
             put(21, r.value);
         }
+        if let Some(m) = self.menu {
+            put(22, (m.page & 0xff) | ((m.pages & 0xff) << 16));
+            put(23, m.hash);
+        }
+        put(24, u32::from(self.ram_test));
         let c = checksum(&b);
         b[LEN - 4..].copy_from_slice(&c.to_le_bytes());
         b
@@ -227,9 +252,11 @@ impl Config {
 
     /// Reads and checks a block.
     pub fn decode(b: &[u8]) -> Result<Config, ConfigError> {
-        if b.len() < LEN {
-            return Err(ConfigError::Short);
-        }
+        // A fixed-size view: no bounds check per word.
+        let b: &[u8; LEN] = match b.get(..LEN).and_then(|x| x.try_into().ok()) {
+            Some(x) => x,
+            None => return Err(ConfigError::Short),
+        };
         if le32(b, 0) != MAGIC {
             return Err(ConfigError::Magic);
         }
@@ -239,7 +266,7 @@ impl Config {
         if le32(b, 31) != checksum(b) {
             return Err(ConfigError::Checksum);
         }
-        if (22..31).any(|w| le32(b, w) != 0) {
+        if (25..31).any(|w| le32(b, w) != 0) {
             return Err(ConfigError::Geometry);
         }
         let menu_on_reset = match le32(b, 19) {
@@ -255,6 +282,17 @@ impl Config {
                 }
                 Some(r)
             }
+            _ => return Err(ConfigError::Geometry),
+        };
+        let mw = le32(b, 22);
+        let menu = match mw {
+            0 if le32(b, 23) == 0 => None,
+            w if w != 0 && w & !0x00ff_00ff == 0 => Some(MenuRef { page: w & 0xff, pages: w >> 16, hash: le32(b, 23) }),
+            _ => return Err(ConfigError::Geometry),
+        };
+        let ram_test = match le32(b, 24) {
+            0 => false,
+            1 => true,
             _ => return Err(ConfigError::Geometry),
         };
         let sw = le32(b, 10);
@@ -291,6 +329,8 @@ impl Config {
             hp_start,
             own_pages: le32(b, 18),
             menu_on_reset,
+            menu,
+            ram_test,
         };
         c.check()?;
         Ok(c)
@@ -321,6 +361,9 @@ impl Config {
             || !(1..=8).contains(&self.dbbt_copies)
             || self.dbbt_stride == 0
             || !(1..=63).contains(&self.own_pages)
+            || self
+                .menu
+                .is_some_and(|m| m.pages == 0 || m.page < 1 + self.own_pages || m.page + m.pages > self.pages_per_block)
         {
             return Err(ConfigError::Extent);
         }
@@ -364,6 +407,8 @@ pub(crate) mod tests {
             hp_start: HpStart::Loader,
             own_pages: 8,
             menu_on_reset: None,
+            menu: None,
+            ram_test: false,
         }
     }
 
@@ -428,5 +473,44 @@ pub(crate) mod tests {
         x[124..].copy_from_slice(&k.to_le_bytes());
         assert_eq!(Config::decode(&x), Err(ConfigError::Geometry));
         assert_eq!(ResetSource::SrcSrsr.addr(), 0x020D_8008);
+    }
+
+    #[test]
+    fn menu_image_and_ram_test() {
+        let c = g2();
+        // Neither: words 22..24 zero, the 4a block byte for byte.
+        assert!(c.encode()[22 * 4..25 * 4].iter().all(|x| *x == 0));
+        let m = MenuRef { page: 16, pages: 12, hash: 0x1234_5678 };
+        let on = Config { menu: Some(m), ..c };
+        let b = on.encode();
+        assert_eq!(&b[22 * 4..24 * 4], &[16, 0, 12, 0, 0x78, 0x56, 0x34, 0x12]);
+        assert_eq!(Config::decode(&b), Ok(on));
+        let t = Config { ram_test: true, ..on };
+        assert_eq!(Config::decode(&t.encode()), Ok(t));
+        // The menu inside the block, after the loader's own pages.
+        for bad in [
+            MenuRef { page: 8, pages: 4, hash: 0 },  // over the loader (own_pages 8)
+            MenuRef { page: 16, pages: 0, hash: 0 }, // empty
+            MenuRef { page: 60, pages: 8, hash: 0 }, // past the block
+        ] {
+            assert_eq!(Config::decode(&Config { menu: Some(bad), ..c }.encode()), Err(ConfigError::Extent), "{bad:?}");
+        }
+        let fix = |mut x: [u8; LEN]| {
+            let k = checksum(&x);
+            x[124..].copy_from_slice(&k.to_le_bytes());
+            Config::decode(&x)
+        };
+        let mut x = c.encode();
+        x[24 * 4] = 2; // not a flag
+        assert_eq!(fix(x), Err(ConfigError::Geometry));
+        let mut x = c.encode();
+        x[23 * 4] = 1; // a hash without a menu
+        assert_eq!(fix(x), Err(ConfigError::Geometry));
+        let mut x = on.encode();
+        x[22 * 4 + 3] = 1; // bits outside the fields
+        assert_eq!(fix(x), Err(ConfigError::Geometry));
+        let mut x = c.encode();
+        x[25 * 4] = 1; // a reserved word
+        assert_eq!(fix(x), Err(ConfigError::Geometry));
     }
 }

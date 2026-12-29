@@ -548,7 +548,8 @@ and the backup still holds the right bytes.
 **What it writes.** Blocks 0..3 hold the four copies of the boot ROM's FCB (the table that tells
 the ROM what to boot). The install rewrites each of them as: **HP's FCB with four fields changed**
 (Firmware 1 = the loader, in the same block; Firmware 2 = HP's own bootloader, unchanged on the
-chip), then the loader's pages (about 10 pages, under 20 KiB). **Nothing else is written**: HP's
+chip), then the loader's pages (at most 9 pages, 18 KiB: what the ROM loads; and, from page 16,
+the boot menu's image, which only the loader reads). **Nothing else is written**: HP's
 bootloader, HP OS and its data are not touched. If the ROM cannot read the loader, it starts HP's
 bootloader itself (its Firmware 2).
 
@@ -595,17 +596,56 @@ untouched copy. Details: [`tools/g2/install`](../tools/g2/install/README.md).
    the backup, builds the loader (`build-loader.sh`) and the install images, and checks them: every
    line `ok`, in particular `the loader's own logic over that chip ... = tools/g2/layout's reading:
    yes`. The images go next to the backup (`ABCD-…-loader-images`).
-3. **Enter Serial Download mode** (short BOOT_MODE1, RESET, remove the short; `lsusb` shows
+3. **RAM-test the loader first** ([below](#ram-test-the-loader-before-every-install)): install.sh
+   refuses loader images that were not RAM-tested OK on this calculator.
+4. **Enter Serial Download mode** (short BOOT_MODE1, RESET, remove the short; `lsusb` shows
    `15a2:0080`).
-4. **Run it** without `--dry-run`. Type `RAM BOOT`. After about a minute it shows blocks 0..3:
+5. **Run it** without `--dry-run`. Type `RAM BOOT`. After about a minute it shows blocks 0..3:
    **all four must say `HP's (the backup's bytes)`**, or it stops and writes nothing.
-5. **Type `INSTALL LOADER`.** It writes blocks 3, 2, 1, 0 (a few seconds), then reads them back.
-6. **Read the summary**: every line `ok`, and `INSTALLED`.
-7. **First start**: remove the short, press **RESET with no key held**: HP OS should start as before
+6. **Type `INSTALL LOADER`.** It writes blocks 3, 2, 1, 0 (a few seconds), then reads them back.
+7. **Read the summary**: every line `ok`, and `INSTALLED`.
+8. **First start**: remove the short, press **RESET with no key held**: HP OS should start as before
    (perhaps half a second later). Then **hold 2, press RESET, keep 2 held a second**: `lsusb` shows
    `15a2:0080`; `tools/g2/ramboot/ramboot.sh` RAM-boots Pr1sme as usual, case closed.
-8. Try **1** + RESET (HP once you let go) and **3** + RESET (USB mode with the 4a loader; the boot
+9. Try **1** + RESET (HP once you let go) and **3** + RESET (USB mode with the 4a loader; the boot
    menu with the 4b one).
+
+### RAM-test the loader before every install
+
+**The rule since the 4b incident** (`install-design.md` §9): a loader is installed only after it
+ran on this calculator from RAM. `tools/g2/install/try-loader.sh --backup ~/.local/share/pr1sme/backups/ABCD-…`
+(the same `--hp-start` / `--menu-on-reset` options as the install) builds exactly the images
+install.sh would write, then sends the loader into the calculator's RAM over USB, four times;
+**nothing is written to the NAND**:
+
+1. Enter Serial Download mode (pad short + RESET, or 2 + RESET with a working loader installed);
+   the short can be removed once `lsusb` shows `15a2:0080`.
+2. Run `try-loader.sh`. It asks you, in turn:
+   - **hold 2**, press Enter: the loader must give the USB loading mode (checked by the script);
+   - **hold 3**, press Enter: the same (a RAM test has no menu in the NAND; checked);
+   - **no key**: it sends the loader; it must read HP's image from the NAND itself and start
+     **HP OS**; say whether it did;
+   - Serial Download mode again (pad short + RESET, or 2 + RESET with a working loader installed),
+     **no key**: it sends the boot menu on its own; say whether the menu is on the screen, then
+     choose **USB loading mode** in it (checked).
+3. If all four pass, type `TESTED OK`: the images' SHA-256s go into
+   `~/.local/share/pr1sme/loader-tested.txt`, and install.sh accepts these images (and only these)
+   for this calculator.
+
+What a RAM test cannot show: the ROM loads the loader over USB, not from the NAND, so the ROM's NAND
+load itself (what failed with 4b) is not exercised; the size and memory limits that avoid it are
+checked by the build and by install.sh instead. `install.sh --untested-loader` installs anyway,
+with a warning: don't, except to put back a loader that already ran on this calculator.
+
+### After a hang: the breadcrumb
+
+The loader notes what it was doing in six registers of the reset controller (`SRC_GPR3..8`), which a
+warm reset keeps. After a hang, short the pads and press RESET (Serial Download mode), then run
+`tools/g2/install/read-crumbs.sh`: it only **reads** registers over USB and prints the last step,
+the key choice and the error (e.g. `last step: 7, HP: loading HP's firmware 1` / `error: 0x56,
+HP's firmware 1 refused: DCD`). If they all read zero, the RESET button cleared them (it is then a
+power-on reset: hardware fact H1) or no loader ran; say so in the report. try-loader.sh reads them
+itself after each step.
 
 ### Uninstalling (the undo)
 
@@ -623,8 +663,9 @@ interruption in the middle of a page), it asks for `--allow-unknown`.
   is untouched and HP boots as before. Run `uninstall.sh --backup … --no-ramboot` right away.
 - **HP does not start after the install** (blank screen, nothing): hold **2** and press RESET; if
   `15a2:0080` shows, run `uninstall.sh`. If not (the keypad is not read as expected), use the pad
-  short + RESET (the ROM's Serial Download does not depend on the NAND at all) and `uninstall.sh`.
-  Then send the logs: this is exactly what the facts below help explain.
+  short + RESET (the ROM's Serial Download does not depend on the NAND at all), then **first**
+  `read-crumbs.sh` (above: what the loader last did), then `uninstall.sh`. Send both outputs and
+  the logs.
 - **Power lost during the install or uninstall**: at most one block is half written; the others hold
   a whole FCB (HP's or ours, both start HP). Run `uninstall.sh` (with `--allow-unknown` if asked).
 
@@ -657,12 +698,15 @@ On start HP OS.)
 
 The menu waits as long as you like (no timeout) and remembers nothing yet: On always starts HP OS.
 
-**Installing it**: the installer writes only over blocks 0..3 that are exactly your backup's, so
-first **uninstall the 4a loader** (`uninstall.sh --backup …`, 2 + RESET for the USB loading mode;
-it ends with `UNINSTALLED`), then, with the install kit still running (no RESET in between),
-`install.sh --backup … --no-ramboot` (it builds the loader with the menu; its summary shows
-`loader: 13 pages`). If the calculator was reset in between, blocks 0..3 are HP's again: the USB
-loading mode then needs the pad short, as for the first install.
+**Installing it**: first the RAM test ([above](#ram-test-the-loader-before-every-install)): the
+first 4b loader (13 pages) hung on the calculator (white screen, no USB, even with 2 held;
+`install-design.md` §9); this one keeps the part the ROM loads at 4a's size (9 pages) and the menu
+in a second image. Then: the installer writes only over blocks 0..3 that are exactly your backup's,
+so first **uninstall the 4a loader** (`uninstall.sh --backup …`, 2 + RESET for the USB loading
+mode; it ends with `UNINSTALLED`), then, with the install kit still running (no RESET in between),
+`install.sh --backup … --no-ramboot` (its summary shows `loader: 9 pages` and `boot menu: N pages
+at pages 16..`). If the calculator was reset in between, blocks 0..3 are HP's again: the USB loading
+mode then needs the pad short, as for the first install.
 
 **What to test, in this order** (case still open, the backup at hand; each step can be undone by
 holding 2 at RESET, or the pad short, then `uninstall.sh`):
@@ -701,8 +745,8 @@ step did, the install logs, and the facts logs.
 The boot menu (RESET opens it, `install-design.md` §8.2) needs facts only the calculator can give
 (H1..H7). `tools/g2/facts/facts.sh --label NAME` RAM-boots the **normal** kit, stops U-Boot at its
 prompt and sends only `md` (memory display) commands: the reset status, the boot-mode registers,
-the SNVS registers, the watchdog's reset reason, the keypad, on-chip RAM (and the loader's
-breadcrumb at `0x00918000`). Nothing is written. Run it once per situation, each time getting into
+the SNVS registers, the watchdog's reset reason, the keypad, on-chip RAM, and the loader's
+breadcrumb (`SRC_GPR3..8`; `read-crumbs.sh` decodes it). Nothing is written. Run it once per situation, each time getting into
 Serial Download mode the way the label says (pad short, or after the install by holding 2):
 
 | Label | How the calculator was started just before | Fact |

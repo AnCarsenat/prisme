@@ -6,8 +6,10 @@
 //! | Page | Content |
 //! |---|---|
 //! | 0 | the new FCB, copy k ([`crate::fcb::new_fcb_page`]) |
-//! | 1 .. N | the loader's image, page by page, written with the FCB's layout (BCH4, 36 metadata bytes 0xFF, the bad-block-marker swap): what the ROM reads as Firmware 1 |
-//! | N+1 .. 63 | erased (all 0xFF: never programmed) |
+//! | 1 .. N | the loader's first stage, page by page, written with the FCB's layout (BCH4, 36 metadata bytes 0xFF, the bad-block-marker swap): what the ROM reads as Firmware 1 (N ≤ 9) |
+//! | N+1 .. 15 | erased |
+//! | 16 .. 16+M-1 | the boot menu's image (phase 4b, the second stage; when given), the same layout: only the first stage reads it |
+//! | the rest | erased (all 0xFF: never programmed) |
 //!
 //! [`verify_chip`] then decodes the whole chip as it would be after the install (the backup with
 //! blocks 0..3 replaced) with `tools/g2/layout`'s analysis: four FCB copies, each pointing at the
@@ -27,7 +29,7 @@ use prisme_g2_loader::config::{Config, FwRef, HpStart, ResetRule};
 use prisme_g2_loader::dcd;
 
 use crate::fcb::{decode_hp, new_fcb_page, HpFcb};
-use crate::loader::{self, LoaderImage};
+use crate::loader::{self, LoaderImage, MenuImage, MENU_PAGE};
 
 /// Pages per block, page sizes (the G2's chip).
 pub const PPB: usize = 64;
@@ -67,6 +69,8 @@ pub fn config_from(fcb: &Fcb, copies: u32, stride: u32, hp_start: HpStart) -> Re
         hp_start,
         own_pages: 1,
         menu_on_reset: None,
+        menu: None,
+        ram_test: false,
     };
     cfg.check().map_err(|e| format!("the loader cannot read this chip's layout: {e:?}"))?;
     Ok(cfg)
@@ -78,6 +82,8 @@ pub struct Images {
     /// Blocks 0..3, raw (64 pages of 2112 bytes each).
     pub blocks: Vec<Vec<u8>>,
     pub loader: LoaderImage,
+    /// The boot menu's image, when given.
+    pub menu: Option<MenuImage>,
     pub config: Config,
     pub hp: HpFcb,
 }
@@ -94,13 +100,16 @@ pub fn build(
     hp_start: HpStart,
     allow_test: bool,
 ) -> Result<Images, String> {
-    build_with(backup_blocks, elf, hp_start, None, allow_test)
+    build_with(backup_blocks, elf, None, hp_start, None, allow_test)
 }
 
-/// [`build`], with `--menu-on-reset`'s rule (phase 4b; `None`: a plain RESET starts HP as in 4a).
+/// [`build`], with the boot menu's image (phase 4b's second stage, `p1ld-menu`; `None`: 3 held
+/// gives the USB loading mode, as in 4a) and `--menu-on-reset`'s rule (`None`: a plain RESET
+/// starts HP as in 4a).
 pub fn build_with(
     backup_blocks: &[Vec<u8>],
     elf: &crate::elf::Elf,
+    menu_elf: Option<&crate::elf::Elf>,
     hp_start: HpStart,
     menu_on_reset: Option<ResetRule>,
     allow_test: bool,
@@ -125,17 +134,50 @@ pub fn build_with(
         hp = Some(h);
     }
     let hp = hp.expect("four blocks");
-    let cfg = Config { menu_on_reset, ..config_from(&hp.fcb, BLOCKS, PPB as u32, hp_start)? };
+    let menu = menu_elf.map(|e| loader::build_menu(e, allow_test)).transpose()?;
+    let menu_ref =
+        menu.as_ref().map(|m| prisme_g2_loader::config::MenuRef { page: MENU_PAGE, pages: m.pages, hash: m.hash });
+    let cfg = Config { menu_on_reset, menu: menu_ref, ..config_from(&hp.fcb, BLOCKS, PPB as u32, hp_start)? };
     let (img, cfg) = loader::build(elf, cfg, allow_test)?;
     let g = fw_geometry(&hp.fcb);
     let codes = g.codes().map_err(|e| e.0)?;
+    let loader_pages = encode_pages(&g, &codes, &cfg, &img.bytes, "loader")?;
+    let menu_pages = match &menu {
+        Some(m) => encode_pages(&g, &codes, &cfg, &m.bytes, "menu")?,
+        None => vec![],
+    };
+    let mut blocks = Vec::new();
+    for k in 0..BLOCKS {
+        let mut b = vec![0xFFu8; PPB * RAW];
+        b[..RAW].copy_from_slice(&new_fcb_page(&hp, k, img.pages, RAW)?);
+        for (i, p) in loader_pages.iter().enumerate() {
+            b[(1 + i) * RAW..(2 + i) * RAW].copy_from_slice(p);
+        }
+        for (i, p) in menu_pages.iter().enumerate() {
+            let at = MENU_PAGE as usize + i;
+            b[at * RAW..(at + 1) * RAW].copy_from_slice(p);
+        }
+        blocks.push(b);
+    }
+    Ok(Images { blocks, loader: img, menu, config: cfg, hp })
+}
+
+/// An image's pages, raw, with the FCB's layout; each decoded back by the layout crate and by the
+/// loader's own decoder.
+fn encode_pages(
+    g: &Geometry,
+    codes: &prisme_g2_layout::geometry::Codes,
+    cfg: &Config,
+    bytes: &[u8],
+    what: &str,
+) -> Result<Vec<Vec<u8>>, String> {
     let meta = vec![0xFFu8; g.meta];
-    let mut loader_pages = Vec::new();
-    for (i, page) in img.bytes.chunks(DATA).enumerate() {
-        let raw = encode_page(&g, &codes, &meta, page, RAW);
-        let d = decode_page(&g, &codes, &raw);
+    let mut pages = Vec::new();
+    for (i, page) in bytes.chunks(DATA).enumerate() {
+        let raw = encode_page(g, codes, &meta, page, RAW);
+        let d = decode_page(g, codes, &raw);
         if !d.good() || d.corrected() != 0 || d.payload != page {
-            return Err(format!("the loader's page {i} does not decode back to itself"));
+            return Err(format!("the {what}'s page {i} does not decode back to itself"));
         }
         // The loader's own decoder agrees (what it will compare in its self-test).
         let mut r: [u8; RAW] = raw.clone().try_into().expect("a raw page");
@@ -144,23 +186,14 @@ pub fn build_with(
         let bch = prisme_g2_loader::bch::Bch::new(cfg.ecc_t).ok_or("BCH")?;
         let st = prisme_g2_loader::page::decode(&cfg.layout(), &bch, &mut r, &mut out, &mut m);
         if st != prisme_g2_loader::page::Status::Clean || out[..] != *page {
-            return Err(format!("the loader's own decoder does not read page {i} back"));
+            return Err(format!("the loader's own decoder does not read the {what}'s page {i} back"));
         }
         if raw[DATA] != 0xFF {
-            return Err(format!("the loader's page {i} has a marker byte other than 0xFF"));
+            return Err(format!("the {what}'s page {i} has a marker byte other than 0xFF"));
         }
-        loader_pages.push(raw);
+        pages.push(raw);
     }
-    let mut blocks = Vec::new();
-    for k in 0..BLOCKS {
-        let mut b = vec![0xFFu8; PPB * RAW];
-        b[..RAW].copy_from_slice(&new_fcb_page(&hp, k, img.pages, RAW)?);
-        for (i, p) in loader_pages.iter().enumerate() {
-            b[(1 + i) * RAW..(2 + i) * RAW].copy_from_slice(p);
-        }
-        blocks.push(b);
-    }
-    Ok(Images { blocks, loader: img, config: cfg, hp })
+    Ok(pages)
 }
 
 /// A chip read from an image with blocks replaced in memory (the chip after the install).
@@ -289,6 +322,50 @@ pub fn simulate(base: &mut dyn Flash, img: &Images) -> Result<(u32, Vec<u8>, dcd
     let entry =
         boot::copy(cfg.fw[0], &plan, &mut r, &mut ov, &mut mem, &bad).map_err(|e| format!("HP's firmware 1: {e:?}"))?;
     Ok((entry, mem.bytes, summary))
+}
+
+/// The boot menu's image as the first stage loads it, on this computer, from each of blocks
+/// 0..3 of the installed chip: headers, Pr1sme's DCD under the ROM's rules (recorded, not run),
+/// the copy, the hash. Returns its entry and the DCD's writes; every block must give the same.
+pub fn simulate_menu(base: &mut dyn Flash, img: &Images) -> Result<Option<(u32, usize)>, String> {
+    use prisme_g2_loader::boot::{self, Reader, MENU_BASE};
+    let Some(menu) = &img.menu else { return Ok(None) };
+    let mut ov = Overlay { base, blocks: (0..BLOCKS).map(|k| (k, img.blocks[k as usize].clone())).collect() };
+    let cfg = img.config;
+    let mut r = Reader::new(&cfg).ok_or("the loader's reader")?;
+    let mut out = None;
+    for k in 0..BLOCKS {
+        let mut bus = SimBus { mem: Mem { start: MENU_BASE, bytes: vec![0; menu.bytes.len()] }, writes: 0 };
+        let entry = boot::load_menu(&cfg, k, &mut r, &mut ov, &mut bus, 10)
+            .map_err(|e| format!("the menu image in block {k}: {e:?}"))?;
+        if bus.mem.bytes != menu.bytes {
+            return Err(format!("the menu image in block {k} does not copy back to itself"));
+        }
+        out = Some((entry, bus.writes));
+    }
+    Ok(out)
+}
+
+/// A bus that records the DCD's writes (count) and a memory for the copy.
+struct SimBus {
+    mem: Mem,
+    writes: usize,
+}
+
+impl prisme_g2_loader::dcd::Bus for SimBus {
+    fn read(&mut self, _: u32, _: u8) -> u32 {
+        0
+    }
+    fn write(&mut self, addr: u32, width: u8, _: u32) {
+        assert!(prisme_g2_loader::dcd::allowed(addr, width));
+        self.writes += 1;
+    }
+}
+
+impl prisme_g2_loader::boot::Memory for SimBus {
+    fn copy_to(&mut self, addr: u32, data: &[u8]) {
+        self.mem.copy_to(addr, data)
+    }
 }
 
 struct Mem {

@@ -79,7 +79,9 @@ fn be32(b: &[u8], at: usize) -> u32 {
 /// The address is allowed for an access of `width` bytes.
 pub fn allowed(addr: u32, width: u8) -> bool {
     let w = u32::from(width);
-    addr % w == 0 && RANGES.iter().any(|&(lo, hi, _)| addr >= lo && u64::from(addr) + u64::from(w) <= u64::from(hi))
+    w.is_power_of_two()
+        && addr & (w - 1) == 0
+        && RANGES.iter().any(|&(lo, hi, _)| addr >= lo && u64::from(addr) + u64::from(w) <= u64::from(hi))
 }
 
 fn width_of(param: u8) -> Option<u8> {
@@ -89,8 +91,9 @@ fn width_of(param: u8) -> Option<u8> {
     }
 }
 
-/// One walk over the commands; `run` = `Some(bus)` executes them.
-fn walk<B: Bus>(dcd: &[u8], mut run: Option<&mut B>, limit: u32) -> Result<Summary, DcdError> {
+/// One walk over the commands; `run` = `Some(bus)` executes them. (One function for both, not
+/// one per bus type: the loader's image stays small.)
+fn walk(dcd: &[u8], mut run: Option<&mut dyn Bus>, limit: u32) -> Result<Summary, DcdError> {
     if dcd.len() < 4 || dcd[0] != 0xD2 || !(0x40..=0x41).contains(&dcd[3]) || be16(dcd, 1) != dcd.len() {
         return Err(DcdError::Format);
     }
@@ -191,21 +194,13 @@ fn walk<B: Bus>(dcd: &[u8], mut run: Option<&mut B>, limit: u32) -> Result<Summa
 
 /// Checks every command against the rules without running anything.
 pub fn validate(dcd: &[u8]) -> Result<Summary, DcdError> {
-    walk::<NoBus>(dcd, None, POLL_LIMIT)
+    walk(dcd, None, POLL_LIMIT)
 }
 
 /// Validates, then runs the DCD on `bus` (polls bounded by `limit` when a check has no count).
 pub fn execute<B: Bus>(dcd: &[u8], bus: &mut B, limit: u32) -> Result<Summary, DcdError> {
     validate(dcd)?;
     walk(dcd, Some(bus), limit)
-}
-
-struct NoBus;
-impl Bus for NoBus {
-    fn read(&mut self, _: u32, _: u8) -> u32 {
-        0
-    }
-    fn write(&mut self, _: u32, _: u8, _: u32) {}
 }
 
 #[cfg(test)]

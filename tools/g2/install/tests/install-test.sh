@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # install.sh and uninstall.sh refuse, before touching any USB device: a missing or wrong backup
 # folder, a backup that no longer matches its SHA256SUMS, a kit that is not the NAND install kit
-# (or that fails its check); install.sh refuses a QEMU test build of the loader. With the built
-# install kit, their --dry-run prints the plan and stops. Never uses a real backup: the backup here
+# (or that fails its check); install.sh refuses a QEMU test build of the loader, and loader images
+# that were never RAM-tested on this calculator (try-loader.sh's record; --untested-loader warns).
+# try-loader.sh --dry-run builds the images and prints its plan; read-crumbs.sh --dry-run prints
+# only reads and --decode decodes a breadcrumb. With the built install kit, the --dry-runs print the
+# plan and stop. Never uses a real backup: the backup here
 # is synthetic (tools/g2/install make-test-chip, a whole 4096-block chip, about 0.55 GB, in a
 # temporary folder). Touches no USB device.
 #
@@ -32,6 +35,58 @@ export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}
 (cd "$ROOT" && cargo build -q --release --locked -p prisme-g2-install) || exit 1
 TOOL=${CARGO_TARGET_DIR:-$ROOT/target}/release/prisme-g2-install
 "$TOOL" make-test-chip --out "$T/good" --blocks 4096 > /dev/null || exit 1
+TS=$ROOT/tools/g2/install/try-loader.sh
+RC=$ROOT/tools/g2/install/read-crumbs.sh
+# The RAM-test record of these tests (never the owner's).
+export PRISME_LOADER_TESTED=$T/loader-tested.txt
+
+# The RAM test (try-loader.sh) and the record install.sh requires.
+expect "try-loader: no --backup: refused" 1 "--backup DIR is required" -- "$TS" --dry-run
+mkdir -p "$T/notabackup0"
+expect "try-loader: not a backup folder: refused" 1 "is not a backup folder" -- "$TS" --backup "$T/notabackup0" --dry-run
+expect "try-loader --dry-run: the images and the plan, no USB" 0 "try-loader --dry-run: stopping here" -- "$TS" --backup "$T/good" --dry-run
+out=$("$TS" --backup "$T/good" --dry-run 2>&1)
+L=$(sha256sum "$T/good-loader-images/loader.img" | cut -d' ' -f1)
+MN=$(sha256sum "$T/good-loader-images/menu.img" | cut -d' ' -f1)
+grep -q "loader.img          $L" <<<"$out" && grep -q "menu.img            $MN" <<<"$out" && grep -q "loader-ramtest.img" <<<"$out" &&
+    [ ! -e "$PRISME_LOADER_TESTED" ] &&
+    echo "ok    try-loader --dry-run names the exact images install.sh writes, records nothing" ||
+    { echo "FAIL  try-loader plan"; echo "$out" | tail -20; fails=$((fails + 1)); }
+python3 -I - "$T/good-loader-images" <<'EOF2' && echo "ok    loader-ramtest.img is loader.img with only the configuration's RAM-test word (24) and checksum changed" || { echo "FAIL  ramtest image"; fails=$((fails + 1)); }
+import sys
+d = sys.argv[1]
+a = open(d + '/loader.img', 'rb').read(); b = open(d + '/loader-ramtest.img', 'rb').read()
+diff = [i for i in range(len(a)) if a[i] != b[i]]
+assert len(a) == len(b) and diff and all(i in range(0x440 + 24 * 4, 0x440 + 25 * 4) or i in range(0x440 + 124, 0x440 + 128) for i in diff), diff
+assert b[0x440 + 96] == 1 and len(a) <= 9 * 2048, len(a)
+EOF2
+expect "install: images never RAM-tested on this calculator: refused before any USB" 1 "were never RAM-tested OK on this calculator" -- "$IS" --backup "$T/good" --kit "$T/nokit"
+expect "install --dry-run: says it would refuse the untested images (then: no kit here)" 1 "install.sh (without --dry-run) will refuse these images" -- "$IS" --backup "$T/good" --dry-run --kit "$T/nokit"
+expect "install --untested-loader: a warning, then on (here: to the kit check)" 1 "WARNING: --untested-loader" -- "$IS" --backup "$T/good" --untested-loader --kit "$T/nokit"
+echo "$L $MN 2026-01-01T00:00:00Z ok test" > "$PRISME_LOADER_TESTED"
+expect "install: the RAM-tested images: accepted (here: on to the kit check)" 1 "were RAM-tested OK on this calculator" -- "$IS" --backup "$T/good" --kit "$T/nokit"
+echo "$L 0000 2026-01-01T00:00:00Z ok test" > "$PRISME_LOADER_TESTED"
+expect "install: a record for another menu image: refused" 1 "were never RAM-tested OK" -- "$IS" --backup "$T/good" --kit "$T/nokit"
+echo "$L $MN 2026-01-01T00:00:00Z failed test" > "$PRISME_LOADER_TESTED"
+expect "install: a record that is not \"ok\": refused" 1 "were never RAM-tested OK" -- "$IS" --backup "$T/good" --kit "$T/nokit"
+rm -f "$PRISME_LOADER_TESTED"
+# install.sh --no-ramboot: the console logger's pid is used only when it was started (the
+# "CPID: unbound variable" at the end of an install with --no-ramboot).
+grep -nE '(kill|wait) \$CPID|kill \$\{?CPID' "$IS" && { echo "FAIL  install.sh uses \$CPID unguarded"; fails=$((fails + 1)); } ||
+    echo "ok    install.sh: \$CPID used only when the console logger was started (--no-ramboot)"
+bash -c 'set -euo pipefail; CPID=; trap "[ -z \"\$CPID\" ] || kill \"\$CPID\" 2>/dev/null || true" EXIT; if [ -n "$CPID" ]; then kill "$CPID"; fi' &&
+    echo "ok    the guarded trap and kill run under set -u with no logger" || { echo "FAIL  guarded trap"; fails=$((fails + 1)); }
+
+# The breadcrumb (read-crumbs.sh): reads only; decoding.
+expect "read-crumbs --dry-run: SDP reads only, no USB" 0 "read-crumbs --dry-run: stopping here" -- "$RC" --dry-run
+"$RC" --dry-run | grep -v '^#\|^uuu_version\|^read-crumbs' | grep -qv '^SDP: rdmem -addr 0x020D80[0-4][0-9A-F] -format 32$' &&
+    { echo "FAIL  read-crumbs: a line that is not a read"; fails=$((fails + 1)); } || echo "ok    read-crumbs: every uuu line is an SDP read of an SRC register"
+printf 'Value of address 0x020D8028: 0x50310003\nValue of address 0x020D802C: 0x00000003\nValue of address 0x020D8030: 0x00000000\nValue of address 0x020D8034: 0x40000000\nValue of address 0x020D8038: 0x00000000\nValue of address 0x020D803C: 0x00c50078\n' > "$T/crumbs-usb.txt"
+expect "read-crumbs --decode: step 3 (USB loading mode) from key 2" 0 "last step:  3, USB loading mode" -- "$RC" --decode "$T/crumbs-usb.txt"
+printf 'Value of address 0x020D8028: 0x5031000a\nValue of address 0x020D802C: 0x00000001\nValue of address 0x020D8030: 0x00000056\n' > "$T/crumbs-dcd.txt"
+expect "read-crumbs --decode: HP's firmware 1 refused (its DCD), secondary boot" 0 "HP's firmware 1 refused: DCD" -- "$RC" --decode "$T/crumbs-dcd.txt"
+printf 'Value of address 0x020D8028: 0x00000000\nValue of address 0x020D802C: 0x00000000\n' > "$T/crumbs-zero.txt"
+expect "read-crumbs --decode: all zero (a power-on reset, H1)" 3 "power-on reset" -- "$RC" --decode "$T/crumbs-zero.txt"
 
 expect "install: no --backup: refused" 1 "--backup DIR is required" -- "$IS" --dry-run --kit "$KIT"
 expect "install: no such backup: refused" 1 "no such backup folder" -- "$IS" --backup "$T/none" --dry-run --kit "$KIT"
