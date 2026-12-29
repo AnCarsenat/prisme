@@ -121,8 +121,9 @@ enum Gesture {
     /// At most one finger: Down / Move / Up of the first contact.
     Single,
     /// Two fingers or more: pinch steps from the first two slots in use (`pair`), whose
-    /// distance at the last step sent was `dist` panel pixels.
-    Pinch { pair: (usize, usize), dist: f64 },
+    /// distance at the last step sent was `dist` panel pixels, `spread` apart horizontally and
+    /// vertically.
+    Pinch { pair: (usize, usize), dist: f64, spread: (u16, u16) },
     /// A pinch lost a finger: nothing is sent until every finger is up, so the one left
     /// behind neither pans nor taps.
     Ending,
@@ -132,7 +133,9 @@ enum Gesture {
 /// Down / Move / Up in panel pixels, one per `SYN_REPORT`, for the first contact. A device
 /// with multitouch slots ([`Touch::with_slots`]) also gives [`Event::Pinch`] while two fingers
 /// are down: the centre between them and the change in their distance since the last step
-/// (relative, above 1000 = apart), in steps of at least [`PINCH_DEADZONE_MILLI`]. A contact
+/// (relative, above 1000 = apart), in steps of at least [`PINCH_DEADZONE_MILLI`], with how far
+/// apart they are horizontally and vertically and how much each grew (apps zoom one axis when
+/// the fingers spread along it). A contact
 /// that becomes part of a pinch ends silently (no Up, so no tap), and so does the finger left
 /// when the other lifts.
 #[derive(Clone, Debug)]
@@ -254,14 +257,16 @@ impl Touch {
         (a.zip(b), n)
     }
 
-    /// Panel positions of two slots' contacts, and their distance in panel pixels.
-    fn pair_geometry(&self, (a, b): (usize, usize)) -> ((u16, u16), f64) {
+    /// Two slots' contacts: the centre between them, their distance and their horizontal and
+    /// vertical spread, in panel pixels.
+    fn pair_geometry(&self, (a, b): (usize, usize)) -> ((u16, u16), f64, (u16, u16)) {
         let ranges = self.mt.unwrap_or(self.ranges);
         let pa = self.to_panel(self.contacts[a].raw, ranges);
         let pb = self.to_panel(self.contacts[b].raw, ranges);
         let centre = (((pa.0 as u32 + pb.0 as u32) / 2) as u16, ((pa.1 as u32 + pb.1 as u32) / 2) as u16);
-        let (dx, dy) = (pa.0 as f64 - pb.0 as f64, pa.1 as f64 - pb.1 as f64);
-        (centre, (dx * dx + dy * dy).sqrt().max(1.0))
+        let spread = (pa.0.abs_diff(pb.0), pa.1.abs_diff(pb.1));
+        let (dx, dy) = (spread.0 as f64, spread.1 as f64);
+        (centre, (dx * dx + dy * dy).sqrt().max(1.0), spread)
     }
 
     fn report(&mut self) -> Option<Event> {
@@ -270,14 +275,14 @@ impl Touch {
             Gesture::Single => match pair {
                 Some(pair) => {
                     // A second finger: the first one's touch ends here, silently (no Up).
-                    let (_, dist) = self.pair_geometry(pair);
-                    self.gesture = Gesture::Pinch { pair, dist };
+                    let (_, dist, spread) = self.pair_geometry(pair);
+                    self.gesture = Gesture::Pinch { pair, dist, spread };
                     self.sent = None;
                     None
                 }
                 None => self.single(),
             },
-            Gesture::Pinch { pair: was, dist } => match pair {
+            Gesture::Pinch { pair: was, dist, spread: before } => match pair {
                 None => {
                     self.gesture = Gesture::Ending;
                     self.end(n);
@@ -285,18 +290,20 @@ impl Touch {
                 }
                 Some(pair) if pair != was => {
                     // Another finger took part: start again from the new pair.
-                    let (_, dist) = self.pair_geometry(pair);
-                    self.gesture = Gesture::Pinch { pair, dist };
+                    let (_, dist, spread) = self.pair_geometry(pair);
+                    self.gesture = Gesture::Pinch { pair, dist, spread };
                     None
                 }
                 Some(pair) => {
-                    let (centre, now) = self.pair_geometry(pair);
+                    let (centre, now, spread) = self.pair_geometry(pair);
                     let milli = (now / dist * 1000.0).round().clamp(1.0, u16::MAX as f64) as u32;
                     if milli.abs_diff(1000) < PINCH_DEADZONE_MILLI {
                         return None;
                     }
-                    self.gesture = Gesture::Pinch { pair, dist: now };
-                    Some(Event::Pinch { x: centre.0, y: centre.1, scale_milli: milli as u16 })
+                    self.gesture = Gesture::Pinch { pair, dist: now, spread };
+                    // Spreads are at most the panel size: the changes fit an i16.
+                    let change = (spread.0 as i16 - before.0 as i16, spread.1 as i16 - before.1 as i16);
+                    Some(Event::Pinch { x: centre.0, y: centre.1, scale_milli: milli as u16, spread, change })
                 }
             },
             Gesture::Ending => {
@@ -625,7 +632,7 @@ mod tests {
     fn pinches(ev: &[Event]) -> Vec<(u16, u16, u16)> {
         ev.iter()
             .map(|e| match *e {
-                Event::Pinch { x, y, scale_milli } => (x, y, scale_milli),
+                Event::Pinch { x, y, scale_milli, .. } => (x, y, scale_milli),
                 other => panic!("not a pinch: {other:?}"),
             })
             .collect()
@@ -698,6 +705,61 @@ mod tests {
         assert!(p[0].2 < 1000 && (p[0].2 as i32 - 500).abs() <= 2, "half the distance: {}", p[0].2);
         let ev = frames(&mut t, &[frame(Some((7, 8)), None)]);
         assert_eq!(ev, [Event::Touch { x: 7, y: 8, phase: TouchPhase::Down }], "single touch again");
+    }
+
+    /// Each pinch step's horizontal and vertical spread, and how much each grew.
+    fn spreads(ev: &[Event]) -> Vec<((u16, u16), (i16, i16))> {
+        ev.iter()
+            .map(|e| match *e {
+                Event::Pinch { spread, change, .. } => (spread, change),
+                other => panic!("not a pinch: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_horizontal_pinch_spreads_in_x_only() {
+        let ev = frames(
+            &mut goodix(),
+            &[
+                frame(Some((140, 120)), Some((180, 120))), // 40 px apart, side by side
+                frame(Some((120, 121)), Some((200, 120))), // 80 (a pixel of jitter in y)
+                frame(Some((130, 120)), Some((190, 120))), // 60: together again
+            ],
+        );
+        assert_eq!(spreads(&ev), [((80, 1), (40, 1)), ((60, 0), (-20, -1))]);
+    }
+
+    #[test]
+    fn a_vertical_pinch_spreads_in_y_only() {
+        let ev = frames(
+            &mut goodix(),
+            &[
+                frame(Some((160, 100)), Some((160, 140))), // 40 px apart, one above the other
+                frame(Some((160, 80)), Some((161, 160))),  // 80
+            ],
+        );
+        assert_eq!(spreads(&ev), [((1, 80), (1, 40))]);
+        assert_eq!(pinches(&ev)[0].2, 2000, "the distance doubled");
+    }
+
+    #[test]
+    fn a_diagonal_pinch_spreads_in_both() {
+        let ev = frames(
+            &mut goodix(),
+            &[
+                frame(Some((150, 110)), Some((170, 130))), // 20 × 20 apart
+                frame(Some((140, 100)), Some((180, 140))), // 40 × 40
+                frame(Some((145, 105)), Some((175, 135))), // 30 × 30
+            ],
+        );
+        assert_eq!(spreads(&ev), [((40, 40), (20, 20)), ((30, 30), (-10, -10))]);
+        // Fingers in reverse order (second finger left of and above the first): the same.
+        let ev = frames(
+            &mut goodix(),
+            &[frame(Some((170, 130)), Some((150, 110))), frame(Some((180, 140)), Some((140, 100)))],
+        );
+        assert_eq!(spreads(&ev), [((40, 40), (20, 20))]);
     }
 
     #[test]

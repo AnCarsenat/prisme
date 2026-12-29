@@ -502,6 +502,19 @@ fn golden_graph_fcn() {
     golden(&h, "graph-intersection.png");
 }
 
+#[test]
+fn golden_graph_zoom() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D3));
+    h.handle(key(Key::Menu));
+    h.handle(tap(53 + 10, 230)); // zoom auto -> x&y
+    h.handle(tap(53 + 10, 230)); // -> x
+    h.handle(tap(10, 230)); // Zoom
+    golden(&h, "graph-zoom-menu.png");
+    h.handle(key(Key::D5)); // Y in
+    golden(&h, "graph-zoom-y-in.png");
+}
+
 // ---- CAS (with a stand-in engine answering like Giac; the real one needs the giac feature) ----
 
 struct GiacLike;
