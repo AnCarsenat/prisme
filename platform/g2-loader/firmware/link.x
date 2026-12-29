@@ -42,3 +42,4 @@ ASSERT(_start == 0x009074c0, "the IVT's entry must be at image offset 0x4c0, rig
 ASSERT(__image_end - 0x00907000 <= 9 * 2048, "the first stage is over its budget of 9 NAND pages (one 18 KiB unit of the ROM's NAND load)")
 ASSERT(__stack_top - __stack_bottom >= 14K, "less than 14 KiB of stack below 0x0090f760")
 ASSERT(__stack_top <= 0x0090f760, "the first stage's memory must end where 4a's did (0x0090f760)")
+ASSERT(p1ld_start_end <= 0x00907700, "_start and p1ld_swap_fix must end before page 0's marker swap position (install-design 9.8)")

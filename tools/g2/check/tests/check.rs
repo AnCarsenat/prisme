@@ -1778,6 +1778,14 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
         &check_loader_source(&hw, &main, &regs.replace("APBH_CTRL0, CCM_CS2CDR];", "GPMI_DATA, CCM_CS2CDR];")),
         "gpmi_facts() (4 + RESET)",
     );
+    // p1ld_swap_fix (install-design §9.8): exactly as listed; no other store in main's assembly.
+    let m = |from: &str, to: &str| {
+        assert!(main.contains(from), "{from}");
+        check_loader_source(&hw, &main.replacen(from, to, 1), &regs)
+    };
+    refused(&m("\"    mov   r2, #9\",", "\"    mov   r2, #10\","), "p1ld_swap_fix");
+    refused(&m("\"    bne   6f\",", "\"    nop\","), "p1ld_swap_fix");
+    refused(&m("\"    bl    loader_main\",", "\"    str   r0, [r1]\",\n    \"    bl    loader_main\","), "a store");
     // The RAM-test values: the ROM's fields only.
     refused(
         &check_loader_source(&hw, &main, &regs.replace("Some(v) => v & CS2CDR_ENFC_MASK,", "Some(v) => v,")),
@@ -1794,6 +1802,8 @@ fn the_loaders_first_stage_stays_within_4as_image_and_memory() {
     assert!(r.is_ok(), "{r:#?}");
     refused(&check_loader_layout(&link.replace("<= 9 * 2048", "<= 13 * 2048"), &menu, &loader), "9 * 2048");
     refused(&check_loader_layout(&link.replace("<= 0x0090f760,", "<= 0x00918000,"), &menu, &loader), "0x0090f760");
+    refused(&check_loader_layout(&link.replace("<= 0x00907700,", "<= 0x00908000,"), &menu, &loader), "p1ld_start_end");
+    refused(&check_loader_layout(&link, &menu, &loader.replace("    config::swap_fix(&mut b);", "")), "swap_fix");
     refused(&check_loader_layout(&link.replace("LENGTH = 0x8760", "LENGTH = 0x11000"), &menu, &loader), "MEMORY");
     refused(
         &check_loader_layout(&link, &menu, &loader.replace("MAX_PAGES: usize = 9;", "MAX_PAGES: usize = 32;")),

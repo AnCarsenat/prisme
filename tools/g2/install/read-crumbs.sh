@@ -5,7 +5,7 @@
 # READ_REGISTER command). ONLY READS: nothing is written to the calculator's memory, NAND, fuses or
 # PMIC, nothing is started. A human runs this (docs/GUIDE.md, "After a hang: the breadcrumb").
 #
-#   tools/g2/install/read-crumbs.sh [--gpmi-facts] [--dry-run] [--decode FILE]
+#   tools/g2/install/read-crumbs.sh [--gpmi-facts] [--swap-check [--image LOADER_IMG]] [--dry-run] [--decode FILE]
 #
 # Before: the calculator in Serial Download mode (USB 15a2:0080) BY THE LOADER ITSELF: every failure
 # of its HP start ends there now, as do 2 held, 4 held (the GPMI facts) and 5 held (the dry run),
@@ -14,18 +14,24 @@
 # --gpmi-facts: decode the six words as the ROM's GPMI set-up that 4 + RESET records (with the
 # lines to paste into platform/g2-loader/src/regs.rs for the RAM-test build).
 # --dry-run prints the uuu script and stops (no USB). --decode FILE decodes uuu output saved
-# earlier (no USB).
+# earlier (no USB). --swap-check also reads the first stage's 9 words at the marker swap's position
+# (0x009077C8 + 2048·k, on-chip RAM, as the ROM's NAND boot left them: the loader never writes
+# there) and says whether the ROM swapped the marker byte back (install-design §9.8); with --image
+# (the loader.img that is installed) it compares them with the image.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 DRY=0
 DECODE=
 FACTS=()
+SWAP=()
 while [ $# -gt 0 ]; do
     case $1 in
         --gpmi-facts) FACTS=(--gpmi-facts); shift ;;
         --dry-run) DRY=1; shift ;;
         --decode) DECODE=$2; shift 2 ;;
+        --swap-check) [ ${#SWAP[@]} -gt 0 ] || SWAP=(--swap-check -); shift ;;
+        --image) SWAP=(--swap-check "$2"); shift 2 ;;
         -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1 (see --help)" >&2; exit 2 ;;
     esac
@@ -33,7 +39,7 @@ done
 die() { echo "read-crumbs: $*" >&2; exit 1; }
 [ "$(id -u)" != 0 ] || die "do not run this as root (docs/GUIDE.md: the udev rule gives your user the access)."
 if [ -n "$DECODE" ]; then
-    exec python3 -I "$HERE/crumbs.py" "${FACTS[@]}" "$DECODE"
+    exec python3 -I "$HERE/crumbs.py" "${SWAP[@]}" "${FACTS[@]}" "$DECODE"
 fi
 
 T=$(mktemp -d)
@@ -47,8 +53,14 @@ trap 'rm -rf "$T"' EXIT
         0x020D8008 0x020D801C 0x020C4068 0x020C4078 0x020C402C 0x020C8030 0x020C8100; do
         echo "SDP: rdmem -addr $a -format 32"
     done
+    if [ ${#SWAP[@]} -gt 0 ]; then
+        echo "# The first stage's words at the marker swap's position (on-chip RAM; install-design 9.8)."
+        for k in 0 1 2 3 4 5 6 7 8; do
+            printf 'SDP: rdmem -addr 0x%08X -format 32\n' $((0x009077C8 + 2048 * k))
+        done
+    fi
 } > "$T/crumbs.uu"
-if grep -v '^#\|^uuu_version\|^SDP: rdmem -addr \(0x020D80[0-4][0-9A-F]\|0x020C40[67]8\|0x020C402C\|0x020C8030\|0x020C8100\) -format 32$' \
+if grep -v '^#\|^uuu_version\|^SDP: rdmem -addr \(0x020D80[0-4][0-9A-F]\|0x020C40[67]8\|0x020C402C\|0x020C8030\|0x020C8100\|0x0090[7-9AB][7F]C8\) -format 32$' \
     "$T/crumbs.uu" | grep -q .; then
     die "internal: the uuu script holds a line that is not a read"
 fi
@@ -74,7 +86,7 @@ node=$(printf '/dev/bus/usb/%03d/%03d' "$(cat "${found[0]}/busnum")" "$(cat "${f
 UUU=$("$ROOT/tools/g2/ramboot/build-uuu.sh")
 echo "== reading SRC_GPR3..GPR10, SRC_SRSR, SRC_SBMR2 and the GPMI's clocks (uuu SDP: rdmem; nothing is written)"
 (cd "$T" && timeout 60 "$UUU" crumbs.uu) > "$T/out.txt" 2>&1 || true
-python3 -I "$HERE/crumbs.py" "${FACTS[@]}" "$T/out.txt" || {
+python3 -I "$HERE/crumbs.py" "${SWAP[@]}" "${FACTS[@]}" "$T/out.txt" || {
     st=$?
     [ $st = 3 ] && exit 0
     cat "$T/out.txt" >&2

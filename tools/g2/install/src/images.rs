@@ -283,6 +283,32 @@ pub fn verify_chip(base: &mut dyn Flash, img: &Images, before: &Analysis) -> io:
             loader::BASE
         ),
     );
+    // install-design §9.8: the loader as the ROM loads it, whether it swaps the marker byte back
+    // (the FCB's DISBBM = 0, Linux's rule) or not (the spare area's first byte read as data), once
+    // _start has written the recorded bytes back (config::start_write_back = p1ld_swap_fix):
+    // byte for byte the image, from every copy.
+    let mut both = true;
+    for k in 0..BLOCKS {
+        for swap in [true, false] {
+            let mut g = img.hp.fcb.geometry();
+            if !swap {
+                g.bbm_swap = None;
+            }
+            let codes = g.codes().map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.0))?;
+            let mut mem = Vec::new();
+            for p in 0..img.loader.pages {
+                mem.extend_from_slice(&decode_page(&g, &codes, &ov.page(k * PPB as u32 + 1 + p)?).payload);
+            }
+            prisme_g2_loader::config::start_write_back(&mut mem);
+            both &= mem == img.loader.bytes;
+        }
+    }
+    v.line(
+        both,
+        "the loader as the ROM loads it, with or without the marker swap, after _start's write-back: the image, \
+         from every copy"
+            .to_string(),
+    );
     let fw2 = a.firmware.get(1);
     let hp_before = before.firmware.first();
     let same = match (fw2, hp_before) {

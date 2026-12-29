@@ -59,9 +59,14 @@ a = open(d + '/loader.img', 'rb').read(); b = open(d + '/loader-ramtest.img', 'r
 assert b'P1LD-RAMTEST!!!!' in b and b'P1LD-RAMTEST!!!!' not in a
 ca, cb = bytearray(a[0x440:0x4c0]), bytearray(b[0x440:0x4c0])
 assert cb[96] == 1 and ca[96] == 0, (ca[96], cb[96])
-# The same configuration but the RAM-test word, its own pages (word 18) and the checksum (31).
+# The same configuration but the RAM-test word, its own pages (word 18), each image's own bytes at
+# the marker swap's position (25..29, install-design 9.8) and the checksum (31).
 diff = [w for w in range(32) if ca[4 * w:4 * w + 4] != cb[4 * w:4 * w + 4]]
-assert set(diff) <= {18, 24, 31}, diff
+assert set(diff) <= {18, 24, 25, 26, 27, 28, 29, 31}, diff
+for img, c in ((a, ca), (b, cb)):
+    if c[40 + 3] & 0x80:
+        byte = c[40] | c[41] << 8
+        assert c[120:124] == b'SWFX' and all(c[100 + 2 * k + j] == img[2048 * k + byte + j] for k in range(9) for j in range(2))
 assert len(b) <= 9 * 2048 and len(a) <= 9 * 2048, (len(a), len(b))
 EOF2
 expect "install: images never RAM-tested on this calculator: refused before any USB" 1 "were never RAM-tested OK on this calculator" -- "$IS" --backup "$T/good" --kit "$T/nokit"
@@ -110,6 +115,21 @@ printf 'Value of address 0x020D8028: 0x50310003\nValue of address 0x020D802C: 0x
 expect "read-crumbs --decode: step 3 (USB loading mode) from key 2" 0 "last step:  3, USB loading mode" -- "$RC" --decode "$T/crumbs-usb.txt"
 printf 'Value of address 0x020D8028: 0x5031000a\nValue of address 0x020D802C: 0x00000001\nValue of address 0x020D8030: 0x00000056\n' > "$T/crumbs-dcd.txt"
 expect "read-crumbs --decode: HP's firmware 1 refused (its DCD), secondary boot" 0 "HP's firmware 1 refused: DCD" -- "$RC" --decode "$T/crumbs-dcd.txt"
+# install-design §9.8: --swap-check / --image, the 9 words at the marker swap's position read
+# from the on-chip RAM after a failed NAND boot: a ROM that does not swap (bits 4..11 all set).
+python3 -I - "$T/good-loader-images/loader.img" > "$T/crumbs-swap.txt" <<'EOF5'
+import sys
+img = open(sys.argv[1], 'rb').read()
+print("Value of address 0x020D8028: 0x50310003\nValue of address 0x020D802C: 0x00013104\nValue of address 0x020D8030: 0x00000010")
+for k in range(9):
+    a = 0x7c8 + 2048 * k
+    w = bytearray(img[a:a + 4]); w[0] |= 0xf0; w[1] |= 0x0f
+    print("Value of address 0x%08X: 0x%08x" % (0x907000 + a, int.from_bytes(w, 'little')))
+EOF5
+expect "read-crumbs --image: a ROM that does not swap the marker byte back" 0 "the ROM does NOT swap the marker byte back" -- "$RC" --image "$T/good-loader-images/loader.img" --decode "$T/crumbs-swap.txt"
+grep -q "^SDP: rdmem -addr 0x0090B7C8 -format 32$" <<<"$("$RC" --swap-check --dry-run)" &&
+    echo "ok    read-crumbs --swap-check --dry-run: the 9 on-chip RAM reads, reads only" ||
+    { echo "FAIL  read-crumbs --swap-check --dry-run"; fails=$((fails + 1)); }
 printf 'Value of address 0x020D8028: 0x00000000\nValue of address 0x020D802C: 0x00000000\n' > "$T/crumbs-zero.txt"
 expect "read-crumbs --decode: all zero (a power-on reset, H1)" 3 "power-on reset" -- "$RC" --decode "$T/crumbs-zero.txt"
 
