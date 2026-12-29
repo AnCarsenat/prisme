@@ -30,7 +30,8 @@
 # the Shell app's real shell. Last, Off (Shift+On): it asks; Esc cancels; without the SNVS
 # power-off driver (unbound from the serial shell) pr1sme stays on with the screen off and a
 # key wakes it; with it, Enter powers the machine off (SNVS_LPCR DP_EN|TOP) and QEMU exits.
-# PRISME_SMOKE_TIMEOUT
+# With the Doom bundle in the image (PRISME_APPS=doom), it also installs it, opens it, checks
+# it is confined, plays and quits it (see below). PRISME_SMOKE_TIMEOUT
 # (seconds, default 180) bounds each wait; PRISME_SCREENSHOT=file.png keeps a screenshot of the
 # launcher.
 set -euo pipefail
@@ -189,6 +190,64 @@ wait_for "pr1sme: started" 2
 echo "run-qemu: init restarted pr1sme"
 send "uname -sr; echo SMOKE-\$((6*7))"
 wait_for "^SMOKE-42"
+
+# A custom app (ADR-0019), if the image has the Doom bundle (PRISME_APPS=doom): installed from
+# the serial shell, opened with the keyboard (Left from the first app: the last cell), its
+# frames drawn by pr1sme; it runs confined (no capabilities, no new privileges); a new game is
+# played for a while; quit from Doom's menu (Esc, Up: Quit Game, Enter, Enter: yes) ends the
+# process and brings the launcher back. The log line gives the frames per second.
+send "test -d /usr/share/pr1sme/apps/doom.p1app && echo HAS-DOOM-\$((40+2)) || echo NO-DOOM-\$((40+2))"
+wait_for "^\(HAS\|NO\)-DOOM-42"
+if grep -q "^HAS-DOOM-42" "$LOG"; then
+    send "pr1sme --install-app /usr/share/pr1sme/apps/doom.p1app"
+    wait_for "^installed in /var/lib/pr1sme/home/user/apps/doom"
+    sleep 2   # the home screen looks for apps every second
+    screen "$D/doom0.ppm" > /dev/null
+    monitor "sendkey left"
+    monitor "sendkey ret"
+    wait_for "pr1sme: app doom: started (pid [0-9]*), confined to /var/lib/pr1sme/home/user/apps/doom (Landlock"
+    sleep 10   # Freedoom loads, its title screen
+    colours=$(screen "$D/doom1.ppm")
+    cmp -s "$D/doom0.ppm.panel" "$D/doom1.ppm.panel" && fail "Doom did not draw"
+    [ "$colours" -ge 32 ] || fail "Doom's screen has $colours colours: no frame drawn"
+    if [ -n "${PRISME_SCREENSHOT:-}" ]; then
+        python3 -I -c '
+import struct, sys, zlib
+magic, size, maxval, px = open(sys.argv[1], "rb").read().split(b"\n", 3)
+w, h = map(int, size.split())
+raw = b"".join(b"\0" + px[3 * w * y:3 * w * (y + 1)] for y in range(h))
+chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+open(sys.argv[2], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))' "$D/doom1.ppm" "${PRISME_SCREENSHOT%.png}-doom.png"
+    fi
+    send "P=\$(pidof pr1sme-doom); grep -E '^(CapEff|CapBnd|NoNewPrivs)' /proc/\$P/status | tr -s ' \t' ' ' | tr '\n' ' '; echo DOOM-PROC-\$((40+2))"
+    wait_for "DOOM-PROC-42"
+    procline=$(grep -a "DOOM-PROC-42" "$LOG" | tr -d '\r' | tail -n 1)
+    case $procline in
+        *"CapEff: 0000000000000000"*"CapBnd: 0000000000000000"*"NoNewPrivs: 1"*) ;;
+        *) fail "Doom is not confined: $procline" ;;
+    esac
+    # A new game (New Game, the first episode, the default skill), played for a while.
+    for k in esc ret ret ret; do monitor "sendkey $k"; sleep 1; done
+    sleep 3
+    for i in 1 2 3 4 5; do monitor "sendkey up"; monitor "sendkey right"; done
+    sleep 5
+    screen "$D/doom2.ppm" > /dev/null
+    cmp -s "$D/doom1.ppm.panel" "$D/doom2.ppm.panel" && fail "the game did not start"
+    for k in esc up ret ret; do monitor "sendkey $k"; sleep 1; done
+    wait_for "pr1sme: app doom: ended ("
+    sleep 1
+    send "pidof pr1sme-doom > /dev/null || echo DOOM-GONE-\$((40+2))"
+    wait_for "^DOOM-GONE-42"
+    screen "$D/doom3.ppm" > /dev/null
+    cmp -s "$D/doom2.ppm.panel" "$D/doom3.ppm.panel" && fail "the launcher did not come back after Doom"
+    echo "run-qemu: Doom (custom app) installed, opened, drawn by pr1sme, confined ($procline), played, quit"
+    grep -a "pr1sme: app doom:" "$LOG" | tr -d '\r' | sed 's/^/  /'
+    send "rm -r /var/lib/pr1sme/home/user/apps; echo UNINSTALLED-\$((40+2))"
+    wait_for "^UNINSTALLED-42"
+else
+    echo "run-qemu: no Doom bundle in this image (build it with PRISME_APPS=doom): custom app not tested"
+fi
 
 # The Shell app: a real shell (BusyBox ash on a pseudo-terminal) in the home folder.
 screen "$D/c.ppm" > /dev/null

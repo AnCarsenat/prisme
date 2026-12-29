@@ -2,10 +2,9 @@ config BR2_PACKAGE_PR1SME_FREEDOOM
 	bool "pr1sme-freedoom"
 	help
 	  Freedoom: Phase 1 (freedoom1.wad), the free game data the Doom
-	  app plays by default, from Freedoom's pinned release (its
-	  SHA-256 checked). BSD-3-Clause. About 28 MiB in the root
-	  filesystem (about 10 MiB compressed). Installs
-	  /usr/share/games/doom/freedoom1.wad and its licence and credits
-	  in /usr/share/doc/freedoom.
+	  custom app plays by default, from Freedoom's pinned release (its
+	  SHA-256 checked). BSD-3-Clause. About 28 MiB. Not installed in
+	  the root filesystem: put in images/apps/doom.p1app with its
+	  licence and credits.
 
 	  https://freedoom.github.io

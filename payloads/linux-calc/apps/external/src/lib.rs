@@ -267,9 +267,9 @@ impl ExternalApp {
         self.parser.push(&bytes);
         let mut redraw = false;
         loop {
-            match self.parser.next() {
+            match self.parser.take() {
                 Ok(None) => break,
-                Ok(Some(proto::Message::Palette(p))) => self.palette = p,
+                Ok(Some(proto::Message::Palette(p))) => self.palette = *p,
                 Ok(Some(proto::Message::Frame(f))) => {
                     self.frame = Some(f);
                     if self.frames == 0 {

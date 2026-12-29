@@ -13,6 +13,7 @@
 //! [`prisme_hal::Key`]), [`FRAME_SHOWN`] and 0. Anything else from the app is a protocol error,
 //! and pr1sme ends it.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 pub const FRAME_W: usize = 320;
@@ -32,7 +33,7 @@ pub const FRAME_SHOWN: u8 = 3;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     /// RGB565 for each palette index.
-    Palette([u16; 256]),
+    Palette(Box<[u16; 256]>),
     /// The frame's palette indexes.
     Frame(Vec<u8>),
 }
@@ -60,7 +61,7 @@ impl Parser {
 
     /// The next whole message, `Ok(None)` if more bytes are needed, `Err` on a protocol error
     /// (the app must be ended: what follows cannot be trusted).
-    pub fn next(&mut self) -> Result<Option<Message>, &'static str> {
+    pub fn take(&mut self) -> Result<Option<Message>, &'static str> {
         if self.buf.len() < HEADER {
             return Ok(None);
         }
@@ -87,7 +88,7 @@ impl Parser {
             for (i, c) in payload.chunks_exact(3).enumerate() {
                 pal[i] = rgb565(c[0], c[1], c[2]);
             }
-            Message::Palette(pal)
+            Message::Palette(Box::new(pal))
         } else {
             Message::Frame(payload)
         }))
@@ -119,7 +120,7 @@ mod tests {
         // In odd-sized pieces, as a pipe gives them.
         for chunk in bytes.chunks(4093) {
             p.push(chunk);
-            while let Some(m) = p.next().unwrap() {
+            while let Some(m) = p.take().unwrap() {
                 got.push(m);
             }
         }
@@ -129,7 +130,7 @@ mod tests {
         let Message::Frame(f) = &got[1] else { panic!("then a frame") };
         assert_eq!(f.len(), FRAME_LEN);
         assert_eq!(&f[..4], &[0, 1, 2, 0]);
-        assert_eq!(p.next(), Ok(None));
+        assert_eq!(p.take(), Ok(None));
     }
 
     #[test]
@@ -147,10 +148,10 @@ mod tests {
         ] {
             let mut p = Parser::new();
             p.push(&bad);
-            assert!(p.next().is_err(), "{bad:?}");
+            assert!(p.take().is_err(), "{bad:?}");
         }
         let mut p = Parser::new();
         p.push(b"PD");
-        assert_eq!(p.next(), Ok(None), "a header in pieces waits");
+        assert_eq!(p.take(), Ok(None), "a header in pieces waits");
     }
 }

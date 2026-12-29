@@ -7,7 +7,7 @@ auto-mergeable; kernel/power bits touching suspend are reviewed.
 | Folder | What |
 |---|---|
 | `launcher/` | home screen, global keys, the main loop (`run`, `run_with_fs`) |
-| `apps/` | the apps (Calc, CAS, Graph, Python, Shell, …) |
+| `apps/` | the apps (Calc, CAS, Graph, Python, Shell, …); `apps/external`: custom apps (installed in `/home/user/apps`, run as confined processes, ADR-0019) |
 | `device/` | `pr1sme`, the program the image starts, on the Linux backend (`crates/hal-linux`) |
 
 ## The device program: `pr1sme`
@@ -23,10 +23,16 @@ cargo build --release -p prisme-device --target armv7-unknown-linux-musleabihf
 ```text
 pr1sme [--dark] [--root DIR | --mem]
 pr1sme [--root DIR] --python CODE
+pr1sme [--root DIR] --install-app BUNDLE
 pr1sme --log-forward [--console DEV] [LOG]
 ```
 
 - `--dark`: dark theme.
+- `--install-app BUNDLE`: install a custom app's bundle folder (`NAME.p1app`) as
+  `/home/user/apps/NAME` and exit (`apps/external/README.md`); refused while an exam keeps files
+  aside. Custom apps run only with the files on disk and Landlock in the kernel; each start and
+  end is logged (`app doom: started (pid N), confined to ... (Landlock N)`, `app doom: ended
+  (N frames in T s, F frames/s)`).
 - `--python CODE`: run one script as the Python app would (in `/home/user`, confined), print
   its output and exit (1 on an error), without the screen; for system tests.
 - Files: the apps see `/home/user/...`, `/tmp`, `/etc/hostname` (Shell, Files, Program, Python
