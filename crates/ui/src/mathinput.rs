@@ -134,6 +134,135 @@ fn linear(row: &[Item], out: &mut String) {
     }
 }
 
+/// A one-line expression as 2D items: `a/b` a fraction, `x^2` or `x^(n+1)` an exponent,
+/// `sqrt(…)` a root, brackets a group. What it cannot place (`x^-1`, `/` with nothing before)
+/// stays as characters, and an operand is only taken whole: a number, letters, a bracket, a
+/// call. So the line it gives back ([`MathInput::to_linear`]) means the same as `s`.
+pub fn structure(s: &str) -> Vec<Item> {
+    let cs: Vec<char> = s.chars().collect();
+    parse_row(&cs)
+}
+
+/// The index of the `)` closing the `(` at `open`.
+fn closing(cs: &[char], open: usize) -> Option<usize> {
+    let mut depth = 0;
+    for (i, &c) in cs.iter().enumerate().skip(open) {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `row` ends with the name `name` (not the end of a longer one: `isqrt`).
+fn ends_with_name(row: &[Item], name: &str) -> bool {
+    let n = name.chars().count();
+    if row.len() < n {
+        return false;
+    }
+    let tail = &row[row.len() - n..];
+    let same = tail.iter().zip(name.chars()).all(|(it, c)| *it == Item::Ch(c));
+    let joined = row.len() > n && matches!(row[row.len() - n - 1], Item::Ch(c) if c.is_alphanumeric() || c == '_');
+    same && !joined
+}
+
+/// The operand starting at `j` (after `^`, or after `/` when `denominator`): a bracket (its
+/// inside), a number, letters; for a denominator also a call (`sin(x)`) and its own exponent
+/// (`1/x^2`). With where the rest starts.
+fn operand_at(cs: &[char], j: usize, denominator: bool) -> Option<(Row, usize)> {
+    let c = *cs.get(j)?;
+    let (mut row, mut next) = if c == '(' {
+        let end = closing(cs, j)?;
+        (parse_row(&cs[j + 1..end]), end + 1)
+    } else if c.is_ascii_digit() || c == '.' {
+        let end = (j..cs.len()).find(|&k| !(cs[k].is_ascii_digit() || cs[k] == '.')).unwrap_or(cs.len());
+        (cs[j..end].iter().map(|&c| Item::Ch(c)).collect(), end)
+    } else if c.is_alphabetic() {
+        let end = (j..cs.len()).find(|&k| !cs[k].is_alphabetic()).unwrap_or(cs.len());
+        let mut row: Row = cs[j..end].iter().map(|&c| Item::Ch(c)).collect();
+        let mut next = end;
+        if denominator && cs.get(end) == Some(&'(') {
+            let close = closing(cs, end)?;
+            let inside = parse_row(&cs[end + 1..close]);
+            if ends_with_name(&row, "sqrt") && row.len() == 4 {
+                row = vec![Item::Sqrt(inside)];
+            } else {
+                row.push(Item::Paren(inside));
+            }
+            next = close + 1;
+        }
+        (row, next)
+    } else {
+        return None;
+    };
+    if denominator && cs.get(next) == Some(&'^') {
+        if let Some((sup, after)) = operand_at(cs, next + 1, false) {
+            row.push(Item::Sup(sup));
+            next = after;
+        }
+    }
+    Some((row, next))
+}
+
+fn parse_row(cs: &[char]) -> Row {
+    let mut out = Row::new();
+    let mut i = 0;
+    while i < cs.len() {
+        let c = cs[i];
+        match c {
+            '(' => {
+                if let Some(end) = closing(cs, i) {
+                    let inside = parse_row(&cs[i + 1..end]);
+                    if ends_with_name(&out, "sqrt") {
+                        out.truncate(out.len() - 4);
+                        out.push(Item::Sqrt(inside));
+                    } else {
+                        out.push(Item::Paren(inside));
+                    }
+                    i = end + 1;
+                    continue;
+                }
+            }
+            '^' => {
+                if let Some((sup, next)) = operand_at(cs, i + 1, false) {
+                    out.push(Item::Sup(sup));
+                    i = next;
+                    continue;
+                }
+            }
+            '/' => {
+                // The numerator: the operand just before, as the fraction key takes it.
+                let mut start = out.len();
+                while start > 0 && out[start - 1].is_operand() {
+                    start -= 1;
+                }
+                if start < out.len() {
+                    if let Some((den, next)) = operand_at(cs, i + 1, true) {
+                        let mut num: Row = out.drain(start..).collect();
+                        if let [Item::Paren(inside)] = num.as_mut_slice() {
+                            num = core::mem::take(inside);
+                        }
+                        out.push(Item::Frac(num, den));
+                        i = next;
+                        continue;
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.push(Item::Ch(c));
+        i += 1;
+    }
+    out
+}
+
 impl MathInput {
     pub fn new() -> Self {
         Self::default()
@@ -276,6 +405,29 @@ impl MathInput {
         let pos = self.pos;
         self.row_mut().insert(pos, it);
         self.pos += 1;
+    }
+
+    /// Insert a one-line expression at the cursor in 2D ([`structure`]): `1/3` becomes a
+    /// fraction, `2^10` an exponent, `sqrt(2)` a root. The cursor goes after it. When it would
+    /// run into what is beside it (a fraction after `2` would read as `21/3`), it goes in
+    /// brackets, so the line still means what it shows.
+    pub fn insert_linear(&mut self, s: &str) {
+        let mut items = structure(s);
+        if items.is_empty() {
+            return;
+        }
+        let pos = self.pos;
+        let row = self.row();
+        let before = pos.checked_sub(1).is_some_and(|p| row[p].is_operand());
+        let after = row.get(pos).is_some_and(Item::is_operand);
+        let glued = (before && matches!(items.first(), Some(Item::Frac(..))))
+            || (after && matches!(items.last(), Some(Item::Frac(..) | Item::Sup(_))));
+        if glued {
+            items = vec![Item::Paren(items)];
+        }
+        let n = items.len();
+        self.row_mut().splice(pos..pos, items);
+        self.pos += n;
     }
 
     /// Put an item at the cursor and move into its slot `s`.
@@ -975,5 +1127,71 @@ mod tests {
         let ix = x + 4 + inner[..2].iter().map(|it| item_metrics(it, false).0).sum::<i32>();
         m.tap(6, base, ix + 4, base - 3);
         assert_eq!((m.path.clone(), m.pos), (vec![(0, 0), (2, 0)], 0), "start of the inner group");
+    }
+
+    fn ch(s: &str) -> Vec<Item> {
+        s.chars().map(Item::Ch).collect()
+    }
+
+    #[test]
+    fn one_line_expressions_become_2d() {
+        use Item::*;
+        assert_eq!(structure("1/3"), vec![Frac(ch("1"), ch("3"))]);
+        assert_eq!(structure("(1+2)/3^2"), vec![Frac(ch("1+2"), vec![Ch('3'), Sup(ch("2"))])]);
+        assert_eq!(structure("2^(n+1)-1"), [vec![Ch('2'), Sup(ch("n+1"))], ch("-1")].concat());
+        assert_eq!(structure("sqrt(2)/2"), vec![Frac(vec![Sqrt(ch("2"))], ch("2"))]);
+        assert_eq!(
+            structure("sin(x)/cos(x)"),
+            vec![Frac([ch("sin"), vec![Paren(ch("x"))]].concat(), [ch("cos"), vec![Paren(ch("x"))]].concat())]
+        );
+        assert_eq!(structure("isqrt(4)"), [ch("isqrt"), vec![Paren(ch("4"))]].concat(), "not a root");
+        // Left as typed: nothing before /, a signed exponent, an open bracket.
+        assert_eq!(structure("/2"), ch("/2"));
+        assert_eq!(structure("x^-1"), ch("x^-1"));
+        assert_eq!(structure("(1/2"), [ch("("), vec![Frac(ch("1"), ch("2"))]].concat());
+        assert_eq!(structure("[x=1,x=-1]"), ch("[x=1,x=-1]"));
+    }
+
+    #[test]
+    fn structured_lines_mean_what_they_did() {
+        // Same text back where nothing needed brackets; the same meaning otherwise.
+        for (s, back) in [
+            ("1/3+2", "1/3+2"),
+            ("a/b/c", "(a/b)/c"),
+            ("2x/3", "(2x)/3"),
+            ("1/x^2", "1/(x^2)"),
+            ("a-b/c*d", "a-b/c*d"),
+            ("1E-3/2", "1E-3/2"),
+            ("2^10-1/4", "2^10-1/4"),
+            ("sqrt(8)/2", "(sqrt(8))/2"),
+            ("x/2y", "x/2y"),
+        ] {
+            let mut m = MathInput::new();
+            m.insert_linear(s);
+            assert_eq!(m.to_linear(), back, "{s}");
+        }
+    }
+
+    #[test]
+    fn inserting_goes_at_the_cursor_and_keeps_the_meaning() {
+        // "2+|*5": 1/3 goes in between, the cursor after it.
+        let mut m = typed(&[Key::D2, Key::Plus, Key::Multiply, Key::D5, Key::Left, Key::Left]);
+        m.insert_linear("1/3");
+        assert_eq!(m.to_linear(), "2+1/3*5");
+        m.key(Key::Minus);
+        assert_eq!(m.to_linear(), "2+1/3-*5", "the cursor is after the fraction");
+        // Before a number, the fraction is bracketed: 1/35 would be another number.
+        let mut m = typed(&[Key::D2, Key::Plus, Key::D5, Key::Left]);
+        m.insert_linear("1/3");
+        assert_eq!(m.to_linear(), "2+(1/3)5");
+        // A fraction after a number would read as one number: it goes in brackets.
+        let mut m = typed(&[Key::D2]);
+        m.insert_linear("1/3");
+        assert_eq!(m.to_linear(), "2(1/3)");
+        m.key(Key::D7);
+        assert_eq!(m.to_linear(), "2(1/3)7", "typing goes on after it");
+        let mut m = typed(&[Key::D5, Key::Left]);
+        m.insert_linear("2^3");
+        assert_eq!(m.to_linear(), "(2^3)5");
     }
 }

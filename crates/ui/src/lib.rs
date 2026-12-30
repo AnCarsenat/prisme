@@ -15,6 +15,7 @@ pub mod build;
 pub mod catalog;
 pub mod complete;
 pub mod data;
+pub mod drag;
 pub mod font;
 pub mod form;
 pub mod icons;

@@ -4,6 +4,20 @@ What the built-in apps do, one section each. For writing your own, see [SDK.md](
 Each app keeps its data while it sits in the background (`ps` and `kill` in the built-in Shell
 show and free them).
 
+## The Application Library (home screen)
+
+A grid of 15 cells: the built-in apps, then the custom apps that fit. Each cell is numbered as
+the Toolbox numbers its lines: **1**–**9**, **0**, then **A**–**E**, and the key with that label
+opens the app. As in the Toolbox, a letter needs no Alpha: A to E are the Vars, Toolbox,
+Template, x t θ n and a b/c keys (on the home screen the Toolbox key is B). In the fixed order
+A is Matrices, B Solve, C Stats, D and E the first custom apps; with **Sort** (A to Z, recent
+first) the labels follow the cells, as the digits do. During an exam the custom apps are not
+listed, so no label reaches them.
+
+↑↓←→ move, **Enter** opens the selected app, **Alpha** then a letter selects the first app whose
+name starts with it (Alpha G: Graph) without opening it. The line under the grid names the
+selection and the keys there are (`1-9 0 A-C`).
+
 ## Soft keys from the keyboard (Shift+Menu)
 
 The six buttons along the bottom of the screen are touch buttons, as on HP OS. **Shift+Menu**
@@ -90,6 +104,28 @@ goes to the first character shown, and the line then scrolls back to show more.
 - A tap elsewhere does what it always did (choose a line, a cell, a completion); a drag on the
   entry line does nothing yet (no selection). The real Shell (a terminal on the calculator)
   keeps its own line editing.
+
+## Calc and CAS: the history
+
+In Textbook and Algebraic entry (RPN has a stack instead, unchanged):
+
+- **Shift+Backspace** clears, in two steps: with something typed, it empties the entry line;
+  with the line empty, or with a history entry chosen, it clears the history (what is typed
+  stays). Backspace alone still deletes one character. Shift+Esc (Clear) and the **clear**
+  soft key clear both, as before.
+- **Drag** up or down on the screen to scroll the history, following the finger. A finger that
+  moves more than a few pixels is a drag, never a tap. Typing a key shows the newest entries
+  again.
+- **Tap** a past calculation to choose it: its input (upper row) or its result (lower row), on
+  the same highlight as ↑↓ browsing. An error or a plot cannot be copied, so a tap on one
+  chooses its input. An entry cut at the screen's edge scrolls fully into view.
+- **Enter** puts the chosen input or result **at the cursor** of the entry line (it does not
+  replace what is typed); the cursor goes after it. In Textbook entry it goes in as 2D maths:
+  `1/4` as a fraction, `2^10` as an exponent, `sqrt(2)` as a root (in brackets when it would
+  otherwise run into a number beside it). The history stays where it was scrolled, to choose
+  another one.
+- A tap on the entry line leaves the history and places the cursor; Esc, or any other key,
+  leaves it too. ↑↓←→ browse as before, scrolling to the chosen entry.
 
 ## Shell (a real shell on the calculator)
 

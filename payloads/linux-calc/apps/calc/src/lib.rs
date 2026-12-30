@@ -5,7 +5,10 @@
 //!
 //! **Algebraic** — history on the left, results right-aligned (the TI home-screen layout). Type an
 //! expression, Enter evaluates; Enter on an empty line repeats the last one. Up browses the history
-//! (Up/Down along it, Left/Right input or result, Enter copies to the line).
+//! (Up/Down along it, Left/Right input or result, Enter copies to the line). A drag scrolls the
+//! history, a tap chooses an entry, Enter puts it at the cursor (in 2D in Textbook entry).
+//! Shift+Backspace empties the line, or, when it is empty or an entry is chosen, clears the
+//! history.
 //!
 //! **RPN** — a stack, level 1 at the bottom next to the input line, values right-aligned.
 //! Enter pushes (empty line: DUP). Operators and function keys act at once, pushing what is typed
@@ -36,6 +39,7 @@ use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_math::{eval, parse, parse_display, Ctx, Node, Op, Rpn};
 use prisme_python::programs::{blocked, calc_number, expand, Function, Programs};
 use prisme_ui::complete::{Completed, Completion};
+use prisme_ui::drag::{Drag, Gesture};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{draw_line, tap_line, Alpha, Input, TextInput};
 use prisme_ui::mathinput::MathInput;
@@ -74,12 +78,22 @@ pub struct Calc {
     vars_menu: Option<Picker>,
     /// Browsing the history: (entry, on its result rather than its input).
     browse: Option<(usize, bool)>,
+    /// How far the history is scrolled back, in pixels (0: the newest entry just above the line).
+    scroll: i32,
+    /// The finger on the history: a drag scrolls it, a tap chooses an entry.
+    drag: Drag,
     /// Runs the functions programs define, when given.
     programs: Option<Programs>,
 }
 
 const LINE: i32 = prisme_ui::font::ROW;
 const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - prisme_ui::font::ROW - 2;
+
+/// Height of an entry in the history, and of its expression (2D when `textbook`).
+fn record_h(r: &Record, textbook: bool) -> (i32, i32) {
+    let expr_h = r.tree.as_ref().filter(|_| textbook).map_or(LINE, |t| layout(t).height() + 2);
+    (expr_h + LINE + 3, expr_h)
+}
 
 fn ctx(sys: &System, ans: f64) -> Ctx {
     Ctx { degrees: sys.angle == prisme_ui::Angle::Deg, ans, ..Ctx::default() }
@@ -168,6 +182,30 @@ impl Calc {
     /// The expression behind each RPN level, bottom to top.
     pub fn exprs(&self) -> &[String] {
         self.rpn.exprs()
+    }
+
+    /// The entries in the history (Textbook and Algebraic).
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    /// What is typed on the entry line, as one line.
+    pub fn line(&self, sys: &System) -> String {
+        if sys.entry == Entry::Textbook {
+            self.math.to_linear()
+        } else {
+            self.input.text().into()
+        }
+    }
+
+    /// The history entry chosen (by ↑↓ or a tap): (index, its result rather than its input).
+    pub fn selected(&self) -> Option<(usize, bool)> {
+        self.browse
+    }
+
+    /// How far the history is scrolled back, in pixels.
+    pub fn scrolled(&self) -> i32 {
+        self.scroll
     }
 
     /// The last algebraic result, formatted, or the error message.
@@ -362,6 +400,74 @@ impl Calc {
         }
     }
 
+    /// Where the history ends, just above the entry line (it grows up in Textbook entry).
+    pub fn history_bottom(&self, sys: &System) -> i32 {
+        if sys.entry == Entry::Textbook {
+            let (_, up, _) = self.math.metrics();
+            self.math_base() - up - 6
+        } else {
+            INPUT_Y - 4
+        }
+    }
+
+    /// Scroll the history back by `want` pixels, as far as it goes (its oldest entry at the
+    /// top). Adds up only the entries needed, not the whole history.
+    fn scroll_to(&mut self, want: i32, sys: &System) {
+        let room = self.history_bottom(sys) - CONTENT.top_left.y;
+        let want = want.max(0);
+        let mut total = 0;
+        for r in self.history.iter().rev() {
+            total += record_h(r, sys.textbook).0;
+            if total >= want + room {
+                self.scroll = want;
+                return;
+            }
+        }
+        self.scroll = want.min(total - room).max(0);
+    }
+
+    /// Scroll just enough for entry `i` to be on screen.
+    fn reveal(&mut self, i: usize, sys: &System) {
+        let room = self.history_bottom(sys) - CONTENT.top_left.y;
+        let below: i32 = self.history[i + 1..].iter().map(|r| record_h(r, sys.textbook).0).sum();
+        let h = record_h(&self.history[i], sys.textbook).0;
+        self.scroll = self.scroll.max(below + h - room).min(below).max(0);
+    }
+
+    /// The history entry under (x, y): (index, on its result). An error cannot be copied, so
+    /// a tap on one chooses the input.
+    fn hit(&self, y: i32, sys: &System) -> Option<(usize, bool)> {
+        let bottom = self.history_bottom(sys);
+        if y < CONTENT.top_left.y || y >= bottom {
+            return None;
+        }
+        let mut top = bottom + self.scroll;
+        for (idx, r) in self.history.iter().enumerate().rev() {
+            let (h, expr_h) = record_h(r, sys.textbook);
+            top -= h;
+            if y >= top {
+                return Some((idx, y >= top + expr_h && r.value.is_some()));
+            }
+        }
+        None
+    }
+
+    /// Shift+Backspace (HP's Clear, in two steps): a line with something typed is emptied;
+    /// an empty line, or a chosen history entry, clears the history.
+    fn clear_step(&mut self, textbook: bool) {
+        if self.browse.is_none() && !self.line_is_empty(textbook) {
+            self.set_line(textbook, "");
+        } else {
+            self.clear_history();
+        }
+    }
+
+    fn clear_history(&mut self) {
+        self.history.clear();
+        self.browse = None;
+        self.scroll = 0;
+    }
+
     fn line_is_empty(&self, textbook: bool) -> bool {
         if textbook {
             self.math.is_empty()
@@ -386,14 +492,38 @@ impl Calc {
                 return AppAction::Redraw;
             }
         }
+        // Shift+Backspace: empty the line, or clear the history (see `clear_step`).
+        let shifted = if textbook { self.math.shift } else { self.input.shift };
+        if key == Key::Backspace && shifted {
+            self.math.shift = false;
+            self.input.shift = false;
+            self.clear_step(textbook);
+            return AppAction::Redraw;
+        }
         // Browsing the history (as on HP OS): Up/Down go through it, Left/Right pick the input
-        // or the result, Enter copies it to the entry line, Esc (or any other key) leaves.
+        // or the result, Enter puts it in the entry line at the cursor, Esc (or any other key)
+        // leaves. A tap chooses an entry too.
         if let Some((i, result)) = self.browse {
             match key {
-                Key::Up => self.browse = Some((i.saturating_sub(1), result)),
-                Key::Down => self.browse = (i + 1 < self.history.len()).then_some((i + 1, result)),
+                Key::Up => {
+                    self.browse = Some((i.saturating_sub(1), result));
+                    self.reveal(i.saturating_sub(1), sys);
+                }
+                Key::Down if i + 1 < self.history.len() => {
+                    self.browse = Some((i + 1, result));
+                    self.reveal(i + 1, sys);
+                }
+                Key::Down => {
+                    self.browse = None;
+                    self.scroll = 0;
+                }
                 Key::Left => self.browse = Some((i, false)),
-                Key::Right => self.browse = Some((i, true)),
+                Key::Right if self.history[i].value.is_some() => self.browse = Some((i, true)),
+                Key::Right => {}
+                // Shift stays with the entry chosen (for Shift+Backspace).
+                Key::Shift => {
+                    let _ = if textbook { self.math.key(key) } else { self.input.key(key) };
+                }
                 Key::Enter => {
                     self.browse = None;
                     let r = &self.history[i];
@@ -402,10 +532,13 @@ impl Calc {
                         (true, None) => return AppAction::Redraw, // an error: nothing to copy
                         (false, _) => r.expr.clone(),
                     };
+                    // At the cursor, in 2D in Textbook entry; the cursor goes after it.
                     if textbook {
-                        self.math.type_text(&copy);
+                        self.math.insert_linear(&copy);
                     } else {
+                        let at = self.input.cursor();
                         self.input.type_text(&copy);
+                        self.input.set_cursor(at + copy.len());
                     }
                 }
                 Key::Esc => self.browse = None,
@@ -419,10 +552,17 @@ impl Calc {
         }
         match key {
             Key::Up if !self.history.is_empty() => {
-                self.browse = Some((self.history.len() - 1, true));
+                let last = self.history.len() - 1;
+                self.browse = Some((last, self.history[last].value.is_some()));
+                self.reveal(last, sys);
                 return AppAction::Redraw;
             }
             Key::Up | Key::Down => return AppAction::None,
+            // Typing shows the newest entries again.
+            Key::Shift | Key::Alpha => {}
+            _ => self.scroll = 0,
+        }
+        match key {
             Key::Esc if self.line_is_empty(textbook) => return AppAction::Exit,
             Key::Esc => {
                 self.set_line(textbook, "");
@@ -455,26 +595,19 @@ impl Calc {
         let res_st = MonoTextStyle::new(BODY, t.ink);
         let err_st = MonoTextStyle::new(LABEL, t.accent);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
-        let height = |r: &Record| {
-            let expr_h = r.tree.as_ref().filter(|_| textbook).map_or(LINE, |t| layout(t).height() + 2);
-            expr_h + LINE + 3
-        };
-        // While browsing, skip newer entries until the chosen one is on screen.
-        let mut end = self.history.len();
-        if let Some((i, _)) = self.browse {
-            let room = bottom - CONTENT.top_left.y;
-            while end > i + 1 && self.history[i..end].iter().map(height).sum::<i32>() > room {
-                end -= 1;
-            }
-        }
-        // Newest entry just above the input, older ones upwards.
-        let mut y = bottom;
-        for (idx, r) in self.history[..end].iter().enumerate().rev() {
+        // Newest entry just above the input, older ones upwards; scrolled back by `scroll`.
+        // An entry cut at the top goes under the top bar (drawn after).
+        let mut y = bottom + self.scroll;
+        for (idx, r) in self.history.iter().enumerate().rev() {
             // Expression: 2D in textbook mode (when it parsed), one line otherwise.
             let tb = r.tree.as_ref().filter(|_| textbook).map(layout);
             let expr_h = tb.as_ref().map_or(LINE, |l| l.height() + 2);
-            y -= expr_h + LINE + 3;
-            if y < CONTENT.top_left.y {
+            let h = expr_h + LINE + 3;
+            y -= h;
+            if y >= bottom {
+                continue; // scrolled off below the line
+            }
+            if y + h <= CONTENT.top_left.y {
                 break;
             }
             let chosen = self.browse.filter(|(i, _)| *i == idx).map(|(_, res)| res);
@@ -513,6 +646,15 @@ impl Calc {
             }
             let sep = ry + LINE + 2;
             let _ = Line::new(Point::new(6, sep), Point::new(WIDTH_I - 6, sep)).into_styled(hair).draw(fb);
+        }
+        // An entry cut at the bottom stops above the entry line.
+        if self.scroll > 0 {
+            let end = CONTENT.top_left.y + CONTENT.size.height as i32;
+            fill_rect(
+                fb,
+                Rectangle::new(Point::new(0, bottom), Size::new(WIDTH_I as u32, (end - bottom) as u32)),
+                t.paper,
+            );
         }
     }
 
@@ -671,7 +813,7 @@ impl App for Calc {
         match sys.entry {
             Entry::Rpn | Entry::RpnPlus => self.rpn_apply(Op::Clear, sys),
             _ => {
-                self.history.clear();
+                self.clear_history();
                 self.input.clear();
                 self.math.clear();
             }
@@ -716,6 +858,18 @@ impl App for Calc {
             self.vars_menu = Some(Picker::new("Home variables", items, "None yet: A:=5, or 5 Sto> A"));
             return AppAction::Redraw;
         }
+        // The history (Textbook and Algebraic): a drag scrolls it; a tap goes on below.
+        if let (Event::Touch { x, y, phase }, false) = (ev, sys.entry.is_rpn()) {
+            match self.drag.touch(x, y, phase) {
+                Gesture::Scroll(dy) => {
+                    let was = self.scroll;
+                    self.scroll_to(self.scroll + dy, sys);
+                    return if self.scroll == was { AppAction::None } else { AppAction::Redraw };
+                }
+                Gesture::None | Gesture::End => return AppAction::None,
+                Gesture::Tap(..) => {}
+            }
+        }
         if !sys.entry.is_rpn() {
             // Function names offered as they are typed.
             let done = match ev {
@@ -739,11 +893,22 @@ impl App for Calc {
                 Completed::NotMine => {}
             }
         }
-        // A tap on the entry line puts the cursor there (a drag does nothing there yet).
+        // A tap on the entry line puts the cursor there (and leaves the history); a tap on the
+        // history chooses that entry, for Enter to put it on the line.
         if let Event::Touch { x, y, phase: TouchPhase::Up } = ev {
             if self.tap_entry(x as i32, y as i32, sys) {
+                self.browse = None;
                 self.update_completion();
                 return AppAction::Redraw;
+            }
+            if !sys.entry.is_rpn() {
+                let (was, scroll) = (self.browse, self.scroll);
+                self.browse = self.hit(y as i32, sys);
+                // An entry cut at an edge comes fully into view.
+                if let Some((i, _)) = self.browse {
+                    self.reveal(i, sys);
+                }
+                return if (self.browse, self.scroll) == (was, scroll) { AppAction::None } else { AppAction::Redraw };
             }
         }
         let a = self.handle_entry(ev, sys);
@@ -781,7 +946,7 @@ impl App for Calc {
                     self.input.set(&alloc::format!("{}ans", self.input.text()));
                 }
                 1 => {
-                    self.history.clear();
+                    self.clear_history();
                     self.input.clear();
                     self.math.clear();
                 }
@@ -852,9 +1017,8 @@ impl Calc {
             Entry::Rpn | Entry::RpnPlus => self.draw_rpn(fb, sys),
             Entry::Textbook => {
                 // The 2D line sits on the bottom edge and grows upwards; history goes above it.
-                let (_, up, _) = self.math.metrics();
                 let base = self.math_base();
-                self.draw_algebraic(fb, sys, sys.textbook, base - up - 6);
+                self.draw_algebraic(fb, sys, sys.textbook, self.history_bottom(sys));
                 self.math.draw(fb, 6, base, sys);
                 let mode = self.math.mode();
                 if !mode.is_empty() {
@@ -864,7 +1028,7 @@ impl Calc {
                 self.complete.draw(fb, self.entry_top(sys), sys);
                 return;
             }
-            Entry::Algebraic => self.draw_algebraic(fb, sys, sys.textbook, INPUT_Y - 4),
+            Entry::Algebraic => self.draw_algebraic(fb, sys, sys.textbook, self.history_bottom(sys)),
         }
         let prefix = match sys.entry {
             Entry::Rpn => "RPN",
