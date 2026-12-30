@@ -37,7 +37,7 @@ use alloc::vec::Vec;
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use prisme_hal::{Event, Framebuffer, Key};
-use prisme_ui::input::{Input, TextInput};
+use prisme_ui::input::{Alpha, Input, TextInput};
 use prisme_ui::system::weekday;
 use prisme_ui::{text, Angle, App, AppAction, CasMode, Entry, System, CONTENT};
 
@@ -689,6 +689,10 @@ impl App for Shell {
 
     fn title(&self, _: &System) -> String {
         scroll::title("Shell", self.view.back())
+    }
+
+    fn alpha(&self) -> Alpha {
+        self.input.alpha
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {

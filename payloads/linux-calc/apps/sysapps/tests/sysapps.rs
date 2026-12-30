@@ -180,12 +180,8 @@ fn files_new_folder_rename_delete() {
     let fs = prisme_fs::shared();
     let (mut f, mut s) = (Files::new(fs.clone()), System::default());
     f.softkey(2, &mut s); // new folder
-                          // "lab": Shift Alpha twice locks small letters; L = x², A = Vars, B = Toolbox.
-    press(
-        &mut f,
-        &mut s,
-        &[Key::Shift, Key::Alpha, Key::Shift, Key::Alpha, Key::Square, Key::Vars, Key::Toolbox, Key::Enter],
-    );
+                          // "lab": Alpha twice locks small letters; L = x², A = Vars, B = Toolbox.
+    press(&mut f, &mut s, &[Key::Alpha, Key::Alpha, Key::Square, Key::Vars, Key::Toolbox, Key::Enter]);
     assert!(fs.borrow().is_dir("/home/user/lab"));
     // Rename notes.txt to n.
     let i = f.names().iter().position(|n| n == "notes.txt").unwrap();
@@ -197,7 +193,7 @@ fn files_new_folder_rename_delete() {
     for _ in 0..12 {
         press(&mut f, &mut s, &[Key::Shift, Key::Backspace]);
     }
-    press(&mut f, &mut s, &[Key::Shift, Key::Alpha, Key::Paren, Key::Enter]);
+    press(&mut f, &mut s, &[Key::Alpha, Key::Paren, Key::Enter]);
     assert!(fs.borrow().exists("/home/user/n") && !fs.borrow().exists("/home/user/notes.txt"));
     // Delete asks first; Esc keeps the file.
     f.softkey(4, &mut s);
@@ -222,8 +218,8 @@ fn editor_types_lines_and_saves_to_the_shared_files() {
     press(&mut e, &mut s, &[Key::Left, Key::Backspace]);
     assert_eq!(e.text(), "1+23", "backspace at a line start joins the lines");
     e.softkey(1, &mut s); // save: no name yet, asks for one
-                          // "m": Shift, Alpha, M (the +/- key).
-    press(&mut e, &mut s, &[Key::Shift, Key::Alpha, Key::Neg, Key::Enter]);
+                          // "m": Alpha, M (the +/- key).
+    press(&mut e, &mut s, &[Key::Alpha, Key::Neg, Key::Enter]);
     assert_eq!(fs.borrow().read("/home/user/m").unwrap(), "1+23\n");
     assert!(!e.is_dirty());
     assert_eq!(e.path(), Some("/home/user/m"));

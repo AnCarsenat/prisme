@@ -394,7 +394,8 @@ fn golden_session(theme: Theme, file: &str) {
         settle(&mut h);
     }
     type_text(&mut h, "micropytho");
-    h.handle(key(Key::Alpha)); // capitals for the next key: "A" shows at the bottom right
+    h.handle(key(Key::Shift)); // Shift, Alpha: a capital for the next key: "A" at the bottom right
+    h.handle(key(Key::Alpha));
     settle(&mut h);
     golden(&h, file);
 }

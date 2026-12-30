@@ -806,6 +806,14 @@ impl App for CasApp {
         true
     }
 
+    fn alpha(&self) -> Alpha {
+        if self.two_d {
+            self.math.alpha
+        } else {
+            self.input.alpha
+        }
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         LABELS
     }

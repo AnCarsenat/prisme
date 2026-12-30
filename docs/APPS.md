@@ -18,6 +18,26 @@ listed, so no label reaches them.
 name starts with it (Alpha G: Graph) without opening it. The line under the grid names the
 selection and the keys there are (`1-9 0 A-C`).
 
+## Typing: Shift and Alpha
+
+Every text entry (Calc, CAS, Shell, Editor, Program, forms, Solve, Stats and Graph cells...)
+types the same way, as on a NumWorks calculator:
+
+| Keys | Next key types | Badge |
+|------|----------------|-------|
+| Shift | its second function (`asin(`, `pi`, `=`, `<`...); Shift again cancels | `S` |
+| Alpha | its letter, small (`g` on sin) | `a` |
+| Alpha, Alpha | small letters until Alpha again | `a*` |
+| Shift, Alpha (or Alpha, Shift) | its letter, capital (`G`) | `A` |
+| Shift, Alpha, Alpha | capitals until Alpha again | `A*` |
+| Shift in a lock | switches the lock between small letters and capitals | `a*` ↔ `A*` |
+
+Shift and Alpha last one key, the locks until Alpha is pressed again. The badge shows at the
+right end of the entry line. Lists and menus need no Alpha for their letter labels (A to E on
+the home screen, the Toolbox's lines). A PC keyboard (simulator, QEMU, USB) types its characters
+as they are, whatever Shift and Alpha are, and leaves a lock on: from nothing pending `a` is
+Alpha, Vars and `A` is Shift, Alpha, Vars.
+
 ## Soft keys from the keyboard (Shift+Menu)
 
 The six buttons along the bottom of the screen are touch buttons, as on HP OS. **Shift+Menu**
@@ -136,8 +156,8 @@ OS), `reboot` (= `reboot -s`, restart into USB loading mode). It starts as a log
 shell (`/etc/profile`) in the apps' home folder, which on disk is `/var/lib/pr1sme/home/user`
 (`$HOME`, `~` in the prompt); there `ls` shows what Files shows.
 
-- **Typing**: the keys type as in every text entry (Alpha, Shift, Shift+Alpha for small
-  letters; a key that types `()` leaves the cursor between them, → steps over `)`). Enter,
+- **Typing**: the keys type as in every text entry ([Shift and Alpha](#typing-shift-and-alpha):
+  Alpha for small letters, Shift+Alpha for capitals; a key that types `()` leaves the cursor between them, → steps over `)`). Enter,
   Backspace (Shift: Delete), the arrows (history, line editing; Shift+← →: start and end of the
   line). **Esc is Ctrl-C.**
 - **Scrolling back**: the terminal keeps the last 1000 rows that went off the top of the

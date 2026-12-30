@@ -30,7 +30,7 @@ use alloc::collections::BTreeSet;
 
 use prisme_sdk::prelude::*;
 use prisme_sdk::ui::font::CH;
-use prisme_sdk::ui::input::{draw_line_in, tap_line_in};
+use prisme_sdk::ui::input::{draw_line_in, tap_line_in, Alpha};
 
 use crate::equation::{shown, Equation};
 use crate::linear::Solution;
@@ -900,6 +900,10 @@ impl App for Solve {
                 },
             },
         })
+    }
+
+    fn alpha(&self) -> Alpha {
+        self.edit.as_ref().map(|e| e.alpha).unwrap_or_default()
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {

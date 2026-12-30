@@ -154,6 +154,14 @@ pub trait App {
         false
     }
 
+    /// The Alpha state of the text entry the keys go to ([`input::modifier_key`]); `Off` when
+    /// there is none. With Alpha on, Shift switches the letters' case, so the host does not take
+    /// it as the start of Shift+Home, Shift+Menu or Shift+On; and it types a PC keyboard's
+    /// characters from this state ([`input::keys_for_char`]) so a lock stays on.
+    fn alpha(&self) -> input::Alpha {
+        input::Alpha::Off
+    }
+
     /// A global Shift combination (Shift+Home, Shift+Menu...) was used by the host: forget the
     /// Shift the app saw first. By default a second Shift cancels it, as the keyboard would.
     fn cancel_shift(&mut self, sys: &mut System) {

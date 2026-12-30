@@ -627,7 +627,7 @@ mod tests {
 
     /// Type `text` with letter keys (lower case, Alpha lock on), other characters inserted.
     fn type_word(e: &mut Editor, s: &mut System, word: &str) {
-        press(e, s, &[Key::Shift, Key::Alpha, Key::Shift, Key::Alpha]);
+        press(e, s, &[Key::Alpha, Key::Alpha]);
         for c in word.chars() {
             match Key::for_alpha(c).filter(|_| c.is_ascii_alphabetic()) {
                 Some(k) => press(e, s, &[k]),
