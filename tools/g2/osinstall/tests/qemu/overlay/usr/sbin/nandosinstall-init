@@ -15,7 +15,7 @@ done
     { grep -q "writeable" /tmp/i1 && echo "OSTEST: ok pr1sme-osinstall refuses a writeable read device"; }
 /usr/sbin/pr1sme-osinstall info /dev/mtd0 /dev/mtd2 > /tmp/i2 2>&1 &&
     echo "OSTEST: FAIL pr1sme-osinstall accepted a window that is not blocks 12.." ||
-    { grep -q "not \"pr1sme-os\"" /tmp/i2 && echo "OSTEST: ok pr1sme-osinstall refuses a window device that is not blocks 77.."; }
+    { grep -q "not \"pr1sme-os\"" /tmp/i2 && echo "OSTEST: ok pr1sme-osinstall refuses a window device that is not blocks 12.."; }
 /usr/sbin/pr1sme-osinstall info /dev/mtd0 /dev/mtd1 > /tmp/i0 2>&1 && grep -q "window_first=12" /tmp/i0 &&
     grep -q "linux_bad_window=none" /tmp/i0 && echo "OSTEST: ok pr1sme-osinstall accepts mtd0 (read-only) and mtd1 (blocks 12..)"
 dmesg | grep -i "nand\|mtd\|pr1sme" | sed 's/^/OSTEST: kmsg /'
