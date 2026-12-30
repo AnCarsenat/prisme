@@ -1,0 +1,25 @@
+[package]
+name = "prisme-g2-osinstall"
+description = "Pr1sme alone in the NAND of an HP Prime G2: its image written into blocks 77..4095 (HP's boot area and firmware copies 0..76 kept), bad blocks skipped, every block read back (the calculator's tool and the computer's side)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+libc = "0.2.191"
+prisme-g2-backup = { path = "../../g2/backup" }
+prisme-g2-install = { path = "../../g2/install" }
+prisme-g2-layout = { path = "../../g2/layout" }
+prisme-g2-loader = { path = "../../../platform/g2-loader" }
+prisme-g2-restore = { path = "../g2-restore" }
+
+[[bin]]
+name = "pr1sme-osinstall"
+path = "src/bin/pr1sme-osinstall.rs"
+
+[[bin]]
+name = "prisme-g2-osinstall"
+path = "src/bin/prisme-g2-osinstall.rs"

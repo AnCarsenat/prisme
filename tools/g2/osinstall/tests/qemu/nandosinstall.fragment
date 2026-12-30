@@ -1,0 +1,7 @@
+# QEMU test kernel of the Pr1sme install kit (tools/g2/osinstall/tests/qemu-osinstall-test.sh), NEVER a
+# calculator kit: the Pr1sme install kit's MTD options and CONFIG_PR1SME_NAND_WRITE_WINDOW patches
+# (blocks 77..4095), plus a simulated NAND (nandsim: refused in any G2 kit by tools/g2/check) split
+# on the command line into the kit's two partitions and a third, writeable one over blocks 0..7,
+# where only the kernel's window stands between a write and the chip.
+CONFIG_MTD_NAND_NANDSIM=y
+CONFIG_MTD_CMDLINE_PARTS=y

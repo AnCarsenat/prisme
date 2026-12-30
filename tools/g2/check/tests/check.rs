@@ -2171,3 +2171,248 @@ fn the_repository_hprestore_sources_follow_the_rules() {
         "MTD_NAND_NANDSIM",
     );
 }
+
+// --- The Pr1sme install kit (Pr1sme alone in the NAND: blocks 77..4095) ------------------------------
+
+const OSINSTALL_PATCH: &str =
+    "platform/nand/g2-write-window/linux/osinstall/0001-mtd-PR1SME_NAND_WRITE_WINDOW-blocks-77-4095-Pr1sme-install-kit.patch";
+
+#[test]
+fn the_osinstall_tree_writes_blocks_77_to_4095_and_the_other_kits_refuse_it() {
+    let good = check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxOsInstall);
+    assert!(good.is_ok(), "{good:#?}");
+    assert!(good.passed.iter().any(|p| p.contains("blocks 77..4095 (0x9a0000..0x1fffffff)")), "{good:#?}");
+    refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxInstall), "must be reg = <0x0 0x80000>");
+    refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxRestore), "must be reg = <0x60000 0x20000>");
+    refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxBackup), "has 2 partitions");
+    refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::Linux), "is enabled");
+    refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxHpRestore), "(blocks 4..4095)");
+    refused(&check_dtb(&read("dtb-install-good.dtb"), Dtb::LinuxOsInstall), "(blocks 77..4095)");
+    refused(&check_dtb(&read("dtb-backup-good.dtb"), Dtb::LinuxOsInstall), "has 1 partitions");
+    for (f, needle) in [
+        ("dtb-osinstall-hp.dtb", "(blocks 77..4095)"),
+        ("dtb-hprestore-good.dtb", "(blocks 77..4095)"),
+        ("dtb-osinstall-label.dtb", "must be labelled \"pr1sme-os\""),
+        ("dtb-osinstall-ro.dtb", "the window is read-only"),
+        ("dtb-install-three.dtb", "has 3 partitions"),
+        ("dtb-install-whole.dtb", "(the whole chip) is not read-only"),
+        ("dtb-backup-bbt.dtb", "nand-on-flash-bbt"),
+        ("dtb-pmic-okay.dtb", "PMIC node"),
+    ] {
+        refused(&check_dtb(&read(f), Dtb::LinuxOsInstall), needle);
+    }
+}
+
+#[test]
+fn the_osinstall_kernel_has_the_window_of_blocks_77_to_4095() {
+    let good = text("kernel-osinstall-good.config");
+    let r = check_kernel_config_of(&good, Kind::OsInstall);
+    assert!(r.is_ok(), "{r:#?}");
+    refused(&check_kernel_config_of(&good, Kind::Install), "CONFIG_PR1SME_NAND_WINDOW_FIRST=77 must be 0");
+    refused(&check_kernel_config_of(&good, Kind::HpRestore), "CONFIG_PR1SME_NAND_WINDOW_FIRST=77 must be 4");
+    refused(&check_kernel_config_of(&good, Kind::Restore), "CONFIG_PR1SME_NAND_WINDOW_FIRST=77 must be 3");
+    refused(&check_kernel_config_of(&good, Kind::Backup), "CONFIG_PR1SME_NAND_WRITE_WINDOW=y is forbidden");
+    refused(&check_kernel_config(&good), "CONFIG_MTD=y is forbidden");
+    refused(
+        &check_kernel_config_of(&text("kernel-install-good.config"), Kind::OsInstall),
+        "CONFIG_PR1SME_NAND_WINDOW_FIRST=0 must be 77",
+    );
+    refused(
+        &check_kernel_config_of(&good.replace("WINDOW_FIRST=77", "WINDOW_FIRST=76"), Kind::OsInstall),
+        "CONFIG_PR1SME_NAND_WINDOW_FIRST=76 must be 77",
+    );
+    refused(
+        &check_kernel_config_of(&good.replace("CONFIG_PR1SME_NAND_WRITE_WINDOW=y", "# none"), Kind::OsInstall),
+        "PR1SME_NAND_WRITE_WINDOW",
+    );
+    refused(&check_kernel_config_of(&format!("{good}CONFIG_PR1SME_NAND_READONLY=y\n"), Kind::OsInstall), "READONLY");
+    refused(&check_kernel_config_of(&format!("{good}CONFIG_MTD_UBI=y\n"), Kind::OsInstall), "MTD_UBI");
+}
+
+#[test]
+fn the_osinstall_patch_changes_the_bounds_and_honours_bad_blocks_and_nothing_else() {
+    let p = repo(OSINSTALL_PATCH);
+    let r = check_nand_osinstall_patch(&p);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(p.contains(from), "{from}");
+        check_nand_osinstall_patch(&p.replacen(from, to, 1))
+    };
+    refused(&swap("+\trange 77 4095\n+\tdefault 77\n", "+\trange 4 4095\n+\tdefault 4\n"), "adds");
+    refused(
+        &swap("+\t\t     PR1SME_NAND_WINDOW_FIRST >= 4) &&", "+\t\t     PR1SME_NAND_WINDOW_FIRST >= 0) &&"),
+        "adds",
+    );
+    refused(&swap("+static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 77 &&", "+static_assert(1 ||"), "adds");
+    refused(
+        &check_nand_osinstall_patch(&format!(
+            "{p}diff --git a/drivers/mtd/mtdcore.c b/drivers/mtd/mtdcore.c\n--- a/drivers/mtd/mtdcore.c\n+++ b/drivers/mtd/mtdcore.c\n@@ -1 +1 @@\n-x\n+y\n"
+        )),
+        "only drivers/mtd/Kconfig",
+    );
+    refused(&check_nand_osinstall_patch(&repo(HPRESTORE_PATCH)), "nand-osinstall-window.patch");
+    refused(&check_nand_hprestore_patch(&p), "nand-hprestore-window.patch");
+}
+
+const OSINSTALL_INITTAB: &[u8] = b"::respawn:/usr/sbin/pr1sme-osinstall serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
+
+fn osinstall_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut files: Vec<(&str, &[u8])> = vec![
+        ("bin/busybox", BUSYBOX),
+        ("usr/sbin/pr1sme-osinstall", b"\x7fELF osinstall"),
+        ("etc/inittab", OSINSTALL_INITTAB),
+    ];
+    files.extend_from_slice(extra);
+    cpio(&files)
+}
+
+#[test]
+fn the_osinstall_root_filesystem_has_one_nand_writer_the_install_tool() {
+    let r = check_osinstall_rootfs(&osinstall_rootfs(&[]));
+    assert!(r.is_ok(), "{r:#?}");
+    for name in ["usr/sbin/nandwrite", "usr/sbin/flash_erase", "usr/sbin/mtd-osinstalltest", "usr/sbin/ubiformat"] {
+        refused(&check_osinstall_rootfs(&osinstall_rootfs(&[(name, b"x")])), "a NAND, MTD or UBI writing tool");
+    }
+    for name in ["usr/sbin/pr1sme-nanddump", "usr/sbin/pr1sme-nandrestore", "usr/sbin/pr1sme-hprestore"] {
+        refused(&check_osinstall_rootfs(&osinstall_rootfs(&[(name, b"\x7fELF")])), "another kit's NAND program");
+    }
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("etc/inittab", OSINSTALL_INITTAB)]);
+    refused(&check_osinstall_rootfs(&c), "no /usr/sbin/pr1sme-osinstall");
+    let twice = [OSINSTALL_INITTAB, INSTALL_INITTAB].concat();
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-osinstall", b"\x7fELF"), ("etc/inittab", &twice)]);
+    refused(&check_osinstall_rootfs(&c), "more than once");
+    // No other kit carries the restore tool.
+    refused(&check_install_rootfs(&install_rootfs(&[("usr/sbin/pr1sme-osinstall", b"\x7fELF")])), "another kit's");
+    refused(&check_hprestore_rootfs(&hprestore_rootfs(&[("usr/sbin/pr1sme-osinstall", b"\x7fELF")])), "another kit's");
+    refused(&check_restore_rootfs(&restore_rootfs(&[("usr/sbin/pr1sme-osinstall", b"\x7fELF")])), "pr1sme-osinstall");
+    refused(&check_backup_rootfs(&rootfs(&[("usr/sbin/pr1sme-osinstall", b"\x7fELF")])), "pr1sme-osinstall");
+}
+
+/// A fake Pr1sme install kit: the HP restore fake kit with the Pr1sme install tree, kernel, patch.
+fn osinstall_kit(name: &str) -> PathBuf {
+    let dir = hprestore_kit(name);
+    fs::remove_file(dir.join(HPRESTORE_DTB)).unwrap();
+    fs::remove_file(dir.join("nand-hprestore-window.patch")).unwrap();
+    fs::write(dir.join(OSINSTALL_DTB), read("dtb-osinstall-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-osinstall-good.config")).unwrap();
+    fs::write(dir.join("nand-osinstall-window.patch"), repo(OSINSTALL_PATCH)).unwrap();
+    fs::write(dir.join("ramboot.uu"), repo("tools/g2/osinstall/ramboot-os.uu")).unwrap();
+    dir
+}
+
+#[test]
+fn a_good_osinstall_kit_passes_and_its_parts_are_each_required() {
+    let dir = osinstall_kit("osinstall-good");
+    assert_eq!(kit_kind(&dir), Kind::OsInstall);
+    let r = check_kit_with(&dir, Some(&osinstall_rootfs(&[])));
+    assert!(r.is_ok(), "{r:#?}");
+    refused(&check_kit_with(&dir, None), "must be checked");
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "no /usr/sbin/pr1sme-osinstall");
+    fs::write(dir.join(OSINSTALL_DTB), read("dtb-osinstall-hp.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "blocks 77..4095");
+    fs::write(dir.join(OSINSTALL_DTB), read("dtb-osinstall-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-install-good.config")).unwrap();
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "must be 77");
+    fs::write(dir.join("linux.config"), read("kernel-osinstall-good.config")).unwrap();
+    fs::remove_file(dir.join("nand-osinstall-window.patch")).unwrap();
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "nand-osinstall-window.patch: cannot read");
+    fs::write(dir.join("nand-osinstall-window.patch"), repo(INSTALL_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "nand-osinstall-window.patch");
+    fs::write(dir.join("nand-osinstall-window.patch"), repo(OSINSTALL_PATCH)).unwrap();
+    fs::write(dir.join(INSTALL_DTB), read("dtb-install-good.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "one tree and one set of NAND patches per kit");
+    fs::remove_file(dir.join(INSTALL_DTB)).unwrap();
+    let uu = repo("tools/g2/osinstall/ramboot-os.uu").replace(OSINSTALL_DTB, INSTALL_DTB);
+    fs::write(dir.join("ramboot.uu"), uu).unwrap();
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "which is not a kit image");
+    fs::remove_dir_all(dir).unwrap();
+    // The other kits refuse its parts.
+    let dir = install_kit("install-with-osinstall-parts");
+    fs::write(dir.join("nand-osinstall-window.patch"), repo(OSINSTALL_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "one tree and one set of NAND patches per kit");
+    fs::remove_dir_all(dir).unwrap();
+    let dir = backup_kit("backup-with-osinstall-parts");
+    fs::write(dir.join("nand-osinstall-window.patch"), repo(OSINSTALL_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "does not write the NAND");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The repository's HP restore sources follow the rules: the tree, the kernel fragment, the
+/// defconfig, the script, init, the restore tool's MTD code and window.
+#[test]
+fn the_repository_osinstall_sources_follow_the_rules() {
+    let dts = repo("platform/nand/g2-write-window/linux/imx6ull-hp-prime-g2-osinstall.dts");
+    assert!(dts.contains("#include \"imx6ull-hp-prime-g2-backup.dts\""), "the backup kit's tree, unchanged");
+    assert!(dts.contains(
+        "\t\tpartition-os@9a0000 {\n\t\t\tlabel = \"pr1sme-os\";\n\t\t\treg = <0x9a0000 0x1f660000>;\n\t\t};\n"
+    ));
+    assert!(!dts.contains("\t\tpartition@"), "never the whole chip's node name");
+    let frag = repo("tools/image/external/board/g2-osinstall/linux/linux.fragment");
+    let cfg = parse_config(&frag);
+    for (sym, v) in OSINSTALL_WINDOW_VALUES {
+        assert_eq!(cfg.get(*sym).map(String::as_str), Some(*v), "{sym}");
+    }
+    assert_eq!(cfg.get("PR1SME_NAND_WRITE_WINDOW").map(String::as_str), Some("y"));
+    for k in cfg.keys().filter(|k| k.starts_with("MTD") && cfg[*k] == "y") {
+        assert!(BACKUP_MTD_ALLOWED.contains(&k.as_str()), "{k}");
+    }
+    let def = repo("tools/image/external/configs/pr1sme_g2_osinstall_defconfig");
+    assert!(def.contains("g2-write-window/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/../../../platform/nand/g2-write-window/linux/osinstall\""));
+    assert!(!def.contains("g2-write-window/linux/hprestore"));
+    for other in ["pr1sme_g2_install_defconfig", "pr1sme_g2_hprestore_defconfig", "pr1sme_g2_defconfig"] {
+        assert!(!repo(&format!("tools/image/external/configs/{other}")).contains("linux/osinstall"), "{other}");
+    }
+    let (r, cmds) = parse_uuu(&repo("tools/g2/osinstall/ramboot-os.uu"));
+    assert!(r.is_ok(), "{r:#?}");
+    let (_, normal) = parse_uuu(&real_script());
+    let swapped: Vec<Sdp> = normal
+        .into_iter()
+        .map(|c| match c {
+            Sdp::Write(f, a) if f == LINUX_DTB => Sdp::Write(OSINSTALL_DTB.into(), a),
+            c => c,
+        })
+        .collect();
+    assert_eq!(cmds, swapped, "the same RAM loads as the RAM-boot kit's, but the tree");
+    let inittab = repo("tools/image/external/board/g2-osinstall/rootfs-overlay/etc/inittab");
+    assert!(inittab.lines().any(|l| l == "::respawn:/usr/sbin/pr1sme-osinstall serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1"));
+    assert!(!inittab.contains("pr1sme-nand"));
+    let window = repo("tools/recovery/g2-osinstall/src/window.rs");
+    assert!(
+        window.contains("pub const WINDOW_FIRST: u32 = 77;") && window.contains("pub const WINDOW_LAST: u32 = 4095;")
+    );
+    assert!(window.contains(&format!("pub const WINDOW_LABEL: &str = \"{OSINSTALL_LABEL}\";")));
+    let src = repo("tools/recovery/g2-osinstall/src/mtd.rs");
+    let r = check_osinstall_source(&src);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(src.contains(from), "{from}");
+        check_osinstall_source(&src.replacen(from, to, 1))
+    };
+    refused(
+        &swap("ioctl(self.ro.as_raw_fd(), MEMREAD, &mut req)", "ioctl(self.rw.as_raw_fd(), MEMREAD, &mut req)"),
+        "read-only device",
+    );
+    refused(
+        &swap(
+            "if !block_in_window(block) {\n            return Err(libc::EROFS);",
+            "if false {\n            return Err(libc::EROFS);",
+        ),
+        "MEMERASE is not in erase_block()",
+    );
+    refused(&swap("if u64::from(wi.size) != want_size", "if false"), "blocks 77..4095");
+    refused(&swap("if label != WINDOW_LABEL {", "if false {"), "label");
+    refused(&swap("if !in_window(&self.geo, page)\n", "if false\n"), "reads only inside the window");
+    refused(
+        &swap(
+            "ioctl(self.ro.as_raw_fd(), MEMGETBADBLOCK, &mut ofs)",
+            "ioctl(self.rw.as_raw_fd(), MEMSETBADBLOCK, &mut ofs)",
+        ),
+        "MEMSETBADBLOCK",
+    );
+    // The QEMU test image is never a kit.
+    let test = repo("tools/g2/osinstall/tests/qemu/nandosinstall.fragment") + &frag;
+    refused(
+        &check_kernel_config_of(&format!("CONFIG_ARM=y\nCONFIG_SOC_IMX6UL=y\n{test}"), Kind::OsInstall),
+        "MTD_NAND_NANDSIM",
+    );
+}

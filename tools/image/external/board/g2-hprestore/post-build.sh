@@ -14,7 +14,7 @@ install -D -m 0755 "$PRISME_HPRESTORE" "$TARGET_DIR/usr/sbin/pr1sme-hprestore"
 bad=$(find "$TARGET_DIR" \( -name nandwrite -o -name nanddump -o -name nandtest -o -name nandflipbits \
     -o -name 'flash_*' -o -name flashcp -o -name mtd_debug -o -name mtdpart -o -name 'kobs-ng*' \
     -o -name 'ubi*' -o -name 'mkfs.ubifs' -o -name 'mkfs.jffs2' -o -name 'mtd-rotest' -o -name 'mtd-windowtest' \
-    -o -name 'mtd-installtest' -o -name 'mtd-hprestoretest' -o -name 'pr1sme-nanddump' -o -name 'pr1sme-nandrestore' \
+    -o -name 'mtd-installtest' -o -name 'mtd-hprestoretest' -o -name 'mtd-osinstalltest' -o -name 'pr1sme-osinstall' -o -name 'pr1sme-nanddump' -o -name 'pr1sme-nandrestore' \
     -o -name 'pr1sme-nandinstall' -o -name '*.ko' \) -print)
 if [ -n "$bad" ]; then
     echo "post-build (g2-hprestore): NAND writing tools in the root filesystem, refused:" >&2

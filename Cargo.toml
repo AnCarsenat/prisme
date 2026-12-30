@@ -30,6 +30,7 @@ members = [
     "platform/g2-loader",
     "tools/recovery/g2-hprestore",
     "tools/recovery/g2-install",
+    "tools/recovery/g2-osinstall",
     "tools/recovery/g2-restore",
     "tools/sim",
 ]

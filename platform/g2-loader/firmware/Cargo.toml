@@ -32,6 +32,13 @@ test = false
 bench = false
 required-features = ["qemu-test"]
 
+[[bin]]
+name = "fake-uboot"
+path = "src/fake_uboot.rs"
+test = false
+bench = false
+required-features = ["qemu-test"]
+
 [features]
 # TEST ONLY, never installed: the NAND is a raw image in DRAM, the keys a word in DRAM, progress
 # on UART1 (QEMU mcimx6ul-evk). tools/g2/install refuses to build install images from it.

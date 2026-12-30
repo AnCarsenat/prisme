@@ -1,0 +1,5 @@
+# QEMU test image of the Pr1sme install kit (tools/g2/osinstall/tests/qemu-osinstall-test.sh).
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -t sysfs sysfs /sys
+::sysinit:/usr/sbin/nandosinstall-init
+ttymxc0::respawn:/bin/sh
