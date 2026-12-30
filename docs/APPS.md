@@ -91,6 +91,28 @@ goes to the first character shown, and the line then scrolls back to show more.
   entry line does nothing yet (no selection). The real Shell (a terminal on the calculator)
   keeps its own line editing.
 
+## Calc and CAS: the history
+
+In Textbook and Algebraic entry (RPN has a stack instead, unchanged):
+
+- **Shift+Backspace** clears, in two steps: with something typed, it empties the entry line;
+  with the line empty, or with a history entry chosen, it clears the history (what is typed
+  stays). Backspace alone still deletes one character. Shift+Esc (Clear) and the **clear**
+  soft key clear both, as before.
+- **Drag** up or down on the screen to scroll the history, following the finger. A finger that
+  moves more than a few pixels is a drag, never a tap. Typing a key shows the newest entries
+  again.
+- **Tap** a past calculation to choose it: its input (upper row) or its result (lower row), on
+  the same highlight as ↑↓ browsing. An error or a plot cannot be copied, so a tap on one
+  chooses its input. An entry cut at the screen's edge scrolls fully into view.
+- **Enter** puts the chosen input or result **at the cursor** of the entry line (it does not
+  replace what is typed); the cursor goes after it. In Textbook entry it goes in as 2D maths:
+  `1/4` as a fraction, `2^10` as an exponent, `sqrt(2)` as a root (in brackets when it would
+  otherwise run into a number beside it). The history stays where it was scrolled, to choose
+  another one.
+- A tap on the entry line leaves the history and places the cursor; Esc, or any other key,
+  leaves it too. ↑↓←→ browse as before, scrolling to the chosen entry.
+
 ## Shell (a real shell on the calculator)
 
 On the calculator (and in QEMU) the Shell app is a **real Linux shell**: BusyBox `ash`, as
