@@ -175,3 +175,30 @@ fn if_it_cannot_be_hidden_the_exam_does_not_start() {
         } // Erase: what was erased stays erased; the rest waits out of reach (exam_files.rs).
     }
 }
+
+/// Speed: the home screen read the apps folder and every manifest twice per key (its tick and
+/// the key). Now at most once a second there, and at once when coming back to it.
+#[test]
+fn the_home_screen_looks_for_apps_once_a_second() {
+    let d = disk();
+    let fs: SharedFs = d.clone();
+    let mut h = Host::with_fs(System { millis: Some(10_000), ..System::default() }, fs);
+    h.tick();
+    assert_eq!(listed(&h), ["Doom"]);
+    d.borrow_mut().remove("/home/user/apps/doom", true).unwrap();
+    h.sys.millis = Some(10_500);
+    h.tick();
+    key(&mut h, Key::Right);
+    assert_eq!(listed(&h), ["Doom"], "not looked for again yet");
+    h.sys.millis = Some(11_000);
+    h.tick();
+    assert!(listed(&h).is_empty(), "a second later: gone");
+    // Back from an app: at once.
+    d.borrow_mut().mkdir("/home/user/apps/doom").unwrap();
+    d.borrow_mut().write("/home/user/apps/doom/manifest", DOOM_MANIFEST, false).unwrap();
+    h.open(AppId::Calc);
+    h.tick();
+    key(&mut h, Key::Apps);
+    assert_eq!(h.app_name(), None);
+    assert_eq!(listed(&h), ["Doom"]);
+}

@@ -559,6 +559,9 @@ pub struct Host {
     next_pid: u32,
     /// Exam mode as of the last event, to notice it starting and ending.
     was_exam: bool,
+    /// When the custom apps were last looked for ([`System::millis`]), while on the home
+    /// screen; `None`: look on the next event.
+    custom_at: Option<u64>,
     /// The Home variables from before an exam that hides them.
     hidden_vars: Option<[Option<f64>; 26]>,
     /// The matrices and lists from before an exam that hides them (with the Home variables).
@@ -654,6 +657,7 @@ impl Host {
             background: Vec::new(),
             next_pid: LAUNCHER_PID + 1,
             was_exam: false,
+            custom_at: None,
             hidden_vars: None,
             hidden_data: None,
             procs: prisme_ui::procs::shared(),
@@ -838,8 +842,19 @@ impl Host {
         // The custom apps: looked for on the home screen and whenever exam mode changes; none
         // during an exam (their files are hidden or erased with the home folder, and an app
         // still listed would be refused anyway).
-        if self.app.is_none() || was_exam != self.was_exam {
+        // On the home screen at most once a second (each look reads the apps folder and every
+        // manifest, and the home screen sees two per key: its tick and the key), at once when
+        // coming back to it.
+        let due = match (self.custom_at, self.sys.millis) {
+            (Some(at), Some(now)) => now.saturating_sub(at) >= CUSTOM_APPS_EVERY_MS,
+            _ => true,
+        };
+        if self.app.is_some() {
+            self.custom_at = None;
+        }
+        if (self.app.is_none() && due) || was_exam != self.was_exam {
             self.refresh_custom();
+            self.custom_at = self.sys.millis;
         }
         let kill = core::mem::take(&mut self.procs.borrow_mut().kill);
         self.background.retain(|k| !kill.contains(&k.pid));
@@ -1536,6 +1551,9 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
     }
     Ended::Closed
 }
+
+/// How often the home screen looks for custom apps installed meanwhile (milliseconds).
+pub const CUSTOM_APPS_EVERY_MS: u64 = 1000;
 
 /// The most moves handled between two frames: the screen still follows a flood of input.
 pub const MAX_EVENTS_PER_FRAME: usize = 64;
