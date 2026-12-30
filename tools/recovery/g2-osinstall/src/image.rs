@@ -28,7 +28,7 @@ pub const KIT_FILES: [&str; 4] = ["u-boot-dtb.imx", "zImage", "imx6ull-hp-prime-
 /// U-Boot's command that the hand-over runs (board/g2/uboot, `board_late_init`).
 pub const UBOOT_NAND_COMMAND: &[u8] = b"pr1sme_nand=";
 
-/// The four parts' bytes, and a label.
+/// The four parts' bytes (U-Boot's as the ROM would load it: see [`Kit::read`]), and a label.
 #[derive(Debug, Clone)]
 pub struct Kit {
     pub parts: [Vec<u8>; 4],
@@ -84,7 +84,17 @@ impl Kit {
     /// The RAM-boot kit's four files.
     pub fn read(dir: &Path) -> Result<Kit, String> {
         let r = |f: &str| std::fs::read(dir.join(f)).map_err(|e| format!("{}/{f}: {e}", dir.display()));
-        let parts = [r(KIT_FILES[0])?, r(KIT_FILES[1])?, r(KIT_FILES[2])?, r(KIT_FILES[3])?];
+        let mut uboot = r(KIT_FILES[0])?;
+        // U-Boot's `u-boot-dtb.imx` (an SD image) starts with its IVT: the 0x400 bytes before it
+        // (the boot device's offset) are not in the file. The ROM loads `start..` from the device's
+        // first byte, so the part is the file after 0x400 zero bytes: loaded at the boot data
+        // start, the IVT lands at `self` (`check_uboot` holds the two equal).
+        if uboot.first() == Some(&0xD1) {
+            let mut padded = vec![0u8; prisme_g2_loader::image::IVT_OFFSET];
+            padded.extend_from_slice(&uboot);
+            uboot = padded;
+        }
+        let parts = [uboot, r(KIT_FILES[1])?, r(KIT_FILES[2])?, r(KIT_FILES[3])?];
         let label = std::fs::read_to_string(dir.join("KIT-INFO"))
             .ok()
             .and_then(|t| t.lines().find_map(|l| l.strip_prefix("source: ").map(str::to_string)))
@@ -317,6 +327,22 @@ mod tests {
                 assert!(p.iter().all(|x| *x == 0xFF) || p[DATA] == 0xFF);
             }
         }
+    }
+
+    #[test]
+    fn the_kits_uboot_file_starts_with_its_ivt_and_is_padded_as_the_rom_loads_it() {
+        let k = kit(5000);
+        let dir = std::env::temp_dir().join(format!("osinstall-kit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // As U-Boot's build writes it: the IVT at the file's first byte.
+        std::fs::write(dir.join(KIT_FILES[0]), &k.parts[0][0x400..]).unwrap();
+        for i in 1..4 {
+            std::fs::write(dir.join(KIT_FILES[i]), &k.parts[i]).unwrap();
+        }
+        let read = Kit::read(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(read.parts, k.parts);
+        assert_eq!(check_uboot(&read.parts[0]), Ok(osimage::UBOOT_ADDR + 0x1000));
     }
 
     #[test]
