@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+sys.dont_write_bytecode = True  # (no __pycache__ in the tree)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("probe", os.path.join(HERE, "probe.py"))
 P = importlib.util.module_from_spec(spec)
