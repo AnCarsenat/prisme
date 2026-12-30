@@ -70,3 +70,27 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# Speed where the time goes on the G2's 396 MHz core: drawing (Prisme Sans, embedded-graphics,
+# the apps' screens), the launcher and the device backend (present, input) at opt-level 3; the
+# rest stays small ("s"). Measured with `cargo run --release -p prisme-launcher --example
+# drawbench` (built for the device, instructions counted under qemu-arm): 3 to 15 % fewer
+# instructions per frame, for about 8 % more code.
+[profile.release.package.embedded-graphics]
+opt-level = 3
+[profile.release.package.prisme-hal]
+opt-level = 3
+[profile.release.package.prisme-hal-linux]
+opt-level = 3
+[profile.release.package.prisme-ui]
+opt-level = 3
+[profile.release.package.prisme-launcher]
+opt-level = 3
+[profile.release.package.prisme-device]
+opt-level = 3
+[profile.release.package.prisme-calc]
+opt-level = 3
+[profile.release.package.prisme-cas-app]
+opt-level = 3
+[profile.release.package.prisme-graph]
+opt-level = 3
