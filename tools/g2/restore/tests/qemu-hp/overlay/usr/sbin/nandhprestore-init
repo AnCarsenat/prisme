@@ -1,0 +1,23 @@
+#!/bin/sh
+# The QEMU test of the HP restore kit's write window (tools/g2/restore/tests/qemu-hprestore-test.sh
+# reads these lines on the console). A simulated 128 MiB NAND, split like the kit:
+# /dev/mtd0 the whole chip read-only, /dev/mtd1 blocks 4.. (writeable), plus /dev/mtd2 blocks 0..7
+# writeable, where only CONFIG_PR1SME_NAND_WRITE_WINDOW stands in the way.
+echo "HPTEST: begin"
+cat /proc/mtd
+for m in mtd0 mtd1 mtd2; do
+    echo "HPTEST: $m name=$(cat /sys/class/mtd/$m/name) flags=$(cat /sys/class/mtd/$m/flags) offset=$(cat /sys/class/mtd/$m/offset) size=$(cat /sys/class/mtd/$m/size)"
+done
+/usr/sbin/mtd-hprestoretest /dev/mtd0 /dev/mtd1 /dev/mtd2 -1
+# The restore tool refuses any other layout.
+/usr/sbin/pr1sme-hprestore info /dev/mtd2 /dev/mtd1 > /tmp/i1 2>&1 &&
+    echo "HPTEST: FAIL pr1sme-hprestore accepted a writeable whole-chip device" ||
+    { grep -q "writeable" /tmp/i1 && echo "HPTEST: ok pr1sme-hprestore refuses a writeable read device"; }
+/usr/sbin/pr1sme-hprestore info /dev/mtd0 /dev/mtd2 > /tmp/i2 2>&1 &&
+    echo "HPTEST: FAIL pr1sme-hprestore accepted a window that is not blocks 4.." ||
+    { grep -q "not \"hp-restore\"" /tmp/i2 && echo "HPTEST: ok pr1sme-hprestore refuses a window device that is not blocks 4.."; }
+/usr/sbin/pr1sme-hprestore info /dev/mtd0 /dev/mtd1 > /tmp/i0 2>&1 && grep -q "window_first=4" /tmp/i0 &&
+    grep -q "linux_bad_window=none" /tmp/i0 && echo "HPTEST: ok pr1sme-hprestore accepts mtd0 (read-only) and mtd1 (blocks 4..), its bad-block table read"
+dmesg | grep -i "nand\|mtd\|pr1sme" | sed 's/^/HPTEST: kmsg /'
+/usr/sbin/pr1sme-hprestore serve /dev/ttymxc1 /dev/mtd0 /dev/mtd1 &
+echo "HPTEST: serving"

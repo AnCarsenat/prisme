@@ -1269,6 +1269,15 @@ name = "prisme-g2-check"
 version = "0.1.0"
 
 [[package]]
+name = "prisme-g2-hprestore"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "prisme-g2-backup",
+ "prisme-g2-restore",
+]
+
+[[package]]
 name = "prisme-g2-install"
 version = "0.1.0"
 dependencies = [

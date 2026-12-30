@@ -1,0 +1,22 @@
+[package]
+name = "prisme-g2-hprestore"
+description = "Restoring HP OS on an HP Prime G2 from the owner's backup, fast: blocks 4..4095 (the loader's blocks 0..3 kept), only the blocks that differ, never a bad block, each written raw and read back (the calculator's tool and the computer's side)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+libc = "0.2.191"
+prisme-g2-backup = { path = "../../g2/backup" }
+prisme-g2-restore = { path = "../g2-restore" }
+
+[[bin]]
+name = "pr1sme-hprestore"
+path = "src/bin/pr1sme-hprestore.rs"
+
+[[bin]]
+name = "prisme-g2-hprestore"
+path = "src/bin/prisme-g2-hprestore.rs"
