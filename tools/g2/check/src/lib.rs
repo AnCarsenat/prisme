@@ -3714,13 +3714,14 @@ pub fn check_loader_display(display: &str, patch: &str) -> Report {
 }
 
 /// The SDP register probe's writable registers (`tools/g2/probe/probe.py`, its `WRITABLE`
-/// block): (address, name, rule, bits). Only the CCM's GPMI/BCH/APBH clock gates and the ENFC
-/// divider, the NAND pads, and the GPMI, BCH (reset only) and APBH-DMA (reset and burst only)
+/// block): (address, name, rule, bits). Only the CCM's GPMI/BCH/APBH and IOMUXC clock gates and
+/// the ENFC divider, the NAND pads, and the GPMI, BCH (reset only) and APBH-DMA (reset and burst only)
 /// controls. No SRC, OCOTP, SNVS, I2C, USB, MMDC or on-chip RAM; CTRL1 never with DEV_RESET (the
 /// NAND's write-protect pin released); GPMI_DATA only as one NAND command/address byte.
 pub const PROBE_WRITABLE: &[(u32, &str, &str, u32)] = &[
     (0x020C_4068, "CCM_CCGR0", "rmw", 0x0000_0030),
     (0x020C_4078, "CCM_CCGR4", "rmw", 0xFF00_3000),
+    (0x020C_4070, "CCM_CCGR2", "rmw", 0x0000_C000),
     (0x020C_402C, "CCM_CS2CDR", "rmw", 0x07FF_8000),
     (0x020E_0178, "IOMUXC_MUX_NAND_RE_B", "zero", 0x0000_0000),
     (0x020E_017C, "IOMUXC_MUX_NAND_WE_B", "zero", 0x0000_0000),

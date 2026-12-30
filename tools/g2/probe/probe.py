@@ -40,6 +40,7 @@ import time
 # gpmi-regs.h, U-Boot regs-gpmi.h / regs-bch.h / regs-apbh.h) --------------------------------------
 
 CCM_CCGR0 = 0x020C4068
+CCM_CCGR2 = 0x020C4070
 CCM_CCGR4 = 0x020C4078
 CCM_CS2CDR = 0x020C402C
 ANALOG_PLL_SYS = 0x020C8030
@@ -106,6 +107,10 @@ STAT_FIFO_EMPTY = 1 << 2
 STAT_READY_CS0 = 1 << 24
 
 CCGR0_APBHDMA = 3 << 4
+# CCGR2 CG7: the IOMUXC's clock (Linux clk-imx6ul.c `iomuxc`, base + 0x70, shift 14). An SDP read of a
+# NAND pad register made the ROM's downloader reset (2026-12-30, the owner's G2): the IOMUXC is
+# accessed only with this gate read on.
+CCGR2_IOMUXC = 3 << 14
 CCGR4_GPMI = (0xFF << 24) | (3 << 12)
 CCGR4_BCH = (3 << 12) | (3 << 24) | (3 << 26)
 CS2CDR_ENFC_MASK = 0xFFF << 15
@@ -127,6 +132,7 @@ NAND_ID = (0xAD, 0xDC)  # Hynix H27U4G8F2DTR-BC (docs/HARDWARE.md)
 WRITABLE = {
     0x020C4068: ("CCM_CCGR0", "rmw", 0x00000030),  # CG2: the APBH-DMA's clock (the GPMI's bus)
     0x020C4078: ("CCM_CCGR4", "rmw", 0xFF003000),  # CG12..15 the GPMI's and BCH's, CG6 per_bch
+    0x020C4070: ("CCM_CCGR2", "rmw", 0x0000C000),  # CG7: the IOMUXC's clock (the NAND pads' registers)
     0x020C402C: ("CCM_CS2CDR", "rmw", 0x07FF8000),  # the ENFC (the GPMI's I/O clock): sel, pred, podf
     0x020E0178: ("IOMUXC_MUX_NAND_RE_B", "zero", 0x00000000),
     0x020E017C: ("IOMUXC_MUX_NAND_WE_B", "zero", 0x00000000),
@@ -196,18 +202,27 @@ READABLE = [
     (0x020C4000, 0x020C408C, None, "CCM"),
     (0x020C8000, 0x020C81FC, None, "CCM_ANALOG"),
     (0x020D8000, 0x020D8048, None, "SRC (read only)"),
-    (0x020E0000, 0x020E06FC, None, "IOMUXC"),
+    (0x020E0000, 0x020E06FC, "IOMUXC", "IOMUXC"),
     (0x0090F800, 0x0090F9FC, None, "the loader's trail (on-chip RAM)"),
     (APBH, APBH + 0x1FFC, "APBH", "APBH-DMA"),
     (GPMI, GPMI + 0xFC, "GPMI", "GPMI"),
     (BCH, BCH + 0x1FFC, "BCH", "BCH"),
 ]
 BLOCKS = {
-    # name: (CTRL0 address, CCGR0 bits, CCGR4 bits)
-    "APBH": (APBH_CTRL0, CCGR0_APBHDMA, 0),
-    "GPMI": (GPMI_CTRL0, CCGR0_APBHDMA, (3 << 24) | (3 << 26) | (3 << 28) | (3 << 30)),
-    "BCH": (BCH_CTRL, 0, CCGR4_BCH),
+    # name: (its control register with the block reset, or None; {clock gate register: its bits}).
+    # Every block the probe reads or writes but the CCM, the CCM analog, the SRC (no gate) and the
+    # on-chip RAM (the ROM runs from it).
+    "APBH": (APBH_CTRL0, {CCM_CCGR0: CCGR0_APBHDMA}),
+    "GPMI": (GPMI_CTRL0, {CCM_CCGR0: CCGR0_APBHDMA, CCM_CCGR4: (3 << 24) | (3 << 26) | (3 << 28) | (3 << 30)}),
+    "BCH": (BCH_CTRL, {CCM_CCGR4: CCGR4_BCH}),
+    "IOMUXC": (None, {CCM_CCGR2: CCGR2_IOMUXC}),
 }
+GATE_REGS = (CCM_CCGR0, CCM_CCGR2, CCM_CCGR4)
+
+
+def gates_on(values, gates):
+    """Whether every 2-bit gate of `gates` ({register: bits}) is on in `values` ({register: value})."""
+    return all((values[r] >> s) & 3 for r, m in gates.items() for s in range(0, 32, 2) if m >> s & 3)
 POLLS = 10  # reads of a register before a wait gives up (each a uuu run: ~0.1..1 s, ages for the chip)
 
 
@@ -227,7 +242,7 @@ def name_of(addr):
     for a, (n, _, _) in WRITABLE.items():
         if a == addr:
             return n
-    names = {CCM_CCGR0: "CCM_CCGR0", CCM_CCGR4: "CCM_CCGR4", CCM_CS2CDR: "CCM_CS2CDR",
+    names = {CCM_CCGR0: "CCM_CCGR0", CCM_CCGR2: "CCM_CCGR2", CCM_CCGR4: "CCM_CCGR4", CCM_CS2CDR: "CCM_CS2CDR",
              ANALOG_PLL_SYS: "ANALOG_PLL_SYS", ANALOG_PFD_528: "ANALOG_PFD_528", APBH_CTRL0: "APBH_CTRL0",
              APBH_CTRL1: "APBH_CTRL1", APBH_CTRL2: "APBH_CTRL2", APBH_VERSION: "APBH_VERSION",
              GPMI_COMPARE: "GPMI_COMPARE", GPMI_ECCCTRL: "GPMI_ECCCTRL", GPMI_ECCCOUNT: "GPMI_ECCCOUNT",
@@ -283,12 +298,14 @@ class Uuu:
         self.runs += 1
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "probe.uu"), "w") as f:
-                f.write("uuu_version 1.5.0\n" + "\n".join(lines) + "\n")
+                # SDP: done ends the script: without it uuu waits for more devices after the last
+                # command and never exits (2026-12-30, on the device; ~0.3 s a run with it).
+                f.write("uuu_version 1.5.0\n" + "\n".join(lines) + "\nSDP: done\n")
             try:
                 p = subprocess.run([self.uuu, "-t", "10", "probe.uu"], cwd=d, capture_output=True, text=True,
-                                   timeout=60)
+                                   timeout=30)
             except subprocess.TimeoutExpired:
-                raise DeviceError("uuu did not finish in 60 s (the ROM's downloader may be stalled: press RESET)")
+                raise DeviceError("uuu did not finish in 30 s (the ROM's downloader may be stalled: press RESET)")
         text = p.stdout + p.stderr
         if p.returncode != 0 or re.search(r"Failure [1-9]|Failed|\bError\b|HID\(", text):
             raise DeviceError("uuu failed (exit %d):\n%s" % (p.returncode, text[-2000:]))
@@ -307,7 +324,7 @@ class SimSoC:
 
     def __init__(self, fault=None):
         self.fault = fault
-        self.mem = {CCM_CCGR0: 0xC000000F, CCM_CCGR4: 0x0000F3FF, CCM_CS2CDR: 0x07348000,
+        self.mem = {CCM_CCGR0: 0xFFC00F0F, CCM_CCGR2: 0xFC0F3FFF, CCM_CCGR4: 0x0000F3FF, CCM_CS2CDR: 0x07348000,
                     ANALOG_PLL_SYS: 0x80002001, ANALOG_PFD_528: 0x1018101B, 0x020D801C: 0x01000000,
                     0x020D8008: 0x00000001}
         self.ctrl = {"APBH": SFTRST | CLKGATE, "GPMI": SFTRST | CLKGATE, "BCH": SFTRST | CLKGATE}
@@ -364,12 +381,10 @@ class SimSoC:
         self.ops += 1
         block = self._block(addr)
         if block:
-            ctrl, g0, g4 = BLOCKS[block]
-            gates = all((self.mem[CCM_CCGR0] >> s) & 3 for s in range(0, 32, 2) if g0 >> s & 3) and \
-                all((self.mem[CCM_CCGR4] >> s) & 3 for s in range(0, 32, 2) if g4 >> s & 3)
-            if not gates:
+            ctrl, gates = BLOCKS[block]
+            if not gates_on(self.mem, gates):
                 raise Stall("%s accessed with its clocks gated" % name_of(addr))
-            if addr not in (ctrl, ctrl + 4, ctrl + 8) and self.ctrl[block] & (SFTRST | CLKGATE):
+            if ctrl and addr not in (ctrl, ctrl + 4, ctrl + 8) and self.ctrl[block] & (SFTRST | CLKGATE):
                 raise Stall("%s accessed with %s in reset" % (name_of(addr), block))
 
     def _step(self):
@@ -397,8 +412,8 @@ class SimSoC:
     def read(self, addr, width):
         self._check(addr)
         self._step()
-        for b, (ctrl, _, _) in BLOCKS.items():
-            if addr == ctrl:
+        for b, (ctrl, _) in BLOCKS.items():
+            if ctrl and addr == ctrl:
                 return self.ctrl[b] | ((CTRL0_RUN if self.run else 0) | self.last_ctrl0 if b == "GPMI" else 0)
         if addr == GPMI_DATA:
             n = width // 8
@@ -429,8 +444,8 @@ class SimSoC:
             for k in range(width // 8):
                 self.fifo.append(v >> (8 * k) & 0xFF)
         else:
-            for b, (ctrl, _, _) in BLOCKS.items():
-                if addr in (ctrl + 4, ctrl + 8):
+            for b, (ctrl, _) in BLOCKS.items():
+                if ctrl and addr in (ctrl + 4, ctrl + 8):
                     if addr == ctrl + 4:
                         self.ctrl[b] |= v & (SFTRST | CLKGATE | APBH_BURST)
                         if v & SFTRST:
@@ -489,8 +504,9 @@ class Sim:
 # --- The guard: every access goes through it -------------------------------------------------------
 
 class Guard:
-    def __init__(self, dev, out=print, trace=True):
+    def __init__(self, dev, out=print, trace=True, no_iomuxc=False):
         self.dev = dev
+        self.no_iomuxc = no_iomuxc
         self.out = out
         self.trace = trace
         self.known = {}  # cached CCGR0/CCGR4 and block CTRL values; dropped on a write that changes them
@@ -511,26 +527,25 @@ class Guard:
         return self.known[addr]
 
     def clocked(self, block):
-        _, g0, g4 = BLOCKS[block]
-        c0, c4 = self._value(CCM_CCGR0), self._value(CCM_CCGR4)
-        pairs = lambda v, m: all((v >> s) & 3 for s in range(0, 32, 2) if m >> s & 3)
-        return pairs(c0, g0) and pairs(c4, g4)
+        gates = BLOCKS[block][1]
+        return gates_on({r: self._value(r) for r in gates}, gates)
 
     def out_of_reset(self, block):
-        return self._value(BLOCKS[block][0]) & (SFTRST | CLKGATE) == 0
+        ctrl = BLOCKS[block][0]
+        return ctrl is None or self._value(ctrl) & (SFTRST | CLKGATE) == 0
 
     def _access_ok(self, addr, write):
         ok, block = readable(addr)
-        if write:
-            block = next((b for b, (c, _, _) in BLOCKS.items() if c <= addr < c + 0x2000), None)
-        elif not ok:
-            raise Refused("read of 0x%08X: not in the probe's readable ranges" % addr)
+        if not ok:
+            raise Refused("%s of 0x%08X: not in the probe's ranges" % ("write" if write else "read", addr))
+        if block == "IOMUXC" and self.no_iomuxc:
+            raise Refused("%s: the IOMUXC is not accessed (--no-iomuxc)" % name_of(addr))
         if block:
             if not self.clocked(block):
                 raise Refused("%s: %s's clock gates are off (ungate first: an access now could stall the bus)"
                               % (name_of(addr), block))
             ctrl = BLOCKS[block][0]
-            if addr not in (ctrl, ctrl + 4, ctrl + 8) and not self.out_of_reset(block):
+            if ctrl and addr not in (ctrl, ctrl + 4, ctrl + 8) and not self.out_of_reset(block):
                 raise Refused("%s: %s is in reset or its CTRL0 clock gate is set" % (name_of(addr), block))
 
     # Reads.
@@ -542,7 +557,7 @@ class Guard:
         vals = self.dev.read_many(list(addrs), width)
         for a, v in zip(addrs, vals):
             self.log("rd %-22s = 0x%08X" % (name_of(a), v))
-            if a in (CCM_CCGR0, CCM_CCGR4) or any(a == c for c, _, _ in BLOCKS.values()):
+            if a in GATE_REGS or any(a == c for c, _ in BLOCKS.values()):
                 self.known[a] = v
             if a == GPMI_STAT:
                 self.stat_ok = ("read" if not v & STAT_FIFO_EMPTY else None, "write" if not v & STAT_FIFO_FULL else None)
@@ -810,6 +825,8 @@ def decode(addr, v):
         return "GPMI/BCH gates 31..24 0x%02X (0xFF on), per_bch %d" % (v >> 24, v >> 12 & 3)
     if addr == CCM_CCGR0:
         return "APBH-DMA %d" % (v >> 4 & 3)
+    if addr == CCM_CCGR2:
+        return "IOMUXC (CG7) %d" % (v >> 14 & 3)
     if addr == CCM_CS2CDR:
         sel, pred, podf = v >> 15 & 7, (v >> 18 & 7) + 1, (v >> 21 & 0x3F) + 1
         mhz = {0: 352.0, 1: 528.0, 2: 480.0, 3: 396.0, 4: 454.7}.get(sel)
@@ -878,7 +895,13 @@ class Probe:
         c0, c4 = g.read_many([CCM_CCGR0, CCM_CCGR4])
         if ~c0 & CCGR0_APBHDMA or ~c4 & CCGR4_GPMI:
             return "the clock gates did not read back on: nothing of the GPMI touched"
-        if r["pads"]:
+        if r["pads"] and g.no_iomuxc:
+            out("  (pads not set: --no-iomuxc; the NAND pads as the ROM left them)")
+        elif r["pads"]:
+            if not g.clocked("IOMUXC"):
+                g.write(CCM_CCGR2, g.read(CCM_CCGR2) | CCGR2_IOMUXC)
+                if g.read(CCM_CCGR2) & CCGR2_IOMUXC != CCGR2_IOMUXC:
+                    return "the IOMUXC's clock gate (CCGR2 CG7) did not read back on: pads not touched"
             for i in range(NAND_PADS):
                 g.write(NAND_PAD_CTL + 4 * i, NAND_PAD_VALUE_READY if i == NAND_PAD_READY else NAND_PAD_VALUE)
                 g.write(NAND_PAD_MUX + 4 * i, 0)
@@ -1047,14 +1070,20 @@ def judge_page(page):
 # --- Commands ---------------------------------------------------------------------------------------
 
 def cmd_regs(g, out):
-    rows = [CCM_CCGR0, CCM_CCGR4, CCM_CS2CDR, ANALOG_PLL_SYS, ANALOG_PFD_528, 0x020D801C, 0x020D8008]
+    rows = [CCM_CCGR0, CCM_CCGR2, CCM_CCGR4, CCM_CS2CDR, ANALOG_PLL_SYS, ANALOG_PFD_528, 0x020D801C, 0x020D8008]
     tr, g.trace = g.trace, False
     vals = g.read_many(rows)
     for a, v in zip(rows, vals):
         out("%-20s 0x%08X  %s" % (name_of(a), v, decode(a, v)))
-    mux = g.read_many([NAND_PAD_MUX + 4 * i for i in range(NAND_PADS)])
-    ctl = g.read_many([NAND_PAD_CTL + 4 * i for i in range(NAND_PADS)])
-    out("NAND pads (mux, pad control): " + ", ".join("%s %X/%05X" % (n, m, c) for n, m, c in zip(PAD_NAMES, mux, ctl)))
+    if g.no_iomuxc:
+        out("NAND pads: not read (--no-iomuxc)")
+    elif not g.clocked("IOMUXC"):
+        out("NAND pads: not read: the IOMUXC's clock gate (CCGR2 CG7) is off (`readid` ungates it)")
+    else:
+        mux = g.read_many([NAND_PAD_MUX + 4 * i for i in range(NAND_PADS)])
+        ctl = g.read_many([NAND_PAD_CTL + 4 * i for i in range(NAND_PADS)])
+        out("NAND pads (mux, pad control): " + ", ".join("%s %X/%05X" % (n, m, c)
+                                                          for n, m, c in zip(PAD_NAMES, mux, ctl)))
     for block, regs in (("APBH", [APBH_CTRL0, APBH_CTRL1, APBH_CTRL2, APBH_VERSION]),
                         ("GPMI", [GPMI_CTRL0, GPMI_COMPARE, GPMI_ECCCTRL, GPMI_ECCCOUNT, GPMI_PAYLOAD, GPMI_AUXILIARY,
                                   GPMI_CTRL1, GPMI_TIMING0, GPMI_TIMING1, GPMI_TIMING2, GPMI_STAT, GPMI_DEBUG,
@@ -1062,7 +1091,7 @@ def cmd_regs(g, out):
                         ("BCH", [BCH_CTRL, BCH_STATUS0, BCH_MODE, BCH_LAYOUTSELECT, BCH_FLASH0LAYOUT0,
                                  BCH_FLASH0LAYOUT1, BCH_VERSION])):
         if not g.clocked(block):
-            out("%s: clock gates off: not read (an access could stall; `readid` ungates)" % block)
+            out("%s: clock gates off: not read (an access could stall; `readid` ungates them)" % block)
             continue
         c = g.read(regs[0])
         out("%-20s 0x%08X  %s" % (name_of(regs[0]), c, decode(regs[0], c)))
@@ -1259,6 +1288,8 @@ def main(argv=None, out=print):
                                  "(tools/g2/probe/README.md)")
     ap.add_argument("--dry-run", action="store_true", help="a simulated SoC, no USB: prints the planned ops")
     ap.add_argument("--sim-fault", choices=["nodata", "keepbytes", "never_ready"], help="(dry run) a fault to simulate")
+    ap.add_argument("--no-iomuxc", action="store_true", help="never access the IOMUXC (the NAND pads left as "
+                    "the ROM left them)")
     ap.add_argument("-q", "--quiet", action="store_true", help="no per-access trace")
     ap.add_argument("--uuu", help="the uuu binary (default: tools/g2/ramboot/build-uuu.sh's)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1305,7 +1336,7 @@ def main(argv=None, out=print):
             root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
             find_device()
             dev = Uuu(a.uuu or find_uuu(root), out)
-        g = Guard(dev, out, trace=not a.quiet)
+        g = Guard(dev, out, trace=not a.quiet, no_iomuxc=a.no_iomuxc)
         if a.cmd == "regs":
             rc = cmd_regs(g, out)
         elif a.cmd == "readid":

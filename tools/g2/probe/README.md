@@ -17,7 +17,7 @@ failed start). Every command first works on a simulated SoC with `--dry-run` (no
 ```sh
 P="python3 -I tools/g2/probe/probe.py"
 $P --dry-run readid           # what it will do, against the simulator
-$P regs                       # 1. the state as the ROM left it (reads only; GPMI not read while gated)
+$P regs                       # 1. the state as the ROM left it (reads only; nothing read while its gate is off)
 $P readid                     # 2. READID: the simplest end-to-end PIO test; PASS = AD DC ...
 $P read-page 1                # 3. the loader's own page with the loader's recipe
 $P read-page 1 --variant no-bch
@@ -26,6 +26,9 @@ $P variants                   # the recipes
 $P allowlist                  # every register it may write, every NAND command
 $P script my.probe            # your own sequence (below)
 ```
+
+`--no-iomuxc` keeps the probe away from the IOMUXC altogether (the NAND pads as the ROM left
+them; after the ROM's NAND boot, or the loader's USB loading mode, they are the NAND's).
 
 Save the output: `$P readid 2>&1 | tee /tmp/probe-readid.txt`. `-q` drops the per-access
 trace (the phase snapshots stay).
@@ -63,9 +66,11 @@ reads only the first 64 (`--set read_bytes=0` for all: each 4 bytes cost two uuu
 
 ### Speed
 
-uuu opens the device once per run. Writes are queued and sent with the next read, so a run is
-one batch up to a value the probe must look at (the clocks, STAT before every GPMI_DATA access).
-`readid` is about 55 runs; `read-page` about 100; `--variant all` about 1500 (minutes).
+uuu opens the device once per run (about 0.3 s; every script ends with `SDP: done`, without
+which uuu waits for more devices and never exits). Writes are queued and sent with the next
+read, so a run is one batch up to a value the probe must look at (the clocks, STAT before every
+GPMI_DATA access). `readid` is about 55 runs (~20 s); `read-page` about 100; `--variant all`
+about 1500 (~8 min).
 
 ### Scripts
 
@@ -86,7 +91,7 @@ Enforced in `probe.py`'s `Guard` (every access goes through it) and held by
 to the device; a mutation test for each rule) and `test_probe.py` (run by `cargo test`).
 
 - **Writable registers, nothing else** (`WRITABLE`, `probe.py allowlist`): CCM_CCGR0 (the
-  APBH-DMA gate only), CCM_CCGR4 (the GPMI/BCH gates only), CCM_CS2CDR (the ENFC bits only,
+  APBH-DMA gate only), CCM_CCGR2 (the IOMUXC gate CG7 only), CCM_CCGR4 (the GPMI/BCH gates only), CCM_CS2CDR (the ENFC bits only,
   with the GPMI gated meanwhile: ERR007177); the 16 NAND pads' mux (only ALT0) and pad control;
   GPMI CTRL0 (its rules below), CTRL0 SET/CLR (reset bits; RUN to abort), ECCCTRL CLR, CTRL1 and
   CTRL1 SET/CLR (never DEV_RESET), TIMING0/1, DATA (only NAND cycles); BCH CTRL SET/CLR (the reset
@@ -102,8 +107,10 @@ to the device; a mutation test for each rule) and `test_probe.py` (run by `cargo
 - **Write-protect asserted**: CTRL1 DEV_RESET is never set (refused in every form) and is read
   back clear before every NAND command (cleared if found set). READ STATUS shows it from the
   chip's side.
-- **No access that can stall the bus** (a stall freezes the ROM's downloader: then RESET):
-  GPMI/BCH/APBH registers only with their clock gates read on, and but for the block's CTRL0 only
+- **Gate first, for every block** (a stall freezes the ROM's downloader, then RESET; a bus fault
+  resets it: on 2026-12-30 an SDP read of a NAND pad register made it re-enumerate): the IOMUXC
+  only with CCGR2 CG7 read on (Linux `clk-imx6ul.c` `iomuxc`; the set-up ungates it, `regs`
+  skips the pads while it is off), GPMI/BCH/APBH registers only with their clock gates read on, and but for the block's CTRL0 only
   out of reset; GPMI_DATA read only right after a STAT read saying the FIFO holds data, written
   only right after one saying it has room; never written by `write`. Every wait is bounded.
 - `--dry-run`: the same code against a simulated SoC that fails on any stalling access and on

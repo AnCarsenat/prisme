@@ -51,11 +51,11 @@ class Allowlist(unittest.TestCase):
 
     def test_the_writable_list_is_only_ccm_iomuxc_nand_pads_and_the_three_nand_blocks(self):
         for a, (n, rule, bits) in P.WRITABLE.items():
-            ok = a in (P.CCM_CCGR0, P.CCM_CCGR4, P.CCM_CS2CDR) or \
+            ok = a in (P.CCM_CCGR0, P.CCM_CCGR2, P.CCM_CCGR4, P.CCM_CS2CDR) or \
                 P.NAND_PAD_MUX <= a < P.NAND_PAD_MUX + 64 or P.NAND_PAD_CTL <= a < P.NAND_PAD_CTL + 64 or \
                 0x01804000 <= a < 0x0180A000
             self.assertTrue(ok, n)
-        self.assertEqual(len(P.WRITABLE), 3 + 32 + 2 + 3 + 1 + 3 + 2 + 1 + 2)
+        self.assertEqual(len(P.WRITABLE), 4 + 32 + 2 + 3 + 1 + 3 + 2 + 1 + 2)
 
     def test_bits_outside_an_entry_are_refused(self):
         g, _ = guard()
@@ -63,6 +63,8 @@ class Allowlist(unittest.TestCase):
             g.write(P.CCM_CCGR0, g.read(P.CCM_CCGR0) ^ 0x3)  # another clock gate
         with self.assertRaises(P.Refused):
             g.write(P.CCM_CCGR4, g.read(P.CCM_CCGR4) ^ 0x3)
+        with self.assertRaises(P.Refused):
+            g.write(P.CCM_CCGR2, g.read(P.CCM_CCGR2) ^ (3 << 12))  # OCOTP's gate, next to the IOMUXC's
         with self.assertRaises(P.Refused):
             g.write(P.NAND_PAD_MUX, 5)  # a GPIO
         with self.assertRaises(P.Refused):
@@ -139,6 +141,28 @@ class Stalls(unittest.TestCase):
         with self.assertRaises(P.Refused):
             g.write(P.GPMI_CTRL1_CLR, 1)
         self.assertEqual(g.dev.soc.ops, 2)  # only CCGR0 and CCGR4 were read
+
+    def test_no_iomuxc_access_while_its_clock_is_off(self):
+        # 2026-12-30: an SDP read of a NAND pad register reset the ROM's downloader.
+        g, _ = guard(ready=False)
+        for a in (P.NAND_PAD_MUX + 4, P.NAND_PAD_CTL):
+            with self.assertRaises(P.Refused):
+                g.read(a)
+            with self.assertRaises(P.Refused):
+                g.write(a, 0)
+        self.assertEqual(g.dev.soc.ops, 1)  # only CCGR2 was read
+
+    def test_readid_ungates_the_iomuxc_before_the_first_pad_access(self):
+        rc, out = run(["--dry-run", "readid"])
+        self.assertEqual(rc, 0, out)
+        self.assertLess(out.index("wr CCM_CCGR2              : 0xFC0FFFFF"), out.index("IOMUXC_"))
+
+    def test_no_iomuxc_touches_no_pad(self):
+        for argv in (["readid"], ["regs"], ["read-page", "1"]):
+            rc, out = run(["--dry-run", "--no-iomuxc"] + argv)
+            self.assertEqual(rc, 0, out)
+            self.assertNotIn("IOMUXC_", out)
+            self.assertNotIn("CCM_CCGR2              :", out)
 
     def test_gpmi_data_needs_a_stat_saying_data_just_before(self):
         g, _ = guard()
@@ -256,7 +280,8 @@ class UuuTransport(unittest.TestCase):
         with open(log) as f:
             t = f.read()
         self.assertEqual(t, "uuu_version 1.5.0\nSDP: wrmem -addr 0x020C4068 -format 32 -value 0x00000030\n"
-                            "SDP: rdmem -addr 0x020C4078 -format 32\nSDP: rdmem -addr 0x020C402C -format 32\n--\n")
+                            "SDP: rdmem -addr 0x020C4078 -format 32\nSDP: rdmem -addr 0x020C402C -format 32\n"
+                            "SDP: done\n--\n")  # (without SDP: done uuu waits for more devices for ever)
         self.assertEqual(u.runs, 1)
 
 

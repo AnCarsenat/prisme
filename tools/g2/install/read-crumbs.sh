@@ -76,8 +76,10 @@ trap 'rm -rf "$T"' EXIT
             done
         done
     fi
+    # Ends the script: without it uuu waits for more devices after the reads (until `timeout`).
+    echo "SDP: done"
 } > "$T/crumbs.uu"
-if grep -v '^#\|^uuu_version\|^SDP: rdmem -addr \(0x020D80[0-4][0-9A-F]\|0x020C40[67]8\|0x020C402C\|0x020C8030\|0x020C8100\|0x0090[7-9AB][7F]C8\|0x0090F[89][0-9A-F][048C]\) -format 32$' \
+if grep -v '^#\|^uuu_version\|^SDP: done$\|^SDP: rdmem -addr \(0x020D80[0-4][0-9A-F]\|0x020C40[67]8\|0x020C402C\|0x020C8030\|0x020C8100\|0x0090[7-9AB][7F]C8\|0x0090F[89][0-9A-F][048C]\) -format 32$' \
     "$T/crumbs.uu" | grep -q .; then
     die "internal: the uuu script holds a line that is not a read"
 fi
