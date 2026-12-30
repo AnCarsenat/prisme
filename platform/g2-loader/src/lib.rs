@@ -37,6 +37,8 @@ pub mod gpmi;
 pub mod image;
 pub mod keys;
 pub mod menu;
+pub mod osimage;
 pub mod page;
 pub mod regs;
+pub mod sha256;
 pub mod trail;

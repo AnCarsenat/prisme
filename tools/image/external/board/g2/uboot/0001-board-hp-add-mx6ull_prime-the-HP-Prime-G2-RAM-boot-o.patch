@@ -9,6 +9,12 @@ the i.MX ROM serial downloader. DCD from zephray/uboot (GPL-2.0+, commit
 83c84d5e5b7a), pin data from zephray/linux-imx-pne (commit 371433a62906).
 Console on UART1 and USB CDC ACM; environment in RAM only; no NAND, MMC,
 SPI flash, fuse, DFU, fastboot, SDP or bmode commands.
+
+Pr1sme in the NAND: when the boot menu (platform/g2-loader) loaded U-Boot,
+Linux, the device tree and the initramfs from the NAND region into RAM, it
+leaves "P1NB" and its complement in SRC_GPR7/GPR8 (only read here);
+board_late_init then boots Linux at once (pr1sme_nand), without the USB
+console a RAM boot waits for. U-Boot still has no NAND driver.
 ---
  arch/arm/dts/Makefile                        |   1 +
  arch/arm/dts/imx6ull-hp-prime-g2-u-boot.dtsi |  11 ++
@@ -17,9 +23,9 @@ SPI flash, fuse, DFU, fastboot, SDP or bmode commands.
  board/hp/mx6ull_prime/Kconfig                |  15 +++
  board/hp/mx6ull_prime/Makefile               |   3 +
  board/hp/mx6ull_prime/imximage.cfg           | 103 +++++++++++++++++++
- board/hp/mx6ull_prime/mx6ull_prime.c         |  44 ++++++++
- board/hp/mx6ull_prime/mx6ull_prime.env       |  41 ++++++++
- configs/mx6ull_prime_defconfig               |  82 +++++++++++++++
+ board/hp/mx6ull_prime/mx6ull_prime.c         |  72 ++++++++++++
+ board/hp/mx6ull_prime/mx6ull_prime.env       |  46 ++++++++
+ configs/mx6ull_prime_defconfig               |  83 +++++++++++++++
  include/configs/mx6ull_prime.h               |  26 +++++
  11 files changed, 417 insertions(+)
  create mode 100644 arch/arm/dts/imx6ull-hp-prime-g2-u-boot.dtsi
@@ -320,7 +326,7 @@ new file mode 100644
 index 00000000..e5a996c9
 --- /dev/null
 +++ b/board/hp/mx6ull_prime/mx6ull_prime.c
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,72 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * HP Prime G2 calculator (i.MX6ULL, 256 MiB DDR3), RAM boot only.
@@ -340,6 +346,7 @@ index 00000000..e5a996c9
 +#include <asm/global_data.h>
 +#include <asm/io.h>
 +#include <config.h>
++#include <env.h>
 +#include <linux/sizes.h>
 +
 +DECLARE_GLOBAL_DATA_PTR;
@@ -365,12 +372,39 @@ index 00000000..e5a996c9
 +
 +	return 0;
 +}
++
++/*
++ * Pr1sme in the NAND (docs/pr1sme/install-design.md section 10): the boot
++ * menu (platform/g2-loader) loaded this U-Boot, the kernel, the device tree
++ * and the root filesystem from the NAND region into RAM at the addresses of
++ * the RAM boot, checked each (SHA-256), and left "P1NB" and its complement
++ * in SRC_GPR7 and SRC_GPR8 before jumping here. No computer is there to open
++ * the USB console: boot Linux from RAM at once (pr1sme_nand). The two
++ * registers are only read (the next reset goes through the loader, which
++ * clears them); a RAM boot never finds them so.
++ */
++#define PR1SME_SRC_GPR7		(SRC_BASE_ADDR + 0x38)
++#define PR1SME_SRC_GPR8		(SRC_BASE_ADDR + 0x3c)
++#define PR1SME_NAND_BOOT	0x424e3150
++
++int board_late_init(void)
++{
++	if (readl(PR1SME_SRC_GPR7) == PR1SME_NAND_BOOT &&
++	    readl(PR1SME_SRC_GPR8) == (u32)~PR1SME_NAND_BOOT) {
++		env_set("pr1sme_from", "nand");
++		env_set("preboot", NULL);
++		env_set("bootdelay", "-2");
++		env_set("bootcmd", "run pr1sme_nand");
++	}
++
++	return 0;
++}
 diff --git a/board/hp/mx6ull_prime/mx6ull_prime.env b/board/hp/mx6ull_prime/mx6ull_prime.env
 new file mode 100644
 index 00000000..304b459f
 --- /dev/null
 +++ b/board/hp/mx6ull_prime/mx6ull_prime.env
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,46 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * HP Prime G2, Pr1sme RAM boot. The environment lives in RAM only
@@ -412,12 +446,17 @@ index 00000000..304b459f
 +
 +/* Boot the kernel, device tree and initramfs that ramboot.uu put in RAM. */
 +pr1sme_linux=echo "== booting Linux from RAM"; bootz ${kernel_addr_r} ${ramdisk_addr_r} ${fdt_addr_r}
++
++/* Pr1sme from the NAND (board_late_init): no USB console to wait for. */
++pr1sme_nand=echo "== Pr1sme from the NAND: booting Linux from RAM";
++	setenv bootargs ${bootargs} PRISME_BOOT=nand; run pr1sme_linux;
++	echo "bootz failed: the USB console"; run pr1sme_console; run pr1sme_banner
 diff --git a/configs/mx6ull_prime_defconfig b/configs/mx6ull_prime_defconfig
 new file mode 100644
 index 00000000..6f83369a
 --- /dev/null
 +++ b/configs/mx6ull_prime_defconfig
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,83 @@
 +CONFIG_ARM=y
 +CONFIG_ARCH_MX6=y
 +CONFIG_TEXT_BASE=0x87800000
@@ -431,6 +470,7 @@ index 00000000..6f83369a
 +CONFIG_IMX_HAB=y
 +CONFIG_SUPPORT_RAW_INITRD=y
 +CONFIG_BOOTDELAY=5
++CONFIG_BOARD_LATE_INIT=y
 +CONFIG_USE_BOOTCOMMAND=y
 +CONFIG_BOOTCOMMAND="run pr1sme_diag; run pr1sme_linux"
 +CONFIG_USE_PREBOOT=y

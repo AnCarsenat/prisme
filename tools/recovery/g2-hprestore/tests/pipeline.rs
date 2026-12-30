@@ -164,3 +164,27 @@ fn a_proof_over_blocks_erased_in_the_backup_says_so_and_refuses_any_difference()
         assert!(flash.erases.is_empty() && flash.programs.is_empty());
     }
 }
+
+/// After a Pr1sme-only install (install-design §10.2): HP's firmware images (12..76) erased,
+/// Pr1sme's blocks from 77 on. The restore writes HP's firmware back and erases Pr1sme's blocks;
+/// blocks 0..3 (the loader's) untouched.
+#[test]
+fn the_restore_after_a_pr1sme_only_install_writes_hps_firmware_back() {
+    let t = tmp("pr1sme-only");
+    let mut written: Vec<u32> = (4..60).collect();
+    written.push(0);
+    let chip = synth_backup(&t.0, &geo(), &written, &[], 4).unwrap();
+    let b = Backup::open(&t.0, geo()).unwrap();
+    let rb = geo().raw_block();
+    let mut now = chip.clone();
+    now[12 * rb..60 * rb].fill(0xFF); // HP's firmware erased by the install (12..76 of a G2)
+    now[60 * rb..63 * rb].fill(0x77); // Pr1sme's image (from block 77 on a G2)
+    let (r, flash) = with_calculator(&now, &[], |s, bad| run(s, &b, Mode::Restore, &bad, false, true).unwrap());
+    assert!(r.ok, "{}", r.text);
+    assert_eq!(r.written, (12..60).collect::<Vec<_>>());
+    assert_eq!(r.erased, vec![60, 61, 62]);
+    for k in 4..64usize {
+        assert_eq!(flash.block(k as u32), &chip[k * rb..(k + 1) * rb], "block {k}");
+    }
+    assert!(flash.erases.iter().all(|k| *k >= 12));
+}

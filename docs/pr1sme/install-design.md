@@ -1125,31 +1125,80 @@ directions from the loader's USB loading mode (2 + RESET or the menu), no pads.
 - **The proof** (`--prove FIRST..LAST`) rewrites only blocks that already hold the backup's bytes
   (refused otherwise), so it can run now with HP OS in place (docs/GUIDE.md).
 
-### 10.2 Stage 2 (next PR): the Pr1sme-only install
+### 10.2 Stage 2 (implemented, untested on hardware): the Pr1sme-only install
 
-`tools/g2/osinstall/install-pr1sme.sh`: Pr1sme's image (U-Boot, zImage, device tree, root
-filesystem, a header with each part's SHA-256 and the bad-block skip map) written from **block 77**
-on (blocks 0..76 kept: the loader, the DBBT, HP's two firmware images), bad blocks skipped, every page
-read back; an install kit whose window is 77..4095 (the same window patch with its bounds, the bad
-block table honoured). The page format and the menu's loader are on `wip/g2-nand-os-region`
-(`platform/g2-loader/src/osimage.rs`: the header, the stream across bad blocks, the metadata that
-names each page, SHA-256; host-tested) and move to the new start block. HP OS then cannot run (its
-storage is gone): the menu's "HP OS" checks first that HP's storage is there (any of HP's used
-blocks above 76 not erased and not ours: a few page reads) and otherwise says "HP OS is not on this
-calculator: restore it from the computer" and offers the USB loading mode. **Pr1sme's own storage**
-(a later step): a UBI/UBIFS partition owned by Pr1sme over the blocks after its image, which means
-enabling `MTD_UBI`/`UBIFS_FS` in Pr1sme's runtime kernel for that partition only (today every kit
-forbids UBI: the change would be a new kit kind whose device tree has exactly that partition
-writeable and the rest read-only, the window patch bounding it as here).
+`tools/g2/osinstall/install-pr1sme.sh` with the **Pr1sme install kit** (`tools/image/build.sh
+g2-osinstall`): the HP restore kit's writer (#104, proven on the owner's G2) with the window
+**12..4095** (kernel patch `linux/osinstall`, its own tree, `tools/g2/check` `Kind::OsInstall`).
 
-### 10.3 Stage 3: booting Pr1sme from the NAND
+- **What is written** (owner's decision, 2026-12-30): Pr1sme's image from block 77; **every other
+  block of 12..4095 erased: HP's firmware 1 (12..73), firmware 2 (74..76) and HP OS's storage**, so
+  that nothing can start HP while Pr1sme owns the chip. Blocks 0..3 (the loader) and 4..7 (the DBBT,
+  the ROM's bad-block table and `restore-hp.sh`'s identity check) are never written; nor 8..11, HP's
+  blocks that no FCB names (the ROM reads an image only where an FCB points: the loader's FCB names
+  the loader and HP's firmware 1 at page 768; 8..11 cannot start anything, so they are kept).
+  `restore-hp.sh` (4..4095) writes HP's firmware back with the rest (host test: a Pr1sme-only chip
+  restored, 12..76 written back, Pr1sme's blocks erased).
+- **If the loader ever became unreadable**: the ROM tries the FCB's Firmware 1 (the loader), then its
+  Firmware 2 (HP's firmware 1 at page 768: erased, no IVT). With no valid image on the boot device
+  the i.MX boot ROM gives up on it and enters the **serial downloader** (the USB loading mode,
+  `15a2:0080`; i.MX6ULL reference manual, System Boot chapter: a failed boot from the selected device
+  falls back to serial download). Recoverable from the computer as always. Not testable before the
+  device; documented from the reference manual's boot flow.
+- **No path starts HP's firmware now**: no key (with or without `--menu-on-reset`), 1 at RESET, the
+  menu's HP OS (refused anyway) all reach the loader's HP start, which finds no valid image in
+  either firmware and gives the USB loading mode with its breadcrumb (§9.6); the ROM's own fallback
+  finds nothing either. The `--menu-on-reset` rule is no longer needed for safety (it routes a start
+  with no key to the menu image, which applies the default: §10.3).
+- **The image** (`platform/g2-loader/src/osimage.rs`): the first two good blocks of 77.. hold the
+  header (magic `P1OS`, the four parts' address, size, first page and SHA-256, the bad-block skip map,
+  **the default with no key**, the image's name `pr1sme` and slot 1, its own SHA-256); then the parts
+  one after another (U-Boot, zImage, the device tree, `rootfs.cpio.uboot`), each from a fresh page,
+  bad blocks skipped. Every page with HP's FCB layout (BCH4, 36 metadata bytes, the marker swap); the
+  metadata are ours: byte 0 (raw byte 2048, the factory marker) 0xFF, `P1OS`, the page's own number
+  (a page read from the wrong place is refused). The computer encodes with the layout crate, decodes
+  back with it and with the loader, then runs the menu's own `find_header` and `load` over the image.
+- **The install**: every block of 12..4095 hashed on the calculator; each block's target is its image
+  block or erased; the plan (write / erase / erase-hp-firmware / same / bad) printed, and listed per
+  block with both hashes in the log; `INSTALL PR1SME`; ascending, each erased, checked, programmed
+  raw, read back, its neighbours hashed; everything hashed again here. Bad blocks: Linux's flags in
+  the backup and on the calculator (a new one not in the image: refused).
+- **Pr1sme's own storage** (later): a UBI/UBIFS partition owned by Pr1sme after its image, which needs
+  `MTD_UBI`/`UBIFS_FS` in Pr1sme's runtime kernel for that partition only (a new kit kind).
 
-The menu's "Pr1sme" loads the image with the APBH-DMA reader (proven on HP's firmware 1), checks
-every part's SHA-256 and starts U-Boot (path (a): U-Boot as after a RAM boot, U-Boot's board code
-told by `SRC_GPR7/8` = "P1NB" and its complement to boot at once without the USB console; done on
-`wip/g2-nand-os-region`; the first stage stays byte for byte the proven one). Proposal for the owner:
-**no key at RESET = Pr1sme once installed** (the loader would find the header with one page read;
-HP is gone anyway), 2 + RESET the USB loading mode as always, 3 the menu.
+### 10.3 Stage 3 (implemented, untested on hardware): booting Pr1sme from the NAND, the default
+
+**The default with no key** (owner's decision: Pr1sme directly, switchable to the menu or, later, to
+another image): the first stage stays byte for byte main's (9 pages, memory below `0x0090f760`); it
+hands a start with no key to the menu image through the existing `--menu-on-reset` rule (installed
+with `srsr:0x80000000:0`, `osimage::MENU_ALWAYS`: always). The menu image (in DRAM, no size limit)
+tells why it was started from the breadcrumb's choice word (6: no key, the rule; 4: 3 held) and, for
+no key, reads the header: **default = slot 1 (Pr1sme): Pr1sme at once**; default = 0: the menu (Pr1sme
+highlighted). 3 + RESET always shows the menu; 2 + RESET is the first stage's USB loading mode.
+
+- **Setting it now**: `install-pr1sme.sh --default pr1sme|menu` (only the two header blocks differ, so
+  changing it is a re-run that rewrites two blocks).
+- **Multiboot later**: the header names its image (`pr1sme`) and slot (1); the default is a slot
+  number, 0 the menu. Several images would get a table of slots (each its region, name and parts);
+  the menu would list them and the default name one by slot. Format version 2 then.
+- **Pr1sme changing it itself (proposal, not done)**: a settings record in the region that Pr1sme can
+  rewrite without a kit that writes blocks 0..3 or its image: one reserved block after the header
+  blocks (a page holding the default and a sequence number and a hash, written to a fresh page each
+  time, the newest valid one wins, the block erased when full), read by the menu image before the
+  header's default. Writing it from Pr1sme needs a write path in Pr1sme's runtime kernel bounded to
+  that one block (the window patch with that block's bounds, in the G2 kit itself), and a check rule
+  for it. The first stage needs no change (it never reads the default).
+
+**The boot** (path (a)): the menu image opens the NAND reader (the APBH-DMA reader the first stage
+proved; the first stage's configuration block still in the on-chip RAM), finds the header, reads
+every part into DRAM at the RAM boot's addresses with a progress bar, checks each SHA-256, leaves
+`"P1NB"` and its complement in `SRC_GPR7/GPR8`, turns the display off and jumps to U-Boot in the
+ROM's CPU state. U-Boot's `board_late_init` (`board/g2/uboot`, only reads the two registers) then
+skips the USB console and the diagnostics and runs `bootz` at once with `PRISME_BOOT=nand`; a RAM boot
+never finds the words. Any failure: the reason on the screen, then the USB loading mode with the
+error in the breadcrumb (0x80 no image, 0x81 header, 0x82/0x83/0x84 a page, 0x88|part a hash; never a
+jump). The menu's "HP OS" is refused while Pr1sme owns the NAND. Exam mode: Pr1sme started from the
+NAND is the same kernel and root filesystem as from RAM; its exam rules are unchanged.
 
 ### 10.4 Running HP OS without restoring: not safe
 

@@ -62,7 +62,15 @@ DTB=imx6ull-hp-prime-g2.dtb
 DTB_WHAT="device tree (NAND controller disabled)"
 LINUX_WHAT="Linux then gives a root shell on the same USB cable, and the Pr1sme launcher appears on the
   screen. Nothing is written to the NAND, the fuses or the PMIC."
-if [ -f "$KIT/imx6ull-hp-prime-g2-hprestore.dtb" ]; then
+if [ -f "$KIT/imx6ull-hp-prime-g2-osinstall.dtb" ]; then
+    DTB=imx6ull-hp-prime-g2-osinstall.dtb
+    DTB_WHAT="device tree (NAND read-only but blocks 12..4095)"
+    LINUX_WHAT="THE PR1SME INSTALL KIT: Linux reads the calculator's NAND and can write blocks 12..4095 (HP's firmware
+  images, which the install erases, and Pr1sme's region), and only when tools/g2/osinstall/install-pr1sme.sh sends
+  Pr1sme's image after you type INSTALL PR1SME. The kernel refuses every write and erase of blocks
+  0..11, every bad-block mark and the erase of a bad block (tools/g2/check). Nothing is written to
+  the fuses or the PMIC."
+elif [ -f "$KIT/imx6ull-hp-prime-g2-hprestore.dtb" ]; then
     DTB=imx6ull-hp-prime-g2-hprestore.dtb
     DTB_WHAT="device tree (NAND read-only but blocks 4..4095)"
     LINUX_WHAT="THE HP RESTORE KIT: Linux reads the calculator's NAND and can write blocks 4..4095 (all but

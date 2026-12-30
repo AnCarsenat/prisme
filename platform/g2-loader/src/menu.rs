@@ -7,7 +7,7 @@
 //! | Digit | Entry | What the loader does |
 //! |---|---|---|
 //! | 1 | HP OS | the "HP once" marker, then a cold reset: the loader starts HP on a clean chip (HP's DCD on a DRAM controller in its reset state, never after Pr1sme's) |
-//! | 2 | Pr1sme | the ROM's USB loading mode, as key 2 at RESET (Pr1sme is sent by the computer until it lives in the NAND) |
+//! | 2 | Pr1sme | Pr1sme from the NAND region (install-design §10: [`crate::osimage`], loaded, checked, then U-Boot started as after a RAM boot); no Pr1sme installed there, or any check failing: the ROM's USB loading mode, as key 2 at RESET (the computer then sends Pr1sme as before) |
 //! | 3 | USB loading mode | the same, for the computer's tools (backup, install, uninstall) |
 //! | 4 | Power off | the SNVS's own power-off (`SNVS_LPCR` DP_EN \| TOP), as Pr1sme's Linux `syscon-poweroff` |
 //!
@@ -45,7 +45,7 @@ impl Entry {
     pub fn detail(self) -> &'static str {
         match self {
             Entry::Hp => "the calculator's own system",
-            Entry::Pr1sme => "sent by the computer (USB)",
+            Entry::Pr1sme => "from the NAND, else USB",
             Entry::Usb => "for the computer's tools",
             Entry::PowerOff => "On starts HP OS",
         }
@@ -248,7 +248,7 @@ pub fn render(px: &mut [u32], menu: &Menu) {
     // The help, at the bottom.
     let help = [
         "Up and Down, then Enter; or the digit.",
-        "Held while pressing RESET: 1 HP OS, 2 Pr1sme, 3 this menu.",
+        "Held while pressing RESET: 1 HP OS, 2 USB mode, 3 this menu.",
         "On alone starts HP OS.",
     ];
     let hy = HEIGHT as i32 - 16 - help.len() as i32 * (LH + 1);
@@ -259,8 +259,49 @@ pub fn render(px: &mut [u32], menu: &Menu) {
     // The bottom line.
     c.fill(0, HEIGHT as i32 - 15, WIDTH as i32, 1, HAIR);
     c.text("Pr1sme loader", 6, HEIGHT as i32 - 12, MUTED);
-    let v = "4b";
+    let v = "4c";
     c.text(v, WIDTH as i32 - 6 - font::width(v), HEIGHT as i32 - 12, MUTED);
+}
+
+/// The loading screen's bar: where it is, and its size.
+pub const BAR_X: i32 = 20;
+pub const BAR_Y: i32 = 120;
+pub const BAR_W: i32 = WIDTH as i32 - 40;
+pub const BAR_HEIGHT: i32 = 8;
+
+/// The loading screen (the menu's "Pr1sme": the region being read, install-design §10): the top
+/// bar, the title, the bar empty. [`render_progress`] then fills the bar.
+pub fn render_loading(px: &mut [u32]) {
+    let mut c = Canvas { px };
+    c.fill(0, 0, WIDTH as i32, HEIGHT as i32, PAPER);
+    c.mark(6, 2);
+    c.text("Pr1sme", 22, 2, INK);
+    let right = "NAND";
+    c.text(right, WIDTH as i32 - 5 - font::width(right), 2, MUTED);
+    c.fill(0, BAR_H, WIDTH as i32, 1, HAIR);
+    let t = "Starting Pr1sme from the NAND";
+    c.text(t, (WIDTH as i32 - font::width(t)) / 2, BAR_Y - 2 * LH - 6, INK);
+    let d = "every part checked (SHA-256) before it starts";
+    c.text(d, (WIDTH as i32 - font::width(d)) / 2, BAR_Y - LH - 4, MUTED);
+    c.fill(BAR_X - 1, BAR_Y - 1, BAR_W + 2, BAR_HEIGHT + 2, HAIR);
+    c.fill(BAR_X, BAR_Y, BAR_W, BAR_HEIGHT, PAPER);
+    let h = "RESET: back to the menu with 3 held";
+    c.text(h, (WIDTH as i32 - font::width(h)) / 2, HEIGHT as i32 - 12, MUTED);
+}
+
+/// The bar filled to `done` of `total` (only the bar's pixels are drawn).
+pub fn render_progress(px: &mut [u32], done: u32, total: u32) {
+    let w = if total == 0 { 0 } else { (u64::from(done.min(total)) * BAR_W as u64 / u64::from(total)) as i32 };
+    Canvas { px }.fill(BAR_X, BAR_Y, w, BAR_HEIGHT, ACCENT);
+}
+
+/// A failure on the loading screen: the line under the bar (then the USB loading mode).
+pub fn render_failed(px: &mut [u32], why: &str) {
+    let mut c = Canvas { px };
+    c.fill(0, BAR_Y + BAR_HEIGHT + 4, WIDTH as i32, 2 * LH + 6, PAPER);
+    c.text(why, (WIDTH as i32 - font::width(why)) / 2, BAR_Y + BAR_HEIGHT + 6, ACCENT);
+    let u = "USB loading mode: the computer can send Pr1sme";
+    c.text(u, (WIDTH as i32 - font::width(u)) / 2, BAR_Y + BAR_HEIGHT + 8 + LH, MUTED);
 }
 
 #[cfg(test)]
@@ -365,5 +406,29 @@ mod tests {
         m.sel = 2;
         m.note = Some("Power off did not happen (on USB power?): choose again.");
         golden("menu-usb-note.png", &m);
+    }
+
+    #[test]
+    fn golden_loading_screen() {
+        let mut px = vec![0u32; WIDTH * HEIGHT];
+        render_loading(&mut px);
+        render_progress(&mut px, 0, 100);
+        let empty = px.clone();
+        render_progress(&mut px, 40, 100);
+        // Only the bar changed, from its left end.
+        let changed: Vec<usize> = (0..px.len()).filter(|i| px[*i] != empty[*i]).collect();
+        assert!(changed.iter().all(|i| {
+            let (x, y) = ((i % WIDTH) as i32, (i / WIDTH) as i32);
+            (BAR_X..BAR_X + BAR_W * 40 / 100 + 1).contains(&x) && (BAR_Y..BAR_Y + BAR_HEIGHT).contains(&y)
+        }));
+        render_progress(&mut px, 200, 100);
+        render_failed(&mut px, "Pr1sme not loaded: error 0x80");
+        let path = format!("{}/tests/golden/loading.png", env!("CARGO_MANIFEST_DIR"));
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            std::fs::write(&path, png_of(&px)).unwrap();
+        }
+        let want = pixels_of_png(&std::fs::read(&path).unwrap_or_else(|_| panic!("{path}: UPDATE_GOLDEN=1")));
+        assert!(want == px, "loading.png differs from the golden image");
+        assert!(px.iter().all(|p| [PAPER, INK, MUTED, HAIR, ACCENT].contains(p)));
     }
 }
