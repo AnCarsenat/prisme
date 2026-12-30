@@ -821,11 +821,11 @@ impl App for Calc {
         true
     }
 
-    fn letters(&self) -> bool {
+    fn alpha(&self) -> Alpha {
         if self.math_active {
-            self.math.letters()
+            self.math.alpha
         } else {
-            self.input.letters()
+            self.input.alpha
         }
     }
 

@@ -806,11 +806,11 @@ impl App for CasApp {
         true
     }
 
-    fn letters(&self) -> bool {
+    fn alpha(&self) -> Alpha {
         if self.two_d {
-            self.math.letters()
+            self.math.alpha
         } else {
-            self.input.letters()
+            self.input.alpha
         }
     }
 

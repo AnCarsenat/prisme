@@ -173,12 +173,6 @@ impl TextInput {
         self.set("");
     }
 
-    /// Alpha is on (a letter or a lock pending): Shift picks the letters' case, it does not
-    /// start a Shift combination ([`crate::App::letters`]).
-    pub fn letters(&self) -> bool {
-        self.alpha != Alpha::Off
-    }
-
     /// Short mode label for display: "" (nothing pending), "S" (Shift), "a" / "A" (one small or
     /// capital letter), "a*" / "A*" (locked).
     pub fn mode(&self) -> &'static str {
@@ -310,6 +304,59 @@ pub fn modifier_key(key: Key, alpha: &mut Alpha, shift: &mut bool) -> bool {
         _ => return false,
     }
     true
+}
+
+/// The G2 keys that type `c` in a text entry whose Shift and Alpha are `alpha` and `shift`,
+/// leaving them as they were: what the host sends for a PC keyboard's [`prisme_hal::Event::Char`].
+/// From nothing pending it is [`Key::for_char`] (`a`: Alpha, Vars; `A`: Shift, Alpha, Vars). In
+/// a lock a letter is its key alone (plus Shift before and after when the case differs), and
+/// anything else leaves the lock for one key and locks again. A pending one-shot letter is used
+/// by a letter (Shift first for the other case) and cancelled before anything else; a pending
+/// Shift is cancelled or used, as the character needs.
+pub fn keys_for_char(c: char, alpha: Alpha, shift: bool) -> alloc::vec::Vec<Key> {
+    use alloc::vec;
+    let plain = Key::for_char(c);
+    if plain.is_empty() {
+        return plain;
+    }
+    // A key with an Alpha legend for `c`: its letter (upper or not), or # : " _ ;.
+    let letter = Key::for_alpha(c).filter(|_| plain.contains(&Key::Alpha));
+    if let Some(k) = letter {
+        let upper = c.is_ascii_uppercase();
+        // The case the pending Alpha would give, when there is one.
+        let pending_upper = match alpha {
+            Alpha::Off => None,
+            Alpha::Lower | Alpha::LowerLock => Some(false),
+            Alpha::Upper | Alpha::UpperLock => Some(true),
+        };
+        // # : " _ ; have no case.
+        let symbol = !c.is_ascii_alphabetic();
+        return match (pending_upper, alpha) {
+            // Nothing pending: Alpha (Shift for a capital: a pending Shift is that Shift).
+            (None, _) => match (upper, shift) {
+                (true, true) => vec![Key::Alpha, k],
+                (true, false) => vec![Key::Shift, Key::Alpha, k],
+                (false, true) => vec![Key::Alpha, Key::Shift, k],
+                (false, false) => vec![Key::Alpha, k],
+            },
+            (Some(u), _) if u == upper || symbol => vec![k],
+            // A lock in the other case: switch it for this key, then back.
+            (Some(_), Alpha::LowerLock | Alpha::UpperLock) => vec![Key::Shift, k, Key::Shift],
+            (Some(_), _) => vec![Key::Shift, k],
+        };
+    }
+    match alpha {
+        Alpha::Off if shift => match plain.split_first() {
+            // The pending Shift is the one `c` needs, or a second Shift cancels it.
+            Some((Key::Shift, rest)) => rest.to_vec(),
+            _ => [&[Key::Shift][..], &plain].concat(),
+        },
+        Alpha::Off => plain,
+        // One-shot: Alpha twice ends it (one-shot → lock → off).
+        Alpha::Lower | Alpha::Upper => [&[Key::Alpha, Key::Alpha][..], &plain].concat(),
+        Alpha::LowerLock => [&[Key::Alpha][..], &plain, &[Key::Alpha, Key::Alpha]].concat(),
+        Alpha::UpperLock => [&[Key::Alpha][..], &plain, &[Key::Shift, Key::Alpha, Key::Alpha]].concat(),
+    }
 }
 
 /// What `key` types with the current modifiers (a letter, a digit, `sin()`, `^2`...), or `None`
@@ -524,6 +571,40 @@ mod tests {
         // In a lock, Shift switches case for good, as NumWorks does: "aBCd".
         let t = typed(&[A, A, Key::Vars, S, Key::Toolbox, Key::Template, S, Key::Xttn]);
         assert_eq!(t.text(), "aBCd");
+    }
+
+    /// A PC keyboard's characters type themselves whatever Shift and Alpha are, and leave a lock
+    /// on (one-shot Shift or Alpha is used or cancelled).
+    #[test]
+    fn pc_characters_type_in_every_modifier_state() {
+        let states = [
+            (Alpha::Off, false),
+            (Alpha::Off, true),
+            (Alpha::Lower, false),
+            (Alpha::Upper, false),
+            (Alpha::LowerLock, false),
+            (Alpha::UpperLock, false),
+        ];
+        for (alpha, shift) in states {
+            for c in "aAgGzZ#:_;7+-*/=<>. ".chars() {
+                let mut t = TextInput { alpha, shift, ..TextInput::new() };
+                for k in keys_for_char(c, alpha, shift) {
+                    t.key(k);
+                }
+                let after = if matches!(alpha, Alpha::LowerLock | Alpha::UpperLock) { alpha } else { Alpha::Off };
+                let what = alloc::format!("{c:?} from {alpha:?} shift {shift}");
+                assert_eq!(t.text(), String::from(c), "{what}");
+                assert_eq!((t.alpha, t.shift), (after, false), "{what}");
+            }
+        }
+        // The keys themselves, for the owner's cases.
+        assert_eq!(keys_for_char('a', Alpha::Off, false), [Key::Alpha, Key::Vars]);
+        assert_eq!(keys_for_char('A', Alpha::Off, false), [Key::Shift, Key::Alpha, Key::Vars]);
+        assert_eq!(keys_for_char('a', Alpha::LowerLock, false), [Key::Vars]);
+        assert_eq!(keys_for_char('A', Alpha::LowerLock, false), [Key::Shift, Key::Vars, Key::Shift]);
+        assert_eq!(keys_for_char('A', Alpha::UpperLock, false), [Key::Vars]);
+        assert_eq!(keys_for_char('a', Alpha::UpperLock, false), [Key::Shift, Key::Vars, Key::Shift]);
+        assert_eq!(keys_for_char('7', Alpha::LowerLock, false), [Key::Alpha, Key::D7, Key::Alpha, Key::Alpha]);
     }
 
     #[test]

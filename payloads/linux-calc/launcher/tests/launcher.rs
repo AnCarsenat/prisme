@@ -524,6 +524,36 @@ fn golden_typing_badges() {
     assert_eq!(h.app_name(), Some("Settings"));
 }
 
+/// A PC keyboard's characters (`Event::Char`) type themselves whatever Shift and Alpha are, and
+/// an Alpha lock stays on: the G2 key pressed after them still types its letter.
+#[test]
+fn pc_characters_keep_an_alpha_lock() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D5)); // Shell
+    let chars = |h: &mut Host, s: &str| {
+        for c in s.chars() {
+            h.handle(Event::Char(c));
+        }
+    };
+    // No lock: as typed.
+    chars(&mut h, "echo aA7 > f1");
+    h.handle(key(Key::Enter));
+    // Small letters locked: the characters, then Sin types "g" (the lock is still on).
+    press(&mut h, &[Key::Alpha, Key::Alpha]);
+    chars(&mut h, "echo aA7 > f");
+    press(&mut h, &[Key::Sin, Key::Enter]);
+    press(&mut h, &[Key::Alpha]); // lock off
+                                  // Capitals locked: Sin types "G".
+    press(&mut h, &[Key::Shift, Key::Alpha, Key::Alpha]);
+    chars(&mut h, "echo aA7 > f");
+    press(&mut h, &[Key::Sin, Key::Enter]);
+    let fs = h.fs();
+    let fs = fs.borrow();
+    for f in ["f1", "fg", "fG"] {
+        assert_eq!(fs.read(&format!("/home/user/{f}")).unwrap().trim_end(), "aA7", "{f}");
+    }
+}
+
 /// The built-in shell scrolled back by a drag: the top bar says how far.
 #[test]
 fn golden_shell_scrolled_back() {

@@ -1436,8 +1436,12 @@ impl App for Graph {
         true
     }
 
-    fn letters(&self) -> bool {
-        self.edit.as_ref().is_some_and(|e| e.letters()) || self.setup.as_ref().is_some_and(|(_, f)| f.letters())
+    fn alpha(&self) -> Alpha {
+        match (&self.edit, &self.setup) {
+            (Some(e), _) => e.alpha,
+            (None, Some((_, f))) => f.alpha(),
+            (None, None) => Alpha::Off,
+        }
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {

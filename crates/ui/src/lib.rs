@@ -154,11 +154,12 @@ pub trait App {
         false
     }
 
-    /// A text entry of the app has Alpha on (a letter or a lock pending, see
-    /// [`input::modifier_key`]): Shift there switches the letters' case, so the host does not
-    /// take it as the start of Shift+Home, Shift+Menu or Shift+On.
-    fn letters(&self) -> bool {
-        false
+    /// The Alpha state of the text entry the keys go to ([`input::modifier_key`]); `Off` when
+    /// there is none. With Alpha on, Shift switches the letters' case, so the host does not take
+    /// it as the start of Shift+Home, Shift+Menu or Shift+On; and it types a PC keyboard's
+    /// characters from this state ([`input::keys_for_char`]) so a lock stays on.
+    fn alpha(&self) -> input::Alpha {
+        input::Alpha::Off
     }
 
     /// A global Shift combination (Shift+Home, Shift+Menu...) was used by the host: forget the

@@ -217,14 +217,15 @@ pub fn min_wait(a: Option<u32>, b: Option<u32>) -> Option<u32> {
     }
 }
 
-/// Whether `queued` (what came while the screen was off) wakes it: `Some` on a key press or a
+/// Whether `queued` (what came while the screen was off) wakes it: `Some` on a key press (or a
+/// PC keyboard character) or a
 /// touch, with `true` when that touch is still down (its Up is still to come, and must not tap).
 pub fn wake_up<'a>(queued: impl IntoIterator<Item = &'a prisme_hal::Event>) -> Option<bool> {
     use prisme_hal::{Event, TouchPhase};
     let mut woke = None;
     for e in queued {
         match e {
-            Event::Key { pressed: true, .. } => woke = Some(woke.unwrap_or(false)),
+            Event::Key { pressed: true, .. } | Event::Char(_) => woke = Some(woke.unwrap_or(false)),
             Event::Touch { phase: TouchPhase::Down, .. } => woke = Some(true),
             Event::Touch { phase: TouchPhase::Up, .. } if woke == Some(true) => woke = Some(false),
             _ => {}
@@ -771,6 +772,7 @@ mod tests {
         assert_eq!(wake_up(&[t(TouchPhase::Down)]), Some(true), "its Up is still to come: muted");
         assert_eq!(wake_up(&[t(TouchPhase::Down), t(TouchPhase::Up)]), Some(false), "already lifted");
         assert_eq!(wake_up(&[Event::Key { key: Key::D1, pressed: true }]), Some(false));
+        assert_eq!(wake_up(&[Event::Char('a')]), Some(false), "a PC keyboard's character");
         assert_eq!(wake_up(&[Event::Key { key: Key::On, pressed: false }]), None, "On's own release");
         assert_eq!(wake_up(&[]), None);
     }

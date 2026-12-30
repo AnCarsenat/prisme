@@ -387,8 +387,8 @@ impl App for RealShell {
         scroll::title("Shell", self.view.back().min(self.max_back()))
     }
 
-    fn letters(&self) -> bool {
-        self.alpha != Alpha::Off
+    fn alpha(&self) -> Alpha {
+        self.alpha
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {

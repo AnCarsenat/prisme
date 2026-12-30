@@ -29,7 +29,7 @@ pub mod stats;
 use prisme_sdk::embedded_graphics::primitives::{Circle, Line};
 use prisme_sdk::math::format as fmt_num;
 use prisme_sdk::prelude::*;
-use prisme_sdk::ui::input::{draw_line_in, tap_line_in};
+use prisme_sdk::ui::input::{draw_line_in, tap_line_in, Alpha};
 use prisme_sdk::ui::{softkeys, zoom, SOFT_H, WIDTH_I};
 
 use crate::stats::{Fit, Model, OneVar, TwoVar};
@@ -1500,8 +1500,12 @@ impl App for Stats {
         false
     }
 
-    fn letters(&self) -> bool {
-        self.edit.as_ref().is_some_and(|e| e.letters()) || self.form.as_ref().is_some_and(|(_, f)| f.letters())
+    fn alpha(&self) -> Alpha {
+        match (&self.edit, &self.form) {
+            (Some(e), _) => e.alpha,
+            (None, Some((_, f))) => f.alpha(),
+            (None, None) => Alpha::Off,
+        }
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {

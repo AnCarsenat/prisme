@@ -439,11 +439,11 @@ impl App for Editor {
         "Editor"
     }
 
-    fn letters(&self) -> bool {
+    fn alpha(&self) -> Alpha {
         match &self.mode {
-            Mode::Edit => self.alpha != Alpha::Off,
-            Mode::SaveAs(t) | Mode::Find(t) | Mode::GoTo(t) => t.letters(),
-            _ => false,
+            Mode::Edit => self.alpha,
+            Mode::SaveAs(t) | Mode::Find(t) | Mode::GoTo(t) => t.alpha,
+            _ => Alpha::Off,
         }
     }
 

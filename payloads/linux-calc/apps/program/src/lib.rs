@@ -369,12 +369,12 @@ impl App for Program {
         }
     }
 
-    fn letters(&self) -> bool {
+    fn alpha(&self) -> Alpha {
         match &self.view {
-            View::NewName(t) => t.letters(),
-            View::Edit => self.editor.letters(),
-            View::Run { .. } => self.runner.letters(),
-            _ => false,
+            View::NewName(t) => t.alpha,
+            View::Edit => self.editor.alpha(),
+            View::Run { .. } => self.runner.alpha(),
+            _ => Alpha::Off,
         }
     }
 

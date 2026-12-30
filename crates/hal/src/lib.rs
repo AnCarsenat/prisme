@@ -43,6 +43,11 @@ pub enum TouchPhase {
 pub enum Event {
     /// A key went down or up.
     Key { key: Key, pressed: bool },
+    /// A character typed on a keyboard that has letters (the simulator's PC keyboard, a USB or
+    /// QEMU keyboard on the device). The host types it with the G2 keys that make it from the
+    /// text entry's current Shift and Alpha state, so an Alpha lock stays on
+    /// (`prisme_ui::input::keys_for_char`); apps only ever see the keys.
+    Char(char),
     /// A touch contact, in panel pixels.
     Touch { x: u16, y: u16, phase: TouchPhase },
     /// Two-finger pinch around (x, y): `scale_milli` is the change in finger distance, 1000 = none,

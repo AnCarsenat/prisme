@@ -36,7 +36,7 @@ use prisme_python::dialog::{Dialog, Step};
 use prisme_python::screen::{Answer, Screen};
 use prisme_python::{Host, Live, Python, Services};
 use prisme_ui::font::{BODY, LABEL};
-use prisme_ui::input::{Input, TextInput};
+use prisme_ui::input::{Alpha, Input, TextInput};
 use prisme_ui::toolbox::Toolbox;
 use prisme_ui::{fill_rect, text, App, AppAction, System, CONTENT, WIDTH_I};
 
@@ -525,9 +525,12 @@ impl App for PythonApp {
         self.dialog.as_ref().and_then(|d| d.help()).map(String::from)
     }
 
-    fn letters(&self) -> bool {
+    fn alpha(&self) -> Alpha {
         // The shell's line, or input()'s; not a script reading keys or showing a dialog.
-        matches!((self.running, self.wait), (false, _) | (true, Some(Wait::Line))) && self.input.letters()
+        match (self.running, self.wait) {
+            (false, _) | (true, Some(Wait::Line)) => self.input.alpha,
+            _ => Alpha::Off,
+        }
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {

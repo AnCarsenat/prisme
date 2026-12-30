@@ -363,11 +363,6 @@ impl MathInput {
         (self.path.len(), self.pos)
     }
 
-    /// Alpha is on: Shift picks the letters' case ([`crate::App::letters`]).
-    pub fn letters(&self) -> bool {
-        self.alpha != Alpha::Off
-    }
-
     /// Same labels as the one-line input: "", "S", "A", "A*", "a", "a*".
     pub fn mode(&self) -> &'static str {
         match (self.alpha, self.shift) {

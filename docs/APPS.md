@@ -34,8 +34,9 @@ types the same way, as on a NumWorks calculator:
 
 Shift and Alpha last one key, the locks until Alpha is pressed again. The badge shows at the
 right end of the entry line. Lists and menus need no Alpha for their letter labels (A to E on
-the home screen, the Toolbox's lines). A PC keyboard (simulator, QEMU, USB) types letters the
-same way: `a` is Alpha, Vars and `A` is Shift, Alpha, Vars.
+the home screen, the Toolbox's lines). A PC keyboard (simulator, QEMU, USB) types its characters
+as they are, whatever Shift and Alpha are, and leaves a lock on: from nothing pending `a` is
+Alpha, Vars and `A` is Shift, Alpha, Vars.
 
 ## Soft keys from the keyboard (Shift+Menu)
 

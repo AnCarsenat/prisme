@@ -33,6 +33,7 @@ use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Alignment, Baseline, TextStyleBuilder};
 use prisme_hal::{Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
 use prisme_ui::font::{BODY, LABEL};
+use prisme_ui::input::Alpha;
 use prisme_ui::panel::{Panel, PanelAction};
 use prisme_ui::procs::{Proc, SharedProcs, LAUNCHER_PID};
 use prisme_ui::system::ExamData;
@@ -1246,6 +1247,9 @@ impl Host {
     }
 
     pub fn handle(&mut self, ev: Event) -> HostAction {
+        if let Event::Char(c) = ev {
+            return self.type_char(c);
+        }
         let armed = self.armed.is_some();
         // A pinch: the finger that came first ended without an Up (the device backend sends
         // none, so it taps nothing); a soft key it held is let go.
@@ -1261,6 +1265,28 @@ impl Host {
             return HostAction::Redraw; // the numbers on the soft keys come or go, or one is let go
         }
         a
+    }
+
+    /// A PC keyboard's character: the G2 keys that type it from the current Shift and Alpha of
+    /// the text entry the keys go to, so an Alpha lock stays on (the app's state when an app
+    /// gets the keys, nothing pending otherwise).
+    fn type_char(&mut self, c: char) -> HostAction {
+        let to_app = self.toolbox.is_none() && self.panel.is_none() && !self.off_ask && self.armed.is_none();
+        let alpha = match &self.app {
+            Some(app) if to_app => app.alpha(),
+            _ => Alpha::Off,
+        };
+        let mut action = HostAction::None;
+        for key in prisme_ui::input::keys_for_char(c, alpha, self.shift) {
+            for pressed in [true, false] {
+                // The strongest wins: Redraw over None, anything else (Suspend...) over Redraw.
+                let a = self.handle(Event::Key { key, pressed });
+                if matches!(action, HostAction::None | HostAction::Redraw) && a != HostAction::None {
+                    action = a;
+                }
+            }
+        }
+        action
     }
 
     fn handle_event(&mut self, ev: Event) -> HostAction {
@@ -1352,7 +1378,7 @@ impl Host {
                 Key::Shift
                     if self.toolbox.is_none()
                         && self.panel.is_none()
-                        && self.app.as_ref().is_some_and(|a| a.letters()) =>
+                        && self.app.as_ref().is_some_and(|a| a.alpha() != Alpha::Off) =>
                 {
                     self.shift = false
                 }
