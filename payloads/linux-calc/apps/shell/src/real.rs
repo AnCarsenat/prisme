@@ -7,13 +7,19 @@
 //! Keys, with the calculator's Alpha and Shift rules ([`prisme_ui::input`]): letters, digits and
 //! signs type as in every text entry (a key that types `()` leaves the cursor between them, as
 //! in the other apps, so `)` is →). Enter, Backspace (Shift: Delete), the arrows (Shift+←→: line
-//! start and end, Shift+↑↓: scroll back through the output). Esc is Ctrl-C. The Toolbox key
+//! start and end). Esc is Ctrl-C. The Toolbox key
 //! (and the `keys` soft key) gives the other signs (`| & $ ~ \ '`…), control keys (Ctrl-C, D, Z,
 //! L, Esc, Tab) and common commands.
 //!
 //! Soft keys: Ctrl-C, Tab, Ctrl-D, clear, keys, exit. `exit` (or Apps) leaves the app with the
 //! shell still running; it comes back as it was. When the shell ends (`exit`, Ctrl-D), Enter
 //! starts a new one.
+//!
+//! **Scrolling back** ([`crate::scroll`]): a drag, or Shift+↑↓, goes through the last
+//! [`SCROLLBACK`] rows that left the top of the screen; while scrolled back ↑↓ go a line and ←→ a
+//! page, Esc goes back to the bottom, and any other key or new output does too. A full-screen
+//! program (the alternate screen: `vi`, `less`, `top`) has no scrollback: there Shift+↑↓ are the
+//! arrows.
 //!
 //! **Exam mode** (ADR-0016): this app is never open during an exam. It says so
 //! ([`App::exam_safe`] is false): the launcher drops it, which kills the shell and everything
@@ -36,6 +42,7 @@ use prisme_ui::input::{modifier_key, typed_text, Alpha};
 use prisme_ui::toolbox::{Line as ToolLine, Toolbox};
 use prisme_ui::{App, AppAction, System, Theme, CONTENT};
 
+use crate::scroll::{self, View};
 use crate::term::{Attr, Color, Terminal};
 
 /// Terminal size: 52 × 19 cells of 6 × 11 pixels in the content area.
@@ -45,7 +52,8 @@ pub const PITCH: i32 = prisme_ui::font::CH + 1;
 pub const ROWS: usize = ((CONTENT.size.height as i32 - 2) / PITCH) as usize;
 const LEFT: i32 = (prisme_ui::WIDTH_I - COLS as i32 * MONO_W) / 2;
 const TOP: i32 = CONTENT.top_left.y + 1;
-const SCROLLBACK: usize = 500;
+/// Rows kept after they leave the top of the screen.
+pub const SCROLLBACK: usize = 1000;
 /// Most bytes taken from the shell per tick, so a flood of output keeps the keys responsive.
 const READ_PER_TICK: usize = 16 * 1024;
 /// Tick often for this long after output or a key, then slow down.
@@ -61,8 +69,8 @@ pub struct RealShell {
     spawn: Option<PtySpawn>,
     alpha: Alpha,
     shift: bool,
-    /// Lines scrolled back (0: following the output).
-    back: usize,
+    /// How far back the screen looks (0: following the output).
+    view: View,
     /// When there was output or a key last ([`System::millis`]).
     active: u64,
     now: u64,
@@ -84,7 +92,7 @@ impl RealShell {
             spawn: respawn,
             alpha: Alpha::Off,
             shift: false,
-            back: 0,
+            view: View::new(),
             active: 0,
             now: 0,
         }
@@ -92,6 +100,20 @@ impl RealShell {
 
     pub fn terminal(&self) -> &Terminal {
         &self.term
+    }
+
+    /// Rows the view is scrolled back (0: at the bottom, following the output).
+    pub fn scrolled_back(&self) -> usize {
+        self.view.back()
+    }
+
+    /// Furthest back the view goes: none on the alternate screen.
+    fn max_back(&self) -> usize {
+        if self.term.alt_screen() {
+            0
+        } else {
+            self.term.scrollback_len()
+        }
     }
 
     /// The shell is running (not ended, not killed).
@@ -113,9 +135,7 @@ impl RealShell {
 
     fn send(&mut self, bytes: &[u8]) -> AppAction {
         self.active = self.now;
-        if self.back > 0 {
-            self.back = 0; // typing follows the output again
-        }
+        self.view.bottom(); // typing follows the output again
         match &mut self.pty {
             Some(p) => {
                 p.write(bytes);
@@ -162,6 +182,7 @@ impl RealShell {
         }
         if changed {
             self.active = self.now;
+            self.view.bottom(); // new output: the live view, as terminals do
         }
         changed
     }
@@ -171,6 +192,7 @@ impl RealShell {
         match spawn(COLS as u16, ROWS as u16) {
             Ok(p) => {
                 self.term.clear_all();
+                self.view.bottom();
                 self.pty = Some(p);
             }
             Err(e) => self.term.feed(alloc::format!("cannot start a shell: {e}\r\n").as_bytes()),
@@ -183,19 +205,9 @@ impl RealShell {
         vec![0x1B, lead, c]
     }
 
-    fn scroll(&mut self, up: bool) -> AppAction {
-        let max = if self.term.alt_screen() { 0 } else { self.term.scrollback_len() };
-        let page = ROWS - 1;
-        let back = if up { (self.back + page).min(max) } else { self.back.saturating_sub(page) };
-        if back == self.back {
-            return AppAction::None;
-        }
-        self.back = back;
-        AppAction::Redraw
-    }
-
     fn key(&mut self, key: Key) -> AppAction {
         if self.pty.is_none() {
+            self.view.bottom();
             return match key {
                 Key::Enter => self.restart(),
                 Key::Esc => AppAction::Exit,
@@ -206,12 +218,20 @@ impl RealShell {
             return AppAction::Redraw;
         }
         let shift = core::mem::take(&mut self.shift);
+        // Scrolling back (not on the alternate screen: there the keys are the program's).
+        if !self.term.alt_screen() {
+            if let Some(n) = scroll::key_step(key, shift, self.view.scrolled(), ROWS - 1) {
+                return if self.view.by(n, self.max_back()) { AppAction::Redraw } else { AppAction::None };
+            }
+            if key == Key::Esc && self.view.bottom() {
+                return AppAction::Redraw;
+            }
+        }
         let bytes: Vec<u8> = match key {
             Key::Enter => b"\r".to_vec(),
             Key::Esc => vec![0x03],
             Key::Backspace if shift => b"\x1b[3~".to_vec(),
             Key::Backspace => vec![0x7F],
-            Key::Up | Key::Down if shift => return self.scroll(key == Key::Up),
             Key::Left if shift => self.home_end(b'H'),
             Key::Right if shift => self.home_end(b'F'),
             Key::Up => self.arrow(b'A'),
@@ -361,11 +381,14 @@ impl App for RealShell {
     }
 
     fn title(&self, _: &System) -> String {
-        match (self.pty.is_some(), self.back) {
-            (false, _) => "Shell (ended)".into(),
-            (true, 0) => "Shell".into(),
-            (true, n) => alloc::format!("Shell (scrolled back {n})"),
+        if self.pty.is_none() {
+            return "Shell (ended)".into();
         }
+        scroll::title("Shell", self.view.back().min(self.max_back()))
+    }
+
+    fn alpha(&self) -> Alpha {
+        self.alpha
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {
@@ -384,6 +407,11 @@ impl App for RealShell {
         }
         match ev {
             Event::Key { key, pressed: true } => self.key(key),
+            // A drag scrolls back through the output (not on the alternate screen).
+            Event::Touch { x, y, phase } => match self.view.touch(x, y, phase, PITCH, self.max_back()) {
+                scroll::Touch::Moved => AppAction::Redraw,
+                _ => AppAction::None,
+            },
             _ => AppAction::None,
         }
     }
@@ -407,7 +435,7 @@ impl App for RealShell {
     /// shell draw its prompt again.
     fn clear(&mut self, _: &mut System) -> bool {
         self.term.clear_all();
-        self.back = 0;
+        self.view.bottom();
         if let Some(p) = &mut self.pty {
             p.write(&[0x0C]);
         }
@@ -453,8 +481,9 @@ impl App for RealShell {
         let t = sys.theme;
         let _ = fb.clear(t.paper);
         let mut buf = String::new();
+        let back = self.view.back();
         for r in 0..ROWS {
-            let row = self.term.row(r, self.back);
+            let row = self.term.row(r, back);
             let y = TOP + r as i32 * PITCH;
             let mut c = 0;
             while c < row.len() {
@@ -485,7 +514,7 @@ impl App for RealShell {
             }
         }
         // The cursor: the cell in reverse.
-        if self.back == 0 && self.pty.is_some() && self.term.cursor_visible() {
+        if (back == 0 || self.term.alt_screen()) && self.pty.is_some() && self.term.cursor_visible() {
             let (cx, cy) = self.term.cursor();
             let cell = self.term.row(cy, 0)[cx];
             let (x, y) = (LEFT + cx as i32 * MONO_W, TOP + cy as i32 * PITCH);

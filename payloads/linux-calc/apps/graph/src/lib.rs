@@ -1436,6 +1436,14 @@ impl App for Graph {
         true
     }
 
+    fn alpha(&self) -> Alpha {
+        match (&self.edit, &self.setup) {
+            (Some(e), _) => e.alpha,
+            (None, Some((_, f))) => f.alpha(),
+            (None, None) => Alpha::Off,
+        }
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         if let Some((_, f)) = &self.setup {
             return f.softkeys();

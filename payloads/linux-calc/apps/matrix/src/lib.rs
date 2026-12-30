@@ -21,7 +21,7 @@ extern crate alloc;
 
 use prisme_sdk::prelude::*;
 use prisme_sdk::ui::data::{self, list_size, Matrix};
-use prisme_sdk::ui::input::{tap_line, Input};
+use prisme_sdk::ui::input::{tap_line, Alpha, Input};
 use prisme_sdk::ui::textbook;
 
 /// Width of the row numbers on the left of the grid.
@@ -569,6 +569,14 @@ impl App for Matrices {
             Some(e) if !e.matrix => "Type a value; Enter stores it and goes down".into(),
             Some(e) => format!("Type a value; Enter stores it and goes {}", if e.down { "down" } else { "right" }),
         })
+    }
+
+    fn alpha(&self) -> Alpha {
+        if self.editor.as_ref().is_some_and(|e| e.editing) {
+            self.input.alpha
+        } else {
+            Alpha::Off
+        }
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {

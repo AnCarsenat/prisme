@@ -214,8 +214,8 @@ every 2 s. A device is used as:
   soft key it held is let go), and the finger left when the other lifts sends nothing until it
   lifts too. One finger behaves as before. Lost records (`SYN_DROPPED`) end a pinch.
 - **PC keyboard** if it has the letter keys (QEMU, USB): read like the simulator reads one —
-  what the key types on a **US layout** becomes the G2 keys that type it (`a` → Shift, Alpha,
-  Vars; `A` → Alpha, Vars), Ctrl+letter is a maths key (Ctrl+S sin, C cos, T tan, L ln, G log,
+  what the key types on a **US layout** becomes the G2 keys that type it (`a` → Alpha,
+  Vars; `A` → Shift, Alpha, Vars; in an Alpha lock just the key, the lock stays on), Ctrl+letter is a maths key (Ctrl+S sin, C cos, T tan, L ln, G log,
   P x^y, Q x², N (−), E EEX, X x,t,θ,n, A a b/c), Tab is Shift, Alt is Alpha, Delete is
   Shift+Backspace, Pause is On; the other keys as in the table below.
 - **G2 keypad** if it has any key of the table below and no letter keys (the matrix keypad, the

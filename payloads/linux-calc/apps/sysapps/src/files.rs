@@ -14,7 +14,7 @@ use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_fs::{name, parent, DirEntry, SharedFs};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_ui::font::{BODY, LABEL};
-use prisme_ui::input::{draw_line, tap_line, Input, TextInput};
+use prisme_ui::input::{draw_line, tap_line, Alpha, Input, TextInput};
 use prisme_ui::{icons, text, text_width, App, AppAction, System, CONTENT, WIDTH_I};
 
 const TOP: i32 = CONTENT.top_left.y;
@@ -232,6 +232,13 @@ impl Files {
 impl App for Files {
     fn name(&self) -> &str {
         "Files"
+    }
+
+    fn alpha(&self) -> Alpha {
+        match &self.mode {
+            Mode::NewFolder(t) | Mode::Rename(t) => t.alpha,
+            _ => Alpha::Off,
+        }
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {
