@@ -34,6 +34,8 @@ pub mod logfwd;
 #[cfg(target_os = "linux")]
 pub mod pty;
 #[cfg(target_os = "linux")]
+pub mod reader;
+#[cfg(target_os = "linux")]
 mod sys;
 pub mod sysfs;
 
@@ -215,6 +217,22 @@ pub fn min_wait(a: Option<u32>, b: Option<u32>) -> Option<u32> {
     }
 }
 
+/// Whether `queued` (what came while the screen was off) wakes it: `Some` on a key press or a
+/// touch, with `true` when that touch is still down (its Up is still to come, and must not tap).
+pub fn wake_up<'a>(queued: impl IntoIterator<Item = &'a prisme_hal::Event>) -> Option<bool> {
+    use prisme_hal::{Event, TouchPhase};
+    let mut woke = None;
+    for e in queued {
+        match e {
+            Event::Key { pressed: true, .. } => woke = Some(woke.unwrap_or(false)),
+            Event::Touch { phase: TouchPhase::Down, .. } => woke = Some(true),
+            Event::Touch { phase: TouchPhase::Up, .. } if woke == Some(true) => woke = Some(false),
+            _ => {}
+        }
+    }
+    woke
+}
+
 /// Frame timings for PRISME_TRACE, in microseconds of `CLOCK_MONOTONIC`: when input came (the
 /// kernel's timestamp of the oldest event not yet on screen), when pr1sme read it, when the
 /// launcher last got an event (or a timeout) back, and the frame's present.
@@ -288,18 +306,16 @@ pub use sys::{catch_termination, detach_stdin, sync_files, terminated};
 #[cfg(target_os = "linux")]
 mod device {
     use super::*;
-    use crate::evdev::{scan, InputDevice};
+    use crate::evdev::scan;
     use crate::fbdev::Display;
+    use crate::reader::{Reader, Taken};
     use crate::sysfs::{Backlight, BatteryReader};
     use std::cell::Cell;
     use std::collections::VecDeque;
     use std::io;
-    use std::os::fd::AsRawFd;
 
     use prisme_hal::{Battery, Clock, Event, Framebuffer, Platform, TouchPhase};
 
-    /// With no input device, look again this often (a USB keyboard plugged in late).
-    const RESCAN: Duration = Duration::from_secs(2);
     const BATTERY_EVERY: Duration = Duration::from_secs(10);
 
     /// The calculator on Linux: framebuffer, evdev, sysfs.
@@ -307,9 +323,12 @@ mod device {
         fb: Framebuffer,
         display: Display,
         _console: Option<sys::GraphicsConsole>,
-        inputs: Vec<InputDevice>,
+        /// The thread reading the input devices (`reader`): nothing typed is lost while the
+        /// launcher is busy.
+        input: Option<Reader>,
         queue: VecDeque<Event>,
-        last_scan: Instant,
+        /// After waking from off with a touch: the rest of that touch (to its Up) is not a tap.
+        mute_touch: bool,
         backlight: Option<Backlight>,
         /// Level the launcher asked for, restored after an idle blank.
         level: u8,
@@ -367,9 +386,9 @@ mod device {
                 fb: Framebuffer::new(),
                 display,
                 _console: console,
-                inputs: Vec::new(),
+                input: None,
                 queue: VecDeque::new(),
-                last_scan: Instant::now(),
+                mute_touch: false,
                 backlight,
                 level: 255,
                 idle_blanked: false,
@@ -383,7 +402,7 @@ mod device {
                 trace: Trace::default(),
             };
             d.trace.returned(sys::monotonic_us());
-            d.rescan();
+            d.start_input();
             Ok(d)
         }
 
@@ -396,47 +415,53 @@ mod device {
             self.shell = Some(cfg);
         }
 
-        fn rescan(&mut self) {
-            self.inputs = scan(&self.cfg.input, self.cfg.touch);
-            self.last_scan = Instant::now();
-            if self.inputs.is_empty() {
-                log!("no keyboard or touchscreen in {} (retrying)", self.cfg.input.display());
-            }
-            for i in &self.inputs {
-                log!("input {}", i.describe());
+        /// Open the input devices and start the thread that reads them.
+        fn start_input(&mut self) {
+            let (dir, cal) = (self.cfg.input.clone(), self.cfg.touch);
+            let scan_logged = move || {
+                let inputs = scan(&dir, cal);
+                if inputs.is_empty() {
+                    log!("no keyboard or touchscreen in {} (retrying)", dir.display());
+                }
+                for i in &inputs {
+                    log!("input {}", i.describe());
+                }
+                inputs
+            };
+            let first = scan_logged.clone();
+            match Reader::spawn(first(), scan_logged) {
+                Ok(r) => self.input = Some(r),
+                Err(e) => log!("input: cannot start the reader: {e}"),
             }
         }
 
         /// Wait up to `wait` ms for input and queue what came. `Err(Interrupted)` on a signal.
         fn pump(&mut self, wait: Option<u32>) -> io::Result<()> {
-            if self.inputs.is_empty() && self.last_scan.elapsed() >= RESCAN {
-                self.rescan();
-            }
-            let wait = if self.inputs.is_empty() { min_wait(wait, Some(RESCAN.as_millis() as u32)) } else { wait };
-            let fds: Vec<_> = self.inputs.iter().map(|i| i.file.as_raw_fd()).collect();
-            let ready = sys::poll(&fds, wait)?;
-            let mut out = Vec::new();
-            let mut gone = Vec::new();
-            let mut oldest: Option<u64> = None;
-            for i in ready {
-                match self.inputs[i].read_events(&mut out) {
-                    Ok(t) => oldest = min_wait_u64(oldest, t),
-                    Err(e) => {
-                        log!("input {} gone: {e}", self.inputs[i].path.display());
-                        gone.push(i);
-                    }
+            let Some(r) = &self.input else {
+                std::thread::sleep(Duration::from_millis(wait.unwrap_or(1000).min(1000) as u64));
+                return Ok(());
+            };
+            let fd = r.fd();
+            sys::poll(&[fd], wait)?;
+            let mut got = VecDeque::new();
+            let Taken { events, stamp } = r.take(&mut got);
+            if self.tracing() {
+                if let Some((kernel, read)) = stamp {
+                    self.trace.read(kernel, read, events);
                 }
             }
-            if self.tracing() {
-                self.trace.read(oldest, sys::monotonic_us(), out.len());
-            }
-            for i in gone.into_iter().rev() {
-                self.inputs.remove(i);
-            }
-            if !out.is_empty() {
+            if events > 0 {
                 self.input_seen();
             }
-            self.queue.extend(out);
+            for e in got {
+                if self.mute_touch {
+                    if let Event::Touch { phase, .. } = e {
+                        self.mute_touch = phase != TouchPhase::Up;
+                        continue;
+                    }
+                }
+                self.queue.push_back(e);
+            }
             Ok(())
         }
 
@@ -519,7 +544,10 @@ mod device {
             }
         }
 
-        /// Off without suspend: wait for a key press or a touch, then drop what was queued.
+        /// Off without suspend: wait for a key press or a touch, then drop what was queued. The
+        /// key or touch that wakes the screen does nothing else (by design: in the dark, a key
+        /// is pressed to see the screen, not to type); a waking touch is muted up to its lift,
+        /// or its Up would tap whatever is under the finger (a soft key, RAD/DEG).
         fn blank_until_input(&mut self) {
             self.queue.clear();
             loop {
@@ -529,11 +557,10 @@ mod device {
                 self.check_idle();
                 let wait = self.idle.remaining_ms(Instant::now());
                 let _ = self.pump(wait);
-                let woke = self.queue.iter().any(|e| {
-                    matches!(e, Event::Key { pressed: true, .. } | Event::Touch { phase: TouchPhase::Down, .. })
-                });
+                let woke = wake_up(&self.queue);
                 self.queue.clear();
-                if woke {
+                if let Some(mute_touch) = woke {
+                    self.mute_touch = mute_touch;
                     return;
                 }
             }
@@ -733,6 +760,19 @@ mod tests {
         assert!(Config::from_vars(|k| (k == "PRISME_TRACE").then(|| "1".into())).trace);
         assert!(!Config::from_vars(|k| (k == "PRISME_TRACE").then(|| "0".into())).trace);
         assert!(!Config::default().trace);
+    }
+
+    /// Leaked input: a tap that woke the blanked screen ended with an Up after the wake, which
+    /// pressed the soft key (or toggled RAD/DEG) under the finger.
+    #[test]
+    fn a_waking_touch_is_muted_to_its_lift() {
+        use prisme_hal::{Event, Key, TouchPhase};
+        let t = |phase| Event::Touch { x: 300, y: 230, phase };
+        assert_eq!(wake_up(&[t(TouchPhase::Down)]), Some(true), "its Up is still to come: muted");
+        assert_eq!(wake_up(&[t(TouchPhase::Down), t(TouchPhase::Up)]), Some(false), "already lifted");
+        assert_eq!(wake_up(&[Event::Key { key: Key::D1, pressed: true }]), Some(false));
+        assert_eq!(wake_up(&[Event::Key { key: Key::On, pressed: false }]), None, "On's own release");
+        assert_eq!(wake_up(&[]), None);
     }
 
     #[test]
