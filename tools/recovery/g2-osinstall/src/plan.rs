@@ -1,4 +1,4 @@
-//! Writing blocks of the window (77..4095), on the calculator: one block at a time, inside a plan.
+//! Writing blocks of the window (12..4095), on the calculator: one block at a time, inside a plan.
 //!
 //! A **plan** ([`Plan`]) is the range of the window the computer declared (`BEGIN first last`);
 //! its blocks are then written strictly ascending (each at most once), by [`write_block`]:
@@ -298,9 +298,9 @@ mod tests {
 
     #[test]
     fn plans() {
-        assert!(Plan::new(77, 4095).is_ok());
+        assert!(Plan::new(12, 4095).is_ok());
         assert!(Plan::new(900, 900).is_ok());
-        for (a, b) in [(76, 900), (77, 4096), (900, 899), (0, 3), (4096, 4100)] {
+        for (a, b) in [(11, 900), (12, 4096), (900, 899), (0, 3), (4096, 4100)] {
             assert!(Plan::new(a, b).is_err(), "{a}..{b}");
         }
     }
@@ -310,9 +310,9 @@ mod tests {
         let mut f = FakeFlash::new(G2);
         // HP's data just below the region.
         let hp = block_image(3, &[0, 5, 63]);
-        f.put_block(76, &hp);
-        let mut plan = Plan::new(77, 4095).unwrap();
-        for (i, b) in [77u32, 78, 80, 4095].iter().enumerate() {
+        f.put_block(11, &hp);
+        let mut plan = Plan::new(12, 4095).unwrap();
+        for (i, b) in [12u32, 13, 15, 4095].iter().enumerate() {
             let img = block_image(7 + i as u8, &[0, 1, 2, 3, 9]);
             let o = write_block(&mut f, &mut plan, *b, &img, &sha256(&img)).unwrap();
             assert!(o.ok, "{}", o.report());
@@ -323,20 +323,20 @@ mod tests {
         // Not ascending, twice, outside the plan: refused, nothing written.
         let img = block_image(1, &[0]);
         let h = sha256(&img);
-        for b in [79u32, 4095, 76, 4096, 0] {
+        for b in [14u32, 4095, 11, 4096, 0] {
             assert!(write_block(&mut f, &mut plan, b, &img, &h).is_err(), "{b}");
         }
-        assert_eq!(f.erases, vec![77, 78, 80, 4095]);
+        assert_eq!(f.erases, vec![12, 13, 15, 4095]);
         assert_eq!(f.refused, 0);
-        assert_eq!(f.block(76), hp, "block 76 (HP's firmware 2) untouched");
-        assert!(f.pages.keys().all(|p| p / 64 >= 76));
+        assert_eq!(f.block(11), hp, "block 11 untouched");
+        assert!(f.pages.keys().all(|p| p / 64 >= 11));
     }
 
     #[test]
     fn the_chips_last_block_has_one_neighbour() {
         let g = prisme_g2_backup::nand::Geometry { size: 128 * u64::from(G2.erasesize), ..G2 };
         let mut f = FakeFlash::new(g);
-        let mut plan = Plan::new(77, 4095).unwrap();
+        let mut plan = Plan::new(12, 4095).unwrap();
         let img = block_image(3, &[0, 63]);
         let o = write_block(&mut f, &mut plan, 127, &img, &sha256(&img)).unwrap();
         assert!(o.ok, "{}", o.report());
@@ -349,7 +349,7 @@ mod tests {
         let mut f = FakeFlash::new(G2);
         f.put_block(900, &block_image(5, &[0, 1, 2]));
         let img = vec![0xFF; G2.raw_block()];
-        let mut plan = Plan::new(77, 4095).unwrap();
+        let mut plan = Plan::new(12, 4095).unwrap();
         let o = write_block(&mut f, &mut plan, 900, &img, &sha256(&img)).unwrap();
         assert!(o.ok && o.erase_verified && o.programmed == 0, "{}", o.report());
         assert!(f.programs.is_empty());
@@ -360,7 +360,7 @@ mod tests {
     fn refusals_write_nothing() {
         let mut f = FakeFlash::new(G2);
         f.bad.push(850);
-        let mut plan = Plan::new(77, 4095).unwrap();
+        let mut plan = Plan::new(12, 4095).unwrap();
         let img = block_image(1, &[0]);
         let h = sha256(&img);
         assert!(write_block(&mut f, &mut plan, 841, &img, &[0; 32]).is_err());
@@ -394,13 +394,13 @@ mod tests {
         // An erase that fails, a program that fails.
         let mut f = FakeFlash::new(G2);
         f.erase_fails_block = Some(843);
-        let mut plan = Plan::new(77, 4095).unwrap();
+        let mut plan = Plan::new(12, 4095).unwrap();
         let o = write_block(&mut f, &mut plan, 843, &img, &sha256(&img)).unwrap();
         assert_eq!(o.failed_step, "erase");
         assert!(f.programs.is_empty() && plan.failed);
         let mut f = FakeFlash::new(G2);
         f.program_fails = Some((843 * 64, libc::EIO));
-        let mut plan = Plan::new(77, 4095).unwrap();
+        let mut plan = Plan::new(12, 4095).unwrap();
         let o = write_block(&mut f, &mut plan, 843, &img, &sha256(&img)).unwrap();
         assert_eq!(o.failed_step, "program");
         assert!(plan.failed);

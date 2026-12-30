@@ -154,7 +154,7 @@ pub enum Dtb {
     /// blocks 4..4095 ([`check_hprestore_nand`]).
     LinuxHpRestore,
     /// The Pr1sme install kit's kernel tree: as [`Dtb::LinuxBackup`], plus one writeable partition,
-    /// blocks 77..4095 ([`check_osinstall_nand`]).
+    /// blocks 12..4095 ([`check_osinstall_nand`]).
     LinuxOsInstall,
 }
 
@@ -350,7 +350,7 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
             ));
         } else if which == Dtb::LinuxOsInstall {
             r.ok(format!(
-                "{tag}: the NAND controller alone, read-only but blocks 77..4095; no flash, SD/eMMC or PMIC node, no nand-on-flash-bbt"
+                "{tag}: the NAND controller alone, read-only but blocks 12..4095; no flash, SD/eMMC or PMIC node, no nand-on-flash-bbt"
             ));
         } else {
             r.ok(format!("{tag}: no enabled NAND, flash, SD/eMMC or PMIC node, no nand-on-flash-bbt"));
@@ -1887,7 +1887,7 @@ pub enum Kind {
     Install,
     /// The HP restore kit (`tools/recovery/g2-hprestore`): writes blocks 4..4095 only.
     HpRestore,
-    /// The Pr1sme install kit (`tools/recovery/g2-osinstall`): writes blocks 77..4095 only.
+    /// The Pr1sme install kit (`tools/recovery/g2-osinstall`): writes blocks 12..4095 only.
     OsInstall,
 }
 
@@ -2036,7 +2036,7 @@ pub fn check_kit_with(dir: &Path, rootfs_cpio: Option<&[u8]>) -> Report {
         Kind::Restore => "kit: the NAND restore kit (phase 3: writes block 3 only)".to_string(),
         Kind::Install => "kit: the NAND install kit (phase 4a: writes blocks 0..3 only)".to_string(),
         Kind::HpRestore => "kit: the HP restore kit (writes blocks 4..4095 only)".to_string(),
-        Kind::OsInstall => "kit: the Pr1sme install kit (writes blocks 77..4095 only)".to_string(),
+        Kind::OsInstall => "kit: the Pr1sme install kit (writes blocks 12..4095 only)".to_string(),
     });
     if kind == Kind::Backup && dir.join(LINUX_DTB).exists() {
         r.fail(format!("kit: a backup kit with the RAM-boot kit's {LINUX_DTB} too: one tree per kit"));
@@ -3701,15 +3701,15 @@ pub fn check_hprestore_source(src: &str) -> Report {
     r
 }
 
-// --- The Pr1sme install kit (Pr1sme alone in the NAND: blocks 77..4095) ------------------------------------------------
+// --- The Pr1sme install kit (Pr1sme alone in the NAND: blocks 12..4095) ------------------------------------------------
 
-/// The blocks the Pr1sme install kit may write: 77..4095, after HP's boot area and firmware copies.
-pub const OSINSTALL_WINDOW: std::ops::RangeInclusive<u32> = 77..=4095;
+/// The blocks the Pr1sme install kit may write: 12..4095 (HP's firmware images, erased, and Pr1sme's region).
+pub const OSINSTALL_WINDOW: std::ops::RangeInclusive<u32> = 12..=4095;
 /// The window partition's label in the Pr1sme install tree (`/dev/mtd1`).
 pub const OSINSTALL_LABEL: &str = "pr1sme-os";
 
 /// The Pr1sme install kit's enabled NAND controller: as [`check_install_nand`], but the second
-/// partition holds blocks 77..4095 (`reg = <0x80000 0x1ff80000>`, label [`OSINSTALL_LABEL`]).
+/// partition holds blocks 12..4095 (`reg = <0x80000 0x1ff80000>`, label [`OSINSTALL_LABEL`]).
 pub fn check_osinstall_nand(r: &mut Report, tag: &str, path: &str, node: &fdt::Node) {
     let before = r.failures.len();
     let compat = node.strings("compatible");
@@ -3737,7 +3737,7 @@ pub fn check_osinstall_nand(r: &mut Report, tag: &str, path: &str, node: &fdt::N
     }
     if parts.children.len() != 2 {
         r.fail(format!(
-            "{tag}: {path}/partitions has {} partitions: exactly two, the whole chip read-only, then blocks 77..4095",
+            "{tag}: {path}/partitions has {} partitions: exactly two, the whole chip read-only, then blocks 12..4095",
             parts.children.len()
         ));
         return;
@@ -3761,7 +3761,7 @@ pub fn check_osinstall_nand(r: &mut Report, tag: &str, path: &str, node: &fdt::N
     let size = (OSINSTALL_WINDOW.end() - OSINSTALL_WINDOW.start() + 1) * NAND_BLOCK;
     if reg(win) != Some((Some(start), Some(size))) {
         r.fail(format!(
-            "{tag}: {path}/partitions/{}: the window must be reg = <{start:#x} {size:#x}> (blocks 77..4095)",
+            "{tag}: {path}/partitions/{}: the window must be reg = <{start:#x} {size:#x}> (blocks 12..4095)",
             win.name
         ));
     }
@@ -3778,7 +3778,7 @@ pub fn check_osinstall_nand(r: &mut Report, tag: &str, path: &str, node: &fdt::N
     }
     if r.failures.len() == before {
         r.ok(format!(
-            "{tag}: NAND controller {path} enabled with two partitions: {}, the whole chip, read-only; {}, blocks 77..4095 \
+            "{tag}: NAND controller {path} enabled with two partitions: {}, the whole chip, read-only; {}, blocks 12..4095 \
              ({start:#x}..{:#x}), the only writeable one",
             whole.name,
             win.name,
@@ -3789,7 +3789,7 @@ pub fn check_osinstall_nand(r: &mut Report, tag: &str, path: &str, node: &fdt::N
 
 /// The Pr1sme install window's integer options and the only value each may have.
 pub const OSINSTALL_WINDOW_VALUES: &[(&str, &str)] =
-    &[("PR1SME_NAND_WINDOW_FIRST", "77"), ("PR1SME_NAND_WINDOW_LAST", "4095")];
+    &[("PR1SME_NAND_WINDOW_FIRST", "12"), ("PR1SME_NAND_WINDOW_LAST", "4095")];
 
 fn check_osinstall_kernel_config(r: &mut Report, cfg: &BTreeMap<String, String>) {
     let forbidden: Vec<(&str, &str)> = KERNEL_FORBIDDEN
@@ -3805,15 +3805,15 @@ fn check_osinstall_kernel_config(r: &mut Report, cfg: &BTreeMap<String, String>)
         .chain(RESTORE_KERNEL_REQUIRED.iter().copied().filter(|(s, _)| *s != "PR1SME_NAND_WRITE_WINDOW"))
         .chain([(
             "PR1SME_NAND_WRITE_WINDOW",
-            "every erase and program outside blocks 77..4095 refused (nand-write-window.patch, nand-osinstall-window.patch)",
+            "every erase and program outside blocks 12..4095 refused (nand-write-window.patch, nand-osinstall-window.patch)",
         )])
         .collect();
     check_config(r, "linux.config", cfg, &forbidden, &required);
     for (sym, want) in OSINSTALL_WINDOW_VALUES {
         match cfg.get(*sym).map(String::as_str) {
-            Some(v) if v == *want => r.ok(format!("linux.config: CONFIG_{sym}={v} (the window is blocks 77..4095)")),
+            Some(v) if v == *want => r.ok(format!("linux.config: CONFIG_{sym}={v} (the window is blocks 12..4095)")),
             v => r.fail(format!(
-                "linux.config: CONFIG_{sym}={} must be {want}: the Pr1sme install window is blocks 77..4095",
+                "linux.config: CONFIG_{sym}={} must be {want}: the Pr1sme install window is blocks 12..4095",
                 v.unwrap_or("(unset)")
             )),
         }
@@ -3848,20 +3848,20 @@ pub const OSINSTALL_PATCH_REMOVED: &[&str] = &[
 ];
 /// See [`OSINSTALL_PATCH_REMOVED`].
 pub const OSINSTALL_PATCH_ADDED: &[&str] = &[
-    "range 77 4095",
-    "default 77",
-    "range 77 4095",
+    "range 12 4095",
+    "default 12",
+    "range 12 4095",
     "default 4095",
     "* A window from block 4 on (the Pr1sme install kit) holds no FCB",
     "* block: the in-RAM table is honoured, a bad block never erased.",
     "if ((!IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) ||",
     "PR1SME_NAND_WINDOW_FIRST >= 4) &&",
     "* Pr1sme install kit (CONFIG_PR1SME_NAND_WRITE_WINDOW): the only blocks of",
-    "* the chip that may be erased or programmed: blocks 77..4095, Pr1sme's region",
-    "* after HP's boot area (tools/g2/check holds the kit to it).",
-    "static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 77 &&",
+    "* the chip that may be erased or programmed: blocks 12..4095, HP's firmware",
+    "* images and Pr1sme's region (tools/g2/check holds the kit to it).",
+    "static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 12 &&",
     "CONFIG_PR1SME_NAND_WINDOW_LAST == 4095,",
-    "\"Pr1sme install kit: the write window is blocks 77..4095\");",
+    "\"Pr1sme install kit: the write window is blocks 12..4095\");",
 ];
 
 /// Check the Pr1sme install kit's second kernel patch (`nand-osinstall-window.patch`,
@@ -3898,7 +3898,7 @@ pub fn check_nand_osinstall_patch(patch: &str) -> Report {
     }
     if r.is_ok() {
         r.ok(format!(
-            "{tag}: the window's bounds (Kconfig range 77 4095, static_assert FIRST == 77 && LAST == 4095) and the \
+            "{tag}: the window's bounds (Kconfig range 12 4095, static_assert FIRST == 12 && LAST == 4095) and the \
              bad-block table honoured on erase; {} lines replaced, nothing else",
             added.len()
         ));
@@ -3907,7 +3907,7 @@ pub fn check_nand_osinstall_patch(patch: &str) -> Report {
 }
 
 /// Check the Pr1sme install kit's root filesystem: no NAND writing tool but the install tool, which is
-/// there and started by init with the whole chip read-only and the blocks 77..4095 partition; no
+/// there and started by init with the whole chip read-only and the blocks 12..4095 partition; no
 /// other kit's NAND program, no module.
 pub fn check_osinstall_rootfs(cpio: &[u8]) -> Report {
     let mut r = Report::default();
@@ -3978,8 +3978,8 @@ pub fn check_osinstall_rootfs(cpio: &[u8]) -> Report {
 }
 
 /// Check the Pr1sme install tool's MTD code (`tools/recovery/g2-osinstall/src/mtd.rs`): the install
-/// tool's rules ([`check_nandinstall_source`]), with the window blocks 77..4095: the window device
-/// refused unless labelled [`OSINSTALL_LABEL`], at block 77, through the chip's last block; reads
+/// tool's rules ([`check_nandinstall_source`]), with the window blocks 12..4095: the window device
+/// refused unless labelled [`OSINSTALL_LABEL`], at block 12, through the chip's last block; reads
 /// only inside the window.
 pub fn check_osinstall_source(src: &str) -> Report {
     let mut r = Report::default();
@@ -4043,7 +4043,7 @@ pub fn check_osinstall_source(src: &str) -> Report {
         ("a writeable whole-chip device refused", "if ri.flags & MTD_WRITEABLE != 0 {"),
         ("the window's label checked", "if label != WINDOW_LABEL {"),
         ("the window's offset checked", "if offset.parse::<u64>().ok() != Some(want_offset) {"),
-        ("the window must be blocks 77..4095", "if u64::from(wi.size) != want_size"),
+        ("the window must be blocks 12..4095", "if u64::from(wi.size) != want_size"),
         (
             "the window's size is blocks WINDOW_FIRST.. to the chip's end",
             "let want_size = u64::from(geo.blocks() - WINDOW_FIRST) * u64::from(geo.erasesize);",
@@ -4071,7 +4071,7 @@ pub fn check_osinstall_source(src: &str) -> Report {
     }
     if r.is_ok() {
         r.ok(format!(
-            "{tag}: whole chip read-only, window blocks 77..4095 checked (label, offset, size); {} ioctl calls, \
+            "{tag}: whole chip read-only, window blocks 12..4095 checked (label, offset, size); {} ioctl calls, \
              MEMERASE and MEMWRITE once each, on the window, after the window test",
             calls.len()
         ));

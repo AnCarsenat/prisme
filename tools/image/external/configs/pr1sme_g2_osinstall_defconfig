@@ -1,20 +1,20 @@
 # Pr1sme's Pr1sme install kit for the HP Prime G2 (HP OS back from the owner's backup, fast: every
-# block but the boot area's four FCB blocks, i.e. 77..4095): the install kit of
-# pr1sme_g2_install_defconfig with its write window at blocks 77..4095 and the tool that writes Pr1sme's
+# block but the boot area's four FCB blocks, i.e. 12..4095): the install kit of
+# pr1sme_g2_install_defconfig with its write window at blocks 12..4095 and the tool that writes Pr1sme's
 # image there (tools/recovery/g2-osinstall). Built by tools/image/build.sh g2-osinstall
 # (its own output, out-g2-osinstall, and kit), checked by tools/g2/check.sh, which refuses the kit
-# unless the window is exactly blocks 77..4095 in the device tree, the kernel configuration and the
+# unless the window is exactly blocks 12..4095 in the device tree, the kernel configuration and the
 # kernel patches. Identical to pr1sme_g2_install_defconfig but for the lines marked "osinstall:".
 #
 # SAFETY RULES (binding; tools/g2/check.sh enforces them on the built files, not this comment):
 #   1. RAM boot only, as the RAM-boot kit.
-#   2. The NAND is read everywhere and written ONLY in blocks 77..4095: the device tree
+#   2. The NAND is read everywhere and written ONLY in blocks 12..4095: the device tree
 #      (platform/nand/g2-write-window/linux/imx6ull-hp-prime-g2-osinstall.dts) is the backup kit's
-#      plus one writeable partition, blocks 77..4095; the kernel has CONFIG_PR1SME_NAND_WRITE_WINDOW
-#      (the restore kit's patch, then platform/nand/g2-write-window/linux/osinstall: blocks 77..4095,
+#      plus one writeable partition, blocks 12..4095; the kernel has CONFIG_PR1SME_NAND_WRITE_WINDOW
+#      (the restore kit's patch, then platform/nand/g2-write-window/linux/osinstall: blocks 12..4095,
 #      a bad block never erased) with all of its layers and no UBI, UBIFS, JFFS2, mtdblock, MTD
 #      tests or command-line partitions; the root filesystem has no NAND writing tool but
-#      pr1sme-osinstall, whose only writes are blocks of 77..4095 in a declared, ascending plan.
+#      pr1sme-osinstall, whose only writes are blocks of 12..4095 in a declared, ascending plan.
 #   3. and 4. as pr1sme_g2_defconfig: no fuse (OCOTP) and no PF1550 voltage writes.
 
 # CPU
@@ -70,9 +70,9 @@ BR2_LINUX_KERNEL_DEFCONFIG="imx_v6_v7"
 # display's (board/g2/linux/patches: DRM mxsfb 8-bit serial RGB, the G2 panel driver).
 # restore: and CONFIG_PR1SME_NAND_WRITE_WINDOW (platform/nand/g2-write-window/linux/patches), NOT the
 # backup kit's read-only patch (both change the same functions).
-# osinstall: then the window at blocks 77..4095 (platform/nand/g2-write-window/linux/osinstall).
+# osinstall: then the window at blocks 12..4095 (platform/nand/g2-write-window/linux/osinstall).
 BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/../../../platform/nand/g2-write-window/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/../../../platform/nand/g2-write-window/linux/osinstall"
-# osinstall: MTD with the window of blocks 77..4095, the second USB serial port.
+# osinstall: MTD with the window of blocks 12..4095, the second USB serial port.
 BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux.fragment $(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/linux.fragment $(BR2_EXTERNAL_PRISME_PATH)/board/g2-osinstall/linux/linux.fragment"
 BR2_LINUX_KERNEL_ZIMAGE=y
 BR2_LINUX_KERNEL_DTS_SUPPORT=y

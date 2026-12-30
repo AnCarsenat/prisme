@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * mtd-osinstalltest: QEMU test of Pr1sme's NAND write window in the Pr1sme install kit (blocks
- * 77..4095, tools/g2/osinstall/tests). TEST IMAGE ONLY: it tries to erase, write and mark inside
- * and outside blocks 77.. and expects only the raw erase and program of good blocks 77.. to succeed;
+ * 12..4095, tools/g2/osinstall/tests). TEST IMAGE ONLY: it tries to erase, write and mark inside
+ * and outside blocks 12.. and expects only the raw erase and program of good blocks 12.. to succeed;
  * tools/g2/check refuses any G2 kit that contains it.
  *
  *   mtd-osinstalltest RO_MTD WINDOW_MTD RW_MTD
  *
- * RO_MTD: the whole chip, read-only. WINDOW_MTD: blocks 77.. (the kit's writeable partition).
- * RW_MTD: blocks 72..79, writeable: only CONFIG_PR1SME_NAND_WRITE_WINDOW refuses (76 is HP's
- * firmware 2's last block, 77 the window's first). Leaves blocks 77..79 erased. Prints
- * "OSWIN: ok ..." or "OSWIN: FAIL ...", then "OSWIN: done N failed".
+ * RO_MTD: the whole chip, read-only. WINDOW_MTD: blocks 12.. (the kit's writeable partition).
+ * RW_MTD: blocks 8..15, writeable: only CONFIG_PR1SME_NAND_WRITE_WINDOW refuses (11 the last block
+ * of the loader's and the DBBT's 0..11, 12 the window's first: HP's firmware 1). Leaves page 2 of
+ * block 13 programmed (a stand-in for HP's firmware, which the install must erase), 12, 14, 15
+ * erased. Prints "OSWIN: ok ..." or "OSWIN: FAIL ...", then "OSWIN: done N failed".
  */
 #include <errno.h>
 #include <stdlib.h>
@@ -101,7 +102,7 @@ static int write_page(int fd, unsigned page, unsigned char mode)
 	return ioctl(fd, MEMWRITE, &w);
 }
 
-#define RW_BASE 72 /* RW_MTD's first block */
+#define RW_BASE 8 /* RW_MTD's first block */
 #define AT(b) ((unsigned)((b) - RW_BASE) * BLOCK)
 
 int main(int argc, char **argv)
@@ -117,25 +118,24 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	char what[96];
-	for (int b = 72; b < 77; b++) {
-		snprintf(what, sizeof(what), "erase of block %d (HP's boot area)", b);
+	for (int b = 8; b < 12; b++) {
+		snprintf(what, sizeof(what), "erase of block %d (below the window)", b);
 		expect_err(what, erase(rw, AT(b), BLOCK), EROFS);
 		snprintf(what, sizeof(what), "raw write in block %d", b);
 		expect_err(what, write_page(rw, (b - RW_BASE) * PPB + 1, MTD_OPS_RAW), EROFS);
 	}
-	expect_err("erase of blocks 72..79 at once", erase(rw, 0, 8 * BLOCK), EROFS);
-	expect_err("erase of blocks 76..77 at once", erase(rw, AT(76), 2 * BLOCK), EROFS);
-	expect_ok("erase of block 78 (in the window)", erase(rw, AT(78), BLOCK));
-	expect_ok("raw write in block 78", write_page(rw, (78 - RW_BASE) * PPB + 2, MTD_OPS_RAW));
-	expect_err("ECC write in block 78", write_page(rw, (78 - RW_BASE) * PPB + 3, MTD_OPS_AUTO_OOB), EROFS);
-	expect_err("write() in block 78", (int)pwrite(rw, (char[PAGE]){0}, PAGE, ((78 - RW_BASE) * PPB + 4) * PAGE), EROFS);
-	long long ofs = AT(78);
-	expect_err("bad-block mark of block 78", ioctl(rw, MEMSETBADBLOCK, &ofs), EROFS);
-	ofs = AT(74);
-	expect_err("bad-block mark of block 74", ioctl(rw, MEMSETBADBLOCK, &ofs), EROFS);
-	struct erase_info_user lk = { .start = AT(77), .length = BLOCK };
-	expect_err("lock of block 77", ioctl(rw, MEMLOCK, &lk), EROFS);
-	expect_ok("erase of blocks 77..79 again", erase(rw, AT(77), 3 * BLOCK));
+	expect_err("erase of blocks 8..15 at once", erase(rw, 0, 8 * BLOCK), EROFS);
+	expect_err("erase of blocks 11..12 at once", erase(rw, AT(11), 2 * BLOCK), EROFS);
+	expect_ok("erase of blocks 12..15 (in the window)", erase(rw, AT(12), 4 * BLOCK));
+	expect_ok("raw write in block 13", write_page(rw, (13 - RW_BASE) * PPB + 2, MTD_OPS_RAW));
+	expect_err("ECC write in block 13", write_page(rw, (13 - RW_BASE) * PPB + 3, MTD_OPS_AUTO_OOB), EROFS);
+	expect_err("write() in block 13", (int)pwrite(rw, (char[PAGE]){0}, PAGE, ((13 - RW_BASE) * PPB + 4) * PAGE), EROFS);
+	long long ofs = AT(13);
+	expect_err("bad-block mark of block 13", ioctl(rw, MEMSETBADBLOCK, &ofs), EROFS);
+	ofs = AT(10);
+	expect_err("bad-block mark of block 10", ioctl(rw, MEMSETBADBLOCK, &ofs), EROFS);
+	struct erase_info_user lk = { .start = AT(12), .length = BLOCK };
+	expect_err("lock of block 12", ioctl(rw, MEMLOCK, &lk), EROFS);
 	printf("OSWIN: done %d failed\n", failed);
 	return failed != 0;
 }

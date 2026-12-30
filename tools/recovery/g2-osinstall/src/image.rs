@@ -133,8 +133,9 @@ fn encode(g: &Geometry, codes: &Codes, cfg: &Config, page: u32, payload: &[u8]) 
 }
 
 /// Builds the image of `kit` for a region whose bad blocks are `skip`, with HP's FCB layout (`g`,
-/// `cfg`: the backup's FCB, `prisme_g2_install::images::config_from`).
-pub fn build(kit: &Kit, skip: &[u8; SKIP_BYTES], g: &Geometry, cfg: &Config) -> Result<Image, String> {
+/// `cfg`: the backup's FCB, `prisme_g2_install::images::config_from`), and the start with no key
+/// `default` (`osimage::SLOT_PR1SME` or `osimage::DEFAULT_MENU`).
+pub fn build(kit: &Kit, skip: &[u8; SKIP_BYTES], g: &Geometry, cfg: &Config, default: u32) -> Result<Image, String> {
     let codes = g.codes().map_err(|e| e.0)?;
     let map = Map::good(skip);
     let entry = check_uboot(&kit.parts[0])?;
@@ -163,7 +164,7 @@ pub fn build(kit: &Kit, skip: &[u8; SKIP_BYTES], g: &Geometry, cfg: &Config) -> 
     let l = kit.label.as_bytes();
     label[..l.len().min(63)].copy_from_slice(&l[..l.len().min(63)]);
     let (Some(h0), Some(h1)) = (map.nth(0), map.nth(1)) else { return Err("fewer than two good blocks".into()) };
-    let header = Header { header_blocks: [h0, h1], skip: *skip, parts, stream_pages: first, fence: 0, label };
+    let header = Header { header_blocks: [h0, h1], skip: *skip, parts, stream_pages: first, fence: 0, label, default };
     header.check().map_err(|e| format!("the header breaks a rule: {e:?}"))?;
     let mut pages: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
     let hp = header.encode();
@@ -316,7 +317,7 @@ mod tests {
             let i = (b - osimage::REGION_FIRST) as usize;
             skip[i / 8] |= 1 << (i % 8);
         }
-        let img = build(&k, &skip, &g, &cfg).unwrap();
+        let img = build(&k, &skip, &g, &cfg, osimage::SLOT_PR1SME).unwrap();
         assert_eq!(img.header.header_blocks, [78, 79]);
         assert!(!img.blocks.contains_key(&80) && !img.blocks.contains_key(&85) && !img.blocks.contains_key(&77));
         assert!(img.blocks.keys().all(|b| *b >= 78));
@@ -352,15 +353,15 @@ mod tests {
         let mut k = kit(10_000);
         let at = k.parts[0].windows(UBOOT_NAND_COMMAND.len()).position(|w| w == UBOOT_NAND_COMMAND).unwrap();
         k.parts[0][at] = b'x';
-        assert!(build(&k, &skip, &g, &cfg).unwrap_err().contains("pr1sme_nand"));
+        assert!(build(&k, &skip, &g, &cfg, osimage::SLOT_PR1SME).unwrap_err().contains("pr1sme_nand"));
         let mut k = kit(10_000);
         k.parts[0][0x440 + 8 + 3] ^= 1; // the DCD's first address
-        assert!(build(&k, &skip, &g, &cfg).unwrap_err().contains("DCD"));
+        assert!(build(&k, &skip, &g, &cfg, osimage::SLOT_PR1SME).unwrap_err().contains("DCD"));
         let mut k = kit(10_000);
         k.parts[0][0x420] ^= 0x10; // boot data start moved
-        assert!(build(&k, &skip, &g, &cfg).is_err());
+        assert!(build(&k, &skip, &g, &cfg, osimage::SLOT_PR1SME).is_err());
         let mut k = kit(10_000);
         k.parts[2] = vec![0; (osimage::DTB_MAX + 1) as usize];
-        assert!(build(&k, &skip, &g, &cfg).unwrap_err().contains("at most"));
+        assert!(build(&k, &skip, &g, &cfg, osimage::SLOT_PR1SME).unwrap_err().contains("at most"));
     }
 }

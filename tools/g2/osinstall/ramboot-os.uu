@@ -1,9 +1,9 @@
 uuu_version 1.5.0
-# Pr1sme on the HP Prime G2: the Pr1sme install kit (Pr1sme alone in the NAND, blocks 77..4095 only). A RAM boot exactly
+# Pr1sme on the HP Prime G2: the Pr1sme install kit (Pr1sme alone in the NAND, blocks 12..4095 only). A RAM boot exactly
 # like tools/g2/ramboot/ramboot.uu: the i.MX ROM's Serial Download Protocol (SDP) copies each file
 # into the calculator's RAM, then starts U-Boot. The only difference is the device tree: its Linux
-# reads the NAND (the whole chip a read-only partition) and can write blocks 77..4095 alone (a
-# partition from block 77 to the end, CONFIG_PR1SME_NAND_WRITE_WINDOW = 77..4095).
+# reads the NAND (the whole chip a read-only partition) and can write blocks 12..4095 alone (a
+# partition from block 12 to the end, CONFIG_PR1SME_NAND_WRITE_WINDOW = 12..4095).
 # The RAM boot itself writes nothing to the NAND, fuses or PMIC. tools/g2/check refuses any other
 # kind of line here.
 #

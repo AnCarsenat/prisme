@@ -1,6 +1,6 @@
 [package]
 name = "prisme-g2-osinstall"
-description = "Pr1sme alone in the NAND of an HP Prime G2: its image written into blocks 77..4095 (HP's boot area and firmware copies 0..76 kept), bad blocks skipped, every block read back (the calculator's tool and the computer's side)"
+description = "Pr1sme alone in the NAND of an HP Prime G2: its image written from block 77, HP's firmware images 12..76 erased (the loader and the DBBT, 0..11, kept), bad blocks skipped, every block read back (the calculator's tool and the computer's side)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

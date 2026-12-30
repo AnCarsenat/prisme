@@ -1,5 +1,5 @@
 //! The calculator's side: answer the computer's requests ([`crate::proto`]). Reads are limited
-//! to the window's blocks (77..4095); the only writes are [`crate::plan::write_block`] inside the
+//! to the window's blocks (12..4095); the only writes are [`crate::plan::write_block`] inside the
 //! declared plan, after a `WRITE` request and its image frame, or an `ERASE` request.
 
 use std::io;

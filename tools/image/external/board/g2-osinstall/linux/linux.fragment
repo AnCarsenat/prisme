@@ -1,7 +1,7 @@
-# Pr1sme's Pr1sme install kit for the HP Prime G2 (Pr1sme alone in the NAND: blocks 77..4095).
+# Pr1sme's Pr1sme install kit for the HP Prime G2 (Pr1sme alone in the NAND: blocks 12..4095).
 # Applied after board/common/linux.fragment and board/g2/linux/linux.fragment: the restore kit's
-# kernel (the backup kit's MTD options, nothing that writes) with the window at blocks 77..4095
-# (platform/nand/g2-write-window/linux/osinstall: every erase and program of blocks 0..76 refused,
+# kernel (the backup kit's MTD options, nothing that writes) with the window at blocks 12..4095
+# (platform/nand/g2-write-window/linux/osinstall: every erase and program of blocks 0..11 refused,
 # raw only, no bad-block mark, a bad block never erased). tools/g2/check.sh checks the built .config and refuses
 # the kit otherwise.
 
@@ -13,12 +13,12 @@ CONFIG_MTD_RAW_NAND=y
 CONFIG_MTD_NAND_GPMI_NAND=y
 CONFIG_MXS_DMA=y
 CONFIG_PR1SME_NAND_WRITE_WINDOW=y
-CONFIG_PR1SME_NAND_WINDOW_FIRST=77
+CONFIG_PR1SME_NAND_WINDOW_FIRST=12
 CONFIG_PR1SME_NAND_WINDOW_LAST=4095
 # The backup kit's read-only patch is not applied to this kernel (it would refuse the window).
 
 # --- Nothing else that writes, or offers a way to write, the NAND ----------------------------
-# Only the device tree's partitions (the whole chip read-only, blocks 77..4095 writeable): no partitions
+# Only the device tree's partitions (the whole chip read-only, blocks 12..4095 writeable): no partitions
 # from the command line, and the whole chip is not registered a second time (as a writeable
 # master).
 # CONFIG_MTD_CMDLINE_PARTS is not set

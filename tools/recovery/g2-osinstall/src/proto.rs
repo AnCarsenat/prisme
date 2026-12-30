@@ -90,9 +90,9 @@ mod tests {
         let h = [0xabu8; 32];
         for r in [
             Request::Hello,
-            Request::Hash(77, 4019),
+            Request::Hash(12, 4084),
             Request::Raw(4095, 1),
-            Request::Begin(77, 4095),
+            Request::Begin(12, 4095),
             Request::Write(900, h),
             Request::Erase(1200),
         ] {
@@ -106,7 +106,7 @@ mod tests {
             "WRITE 900",
             "WRITE x 0000000000000000000000000000000000000000000000000000000000000000",
             "BEGIN",
-            "BEGIN 77",
+            "BEGIN 12",
             "BEGIN 3210",
             "BEGIN -1 4095",
             "HASH 9999999999 1",

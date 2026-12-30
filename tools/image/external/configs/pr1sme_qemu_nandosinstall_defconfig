@@ -1,10 +1,10 @@
 # TEST IMAGE, never for a calculator: the QEMU test of the Pr1sme install kit's write window
 # (tools/g2/osinstall/tests/qemu-osinstall-test.sh). Built by tools/image/build.sh qemu-nandosinstall.
 # The kernel is the QEMU image's with the Pr1sme install kit's MTD options and
-# CONFIG_PR1SME_NAND_WRITE_WINDOW patches (blocks 77..4095), plus nandsim (a simulated NAND: refused
+# CONFIG_PR1SME_NAND_WRITE_WINDOW patches (blocks 12..4095), plus nandsim (a simulated NAND: refused
 # in any G2 kit by tools/g2/check) split into the kit's two partitions and a writeable one over
 # blocks 0..7; the root filesystem is BusyBox, the install tool (pr1sme-osinstall) and
-# mtd-osinstalltest (tries erases, writes and marks inside and outside blocks 77..).
+# mtd-osinstalltest (tries erases, writes and marks inside and outside blocks 12..).
 BR2_arm=y
 BR2_cortex_a7=y
 BR2_ARM_EABIHF=y

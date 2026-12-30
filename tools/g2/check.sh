@@ -25,7 +25,7 @@
 #    The HP restore kit (the kit with imx6ull-hp-prime-g2-hprestore.dtb): as the install kit, but
 #    the second partition is blocks 4..4095, the window 4..4095 (the window patch plus the hprestore
 #    patch: its bounds, and a bad block never erased), pr1sme-hprestore the only NAND writing tool.
-#    The Pr1sme install kit (imx6ull-hp-prime-g2-osinstall.dtb): the same with blocks 77..4095 and
+#    The Pr1sme install kit (imx6ull-hp-prime-g2-osinstall.dtb): the same with blocks 12..4095 and
 #    pr1sme-osinstall.
 # 3. The keypad scan patch in the kernel: its three device-tree property names in the decompressed
 #    zImage (the values: prisme-g2-check, on the tree).
@@ -55,7 +55,7 @@ if [ -f "$KIT/imx6ull-hp-prime-g2-osinstall.dtb" ] || [ -f "$KIT/imx6ull-hp-prim
    [ -f "$KIT/imx6ull-hp-prime-g2-restore.dtb" ] || [ -f "$KIT/imx6ull-hp-prime-g2-backup.dtb" ]; then
     if [ -f "$KIT/imx6ull-hp-prime-g2-osinstall.dtb" ]; then
         DTB=imx6ull-hp-prime-g2-osinstall.dtb
-        echo "== the Pr1sme install kit (writes blocks 77..4095 only): unpacking its root filesystem for the check"
+        echo "== the Pr1sme install kit (writes blocks 12..4095 only): unpacking its root filesystem for the check"
     elif [ -f "$KIT/imx6ull-hp-prime-g2-hprestore.dtb" ]; then
         DTB=imx6ull-hp-prime-g2-hprestore.dtb
         echo "== the HP restore kit (writes blocks 4..4095 only): unpacking its root filesystem for the check"
@@ -112,10 +112,10 @@ if command -v dtc >/dev/null; then
         [ "$(printf '%s\n' "$gpmi" | grep -c 'read-only;')" = 1 ] || fail "dtc: not exactly one read-only partition"
         [ "$(printf '%s\n' "$gpmi" | grep -c 'reg = <')" = 3 ] || fail "dtc: the NAND controller does not have exactly two partitions"
         printf '%s\n' "$gpmi" | grep -q 'reg = <0x00 0x20000000>;' || fail "dtc: no whole-chip partition"
-        printf '%s\n' "$gpmi" | grep -q 'reg = <0x9a0000 0x1f660000>;' || fail "dtc: no blocks 77..4095 partition (0x9a0000, 0x1f660000)"
+        printf '%s\n' "$gpmi" | grep -q 'reg = <0x180000 0x1fe80000>;' || fail "dtc: no blocks 12..4095 partition (0x180000, 0x1fe80000)"
         printf '%s\n' "$gpmi" | grep -A1 'reg = <0x00 0x20000000>;' | grep -q 'read-only;' ||
             fail "dtc: the whole-chip partition is not the read-only one"
-        echo "  ok    dtc: nand-controller@1806000 \"okay\", the whole chip read-only, blocks 77..4095 writeable, no nand-on-flash-bbt"
+        echo "  ok    dtc: nand-controller@1806000 \"okay\", the whole chip read-only, blocks 12..4095 writeable, no nand-on-flash-bbt"
     elif [ "$DTB" = imx6ull-hp-prime-g2-hprestore.dtb ]; then
         printf '%s\n' "$gpmi" | grep -q 'status = "okay";' || fail "dtc: the HP restore kit's NAND controller is not enabled"
         [ "$(printf '%s\n' "$gpmi" | grep -c 'read-only;')" = 1 ] || fail "dtc: not exactly one read-only partition"

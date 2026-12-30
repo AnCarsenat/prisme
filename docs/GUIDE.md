@@ -987,10 +987,10 @@ not this calculator's backup: stop. A block that went bad since the backup is sk
 
 ## Pr1sme alone in the NAND: install and boot
 
-**Untested on hardware.** Pr1sme written into the NAND (blocks 77..4095), started by the boot menu
-without a computer. **HP OS's storage is erased** (your HP files, apps, settings): HP OS comes back
-only with `tools/g2/restore/restore-hp.sh` (above, proven on your G2). Blocks 0..76 (the loader,
-the DBBT, HP's firmware images) are not touched.
+**Untested on hardware.** Pr1sme written into the NAND, started without a computer. **HP's firmware
+images and HP OS's storage are erased** (your HP files, apps, settings): nothing can start HP until
+`tools/g2/restore/restore-hp.sh` (above, proven on your G2) puts them back. Blocks 0..11 (the loader,
+the DBBT) are not touched.
 
 ### Before you start
 
@@ -1004,27 +1004,27 @@ the DBBT, HP's firmware images) are not touched.
 
 ### Steps
 
-1. **The loader with the new menu, and every RESET opening it** (HP's firmware must never start once
-   its storage is gone): 2 + RESET, then
+1. **The loader with the new menu, a start with no key handed to it**: 2 + RESET, then
    `tools/g2/install/try-loader.sh --backup DIR` (the RAM test, as always), then
-   `tools/g2/install/install.sh --backup DIR --menu-on-reset srsr:0x80000000:0`. The rule
-   (`SRC_SRSR` bit 31, reserved, reads 0: always) makes RESET and On with no key open the menu.
-   Check: RESET with no key shows the menu; 1 there still starts HP (HP is still installed).
+   `tools/g2/install/install.sh --backup DIR --menu-on-reset srsr:0x80000000:0`. Until Pr1sme is
+   installed, RESET with no key shows the menu (1 there starts HP).
 2. **The install**: 2 + RESET (USB loading mode), then
-   `tools/g2/osinstall/install-pr1sme.sh --backup DIR --os-kit OSKIT --kit KIT`. It prints the plan
-   (blocks to write, to erase: HP's storage, already as wanted, bad) and writes every block's action
-   and hashes into `…-install-pr1sme-….log.plan` next to the backup. Read it, then type
-   `INSTALL PR1SME`. A few minutes: about a second per block written or erased.
-3. **Boot**: press RESET: the menu, **Pr1sme** highlighted; Enter (or 2). The loading screen fills
-   while every part is read and checked; then U-Boot and Linux, as after a RAM boot.
-4. The menu's **HP OS** now says "HP OS is not on this calculator now: 3, then restore-hp.sh". Never
-   hold 1 while pressing RESET (the first stage would start HP's firmware without its storage).
+   `tools/g2/osinstall/install-pr1sme.sh --backup DIR --os-kit OSKIT --kit KIT` (add `--default menu`
+   for the menu instead of Pr1sme at once). It prints the plan (blocks to write, to erase: HP's
+   firmware and storage, already as wanted, bad) and writes every block's action and hashes into
+   `…-install-pr1sme-….log.plan` next to the backup. Read it, then type `INSTALL PR1SME`. A few
+   minutes: about a second per block written or erased.
+3. **Boot**: press RESET with no key: the loading screen fills while every part is read and checked;
+   then U-Boot and Linux, as after a RAM boot. 3 + RESET: the menu (Pr1sme highlighted; HP OS says to
+   restore it from the computer). 2 + RESET: the USB loading mode, as always.
+4. **Changing the default**: run step 2 again with the other `--default` (only the two header blocks
+   are rewritten).
 
 ### Back to HP OS
 
-2 + RESET, then `tools/g2/restore/restore-hp.sh --backup DIR` (type `RESTORE HP OS`), then RESET and 1
-in the menu. Then, if you want RESET to start HP directly again, reinstall the loader without
-`--menu-on-reset`.
+2 + RESET, then `tools/g2/restore/restore-hp.sh --backup DIR` (type `RESTORE HP OS`): HP's firmware and
+storage come back. Then RESET (with the rule, the menu; 1 starts HP). For RESET to start HP directly
+again, reinstall the loader without `--menu-on-reset`.
 
 ## Try it without a calculator
 

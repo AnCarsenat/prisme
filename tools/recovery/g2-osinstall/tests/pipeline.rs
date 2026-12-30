@@ -32,7 +32,8 @@ fn image(bad: &[u32]) -> Image {
             skip[i / 8] |= 1 << (i % 8);
         }
     }
-    build(&test_kit(&[0x55; 2000], 1_200_000), &skip, &f.geometry(), &cfg).unwrap()
+    build(&test_kit(&[0x55; 2000], 1_200_000), &skip, &f.geometry(), &cfg, prisme_g2_loader::osimage::SLOT_PR1SME)
+        .unwrap()
 }
 
 /// The calculator: `flash`; runs `f` with a session and Linux's bad blocks.
@@ -55,7 +56,7 @@ fn with_calculator<T>(flash: FakeFlash, f: impl FnOnce(&mut Session<'_, UnixStre
 fn hp_chip(bad: &[u32]) -> FakeFlash {
     let g = geo();
     let mut flash = FakeFlash::new(g);
-    // HP's boot area and firmware copies (0..76) and HP's storage (77..150).
+    // HP's boot area (0..11), firmware images (12..76) and storage (77..150).
     for b in 0..150 {
         flash.put_block(b, &vec![(b as u8) ^ 0x3C; g.raw_block()]);
     }
@@ -64,28 +65,33 @@ fn hp_chip(bad: &[u32]) -> FakeFlash {
 }
 
 #[test]
-fn the_install_writes_the_image_erases_hps_storage_and_never_blocks_0_to_76_or_a_bad_one() {
+fn the_install_writes_the_image_erases_hps_firmware_and_storage_and_never_blocks_0_to_11_or_a_bad_one() {
     let bad = [100u32, 160];
     let img = image(&bad);
-    let before: BTreeMap<u32, Vec<u8>> = (0..77).map(|b| (b, hp_chip(&bad).block(b))).collect();
+    let before: BTreeMap<u32, Vec<u8>> = (0..12).map(|b| (b, hp_chip(&bad).block(b))).collect();
     let (r, flash) = with_calculator(hp_chip(&bad), |s, bad_now| {
         assert_eq!(bad_now, bad);
         run(s, &geo(), &img.blocks, &bad, &bad_now, true).unwrap()
     });
     assert!(r.ok, "{}", r.text);
-    assert!(r.text.contains("to erase (HP OS's storage there: GONE after this)"), "{}", r.text);
+    assert!(
+        r.text.contains("to erase (HP's firmware images 12..76 and HP OS's storage: GONE after this)"),
+        "{}",
+        r.text
+    );
+    assert!(r.log.contains("\n12\terase-hp-firmware\t") && r.log.contains("\n76\terase-hp-firmware\t"));
     assert!(r.log.contains("\tbad\t"), "the plan lists every block");
     for (b, raw) in &before {
-        assert_eq!(&flash.block(*b), raw, "block {b} (HP's boot area) untouched");
+        assert_eq!(&flash.block(*b), raw, "block {b} (the loader, the DBBT, 8..11) untouched");
     }
-    for b in 77..BLOCKS {
+    for b in 12..BLOCKS {
         if bad.contains(&b) {
             continue;
         }
         let want = img.blocks.get(&b).cloned().unwrap_or_else(|| vec![0xFF; geo().raw_block()]);
         assert_eq!(flash.block(b), want, "block {b}");
     }
-    assert!(flash.erases.iter().all(|b| *b >= 77 && !bad.contains(b)));
+    assert!(flash.erases.iter().all(|b| *b >= 12 && !bad.contains(b)));
     assert_eq!(flash.refused, 0);
     // Again: nothing to do.
     let n = flash.erases.len();

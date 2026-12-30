@@ -23,7 +23,7 @@
 #   tools/image/build.sh qemu-nandhprestore  # TEST image: the HP restore kit's write window on QEMU
 #                                   # with a simulated NAND (tools/g2/restore/tests)
 #   tools/image/build.sh g2-osinstall  # HP Prime G2: the Pr1sme install kit (Pr1sme alone in the NAND,
-#                                   # blocks 77..4095, tools/recovery/g2-osinstall), out-g2-osinstall/kit
+#                                   # blocks 12..4095, tools/recovery/g2-osinstall), out-g2-osinstall/kit
 #   tools/image/build.sh qemu-nandosinstall  # TEST image: its write window on QEMU (tools/g2/osinstall/tests)
 #   tools/image/build.sh qemu source  # only download every source and check its hash
 #
@@ -88,7 +88,7 @@ OUT=$IMG/out-$TARGET
 # The install tool (pr1sme-nandinstall, blocks 0..3): the install kit and its QEMU test.
 # The QEMU test images have no pr1sme and no MicroPython.
 # The HP restore tool (pr1sme-hprestore, blocks 4..4095): the HP restore kit and its QEMU test.
-# The Pr1sme install tool (pr1sme-osinstall, blocks 77..4095): the Pr1sme install kit and its test.
+# The Pr1sme install tool (pr1sme-osinstall, blocks 12..4095): the Pr1sme install kit and its test.
 G2=0; NANDDUMP=0; NANDRESTORE=0; NANDINSTALL=0; HPRESTORE=0; OSINSTALL=0; TESTIMG=0
 case $TARGET in g2|g2-backup|g2-restore|g2-install|g2-hprestore|g2-osinstall) G2=1 ;; esac
 case $TARGET in g2-backup|qemu-nandtest) NANDDUMP=1 ;; esac
@@ -252,8 +252,8 @@ if [ "$HPRESTORE" = 1 ]; then
     NHPRESTORE=$OUT/pr1sme-bin/pr1sme-hprestore
     "$TC/bin/arm-buildroot-linux-musleabihf-strip" -o "$NHPRESTORE" "$ROOT/target/$RUST_TARGET/release/pr1sme-hprestore"
 fi
-# The Pr1sme install tool (tools/recovery/g2-osinstall: reads blocks 77..4095 through the read-only
-# whole-chip partition, writes only the blocks 77..4095 partition, in a declared ascending plan).
+# The Pr1sme install tool (tools/recovery/g2-osinstall: reads blocks 12..4095 through the read-only
+# whole-chip partition, writes only the blocks 12..4095 partition, in a declared ascending plan).
 if [ "$OSINSTALL" = 1 ]; then
     echo "== pr1sme-osinstall (tools/recovery/g2-osinstall)"
     (cd "$ROOT" && cargo build --release --locked --target $RUST_TARGET -p prisme-g2-osinstall --bin pr1sme-osinstall)
@@ -411,7 +411,7 @@ if [ "$G2" = 1 ]; then
         grep -q '^CONFIG_PR1SME_NAND_READONLY=y' "$KIT/linux.config" &&
             { rm -rf "$KIT"; echo "build.sh g2-hprestore: the read-only patch is in the kernel" >&2; exit 1; }
     elif [ "$TARGET" = g2-osinstall ]; then
-        KIND="Pr1sme install kit (Pr1sme alone in the NAND, writes blocks 77..4095 only)"
+        KIND="Pr1sme install kit (Pr1sme alone in the NAND, writes blocks 12..4095 only)"
         cp "$I/imx6ull-hp-prime-g2-osinstall.dtb" "$KIT/"
         cp "$ROOT/tools/g2/osinstall/ramboot-os.uu" "$KIT/ramboot.uu"
         cp "$(ls -d "$OUT"/build/busybox-*/ | head -1)/.config" "$KIT/busybox.config"
@@ -436,10 +436,10 @@ if [ "$G2" = 1 ]; then
             echo "build.sh g2-osinstall: nand_base.c in the built kernel is not the two patches'" >&2
             exit 1
         fi
-        if ! grep -q 'static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 77 &&' "$LK/include/linux/mtd/mtd.h" ||
-           [ "$(awk '/^config PR1SME_NAND_WINDOW_(FIRST|LAST)$/{on=1} on && /range/{print; on=0}' "$LK/drivers/mtd/Kconfig" | tr -d '\t' | tr '\n' ' ')" != "range 77 4095 range 77 4095 " ]; then
+        if ! grep -q 'static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 12 &&' "$LK/include/linux/mtd/mtd.h" ||
+           [ "$(awk '/^config PR1SME_NAND_WINDOW_(FIRST|LAST)$/{on=1} on && /range/{print; on=0}' "$LK/drivers/mtd/Kconfig" | tr -d '\t' | tr '\n' ' ')" != "range 12 4095 range 12 4095 " ]; then
             rm -rf "$KIT"
-            echo "build.sh g2-osinstall: the built kernel does not have the Pr1sme install window (blocks 77..4095)" >&2
+            echo "build.sh g2-osinstall: the built kernel does not have the Pr1sme install window (blocks 12..4095)" >&2
             exit 1
         fi
         grep -q '^CONFIG_PR1SME_NAND_READONLY=y' "$KIT/linux.config" &&
@@ -514,7 +514,7 @@ elif [ "$TARGET" = g2-hprestore ]; then
     echo "The HP restore kit (writes blocks 4..4095 only), checked: $OUT/kit. A human step: docs/GUIDE.md,"
     echo "\"Back to HP OS\", then tools/g2/restore/restore-hp.sh (prove first)."
 elif [ "$TARGET" = g2-osinstall ]; then
-    echo "The Pr1sme install kit (writes blocks 77..4095 only), checked: $OUT/kit. A human step: docs/GUIDE.md,"
+    echo "The Pr1sme install kit (writes blocks 12..4095 only), checked: $OUT/kit. A human step: docs/GUIDE.md,"
     echo "\"Pr1sme alone in the NAND\", then tools/g2/osinstall/install-pr1sme.sh."
 elif [ "$TARGET" = qemu-nandosinstall ]; then
     echo "The Pr1sme install test image: tools/g2/osinstall/tests/qemu-osinstall-test.sh"

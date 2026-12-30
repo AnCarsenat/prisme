@@ -1,19 +1,20 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Pr1sme <noreply@pr1sme.invalid>
 Date: Wed, 30 Dec 2026 12:00:00 +0100
-Subject: [PATCH] mtd: PR1SME_NAND_WRITE_WINDOW: blocks 77..4095 (Pr1sme
+Subject: [PATCH] mtd: PR1SME_NAND_WRITE_WINDOW: blocks 12..4095 (Pr1sme
  install kit only)
 
 Pr1sme's install kit for the HP Prime G2 (tools/recovery/g2-osinstall)
-writes Pr1sme alone into the NAND: blocks 77..4095, everything after HP's
-boot area and firmware copies (0..76, never written by this kit). Applied
+writes Pr1sme alone into the NAND: blocks 12..4095, HP's two firmware
+images (12..76, erased so that nothing can start HP) and Pr1sme's region
+(77..4095); blocks 0..11 (the loader, the DBBT) are never written. Applied
 on top of 0001-mtd-add-PR1SME_NAND_WRITE_WINDOW (platform/nand/g2-write-
 window/linux/patches), in the Pr1sme install kit and its QEMU test image
 only; the other kits do not take it.
 
-It changes the window's bounds: Kconfig range 77..4095 for
-PR1SME_NAND_WINDOW_FIRST (default 77) and PR1SME_NAND_WINDOW_LAST (default
-4095), the static_assert pinned to exactly 77 and 4095. Every layer of 0001
+It changes the window's bounds: Kconfig range 12..4095 for
+PR1SME_NAND_WINDOW_FIRST (default 12) and PR1SME_NAND_WINDOW_LAST (default
+4095), the static_assert pinned to exactly 12 and 4095. Every layer of 0001
 (MTD core, the raw NAND core's command filter on the row address, the GPMI
 driver's write-protect pin) takes the window from these two values,
 unchanged. And one more refusal: 0001 erases its window whatever Linux's
@@ -36,15 +37,15 @@ diff --git a/drivers/mtd/Kconfig b/drivers/mtd/Kconfig
  	depends on PR1SME_NAND_WRITE_WINDOW
 -	range 3 3
 -	default 3
-+	range 77 4095
-+	default 77
++	range 12 4095
++	default 12
  
  config PR1SME_NAND_WINDOW_LAST
  	int "Last block of the Pr1sme write window"
  	depends on PR1SME_NAND_WRITE_WINDOW
 -	range 3 3
 -	default 3
-+	range 77 4095
++	range 12 4095
 +	default 4095
  
  source "drivers/mtd/chips/Kconfig"
@@ -76,15 +77,15 @@ diff --git a/include/linux/mtd/mtd.h b/include/linux/mtd/mtd.h
 - * chip that may be erased or programmed. Phase 3: block 3 alone, the fourth
 - * FCB copy of the HP Prime G2 (tools/g2/check holds the kit to it).
 + * Pr1sme install kit (CONFIG_PR1SME_NAND_WRITE_WINDOW): the only blocks of
-+ * the chip that may be erased or programmed: blocks 77..4095, Pr1sme's region
-+ * after HP's boot area (tools/g2/check holds the kit to it).
++ * the chip that may be erased or programmed: blocks 12..4095, HP's firmware
++ * images and Pr1sme's region (tools/g2/check holds the kit to it).
   */
 -static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 3 &&
 -	      CONFIG_PR1SME_NAND_WINDOW_LAST == 3,
 -	      "Pr1sme phase 3: the write window is block 3 alone");
-+static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 77 &&
++static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 12 &&
 +	      CONFIG_PR1SME_NAND_WINDOW_LAST == 4095,
-+	      "Pr1sme install kit: the write window is blocks 77..4095");
++	      "Pr1sme install kit: the write window is blocks 12..4095");
  #define PR1SME_NAND_WINDOW_FIRST	CONFIG_PR1SME_NAND_WINDOW_FIRST
  #define PR1SME_NAND_WINDOW_LAST		CONFIG_PR1SME_NAND_WINDOW_LAST
  

@@ -26,7 +26,7 @@ pub trait BlockFlash {
 
 /// A NAND in memory, behaving like one: erasing sets a block to 0xFF, programming can only clear
 /// bits. Like the Pr1sme install kit's kernel it refuses (`EROFS`) any erase or program outside the
-/// window (blocks 77..4095) and any erase of a block its table calls bad (`EIO`), and records
+/// window (blocks 12..4095) and any erase of a block its table calls bad (`EIO`), and records
 /// the attempt, so a test can prove the tool never makes one.
 #[derive(Debug, Clone)]
 pub struct FakeFlash {

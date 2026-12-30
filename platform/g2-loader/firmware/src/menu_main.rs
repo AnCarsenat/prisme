@@ -166,6 +166,25 @@ fn pr1sme_installed() -> Option<bool> {
     res
 }
 
+/// The default with no key at RESET written in Pr1sme's header (`osimage::Header::default`), if a
+/// valid header is found.
+fn header_default() -> Option<u32> {
+    let cfg = first_stage_config().ok()?;
+    let mut nand = platform::nand().ok()?;
+    let res = Reader::new(&cfg).and_then(|mut r| osimage::find_header(&mut r, &mut nand).ok().map(|h| h.default));
+    platform::end(&mut nand);
+    res
+}
+
+/// The first stage opened the menu because no key was held (its `--menu-on-reset` rule; the
+/// breadcrumb's choice word says 6), not because 3 was held (choice 4: the menu, always).
+fn no_key_at_reset() -> bool {
+    hw::crumb_read(hw::crumb::CHOICE) & 0xff == NO_KEY_CHOICE
+}
+
+/// The first stage's choice word for "no key, the --menu-on-reset rule matched" (`main.rs`).
+const NO_KEY_CHOICE: u32 = 6;
+
 /// The menu's "Pr1sme": from the NAND region, else (nothing installed, or any failure) the USB
 /// loading mode, the reason on the screen for a few seconds and in the breadcrumb. Never returns.
 fn os_boot(fb: &mut [u32]) -> ! {
@@ -234,6 +253,14 @@ extern "C" fn menu_main() -> ! {
     hw::crumb_step(step::MENU_RUN);
     platform::log("P1LD: menu image running\n");
     let fb = hw::framebuffer();
+    // No key at RESET and Pr1sme's header names it as the default: Pr1sme at once (3 held at RESET
+    // always shows the menu; 2 held never gets here: the first stage's USB loading mode).
+    if no_key_at_reset() && header_default() == Some(osimage::SLOT_PR1SME) {
+        platform::log("P1LD: menu: no key, the default: Pr1sme\n");
+        menu::render_loading(fb);
+        hw::display_on();
+        os_boot(fb)
+    }
     let mut m = Menu::new();
     // Pr1sme owns the NAND: its entry highlighted (Enter starts it).
     if pr1sme_installed() == Some(true) {

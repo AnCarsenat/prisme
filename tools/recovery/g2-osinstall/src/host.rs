@@ -1,9 +1,10 @@
-//! The computer's side of the Pr1sme install: what the calculator's region (blocks 77..4095)
-//! holds now, compared block by block with what it must hold after the install (Pr1sme's image,
-//! [`crate::image`], and every other block erased: HP OS's storage there is gone), and the plan.
+//! The computer's side of the Pr1sme install: what the calculator's blocks 12..4095 hold now,
+//! compared block by block with what they must hold after the install (Pr1sme's image from block
+//! 77, [`crate::image`]; every other block erased: HP's firmware images 12..76 and HP OS's storage
+//! are gone, so nothing can start HP until `restore-hp.sh`), and the plan.
 //!
-//! 1. `HELLO`: the tool, its window (77..4095 of a chip the backup's size), Linux's bad blocks.
-//! 2. `HASH 77 n`: every block of the region hashed raw on the calculator.
+//! 1. `HELLO`: the tool, its window (12..4095 of a chip the backup's size), Linux's bad blocks.
+//! 2. `HASH 12 n`: every block of the window hashed raw on the calculator.
 //! 3. [`decide`]: per block **bad** (Linux's flag on the calculator or in the backup: never
 //!    written, skipped by the image), **same** (it already holds its target), **erase** (its
 //!    target is erased: `ERASE`, nothing sent), **write** (`WRITE` its raw image). The plan is
@@ -51,8 +52,8 @@ pub enum Action {
     Write,
 }
 
-/// The plan: per block of `77..geo.blocks()`, its action. `now`: the calculator's hashes from block
-/// 77 (`"unreadable"` when a page could not be read); `targets`: the image's blocks (raw); `bad`:
+/// The plan: per block of `12..geo.blocks()`, its action. `now`: the calculator's hashes from block
+/// 12 (`"unreadable"` when a page could not be read); `targets`: the image's blocks (raw); `bad`:
 /// the blocks the image skips (it must hold every Linux-bad block of the calculator, `bad_now`).
 /// Returns the plan and its per-block listing (action, the calculator's hash, the target's).
 pub fn decide(
@@ -93,6 +94,7 @@ pub fn decide(
         let name = match act {
             Action::Bad => "bad",
             Action::Same => "same",
+            Action::Erase if block < prisme_g2_loader::osimage::REGION_FIRST => "erase-hp-firmware",
             Action::Erase => "erase",
             Action::Write => "write",
         };
@@ -107,8 +109,8 @@ pub fn summary(plan: &[(u32, Action)], erased_now: usize) -> String {
     let count = |a: Action| plan.iter().filter(|(_, x)| *x == a).count();
     let bad: Vec<u32> = plan.iter().filter(|(_, a)| *a == Action::Bad).map(|(b, _)| *b).collect();
     format!(
-        "  blocks {WINDOW_FIRST}..{}: {} to write (Pr1sme's image), {} to erase (HP OS's storage there: GONE after \
-         this), {} already as wanted ({erased_now} of the region erased now), {} bad (never written: {bad:?})\n",
+        "  blocks {WINDOW_FIRST}..{}: {} to write (Pr1sme's image), {} to erase (HP's firmware images 12..76 and HP OS's \
+         storage: GONE after this), {} already as wanted ({erased_now} erased now), {} bad (never written: {bad:?})\n",
         plan.last().map_or(WINDOW_FIRST, |p| p.0),
         count(Action::Write),
         count(Action::Erase),

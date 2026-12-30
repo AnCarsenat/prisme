@@ -1,7 +1,7 @@
 # Pr1sme init on the HP Prime G2, Pr1sme install kit (HP OS back from the owner's backup,
 # tools/recovery/g2-osinstall): as board/g2's, plus the install tool on the second USB serial port
-# (ttyGS1, the computer's second /dev/ttyACM*). pr1sme-osinstall reads blocks 77..4095 through
-# /dev/mtd0 (the whole chip, a read-only partition) and can write only /dev/mtd1 (blocks 77..4095),
+# (ttyGS1, the computer's second /dev/ttyACM*). pr1sme-osinstall reads blocks 12..4095 through
+# /dev/mtd0 (the whole chip, a read-only partition) and can write only /dev/mtd1 (blocks 12..4095),
 # inside a plan the computer declares (blocks ascending), from the owner's backup as the computer
 # sends it (tools/g2/osinstall/install-pr1sme.sh, after the owner typed INSTALL PR1SME).
 # It refuses any other layout.

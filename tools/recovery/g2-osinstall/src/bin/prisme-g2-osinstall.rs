@@ -4,13 +4,16 @@
 //! ```text
 //! prisme-g2-osinstall images  --backup DIR --kit DIR --out DIR [--bad LIST]
 //! prisme-g2-osinstall hello   [--port PATH|auto] [--wait SECS]
-//! prisme-g2-osinstall install --backup DIR --kit DIR [--confirm "INSTALL PR1SME"] [--log FILE] [--port ..] [--wait ..]
+//! prisme-g2-osinstall install --backup DIR --kit DIR [--default pr1sme|menu] [--confirm "INSTALL PR1SME"] [--log FILE] [--port ..] [--wait ..]
 //! prisme-g2-osinstall make-test-kit --out DIR [--code FILE] [--rootfs-bytes N]
 //! ```
 //!
 //! `make-test-kit` (tests only): a synthetic G2 kit, U-Boot a stand-in with `--code`'s bytes at
 //! its entry (the QEMU test's fake U-Boot), patterns for the rest.
 //!
+//! `--default`: what a start with no key does once installed (the header's default, read by the
+//! boot menu): `pr1sme` (the default: Pr1sme at once) or `menu`. Changing it later: `install` again
+//! with the other value (only the two header blocks differ).
 //! `images` builds the image and checks it with the menu's own code (no device); `--bad`: more
 //! blocks to skip (tests). `install` without `--confirm` prints the plan and writes nothing. The
 //! backup gives HP's FCB layout (block 0) and the bad blocks it saw; it is also what
@@ -46,6 +49,7 @@ struct Args {
     bad: Vec<u32>,
     code: Option<PathBuf>,
     rootfs_bytes: Option<u64>,
+    default: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -65,6 +69,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--chip-blocks" => a.chip_blocks = Some(num(v)? as u32),
             "--code" => a.code = Some(v.into()),
             "--rootfs-bytes" => a.rootfs_bytes = Some(num(v)?),
+            "--default" => a.default = Some(v.clone()),
             "--bad" => {
                 a.bad = v
                     .split(',')
@@ -119,7 +124,12 @@ fn image(a: &Args, geo: &Geometry, bad: &[u32]) -> Result<(Image, Vec<u32>, Stri
     all.sort_unstable();
     all.dedup();
     let kit = Kit::read(kdir)?;
-    let img = build(&kit, &skip_of(&all, geo), &g, &cfg)?;
+    let default = match a.default.as_deref() {
+        None | Some("pr1sme") => prisme_g2_loader::osimage::SLOT_PR1SME,
+        Some("menu") => prisme_g2_loader::osimage::DEFAULT_MENU,
+        Some(x) => return Err(format!("--default {x}: pr1sme or menu")),
+    };
+    let img = build(&kit, &skip_of(&all, geo), &g, &cfg, default)?;
     let entry = simulate(&img, &kit, &cfg)?;
     let h = &img.header;
     let mut t = format!(
@@ -132,6 +142,10 @@ fn image(a: &Args, geo: &Geometry, bad: &[u32]) -> Result<(Image, Vec<u32>, Stri
     for (p, f) in h.parts.iter().zip(KIT_FILES) {
         t.push_str(&format!("  ok    {f}: {} bytes at {:#x}, SHA-256 {}\n", p.size, p.addr, hex(&p.sha256)));
     }
+    t.push_str(&format!(
+        "  ok    with no key at RESET: {}\n",
+        if default == prisme_g2_loader::osimage::DEFAULT_MENU { "the boot menu" } else { "Pr1sme at once" }
+    ));
     t.push_str(&format!(
         "  ok    the menu's own code over this image (osimage::find_header, load): every part byte for byte, every \
          SHA-256; U-Boot's entry {entry:#x}\n"
@@ -197,7 +211,7 @@ fn device(a: &Args, install: bool) -> Result<(), String> {
             return Err(e);
         }
     };
-    println!("  the calculator: pr1sme-osinstall, window 77..4095, Linux's bad blocks there: {bad_now:?}");
+    println!("  the calculator: pr1sme-osinstall, window 12..4095, Linux's bad blocks there: {bad_now:?}");
     if !install {
         write_log(a.log.as_deref(), &log);
         return Ok(());

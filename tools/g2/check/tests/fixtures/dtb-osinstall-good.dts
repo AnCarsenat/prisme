@@ -1,4 +1,4 @@
-// Test fixture for tools/g2/check (prisme-g2-check): dtb-osinstall-good (the Pr1sme install kit: the whole chip read-only, blocks 77..4095 writeable)
+// Test fixture for tools/g2/check (prisme-g2-check): dtb-osinstall-good (the Pr1sme install kit: the whole chip read-only, blocks 12..4095 writeable)
 /dts-v1/;
 / {
 	model = "fixture";
@@ -27,9 +27,9 @@
 					reg = <0x0 0x20000000>;
 					read-only;
 				};
-				partition-os@9a0000 {
+				partition-os@180000 {
 					label = "pr1sme-os";
-					reg = <0x9a0000 0x1f660000>;
+					reg = <0x180000 0x1fe80000>;
 				};
 			};
 		};

@@ -1,7 +1,7 @@
 #!/bin/sh
 # The QEMU test of the Pr1sme install kit's write window (tools/g2/osinstall/tests/qemu-osinstall-test.sh
 # reads these lines on the console). A simulated 128 MiB NAND, split like the kit: /dev/mtd0 the
-# whole chip read-only, /dev/mtd1 blocks 77.. (writeable), plus /dev/mtd2 blocks 72..79 writeable,
+# whole chip read-only, /dev/mtd1 blocks 12.. (writeable), plus /dev/mtd2 blocks 8..15 writeable,
 # where only CONFIG_PR1SME_NAND_WRITE_WINDOW stands in the way.
 echo "OSTEST: begin"
 cat /proc/mtd
@@ -14,10 +14,10 @@ done
     echo "OSTEST: FAIL pr1sme-osinstall accepted a writeable whole-chip device" ||
     { grep -q "writeable" /tmp/i1 && echo "OSTEST: ok pr1sme-osinstall refuses a writeable read device"; }
 /usr/sbin/pr1sme-osinstall info /dev/mtd0 /dev/mtd2 > /tmp/i2 2>&1 &&
-    echo "OSTEST: FAIL pr1sme-osinstall accepted a window that is not blocks 77.." ||
+    echo "OSTEST: FAIL pr1sme-osinstall accepted a window that is not blocks 12.." ||
     { grep -q "not \"pr1sme-os\"" /tmp/i2 && echo "OSTEST: ok pr1sme-osinstall refuses a window device that is not blocks 77.."; }
-/usr/sbin/pr1sme-osinstall info /dev/mtd0 /dev/mtd1 > /tmp/i0 2>&1 && grep -q "window_first=77" /tmp/i0 &&
-    grep -q "linux_bad_window=none" /tmp/i0 && echo "OSTEST: ok pr1sme-osinstall accepts mtd0 (read-only) and mtd1 (blocks 77..)"
+/usr/sbin/pr1sme-osinstall info /dev/mtd0 /dev/mtd1 > /tmp/i0 2>&1 && grep -q "window_first=12" /tmp/i0 &&
+    grep -q "linux_bad_window=none" /tmp/i0 && echo "OSTEST: ok pr1sme-osinstall accepts mtd0 (read-only) and mtd1 (blocks 12..)"
 dmesg | grep -i "nand\|mtd\|pr1sme" | sed 's/^/OSTEST: kmsg /'
 /usr/sbin/pr1sme-osinstall serve /dev/ttymxc1 /dev/mtd0 /dev/mtd1 &
 echo "OSTEST: serving"

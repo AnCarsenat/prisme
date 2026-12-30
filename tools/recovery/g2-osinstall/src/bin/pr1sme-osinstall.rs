@@ -1,12 +1,12 @@
 //! `pr1sme-osinstall`, the Pr1sme install kit's tool (on the calculator): writes or erases blocks
-//! of 77..4095, in a declared, ascending plan, from Pr1sme's image as the computer sends it.
+//! of 12..4095, in a declared, ascending plan, from Pr1sme's image as the computer sends it.
 //!
 //! ```text
 //! pr1sme-osinstall serve TTY MTD_RO MTD_WINDOW   answer the computer on TTY (/dev/ttyGS1)
 //! pr1sme-osinstall info MTD_RO MTD_WINDOW        print what HELLO would answer
 //! ```
 //!
-//! MTD_RO: the whole chip, read-only (`/dev/mtd0`); MTD_WINDOW: blocks 77..4095 (`/dev/mtd1`). Any
+//! MTD_RO: the whole chip, read-only (`/dev/mtd0`); MTD_WINDOW: blocks 12..4095 (`/dev/mtd1`). Any
 //! other layout is refused (`prisme_g2_osinstall::mtd`).
 
 #[cfg(target_os = "linux")]
@@ -109,7 +109,7 @@ mod linux {
         let extra = extra_info(ro, rw, &mut m);
         let mut server = Server::new(m, extra);
         eprintln!(
-            "pr1sme-osinstall: reading {} (read-only), window {} (blocks 77..), serving on {}",
+            "pr1sme-osinstall: reading {} (read-only), window {} (blocks 12..), serving on {}",
             ro.display(),
             rw.display(),
             tty.display()

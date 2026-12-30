@@ -1,4 +1,4 @@
-//! The calculator's NAND through Linux MTD, for the Pr1sme install kit (blocks 77..4095).
+//! The calculator's NAND through Linux MTD, for the Pr1sme install kit (blocks 12..4095).
 //!
 //! Two devices, both checked when opened, refused otherwise:
 //!
@@ -6,15 +6,15 @@
 //!   says it is writeable: every read (hashes, read-back) goes through it;
 //! - the **window** partition (`/dev/mtd1`), opened for writing, refused unless it is labelled
 //!   [`WINDOW_LABEL`], is exactly blocks [`WINDOW_FIRST`]..=[`WINDOW_LAST`] of the chip (offset
-//!   block 77, through the chip's last block), and has the read-only device's geometry. Only two ioctls ever reach it:
+//!   block 12, through the chip's last block), and has the read-only device's geometry. Only two ioctls ever reach it:
 //!   `MEMERASE` of one of its blocks ([`WindowMtd::erase_block`]) and `MEMWRITE` of one raw page
 //!   with its spare area (`MTD_OPS_RAW`, [`WindowMtd::program_raw`]), each after checking the
 //!   page or block is the window's.
 //!
 //! The ioctls, all of them: `MEMGETINFO`, `MEMGETBADBLOCK`, `MEMREAD` (read-only device),
 //! `MEMGETINFO`, `MEMERASE`, `MEMWRITE` (window). `tools/g2/check` holds this file to that list
-//! (`check_osinstall_source`). The kernel refuses any erase or program outside blocks 77..4095 on
-//! its own (`CONFIG_PR1SME_NAND_WRITE_WINDOW` = 77..4095 in the Pr1sme install kit only), and never
+//! (`check_osinstall_source`). The kernel refuses any erase or program outside blocks 12..4095 on
+//! its own (`CONFIG_PR1SME_NAND_WRITE_WINDOW` = 12..4095 in the Pr1sme install kit only), and never
 //! erases a block its table calls bad.
 
 use std::fs::{File, OpenOptions};

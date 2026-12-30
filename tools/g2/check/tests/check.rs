@@ -2244,26 +2244,26 @@ fn the_repository_hprestore_sources_follow_the_rules() {
     );
 }
 
-// --- The Pr1sme install kit (Pr1sme alone in the NAND: blocks 77..4095) ------------------------------
+// --- The Pr1sme install kit (Pr1sme alone in the NAND: blocks 12..4095) ------------------------------
 
 const OSINSTALL_PATCH: &str =
-    "platform/nand/g2-write-window/linux/osinstall/0001-mtd-PR1SME_NAND_WRITE_WINDOW-blocks-77-4095-Pr1sme-install-kit.patch";
+    "platform/nand/g2-write-window/linux/osinstall/0001-mtd-PR1SME_NAND_WRITE_WINDOW-blocks-12-4095-Pr1sme-install-kit.patch";
 
 #[test]
-fn the_osinstall_tree_writes_blocks_77_to_4095_and_the_other_kits_refuse_it() {
+fn the_osinstall_tree_writes_blocks_12_to_4095_and_the_other_kits_refuse_it() {
     let good = check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxOsInstall);
     assert!(good.is_ok(), "{good:#?}");
-    assert!(good.passed.iter().any(|p| p.contains("blocks 77..4095 (0x9a0000..0x1fffffff)")), "{good:#?}");
+    assert!(good.passed.iter().any(|p| p.contains("blocks 12..4095 (0x180000..0x1fffffff)")), "{good:#?}");
     refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxInstall), "must be reg = <0x0 0x80000>");
     refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxRestore), "must be reg = <0x60000 0x20000>");
     refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxBackup), "has 2 partitions");
     refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::Linux), "is enabled");
     refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxHpRestore), "(blocks 4..4095)");
-    refused(&check_dtb(&read("dtb-install-good.dtb"), Dtb::LinuxOsInstall), "(blocks 77..4095)");
+    refused(&check_dtb(&read("dtb-install-good.dtb"), Dtb::LinuxOsInstall), "(blocks 12..4095)");
     refused(&check_dtb(&read("dtb-backup-good.dtb"), Dtb::LinuxOsInstall), "has 1 partitions");
     for (f, needle) in [
-        ("dtb-osinstall-hp.dtb", "(blocks 77..4095)"),
-        ("dtb-hprestore-good.dtb", "(blocks 77..4095)"),
+        ("dtb-osinstall-hp.dtb", "(blocks 12..4095)"),
+        ("dtb-hprestore-good.dtb", "(blocks 12..4095)"),
         ("dtb-osinstall-label.dtb", "must be labelled \"pr1sme-os\""),
         ("dtb-osinstall-ro.dtb", "the window is read-only"),
         ("dtb-install-three.dtb", "has 3 partitions"),
@@ -2276,22 +2276,22 @@ fn the_osinstall_tree_writes_blocks_77_to_4095_and_the_other_kits_refuse_it() {
 }
 
 #[test]
-fn the_osinstall_kernel_has_the_window_of_blocks_77_to_4095() {
+fn the_osinstall_kernel_has_the_window_of_blocks_12_to_4095() {
     let good = text("kernel-osinstall-good.config");
     let r = check_kernel_config_of(&good, Kind::OsInstall);
     assert!(r.is_ok(), "{r:#?}");
-    refused(&check_kernel_config_of(&good, Kind::Install), "CONFIG_PR1SME_NAND_WINDOW_FIRST=77 must be 0");
-    refused(&check_kernel_config_of(&good, Kind::HpRestore), "CONFIG_PR1SME_NAND_WINDOW_FIRST=77 must be 4");
-    refused(&check_kernel_config_of(&good, Kind::Restore), "CONFIG_PR1SME_NAND_WINDOW_FIRST=77 must be 3");
+    refused(&check_kernel_config_of(&good, Kind::Install), "CONFIG_PR1SME_NAND_WINDOW_FIRST=12 must be 0");
+    refused(&check_kernel_config_of(&good, Kind::HpRestore), "CONFIG_PR1SME_NAND_WINDOW_FIRST=12 must be 4");
+    refused(&check_kernel_config_of(&good, Kind::Restore), "CONFIG_PR1SME_NAND_WINDOW_FIRST=12 must be 3");
     refused(&check_kernel_config_of(&good, Kind::Backup), "CONFIG_PR1SME_NAND_WRITE_WINDOW=y is forbidden");
     refused(&check_kernel_config(&good), "CONFIG_MTD=y is forbidden");
     refused(
         &check_kernel_config_of(&text("kernel-install-good.config"), Kind::OsInstall),
-        "CONFIG_PR1SME_NAND_WINDOW_FIRST=0 must be 77",
+        "CONFIG_PR1SME_NAND_WINDOW_FIRST=0 must be 12",
     );
     refused(
-        &check_kernel_config_of(&good.replace("WINDOW_FIRST=77", "WINDOW_FIRST=76"), Kind::OsInstall),
-        "CONFIG_PR1SME_NAND_WINDOW_FIRST=76 must be 77",
+        &check_kernel_config_of(&good.replace("WINDOW_FIRST=12", "WINDOW_FIRST=11"), Kind::OsInstall),
+        "CONFIG_PR1SME_NAND_WINDOW_FIRST=11 must be 12",
     );
     refused(
         &check_kernel_config_of(&good.replace("CONFIG_PR1SME_NAND_WRITE_WINDOW=y", "# none"), Kind::OsInstall),
@@ -2310,12 +2310,12 @@ fn the_osinstall_patch_changes_the_bounds_and_honours_bad_blocks_and_nothing_els
         assert!(p.contains(from), "{from}");
         check_nand_osinstall_patch(&p.replacen(from, to, 1))
     };
-    refused(&swap("+\trange 77 4095\n+\tdefault 77\n", "+\trange 4 4095\n+\tdefault 4\n"), "adds");
+    refused(&swap("+\trange 12 4095\n+\tdefault 12\n", "+\trange 4 4095\n+\tdefault 4\n"), "adds");
     refused(
         &swap("+\t\t     PR1SME_NAND_WINDOW_FIRST >= 4) &&", "+\t\t     PR1SME_NAND_WINDOW_FIRST >= 0) &&"),
         "adds",
     );
-    refused(&swap("+static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 77 &&", "+static_assert(1 ||"), "adds");
+    refused(&swap("+static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 12 &&", "+static_assert(1 ||"), "adds");
     refused(
         &check_nand_osinstall_patch(&format!(
             "{p}diff --git a/drivers/mtd/mtdcore.c b/drivers/mtd/mtdcore.c\n--- a/drivers/mtd/mtdcore.c\n+++ b/drivers/mtd/mtdcore.c\n@@ -1 +1 @@\n-x\n+y\n"
@@ -2381,10 +2381,10 @@ fn a_good_osinstall_kit_passes_and_its_parts_are_each_required() {
     refused(&check_kit_with(&dir, None), "must be checked");
     refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "no /usr/sbin/pr1sme-osinstall");
     fs::write(dir.join(OSINSTALL_DTB), read("dtb-osinstall-hp.dtb")).unwrap();
-    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "blocks 77..4095");
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "blocks 12..4095");
     fs::write(dir.join(OSINSTALL_DTB), read("dtb-osinstall-good.dtb")).unwrap();
     fs::write(dir.join("linux.config"), read("kernel-install-good.config")).unwrap();
-    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "must be 77");
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "must be 12");
     fs::write(dir.join("linux.config"), read("kernel-osinstall-good.config")).unwrap();
     fs::remove_file(dir.join("nand-osinstall-window.patch")).unwrap();
     refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "nand-osinstall-window.patch: cannot read");
@@ -2416,7 +2416,7 @@ fn the_repository_osinstall_sources_follow_the_rules() {
     let dts = repo("platform/nand/g2-write-window/linux/imx6ull-hp-prime-g2-osinstall.dts");
     assert!(dts.contains("#include \"imx6ull-hp-prime-g2-backup.dts\""), "the backup kit's tree, unchanged");
     assert!(dts.contains(
-        "\t\tpartition-os@9a0000 {\n\t\t\tlabel = \"pr1sme-os\";\n\t\t\treg = <0x9a0000 0x1f660000>;\n\t\t};\n"
+        "\t\tpartition-os@180000 {\n\t\t\tlabel = \"pr1sme-os\";\n\t\t\treg = <0x180000 0x1fe80000>;\n\t\t};\n"
     ));
     assert!(!dts.contains("\t\tpartition@"), "never the whole chip's node name");
     let frag = repo("tools/image/external/board/g2-osinstall/linux/linux.fragment");
@@ -2450,7 +2450,7 @@ fn the_repository_osinstall_sources_follow_the_rules() {
     assert!(!inittab.contains("pr1sme-nand"));
     let window = repo("tools/recovery/g2-osinstall/src/window.rs");
     assert!(
-        window.contains("pub const WINDOW_FIRST: u32 = 77;") && window.contains("pub const WINDOW_LAST: u32 = 4095;")
+        window.contains("pub const WINDOW_FIRST: u32 = 12;") && window.contains("pub const WINDOW_LAST: u32 = 4095;")
     );
     assert!(window.contains(&format!("pub const WINDOW_LABEL: &str = \"{OSINSTALL_LABEL}\";")));
     let src = repo("tools/recovery/g2-osinstall/src/mtd.rs");
@@ -2471,7 +2471,7 @@ fn the_repository_osinstall_sources_follow_the_rules() {
         ),
         "MEMERASE is not in erase_block()",
     );
-    refused(&swap("if u64::from(wi.size) != want_size", "if false"), "blocks 77..4095");
+    refused(&swap("if u64::from(wi.size) != want_size", "if false"), "blocks 12..4095");
     refused(&swap("if label != WINDOW_LABEL {", "if false {"), "label");
     refused(&swap("if !in_window(&self.geo, page)\n", "if false\n"), "reads only inside the window");
     refused(

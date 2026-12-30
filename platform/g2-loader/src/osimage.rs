@@ -2,7 +2,8 @@
 //! U-Boot, kernel, device tree and root filesystem, and how the boot menu loads them.
 //!
 //! **The region**: blocks [`REGION_FIRST`]..=[`REGION_LAST`] (77..4095): everything after HP's
-//! boot area and firmware copies (0..76: the loader, the DBBT, HP's two images, which stay). Pr1sme
+//! boot area and firmware copies (0..76: the loader and the DBBT stay; HP's two images, 12..76, are
+//! erased by the install so that nothing can start HP while Pr1sme owns the chip). Pr1sme
 //! alone owns it once installed (`tools/g2/osinstall/install-pr1sme.sh`: every block of it erased,
 //! then the image written); HP OS comes back with `tools/g2/restore/restore-hp.sh` (the backup's
 //! blocks 4..4095).
@@ -92,6 +93,12 @@ pub const UBOOT_HANDOVER: [u32; 2] = [0x424E_3150, !0x424E_3150];
 /// firmware (whose storage is gone). `tools/g2/install/install.sh --menu-on-reset` takes it.
 pub const MENU_ALWAYS: &str = "srsr:0x80000000:0";
 
+/// The default ([`Header::default`]): the boot menu.
+pub const DEFAULT_MENU: u32 = 0;
+/// The slot of the one image today (the default that starts it), and its name.
+pub const SLOT_PR1SME: u32 = 1;
+pub const NAME_PR1SME: &[u8] = b"pr1sme";
+
 /// The parts, in their order in the stream and in the header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -161,9 +168,11 @@ pub struct Part {
 /// | 64..68 | parts (4) |
 /// | 68..72 | pages of the stream |
 /// | 72..76 | fence (0: none; reserved for marking the region's blocks bad later) |
-/// | 76..80 | 0 |
+/// | 76..80 | the default with no key at RESET ([`DEFAULT_MENU`], or an image's slot: [`SLOT_PR1SME`]) |
 /// | 80..336 | the four parts, 64 bytes each: kind, address, size, first page, pages, entry, 0, 0, SHA-256 |
 /// | 336..400 | a label (ASCII, zero-padded: the kit's version) |
+/// | 400..416 | the image's name (ASCII, zero-padded: `pr1sme`) |
+/// | 416..420 | the image's slot ([`SLOT_PR1SME`]: one image today; the table of a multiboot NAND later) |
 /// | 400..1024 | 0 |
 /// | 1024..1527 | the skip map: bit `i` (byte `i / 8`, bit `i % 8`) = block `REGION_FIRST + i` skipped (bad); the bits past the region 0 |
 /// | 1527..2016 | 0 |
@@ -176,6 +185,8 @@ pub struct Header {
     pub stream_pages: u32,
     pub fence: u32,
     pub label: [u8; 64],
+    /// What a start with no key does ([`DEFAULT_MENU`], or a slot).
+    pub default: u32,
 }
 
 /// Why the region could not be loaded (the breadcrumb's error: `0x80 |` [`OsError::code`]).
@@ -349,6 +360,9 @@ impl Header {
             b[at + 32..at + 64].copy_from_slice(&p.sha256);
         }
         b[336..400].copy_from_slice(&self.label);
+        put32(&mut b, 76, self.default);
+        b[400..400 + NAME_PR1SME.len()].copy_from_slice(NAME_PR1SME);
+        put32(&mut b, 416, SLOT_PR1SME);
         let h = sha256(&b[..HEADER_HASH_AT]);
         b[HEADER_HASH_AT..].copy_from_slice(&h);
         b
@@ -365,9 +379,12 @@ impl Header {
         let fixed = [(4, VERSION), (8, HEADER_BYTES as u32), (12, REGION_FIRST), (16, REGION_LAST), (20, PPB), (64, 4)];
         let zero = |r: core::ops::Range<usize>| b[r].iter().all(|x| *x == 0);
         if fixed.iter().any(|(at, v)| le32(b, *at) != *v)
-            || le32(b, 76) != 0
+            || ![DEFAULT_MENU, SLOT_PR1SME].contains(&le32(b, 76))
+            || b[400..400 + NAME_PR1SME.len()] != *NAME_PR1SME
+            || !zero(400 + NAME_PR1SME.len()..416)
+            || le32(b, 416) != SLOT_PR1SME
             || !zero(32..64)
-            || !zero(400..SKIP_AT)
+            || !zero(420..SKIP_AT)
             || !zero(SKIP_AT + SKIP_BYTES..HEADER_HASH_AT)
         {
             return Err(OsError::Header);
@@ -398,6 +415,7 @@ impl Header {
             stream_pages: le32(b, 68),
             fence: le32(b, 72),
             label,
+            default: le32(b, 76),
         };
         h.check()?;
         Ok(h)
@@ -623,6 +641,7 @@ pub(crate) mod tests {
             stream_pages: first,
             fence: 0,
             label,
+            default: SLOT_PR1SME,
         };
         let hp = header.encode();
         for b in header.header_blocks {
@@ -685,6 +704,18 @@ pub(crate) mod tests {
         bad(&|x| x.header_blocks = [77, 78]);
         bad(&|x| x.header_blocks = [79, 78]);
         bad(&|x| x.fence = 1);
+        // The default: the menu or the one slot; nothing else.
+        let mut m = h.clone();
+        m.default = DEFAULT_MENU;
+        assert_eq!(Header::decode(&m.encode()).map(|x| x.default), Ok(DEFAULT_MENU));
+        let mut x = h.clone();
+        x.default = 2;
+        assert_eq!(Header::decode(&x.encode()), Err(OsError::Header));
+        let mut b = h.encode();
+        b[400] = b'q';
+        let hh = sha256(&b[..HEADER_HASH_AT]);
+        b[HEADER_HASH_AT..].copy_from_slice(&hh);
+        assert_eq!(Header::decode(&b), Err(OsError::Header), "another image's name");
         bad(&|x| x.parts[1].addr += 4);
         bad(&|x| x.parts[2].size = DTB_MAX + 1);
         bad(&|x| x.parts[3].first += 1);
