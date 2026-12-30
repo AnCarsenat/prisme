@@ -2211,3 +2211,40 @@ fn a_flood_of_moves_is_drawn_once() {
     h.draw(&mut fb);
     assert_eq!(p.shown().unwrap().pixels(), fb.pixels(), "the frame after the flood shows every move");
 }
+
+/// Swallowed input, ruled out in the run loop: keys that come while a flood of moves is being
+/// drained (each key ends the drain and is handled after the frame), two keys in a row in the
+/// middle of the drain, and a key right after the most moves handled in one frame: every one
+/// reaches the app, in order. The screen at the end is the one the same events give one by one.
+#[test]
+fn keys_amid_a_flood_of_moves_are_all_handled() {
+    let mv = |x: u16| Event::Touch { x, y: 120, phase: TouchPhase::Move };
+    let mut events = vec![key(Key::Home)];
+    let typed = [Key::D1, Key::Plus, Key::D2, Key::D3, Key::Multiply, Key::D4, Key::D5];
+    for (i, &k) in typed.iter().enumerate() {
+        let n = if i == 3 { prisme_launcher::MAX_EVENTS_PER_FRAME + 1 } else { 5 };
+        events.extend((0..n).map(|j| mv(100 + j as u16 % 50)));
+        events.extend([key(k), Event::Key { key: k, pressed: false }]);
+        if i == 4 {
+            events.extend([key(Key::D6), Event::Key { key: Key::D6, pressed: false }]);
+            // two in a row
+        }
+    }
+    events.push(mv(10));
+    let mut p = Headless::new();
+    p.script(events.clone());
+    run(&mut p, LIGHT);
+
+    let mut h = Host::new(System { theme: LIGHT, ..System::default() });
+    for ev in events {
+        h.handle(ev);
+    }
+    let mut fb = Framebuffer::new();
+    h.draw(&mut fb);
+    assert_eq!(p.shown().unwrap().pixels(), fb.pixels(), "every key typed shows");
+    let mut empty = Host::new(System { theme: LIGHT, ..System::default() });
+    empty.handle(key(Key::Home));
+    let mut blank = Framebuffer::new();
+    empty.draw(&mut blank);
+    assert_ne!(fb.pixels(), blank.pixels(), "the keys typed something");
+}
