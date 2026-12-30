@@ -337,23 +337,12 @@ for k in 2; do
     stack_ok "u$k"
 done
 
-echo "== 4 + RESET: the ROM's GPMI set-up (install-design §9.5)"
-run k4 "$D/iA.chip" "$D/iA/loader.img" "$K4" 0 256
-# The facts replace the breadcrumb, then the USB loading mode; no NAND read. QEMU models no GPMI
-# (a read of it faults): the test gates its clocks first (flag 0x100), as a power-on leaves them,
-# and sees the guard: SRC_GPR3..7 = 0xdeaddead, SRC_GPR8 = CCM_CS2CDR as QEMU's model has it.
-f=$(res k4 words | awk '{print $3,$4,$5,$6,$7}')
-cs=$(word k4 8)
-[ "$(res k4 state)" = reset ] && [ "$(word k4 1)" = 0x00000020 ] && ! console k4 | grep -q "self-test" &&
-    console k4 | grep -q "key 4: the GPMI facts" && ! console k4 | grep -q "CPU exception" &&
-    [ "$f" = "0xdeaddead 0xdeaddead 0xdeaddead 0xdeaddead 0xdeaddead" ] && [ "$cs" != 0x00000000 ] &&
-    ok "key 4, the GPMI's clocks off: SRC_GPR3..7 = 0xdeaddead (nothing of the GPMI read), SRC_GPR8 = CCM_CS2CDR $cs (QEMU's), then the USB loading mode; no NAND read" ||
+echo "== 4 + RESET: the USB loading mode, the choice recorded (the facts gave room to the DMA reader, install-design §9.10)"
+run k4 "$D/iA.chip" "$D/iA/loader.img" "$K4" 0 0
+[ "$(res k4 state)" = reset ] && [ "$(word k4 1)" = 0x00000020 ] && [ "$(word k4 3)" = "$(step 3)" ] &&
+    [ $(( $(word k4 4) & 0xff )) = 7 ] && ! console k4 | grep -q "self-test\|CPU exception" &&
+    ok "key 4: the USB loading mode, choice 7 in the breadcrumb, nothing of the GPMI read" ||
     { bad "key 4: $(res k4 words)"; console k4; }
-run k4q "$D/iA.chip" "$D/iA/loader.img" "$K4" 0 0
-[ "$(res k4q state)" = reset ] && [ "$(word k4q 1)" = 0x00000020 ] && console k4q | grep -q "CPU exception" &&
-    [ "$(word k4q 5)" = 0x000000e0 ] &&
-    ok "key 4, the clocks on but no GPMI in QEMU's model: the read faults, caught: the USB loading mode, error 0xe0 (on the G2 the GPMI is there)" ||
-    { bad "key 4 on QEMU's missing GPMI: $(res k4q words)"; console k4q; }
 stack_ok k4
 
 echo "== 5 + RESET: the dry run of HP's start (install-design §9.6)"
@@ -383,8 +372,8 @@ d=$(python3 -I "$ROOT/tools/g2/install/tests/fb-vs-png.py" "$D/mshow.fb" "$GOLDE
 
 run mhp "$D/iA.chip" "$D/iA/loader.img" "$K3" 4 0 "$S_1"
 g9=$(word mhp 1); g10=$(word mhp 2); scr=$(word mhp 10)
-[ "$(res mhp state)" = reset ] && [ "$g9" = 0x50483150 ] && [ $((g10 & (5 << 28))) = 0 ] && [ $((scr & 1)) = 0 ] &&
-    ok "menu, 1 (the 3 held at RESET ignored): HP once in SRC_GPR9 ($g9), GPR10 bits 28/30 clear, a cold reset (SRC_SCR $scr)" ||
+[ "$(res mhp state)" = reset ] && [ "$g9" = 0x50483150 ] && [ $((g10 & (5 << 28))) = 0 ] && [ $((scr & 1)) = 1 ] &&
+    ok "menu, 1 (the 3 held at RESET ignored): HP once in SRC_GPR9 ($g9), GPR10 bits 28/30 clear, a warm reset (SRC_SCR $scr; install-design §9.10)" ||
     { bad "menu 1: state $(res mhp state) GPR9 $g9 GPR10 $g10 SCR $scr"; console mhp; }
 console mhp | grep -q "menu: HP OS" && ! console mhp | grep -q "HP firmware" && ok "  none of HP's images read, no HP DCD before that reset" || bad "menu 1 console"
 run mhp2 "$D/iA.chip" "$D/iA/loader.img" "$K3" 0 8
@@ -491,48 +480,42 @@ console f8 | grep -q "secondary boot came back" && ! console f8 | grep -q "self-
     [ "$(tpages f8)" = 0 ] && usb f8 "--hp-start rom, the secondary boot came back: error 0x13, never the loader's NAND reader;" ||
     { bad "rom + came back: $(res f8 words)"; console f8; }
 
-echo "== a warm reset with the DRAM controller still set up (Linux's reboot -h; install-design §9.9)"
-# qemu.rs flag 0x400 stands for MMDC_MDCTL SDE_0 set (QEMU models no MMDC).
-for c in "iA HP" "iR --hp-start-rom"; do
-    set -- $c
-    run "w$1" "$D/$1.chip" "$D/$1/loader.img" $NONE 0 1024
-    g9=$(word "w$1" 1); g10=$(word "w$1" 2); scr=$(word "w$1" 10)
-    [ "$(res "w$1" state)" = reset ] && [ "$g9" = 0x50483150 ] && [ $((g10 & (5 << 28))) = 0 ] && [ $((scr & 1)) = 0 ] &&
-        ! console "w$1" | grep -q "self-test\|configured for the ROM" &&
-        ok "$2, no key, the DRAM controller set up: a cold reset first (SRC_SCR $scr), \"HP once\" in GPR9, no NAND read" ||
-        { bad "$2 warm: $(res "w$1" words)"; console "w$1"; }
-done
-run wA2 "$D/iA.chip" "$D/iA/loader.img" $NONE 0 $((1024 | 8))
-console wA2 | grep -q "HP once" && console wA2 | grep -q "FAKE-HP: .* sum=$(sum A fw1)" &&
-    ok "  then (\"HP once\", even if the controller still read as set up): HP, no second cold reset" || { bad "after the cold reset"; console wA2; }
-run wR2 "$D/iR.chip" "$D/iR/loader.img" $NONE 0 $((1024 | 8))
-g9=$(word wR2 1)
-secondary wR2 "  --hp-start rom after it" && [ "$g9" = 0x00000000 ] && ok "  SRC_GPR9 cleared for the ROM's secondary boot" || bad "wR2 GPR9 $g9"
+echo "== a warm reset with the DRAM controller still set up (Linux's restart; install-design §9.10)"
+# qemu.rs flag 0x400 stands for MMDC_MDCTL SDE_0 set (QEMU models no MMDC). #99 did a cold reset
+# first; a cold reset does not restart the owner's G2: no reset now, only the entry event says it.
+run wA "$D/iA.chip" "$D/iA/loader.img" $NONE 0 1024
+console wA | grep -q "FAKE-HP: .* sum=$(sum A fw1)" && ! console wA | grep -q "HP once" &&
+    ok "no key, the DRAM controller set up: HP at once, no extra reset" || { bad "warm, HP: $(res wA words)"; console wA; }
+run wR "$D/iR.chip" "$D/iR/loader.img" $NONE 0 1024
+g9=$(word wR 1)
+secondary wR "--hp-start rom, the DRAM controller set up:" && [ "$g9" = 0x00000000 ] && [ "$(tw wR 4)" = 0xb0040001 ] &&
+    ok "  SRC_GPR9 cleared for the ROM's secondary boot; the trail's entry event $(tw wR 4) (SRSR 1, the DRAM controller set up)" ||
+    bad "wR: GPR9 $g9, entry event $(tw wR 4)"
 
 echo "== the trail in the on-chip RAM (install-design §9.9)"
 # f2 ended in the USB loading mode: its trail holds the magic, its pages, and the step last.
-[ "$(tw f2 0)" = 0x52543150 ] && [ "$(tlast f2)" = "$(step 3)" ] && [ "$(tpages f2)" -ge 1 ] &&
-    ok "a start that ended (f2): the trail at 0x0090F800 holds \"P1TR\", its page reads, the USB loading mode's step last" ||
+[ "$(tw f2 0)" = 0x52543150 ] && [ "$(tlast f2)" = "$(step 3)" ] && [ "$(tpages f2)" -ge 1 ] && [ "$(tw f2 4)" = 0xb0000001 ] &&
+    ok "a start that ended (f2): the trail at 0x0090F800 holds \"P1TR\", the entry event first (written by _start: SRSR 1), its page reads, the USB loading mode's step last" ||
     { bad "trail of f2: $(tw f2 0) last $(tlast f2) pages $(tpages f2)"; }
 # A stall as on the calculator (#97): the first page read never returns (qemu.rs flag 0x200).
 QEMU_WAIT=8 run st "$D/iA.chip" "$D/iA/loader.img" $NONE 0 512
-[ "$(res st state)" = timeout ] && [ "$(tw st 0)" = 0x52543150 ] && [ "$(tlast st)" = 0x018060a0 ] &&
+[ "$(res st state)" = timeout ] && [ "$(tw st 0)" = 0x52543150 ] && [ "$(tlast st)" = 0x01804010 ] &&
     [ "$(tlast st 1)" = 0xa0000001 ] && [ "$(tw st 2)" = 0x00000420 ] &&
-    ok "a stall at the data register: no reset, the trail's last event GPMI_DATA (0x018060a0), after page 1's start, 1056 bytes come" ||
+    ok "a stall in a page read: no reset, the trail's last event APBH_CTRL1 (0x01804010), after page 1's start, 1056 bytes come" ||
     { bad "stall trail: state $(res st state) last $(tlast st) $(tlast st 1) progress $(tw st 2)"; console st; }
 python3 -I "$ROOT/tools/g2/install/crumbs.py" --trail-file "$D/st.trail" > "$D/st.decoded" 2>&1
-grep -q "0x018060a0 about to access GPMI_DATA.*<- the LAST" "$D/st.decoded" && grep -q "reading NAND page 1 (block 0" "$D/st.decoded" &&
+grep -q "0x01804010 about to access APBH_CTRL1.*<- the LAST" "$D/st.decoded" && grep -q "reading NAND page 1 (block 0" "$D/st.decoded" &&
     ok "  crumbs.py --trail names it: $(grep -m1 'LAST' "$D/st.decoded" | sed 's/^ *//')" || { bad "crumbs.py on the stall's trail"; cat "$D/st.decoded"; }
 # Then 2 + RESET with the on-chip RAM as the stall left it: the previous trail in words 3..5.
 TRAIL_IN=$D/st.trail run st2 "$D/iA.chip" "$D/iA/loader.img" "$K2" 0 0
 usb st2 "2 + RESET after the stall:"
 s5=$(word st2 8)
-[ "$(word st2 6)" = 0x018060a0 ] && [ "$(word st2 7)" = 0xa0000001 ] && [ $((s5 >> 16)) = $((0x5452)) ] && [ $((s5 & 0xfff)) = 1056 ] &&
+[ "$(word st2 6)" = 0x01804010 ] && [ "$(word st2 7)" = 0xa0000001 ] && [ $((s5 >> 16)) = $((0x5452)) ] && [ $((s5 & 0xfff)) = 1056 ] &&
     [ "$(tw st2 64)" = 0x53543150 ] && [ "$(tlast st2)" = "$(step 3)" ] &&
     ok "  the stalled start's last events in SRC_GPR6/7 ($(word st2 6), $(word st2 7)), \"TR\" and its progress in GPR8 ($s5); its copy at 0x0090F900 marked shown" ||
     { bad "2 + RESET after the stall: $(res st2 words) prev magic $(tw st2 64)"; console st2; }
 python3 -I "$ROOT/tools/g2/install/crumbs.py" --words $(res st2 words | awk '{print $3,$4,$5,$6,$7,$8}') > "$D/st2.decoded" 2>&1
-grep -q "LAST event: 0x018060a0 about to access GPMI_DATA" "$D/st2.decoded" &&
+grep -q "LAST event: 0x01804010 about to access APBH_CTRL1" "$D/st2.decoded" &&
     ok "  crumbs.py decodes the breadcrumb: $(grep -m1 'LAST event' "$D/st2.decoded" | sed 's/^ *//')" || { bad "crumbs.py on st2"; cat "$D/st2.decoded"; }
 
 echo "== a ROM that does not swap the marker byte back (install-design §9.8)"
@@ -577,9 +560,11 @@ usb h1 "production build: the fault caught by the loader's vectors"
     ok "its breadcrumb in SRC_GPR3..8: \"P1\" step 3 (USB loading mode), error 0xe0 (CPU exception)" || bad "breadcrumb $(res h1 words)"
 offs=$(sed -n 's/^iomuxc: unimplemented device \(read \|write\) *(size 4, offset 0x\([0-9a-f]*\).*/\2/p' "$D/h1.unimp" | sort -u | tr '\n' ' ')
 want=$(python3 -I -c "print(' '.join(sorted({'%03x' % o for p in [(0xc8,0x354,0x5c4),(0xcc,0x358,0x5d4),(0xd0,0x35c,0x5c8),(0xd4,0x360,0x5d8),(0xd8,0x364,0x5cc)] + [(0xdc+4*i,0x368+4*i,0) for i in range(10)] for o in p if o})) + ' ')")
-other=$(grep -vc "^iomuxc: unimplemented device" "$D/h1.unimp" || true)
-[ "$offs" = "$want" ] && [ "$other" = 0 ] &&
-    ok "QEMU's log of unmodelled registers: only the 35 KPP pad registers of regs::KPP_PADS" ||
+# (And the entry event's one read of MMDC_MDCTL, install-design §9.10: QEMU logs it, reads 0.)
+other=$(grep -v "^iomuxc: unimplemented device" "$D/h1.unimp" | grep -vc "^a7mpcore-mmdc: unimplemented device read  (size 4, offset 0x000)$" || true)
+mmdc=$(grep -c "^a7mpcore-mmdc: unimplemented device read" "$D/h1.unimp" || true)
+[ "$offs" = "$want" ] && [ "$other" = 0 ] && [ "$mmdc" -le 1 ] &&
+    ok "QEMU's log of unmodelled registers: only the 35 KPP pad registers of regs::KPP_PADS (and MMDC_MDCTL read once)" ||
     { bad "unmodelled register accesses: offsets [$offs], want [$want], $other others"; head -20 "$D/h1.unimp"; }
 
 echo "== the RAM-test build's exception record (install-design §9.7: RAM test 3's 0xE0)"
@@ -599,9 +584,11 @@ python3 -I "$ROOT/tools/g2/install/crumbs.py" --words $(res t1 words | awk '{pri
 grep -q "data abort" "$D/t1.decoded" && grep -q "fault address: $far" "$D/t1.decoded" &&
     ok "  crumbs.py decodes it: $(grep -m1 'exception:' "$D/t1.decoded" | sed 's/^ *//')" || { bad "crumbs.py on t1"; cat "$D/t1.decoded"; }
 offs=$(sed -n 's/^iomuxc: unimplemented device \(read \|write\) *(size 4, offset 0x\([0-9a-f]*\).*/\2/p' "$D/t1.unimp" | sort -u | tr '\n' ' ')
-other=$(grep -vc "^iomuxc: unimplemented device" "$D/t1.unimp" || true)
-[ "$offs" = "$want" ] && [ "$other" = 0 ] &&
-    ok "  and QEMU's log of unmodelled registers: only the KPP pads, as the production build's" ||
+# (And the entry event's one read of MMDC_MDCTL, install-design §9.10: QEMU logs it, reads 0.)
+other=$(grep -v "^iomuxc: unimplemented device" "$D/t1.unimp" | grep -vc "^a7mpcore-mmdc: unimplemented device read  (size 4, offset 0x000)$" || true)
+mmdc=$(grep -c "^a7mpcore-mmdc: unimplemented device read" "$D/t1.unimp" || true)
+[ "$offs" = "$want" ] && [ "$other" = 0 ] && [ "$mmdc" -le 1 ] &&
+    ok "  and QEMU's log of unmodelled registers: only the KPP pads (and MMDC_MDCTL once), as the production build's" ||
     { bad "t1 unmodelled register accesses: [$offs], $other others"; head -20 "$D/t1.unimp"; }
 # The same vectors with the QEMU stand-ins (qemu-test and ramtest; the installer makes no image of
 # such a build, so its bytes go at 0x009074c0 behind a zeroed header: the trap comes before the

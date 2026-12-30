@@ -747,6 +747,27 @@ way the same day, started HP. What differs on the no-key path, and what this PR 
 4. **4 + RESET**: the GPMI facts ([below](#the-gpmi-facts-4--reset)), `read-crumbs.sh --gpmi-facts`.
 5. 3 + RESET (the menu), as in phase 4b's list.
 
+### #99 installed: 3 + RESET error 0x33; Restart to HP OS hangs (§9.10)
+
+The loader now reads the NAND with the DMA (as U-Boot does), and every restart of Pr1sme is a
+warm reset (the cold one never restarted this calculator). **The kernel changes too**: rebuild the
+kit (`tools/image/build.sh g2`) for "Restart to HP OS".
+
+1. **A test with the kit you have** (nothing written, tells whether cold resets work at all): in
+   Pr1sme's shell `echo 0 > /sys/module/pr1sme_reboot_usb/parameters/warm_reset`, then `reboot -s`.
+   USB `15a2:0080` within a few seconds: the cold reset works (then send it, it changes the
+   diagnosis); the screen stays as it was, nothing on USB: confirmed (2 + RESET to recover).
+2. Install this loader: from the USB loading mode, `uninstall.sh --backup …`, then
+   `install.sh --backup … --no-ramboot --untested-loader --hp-start rom` (safe mode) or without
+   `--hp-start rom` (the loader's own reader).
+3. **3 + RESET** (the menu: the reader's first DMA reads). Then, from the USB loading mode,
+   `read-crumbs.sh --trail` and send it: `self-test ok` and the menu on screen, or the error with
+   the descriptor it stopped on (`stopped: ... descriptor N`) and the trail's last value.
+4. **5 + RESET** (dry run) with `read-crumbs.sh --trail`; then **RESET with no key** (HP OS).
+5. With the rebuilt kit: RAM-boot Pr1sme, **Settings > Restart to HP OS**: HP OS. If not: 2 +
+   RESET, `read-crumbs.sh --trail`: the previous trail's first event `ENTRY: the ROM started the
+   loader; SRC_SRSR …` says the loader ran (and how it was reset); no trail means it did not.
+
 ### The black screen (#97/#98): the trail
 
 **What happened** (2026-12-29): with the #97/#98 loader installed, RESET with no key, 4 + RESET and

@@ -126,7 +126,7 @@ extern "C" fn menu_main() -> ! {
                 wait_release();
                 match e {
                     Entry::Hp => {
-                        platform::log("P1LD: menu: HP OS (HP once, cold reset)\n");
+                        platform::log("P1LD: menu: HP OS (HP once, warm reset)\n");
                         hw::crumb_step(step::HP_ONCE);
                         hw::display_off();
                         hw::hp_once_reset()

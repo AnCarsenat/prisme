@@ -103,7 +103,7 @@ expect "read-crumbs --decode: RAM test, the page not decodable, the GPMI evidenc
     { echo "FAIL  read-crumbs --decode: record/flags"; fails=$((fails + 1)); }
 # RAM test 2's case with this loader: no data, the controller stuck: the bytes got, DEBUG2/DEBUG3.
 printf 'Value of address 0x020D8028: 0x50312005\nValue of address 0x020D802C: 0x3ff14701\nValue of address 0x020D8030: 0x00000133\nValue of address 0x020D8034: 0x00230000\nValue of address 0x020D8038: 0x05ff2100\nValue of address 0x020D803C: 0x00000000\n' > "$T/crumbs-stall.txt"
-expect "read-crumbs --decode: a read stuck in the controller (0 bytes got, its state machines)" 0 "after 0 bytes" -- "$RC" --decode "$T/crumbs-stall.txt"
+expect "read-crumbs --decode: a read stuck in the controller (the DMA descriptor it stopped on, its state machines)" 0 "stopped at descriptor 0 (READ0 and the five address bytes)" -- "$RC" --decode "$T/crumbs-stall.txt"
 "$RC" --decode "$T/crumbs-stall.txt" | grep -q "main state WAITFR" && ! "$RC" --decode "$T/crumbs-stall.txt" | grep -q "raw page:" &&
     echo "ok    read-crumbs --decode: no raw-page line for a read that stopped (the page was not read again)" ||
     { echo "FAIL  read-crumbs --decode: stall"; fails=$((fails + 1)); }
