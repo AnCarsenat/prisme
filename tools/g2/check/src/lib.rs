@@ -3712,3 +3712,236 @@ pub fn check_loader_display(display: &str, patch: &str) -> Report {
     }
     r
 }
+
+/// The SDP register probe's writable registers (`tools/g2/probe/probe.py`, its `WRITABLE`
+/// block): (address, name, rule, bits). Only the CCM's GPMI/BCH/APBH clock gates and the ENFC
+/// divider, the NAND pads, and the GPMI, BCH (reset only) and APBH-DMA (reset and burst only)
+/// controls. No SRC, OCOTP, SNVS, I2C, USB, MMDC or on-chip RAM; CTRL1 never with DEV_RESET (the
+/// NAND's write-protect pin released); GPMI_DATA only as one NAND command/address byte.
+pub const PROBE_WRITABLE: &[(u32, &str, &str, u32)] = &[
+    (0x020C_4068, "CCM_CCGR0", "rmw", 0x0000_0030),
+    (0x020C_4078, "CCM_CCGR4", "rmw", 0xFF00_3000),
+    (0x020C_402C, "CCM_CS2CDR", "rmw", 0x07FF_8000),
+    (0x020E_0178, "IOMUXC_MUX_NAND_RE_B", "zero", 0x0000_0000),
+    (0x020E_017C, "IOMUXC_MUX_NAND_WE_B", "zero", 0x0000_0000),
+    (0x020E_0180, "IOMUXC_MUX_NAND_DATA00", "zero", 0x0000_0000),
+    (0x020E_0184, "IOMUXC_MUX_NAND_DATA01", "zero", 0x0000_0000),
+    (0x020E_0188, "IOMUXC_MUX_NAND_DATA02", "zero", 0x0000_0000),
+    (0x020E_018C, "IOMUXC_MUX_NAND_DATA03", "zero", 0x0000_0000),
+    (0x020E_0190, "IOMUXC_MUX_NAND_DATA04", "zero", 0x0000_0000),
+    (0x020E_0194, "IOMUXC_MUX_NAND_DATA05", "zero", 0x0000_0000),
+    (0x020E_0198, "IOMUXC_MUX_NAND_DATA06", "zero", 0x0000_0000),
+    (0x020E_019C, "IOMUXC_MUX_NAND_DATA07", "zero", 0x0000_0000),
+    (0x020E_01A0, "IOMUXC_MUX_NAND_ALE", "zero", 0x0000_0000),
+    (0x020E_01A4, "IOMUXC_MUX_NAND_WP_B", "zero", 0x0000_0000),
+    (0x020E_01A8, "IOMUXC_MUX_NAND_READY_B", "zero", 0x0000_0000),
+    (0x020E_01AC, "IOMUXC_MUX_NAND_CE0_B", "zero", 0x0000_0000),
+    (0x020E_01B0, "IOMUXC_MUX_NAND_CE1_B", "zero", 0x0000_0000),
+    (0x020E_01B4, "IOMUXC_MUX_NAND_CLE", "zero", 0x0000_0000),
+    (0x020E_0404, "IOMUXC_PAD_NAND_RE_B", "field", 0x0001_FFFF),
+    (0x020E_0408, "IOMUXC_PAD_NAND_WE_B", "field", 0x0001_FFFF),
+    (0x020E_040C, "IOMUXC_PAD_NAND_DATA00", "field", 0x0001_FFFF),
+    (0x020E_0410, "IOMUXC_PAD_NAND_DATA01", "field", 0x0001_FFFF),
+    (0x020E_0414, "IOMUXC_PAD_NAND_DATA02", "field", 0x0001_FFFF),
+    (0x020E_0418, "IOMUXC_PAD_NAND_DATA03", "field", 0x0001_FFFF),
+    (0x020E_041C, "IOMUXC_PAD_NAND_DATA04", "field", 0x0001_FFFF),
+    (0x020E_0420, "IOMUXC_PAD_NAND_DATA05", "field", 0x0001_FFFF),
+    (0x020E_0424, "IOMUXC_PAD_NAND_DATA06", "field", 0x0001_FFFF),
+    (0x020E_0428, "IOMUXC_PAD_NAND_DATA07", "field", 0x0001_FFFF),
+    (0x020E_042C, "IOMUXC_PAD_NAND_ALE", "field", 0x0001_FFFF),
+    (0x020E_0430, "IOMUXC_PAD_NAND_WP_B", "field", 0x0001_FFFF),
+    (0x020E_0434, "IOMUXC_PAD_NAND_READY_B", "field", 0x0001_FFFF),
+    (0x020E_0438, "IOMUXC_PAD_NAND_CE0_B", "field", 0x0001_FFFF),
+    (0x020E_043C, "IOMUXC_PAD_NAND_CE1_B", "field", 0x0001_FFFF),
+    (0x020E_0440, "IOMUXC_PAD_NAND_CLE", "field", 0x0001_FFFF),
+    (0x0180_4004, "APBH_CTRL0_SET", "alias", 0xF000_0000),
+    (0x0180_4008, "APBH_CTRL0_CLR", "alias", 0xF000_0000),
+    (0x0180_6000, "GPMI_CTRL0", "ctrl0", 0x0000_0000),
+    (0x0180_6004, "GPMI_CTRL0_SET", "alias", 0xC000_0000),
+    (0x0180_6008, "GPMI_CTRL0_CLR", "alias", 0xE000_0000),
+    (0x0180_6028, "GPMI_ECCCTRL_CLR", "alias", 0xFFFF_FFFF),
+    (0x0180_6060, "GPMI_CTRL1", "ctrl1", 0xFFFF_FFF7),
+    (0x0180_6064, "GPMI_CTRL1_SET", "alias", 0xFFFF_FFF7),
+    (0x0180_6068, "GPMI_CTRL1_CLR", "alias", 0xFFFF_FFFF),
+    (0x0180_6070, "GPMI_TIMING0", "field", 0x00FF_FFFF),
+    (0x0180_6080, "GPMI_TIMING1", "field", 0xFFFF_0000),
+    (0x0180_60A0, "GPMI_DATA", "nand", 0x0000_00FF),
+    (0x0180_8004, "BCH_CTRL_SET", "alias", 0xC000_0000),
+    (0x0180_8008, "BCH_CTRL_CLR", "alias", 0xC000_0000),
+];
+
+/// The NAND commands the probe may put on the bus, with their address cycles: all read-only.
+pub const PROBE_NAND_COMMANDS: &[(u8, &str, u32)] =
+    &[(0x00, "READ0", 5), (0x30, "READSTART", 0), (0x90, "READID", 1), (0x70, "READ STATUS", 0), (0xFF, "RESET", 0)];
+
+/// NAND commands that program, erase or change the chip: never in the probe's list, always in its
+/// own refusal list.
+pub const PROBE_NAND_NEVER: &[u8] = &[0x80, 0x10, 0x15, 0x60, 0xD0, 0x85, 0x11, 0xEF, 0xEE, 0xD5, 0xD6, 0x81];
+
+/// The text between two marker lines (exclusive), or None.
+fn block_between<'a>(src: &'a str, begin: &str, end: &str) -> Option<Vec<&'a str>> {
+    let mut lines = src.lines();
+    lines.by_ref().find(|l| l.starts_with(begin))?;
+    let mut out = Vec::new();
+    for l in lines {
+        if l.starts_with(end) {
+            return Some(out);
+        }
+        out.push(l);
+    }
+    None
+}
+
+fn hex(s: &str) -> Option<u32> {
+    u32::from_str_radix(s.trim().strip_prefix("0x")?, 16).ok()
+}
+
+/// The SDP register probe (`tools/g2/probe/probe.py`): its writable registers exactly
+/// [`PROBE_WRITABLE`], its NAND commands exactly [`PROBE_NAND_COMMANDS`], every command of
+/// [`PROBE_NAND_NEVER`] in its refusal list; one path to the device for writes (`self.dev.write(`,
+/// once, in `Guard.write`, after the WRITABLE lookup and the CTRL1 DEV_RESET refusal) and one for
+/// reads of GPMI_DATA (in `Guard.data_read`, after the STAT check).
+pub fn check_probe_source(src: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "SDP probe (tools/g2/probe/probe.py)";
+    // The writable list, one entry per line.
+    match block_between(src, "# BEGIN PROBE WRITABLE", "# END PROBE WRITABLE") {
+        None => r.fail(format!("{tag}: no WRITABLE block")),
+        Some(lines) => {
+            let mut got = Vec::new();
+            let mut stray = Vec::new();
+            for l in lines {
+                let t = l.trim();
+                if t.is_empty() || t.starts_with('#') || t == "WRITABLE = {" || t == "}" {
+                    continue;
+                }
+                let entry = (|| {
+                    let (a, rest) = t.split_once(": (")?;
+                    let rest = rest.split_once("),")?.0;
+                    let f: Vec<&str> = rest.split(", ").collect();
+                    if f.len() != 3 {
+                        return None;
+                    }
+                    Some((hex(a)?, f[0].trim_matches('"').to_string(), f[1].trim_matches('"').to_string(), hex(f[2])?))
+                })();
+                match entry {
+                    Some(e) => got.push(e),
+                    None => stray.push(t.to_string()),
+                }
+            }
+            let want: Vec<(u32, String, String, u32)> =
+                PROBE_WRITABLE.iter().map(|(a, n, k, b)| (*a, n.to_string(), k.to_string(), *b)).collect();
+            if !stray.is_empty() {
+                r.fail(format!("{tag}: lines in the WRITABLE block that are not one entry each: {stray:?}"));
+            } else if got != want {
+                let extra: Vec<String> = got.iter().filter(|e| !want.contains(e)).map(|e| format!("{e:x?}")).collect();
+                let missing: Vec<String> =
+                    want.iter().filter(|e| !got.contains(e)).map(|e| format!("{e:x?}")).collect();
+                r.fail(format!(
+                    "{tag}: WRITABLE differs from tools/g2/check's PROBE_WRITABLE (a new register needs a reviewed                      change of both): not allowed {extra:?}, missing {missing:?}"
+                ));
+            } else {
+                r.ok(format!("{tag}: {} writable registers, exactly the reviewed list", got.len()));
+            }
+        }
+    }
+    // The NAND commands.
+    match block_between(src, "# BEGIN PROBE NAND COMMANDS", "# END PROBE NAND COMMANDS") {
+        None => r.fail(format!("{tag}: no NAND COMMANDS block")),
+        Some(lines) => {
+            let mut got = Vec::new();
+            let mut stray = Vec::new();
+            for l in lines {
+                let t = l.trim();
+                if t.is_empty() || t.starts_with('#') || t == "NAND_COMMANDS = {" || t == "}" {
+                    continue;
+                }
+                let entry = (|| {
+                    let (c, rest) = t.split_once(": (")?;
+                    let (n, k) = rest.split_once("),")?.0.split_once(", ")?;
+                    Some((u8::try_from(hex(c)?).ok()?, n.trim_matches('"').to_string(), k.trim().parse::<u32>().ok()?))
+                })();
+                match entry {
+                    Some(e) => got.push(e),
+                    None => stray.push(t.to_string()),
+                }
+            }
+            let want: Vec<(u8, String, u32)> =
+                PROBE_NAND_COMMANDS.iter().map(|(c, n, k)| (*c, n.to_string(), *k)).collect();
+            if stray.is_empty() && got == want {
+                r.ok(format!("{tag}: NAND commands only READ0, READSTART, READID, READ STATUS, RESET"));
+            } else {
+                r.fail(format!(
+                    "{tag}: NAND_COMMANDS must be exactly READ0, READSTART, READID, READ STATUS, RESET: got {got:x?},                      stray {stray:?}"
+                ));
+            }
+            if got.iter().any(|(c, _, _)| PROBE_NAND_NEVER.contains(c)) {
+                r.fail(format!("{tag}: a program/erase/feature command in NAND_COMMANDS"));
+            }
+        }
+    }
+    let never = src.lines().find(|l| l.starts_with("NAND_FORBIDDEN = ("));
+    let listed: Vec<u32> = never.map(|l| l.split(['(', ')', ',']).filter_map(hex).collect()).unwrap_or_default();
+    if PROBE_NAND_NEVER.iter().all(|c| listed.contains(&u32::from(*c))) {
+        r.ok(format!("{tag}: the refusal list holds every program/erase/feature command"));
+    } else {
+        r.fail(format!("{tag}: NAND_FORBIDDEN must list {PROBE_NAND_NEVER:x?}"));
+    }
+    // One path to the device.
+    let defs: Vec<(usize, &str)> = src
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.trim_start().starts_with("def "))
+        .map(|(i, l)| (i, l.trim()))
+        .collect();
+    let def_of = |line: usize| defs.iter().rev().find(|(i, _)| *i < line).map(|(_, d)| *d).unwrap_or("");
+    let body = |name: &str| -> String {
+        let lines: Vec<&str> = src.lines().collect();
+        let Some(start) = lines.iter().position(|l| l.trim_start().starts_with(name)) else { return String::new() };
+        let indent = lines[start].len() - lines[start].trim_start().len();
+        lines[start + 1..]
+            .iter()
+            .take_while(|l| l.trim().is_empty() || l.len() - l.trim_start().len() > indent)
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let writes: Vec<usize> =
+        src.lines().enumerate().filter(|(_, l)| l.contains("self.dev.write(")).map(|(i, _)| i).collect();
+    let w = body("def write(self, addr, value, width=32, _cycle=False):");
+    let before = w.split("self.dev.write(").next().unwrap_or("");
+    if writes.len() == 1
+        && def_of(writes[0]).starts_with("def write(self, addr, value, width=32, _cycle=False):")
+        && before.contains("if addr not in WRITABLE:")
+        && before.contains("raise Refused")
+        && before.contains("if rule == \"ctrl1\" and value & CTRL1_DEV_RESET:")
+        && before.contains("self.check_ctrl0(value, _cycle)")
+        && before.contains("if rule == \"nand\" and not _cycle:")
+    {
+        r.ok(format!("{tag}: every write goes through Guard.write's allow-list (one self.dev.write)"));
+    } else {
+        r.fail(format!(
+            "{tag}: self.dev.write( must appear once, in Guard.write, after the WRITABLE, DEV_RESET, CTRL0 and              GPMI_DATA checks ({} found)",
+            writes.len()
+        ));
+    }
+    let data: Vec<usize> =
+        src.lines().enumerate().filter(|(_, l)| l.contains("self.dev.read_many([GPMI_DATA]")).map(|(i, _)| i).collect();
+    let d = body("def data_read(self, width=32):");
+    if data.len() == 1
+        && def_of(data[0]).starts_with("def data_read(")
+        && d.split("self.dev.read_many([GPMI_DATA]").next().unwrap_or("").contains("self.stat_ok[0] != \"read\"")
+        && src.contains("            if a == GPMI_DATA:\n                raise Refused(")
+    {
+        r.ok(format!("{tag}: GPMI_DATA read only after a STAT read saying data"));
+    } else {
+        r.fail(format!("{tag}: GPMI_DATA must be read once, in Guard.data_read, after the STAT check"));
+    }
+    let c = body("def cycle(self, ale, byte, width=32, polls=POLLS):");
+    if c.contains("self.check_cycle(ale, byte)") && c.contains("self.write_protected()") {
+        r.ok(format!("{tag}: every NAND cycle checked (command list, sequence) and the write-protect pin read first"));
+    } else {
+        r.fail(format!("{tag}: Guard.cycle must call check_cycle and write_protected"));
+    }
+    r
+}
