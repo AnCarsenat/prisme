@@ -14,8 +14,10 @@
 //! on every screen (an app, the Toolbox, a form, a full-screen plot, a running script): the
 //! labels get numbers, then **1–6** (or ←→ and Enter) presses one and Esc cancels.
 //!
-//! Keyboard-first: arrows move, **digits 1–9 then 0 open an app** (as menus number them), Enter opens the selected one,
-//! Alpha + letter jumps to the app starting with that letter.
+//! Keyboard-first: arrows move, Enter opens the selected one, and the cells are numbered as the
+//! Toolbox numbers its lines ([`prisme_ui::menu`]): **1–9, 0, then A–E**; the key with that
+//! label opens the app (A–E are the Vars, Toolbox, Template, x t θ n and a b/c keys, no Alpha
+//! needed). Alpha + letter selects the first app whose name starts with that letter.
 
 #![no_std]
 
@@ -141,8 +143,10 @@ impl Sort {
 pub struct Launcher {
     /// Position in [`Self::order`].
     selected: usize,
-    /// Alpha was pressed: the next key is a letter and jumps to the app starting with it.
+    /// Alpha was pressed: the next key is a letter and selects the app starting with it.
     alpha: bool,
+    /// The cell labels' keys, as the Toolbox picks its lines.
+    keys: prisme_ui::menu::MenuKeys,
     sort: Sort,
     /// Apps by last use, most recent first.
     recent: Vec<AppId>,
@@ -157,6 +161,7 @@ impl Default for Launcher {
         Self {
             selected: 0,
             alpha: false,
+            keys: Default::default(),
             sort: Sort::Fixed,
             recent: Vec::new(),
             asking_reset: false,
@@ -348,11 +353,10 @@ impl Launcher {
                 .unwrap_or(i),
             Key::Enter => return self.launch(i),
             Key::On => return Action::Suspend,
+            // 1-9, 0, then the letters A-E, as the Toolbox numbers its lines.
             k => {
-                return match k.digit() {
-                    // 1-9, then 0 for the tenth, as menus number their lines.
-                    Some(0) if n >= 10 => self.launch(9),
-                    Some(d) if (1..=n as u8).contains(&d) => self.launch(d as usize - 1),
+                return match self.keys.key(k) {
+                    prisme_ui::menu::MenuKey::Pick(p) if p < n => self.launch(p),
                     _ => Action::None,
                 };
             }
@@ -386,14 +390,9 @@ impl Launcher {
                     .into_styled(PrimitiveStyle::with_fill(t.sel))
                     .draw(fb);
             }
-            // Digits 1-9 then 0 open the first ten; the others have no digit.
-            if i < 10 {
-                prisme_ui::text(
-                    fb,
-                    &format!("{}", (i + 1) % 10),
-                    at + Point::new(5, 3),
-                    MonoTextStyle::new(LABEL, muted),
-                );
+            // The key that opens it: 1-9, 0, then A-E, as the Toolbox numbers its lines.
+            if let Some(c) = prisme_ui::menu::label(i) {
+                prisme_ui::text(fb, &format!("{c}"), at + Point::new(5, 3), MonoTextStyle::new(LABEL, muted));
             }
             let icon_at = at + Point::new((CELL - 12) / 2, 19);
             match APPS.get(j) {
@@ -420,22 +419,36 @@ impl Launcher {
             let _ = Line::new(Point::new(0, y), Point::new(WIDTH as i32 - 1, y)).into_styled(hair).draw(fb);
         }
 
-        // Bottom line: what the selection is, and how to open things.
+        // Bottom line: what the selection is, and the keys that open apps.
         let j = order[self.selected];
         let y = GRID_BOTTOM + 6;
-        let x = prisme_ui::text(fb, self.name_at(j), Point::new(6, y), MonoTextStyle::new(BODY, t.ink));
-        if !self.asking_reset {
-            let about = MonoTextStyle::new(LABEL, t.muted);
-            prisme_ui::text(fb, self.about_at(j), Point::new(x + 6, y), about);
-        }
         let hint = if self.asking_reset {
             format!("Reset {}? Its data is lost.", self.name_at(j))
         } else {
-            format!("{}, 1-9 0 open", self.sort.name())
+            let keys = match order.len().checked_sub(1).and_then(prisme_ui::menu::label) {
+                Some(c) if order.len() > 10 => format!("1-9 0 A-{c}"),
+                _ => "1-9 0".into(),
+            };
+            format!("{}, {keys}", self.sort.name())
         };
         let ink = if self.asking_reset { t.accent } else { t.muted };
         let st = MonoTextStyle::new(LABEL, ink);
-        prisme_ui::text(fb, &hint, Point::new(WIDTH as i32 - 6 - prisme_ui::text_width(&hint, st), y), st);
+        let hint_x = WIDTH as i32 - 6 - prisme_ui::text_width(&hint, st);
+        prisme_ui::text(fb, &hint, Point::new(hint_x, y), st);
+        let x = prisme_ui::text(fb, self.name_at(j), Point::new(6, y), MonoTextStyle::new(BODY, t.ink));
+        if !self.asking_reset {
+            // The description, cut short where the hint begins (a custom app's can be long).
+            let about = MonoTextStyle::new(LABEL, t.muted);
+            let room = hint_x - 8 - (x + 6);
+            let mut s = alloc::string::String::from(self.about_at(j));
+            if prisme_ui::text_width(&s, about) > room {
+                while !s.is_empty() && prisme_ui::text_width(&s, about) + prisme_ui::text_width("..", about) > room {
+                    s.pop();
+                }
+                s.push_str("..");
+            }
+            prisme_ui::text(fb, &s, Point::new(x + 6, y), about);
+        }
         softkeys::draw(fb, &t, &self.softkeys(), None);
     }
 }

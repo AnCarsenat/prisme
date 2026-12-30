@@ -78,6 +78,25 @@ fn an_installed_app_is_on_the_home_screen_and_opens() {
 }
 
 #[test]
+fn a_custom_app_opens_with_its_cells_letter_not_in_an_exam() {
+    let d = disk();
+    let mut h = host(&d, ExamData::Hide);
+    // The 14th cell is D (the x t θ n key).
+    key(&mut h, Key::Xttn);
+    assert_eq!(h.app_name(), Some("Doom"));
+    h.tick();
+    key(&mut h, Key::Esc);
+    assert_eq!(h.app_name(), None);
+    // During an exam it is not listed, so its letter opens nothing.
+    h.sys.exam = true;
+    h.tick();
+    assert!(h.sys.exam, "{:?}", h.sys.exam_note);
+    key(&mut h, Key::Xttn);
+    assert_eq!(h.app_name(), None, "D: no 14th app in an exam");
+    assert_ne!(h.home.selected(), doom());
+}
+
+#[test]
 fn the_home_screen_with_a_custom_app() {
     let d = disk();
     let mut h = host(&d, ExamData::Keep);
