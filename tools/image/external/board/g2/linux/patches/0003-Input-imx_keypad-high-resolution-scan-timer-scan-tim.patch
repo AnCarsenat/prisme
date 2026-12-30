@@ -1,0 +1,255 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pr1sme <pr1sme@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:44:44 +0100
+Subject: [PATCH] Input: imx_keypad - high-resolution scan timer, scan timing
+ from the device tree
+
+The scan timer is a jiffies timer: with HZ=100 a scan every 10 ms at
+best, and a state must be identical for 3 scans before it is reported,
+press and release alike (about 30-40 ms each). A short tap, or a short
+gap between two taps of the same key, never becomes stable and is lost:
+on the HP Prime G2, fast repeated taps on an arrow key reached the input
+layer one time in two or three.
+
+Scan from a high-resolution timer (soft mode: softirq context, as the
+timer_list was) and read the timing from the device tree:
+pr1sme,scan-period-us (1000..10000), pr1sme,stable-scans (2..5) and
+pr1sme,held-scan-period-us (1000..60000, the rescan while a key is held,
+when a new key raises no interrupt). Absent, the historical values
+(10 ms, 3 scans, 60 ms) are kept; out of range, clamped. The first scan
+after a key interrupt comes after min(2 ms, scan period), as before.
+Reporting is unchanged: EV_MSC/MSC_SCAN then EV_KEY per changed key,
+one input_sync per stable state, the same interrupt sequence.
+---
+ drivers/input/keyboard/imx_keypad.c | 112 ++++++++++++++++++++++------
+ 1 file changed, 91 insertions(+), 21 deletions(-)
+
+diff --git a/drivers/input/keyboard/imx_keypad.c b/drivers/input/keyboard/imx_keypad.c
+index 069c1d6..6dfd1ae 100644
+--- a/drivers/input/keyboard/imx_keypad.c
++++ b/drivers/input/keyboard/imx_keypad.c
+@@ -7,17 +7,19 @@
+ #include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/err.h>
++#include <linux/hrtimer.h>
+ #include <linux/input.h>
+ #include <linux/input/matrix_keypad.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+-#include <linux/jiffies.h>
+ #include <linux/kernel.h>
++#include <linux/ktime.h>
++#include <linux/minmax.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/property.h>
+ #include <linux/slab.h>
+-#include <linux/timer.h>
+ 
+ /*
+  * Keypad Controller registers (halfword)
+@@ -42,6 +44,29 @@
+ 
+ #define MAX_MATRIX_KEY_NUM	(MAX_MATRIX_KEY_ROWS * MAX_MATRIX_KEY_COLS)
+ 
++/*
++ * Scan timing. The defaults are the driver's historical values (a scan every
++ * 10 ms, a state accepted after 3 identical scans, a rescan every 60 ms while
++ * a key is held). A board may set them in its device tree:
++ *   pr1sme,scan-period-us       time between two debounce scans
++ *   pr1sme,stable-scans         identical scans needed to accept a state
++ *   pr1sme,held-scan-period-us  rescan period while a key is held (new keys
++ *                               pressed then raise no interrupt)
++ * Out-of-range values are clamped. The scans run from a high-resolution
++ * timer, so periods shorter than a jiffy work with any HZ.
++ */
++#define IMX_KEYPAD_SCAN_PERIOD_US	10000
++#define IMX_KEYPAD_SCAN_PERIOD_MIN_US	1000
++#define IMX_KEYPAD_SCAN_PERIOD_MAX_US	10000
++#define IMX_KEYPAD_STABLE_SCANS		3
++#define IMX_KEYPAD_STABLE_SCANS_MIN	2
++#define IMX_KEYPAD_STABLE_SCANS_MAX	5
++#define IMX_KEYPAD_HELD_PERIOD_US	60000
++#define IMX_KEYPAD_HELD_PERIOD_MIN_US	1000
++#define IMX_KEYPAD_HELD_PERIOD_MAX_US	60000
++/* The first scan after a key interrupt, at most this long after it. */
++#define IMX_KEYPAD_IRQ_DELAY_US		2000
++
+ struct imx_keypad {
+ 
+ 	struct clk *clk;
+@@ -49,13 +74,16 @@ struct imx_keypad {
+ 	void __iomem *mmio_base;
+ 
+ 	int			irq;
+-	struct timer_list	check_matrix_timer;
++	struct hrtimer		check_matrix_timer;
++	ktime_t			scan_period;
++	ktime_t			held_period;
++	ktime_t			irq_delay;
+ 
+ 	/*
+ 	 * The matrix is stable only if no changes are detected after
+-	 * IMX_KEYPAD_SCANS_FOR_STABILITY scans
++	 * stable_scans scans
+ 	 */
+-#define IMX_KEYPAD_SCANS_FOR_STABILITY 3
++	int			stable_scans;
+ 	int			stable_count;
+ 
+ 	bool			enabled;
+@@ -178,13 +206,18 @@ static void imx_keypad_fire_events(struct imx_keypad *keypad,
+ 	input_sync(input_dev);
+ }
+ 
++static void imx_keypad_schedule_scan(struct imx_keypad *keypad, ktime_t delay)
++{
++	hrtimer_start(&keypad->check_matrix_timer, delay, HRTIMER_MODE_REL_SOFT);
++}
++
+ /*
+  * imx_keypad_check_for_events is the timer handler.
+  */
+-static void imx_keypad_check_for_events(struct timer_list *t)
++static enum hrtimer_restart imx_keypad_check_for_events(struct hrtimer *t)
+ {
+-	struct imx_keypad *keypad = timer_container_of(keypad, t,
+-						       check_matrix_timer);
++	struct imx_keypad *keypad = container_of(t, struct imx_keypad,
++						 check_matrix_timer);
+ 	unsigned short matrix_volatile_state[MAX_MATRIX_KEY_COLS];
+ 	unsigned short reg_val;
+ 	bool state_changed, is_zero_matrix;
+@@ -223,19 +256,18 @@ static void imx_keypad_check_for_events(struct timer_list *t)
+ 	 * If the matrix is not as stable as we want reschedule scan
+ 	 * in the near future.
+ 	 */
+-	if (keypad->stable_count < IMX_KEYPAD_SCANS_FOR_STABILITY) {
+-		mod_timer(&keypad->check_matrix_timer,
+-			  jiffies + msecs_to_jiffies(10));
+-		return;
++	if (keypad->stable_count < keypad->stable_scans) {
++		imx_keypad_schedule_scan(keypad, keypad->scan_period);
++		return HRTIMER_NORESTART;
+ 	}
+ 
+ 	/*
+ 	 * If the matrix state is stable, fire the events and save the new
+ 	 * stable state. Note, if the matrix is kept stable for longer
+-	 * (keypad->stable_count > IMX_KEYPAD_SCANS_FOR_STABILITY) all
++	 * (keypad->stable_count > keypad->stable_scans) all
+ 	 * events have already been generated.
+ 	 */
+-	if (keypad->stable_count == IMX_KEYPAD_SCANS_FOR_STABILITY) {
++	if (keypad->stable_count == keypad->stable_scans) {
+ 		imx_keypad_fire_events(keypad, matrix_volatile_state);
+ 
+ 		memcpy(keypad->matrix_stable_state, matrix_volatile_state,
+@@ -272,8 +304,7 @@ static void imx_keypad_check_for_events(struct timer_list *t)
+ 		 * the KRI interrupt to react quickly to key release
+ 		 * event.
+ 		 */
+-		mod_timer(&keypad->check_matrix_timer,
+-			  jiffies + msecs_to_jiffies(60));
++		imx_keypad_schedule_scan(keypad, keypad->held_period);
+ 
+ 		reg_val = readw(keypad->mmio_base + KPSR);
+ 		reg_val |= KBD_STAT_KPKR | KBD_STAT_KRSS;
+@@ -284,6 +315,8 @@ static void imx_keypad_check_for_events(struct timer_list *t)
+ 		reg_val &= ~KBD_STAT_KDIE;
+ 		writew(reg_val, keypad->mmio_base + KPSR);
+ 	}
++
++	return HRTIMER_NORESTART;
+ }
+ 
+ static irqreturn_t imx_keypad_irq_handler(int irq, void *dev_id)
+@@ -304,8 +337,7 @@ static irqreturn_t imx_keypad_irq_handler(int irq, void *dev_id)
+ 		keypad->stable_count = 0;
+ 
+ 		/* Schedule the scanning procedure near in the future */
+-		mod_timer(&keypad->check_matrix_timer,
+-			  jiffies + msecs_to_jiffies(2));
++		imx_keypad_schedule_scan(keypad, keypad->irq_delay);
+ 	}
+ 
+ 	return IRQ_HANDLED;
+@@ -371,7 +403,7 @@ static void imx_keypad_close(struct input_dev *dev)
+ 	/* Mark keypad as being inactive */
+ 	keypad->enabled = false;
+ 	synchronize_irq(keypad->irq);
+-	timer_delete_sync(&keypad->check_matrix_timer);
++	hrtimer_cancel(&keypad->check_matrix_timer);
+ 
+ 	imx_keypad_inhibit(keypad);
+ 
+@@ -416,11 +448,27 @@ static const struct of_device_id imx_keypad_of_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, imx_keypad_of_match);
+ 
++static u32 imx_keypad_read_u32(struct device *dev, const char *name,
++			       u32 def, u32 min, u32 max)
++{
++	u32 val;
++
++	if (device_property_read_u32(dev, name, &val))
++		return def;
++	if (val < min || val > max) {
++		dev_warn(dev, "%s = %u out of [%u, %u], clamped\n",
++			 name, val, min, max);
++		val = clamp(val, min, max);
++	}
++	return val;
++}
++
+ static int imx_keypad_probe(struct platform_device *pdev)
+ {
+ 	struct imx_keypad *keypad;
+ 	struct input_dev *input_dev;
+ 	int irq, error, i, row, col;
++	u32 scan_us, held_us;
+ 
+ 	irq = platform_get_irq(pdev, 0);
+ 	if (irq < 0)
+@@ -442,8 +490,26 @@ static int imx_keypad_probe(struct platform_device *pdev)
+ 	keypad->irq = irq;
+ 	keypad->stable_count = 0;
+ 
+-	timer_setup(&keypad->check_matrix_timer,
+-		    imx_keypad_check_for_events, 0);
++	scan_us = imx_keypad_read_u32(&pdev->dev, "pr1sme,scan-period-us",
++				      IMX_KEYPAD_SCAN_PERIOD_US,
++				      IMX_KEYPAD_SCAN_PERIOD_MIN_US,
++				      IMX_KEYPAD_SCAN_PERIOD_MAX_US);
++	keypad->stable_scans = imx_keypad_read_u32(&pdev->dev,
++						   "pr1sme,stable-scans",
++						   IMX_KEYPAD_STABLE_SCANS,
++						   IMX_KEYPAD_STABLE_SCANS_MIN,
++						   IMX_KEYPAD_STABLE_SCANS_MAX);
++	held_us = imx_keypad_read_u32(&pdev->dev, "pr1sme,held-scan-period-us",
++				      IMX_KEYPAD_HELD_PERIOD_US,
++				      IMX_KEYPAD_HELD_PERIOD_MIN_US,
++				      IMX_KEYPAD_HELD_PERIOD_MAX_US);
++	keypad->scan_period = us_to_ktime(scan_us);
++	keypad->held_period = us_to_ktime(held_us);
++	keypad->irq_delay = us_to_ktime(min_t(u32, scan_us,
++					      IMX_KEYPAD_IRQ_DELAY_US));
++
++	hrtimer_setup(&keypad->check_matrix_timer, imx_keypad_check_for_events,
++		      CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
+ 
+ 	keypad->mmio_base = devm_platform_ioremap_resource(pdev, 0);
+ 	if (IS_ERR(keypad->mmio_base))
+@@ -512,6 +578,10 @@ static int imx_keypad_probe(struct platform_device *pdev)
+ 	platform_set_drvdata(pdev, keypad);
+ 	device_init_wakeup(&pdev->dev, 1);
+ 
++	dev_info(&pdev->dev,
++		 "scan every %u us, %d stable scans, held-key rescan every %u us\n",
++		 scan_us, keypad->stable_scans, held_us);
++
+ 	return 0;
+ }
+ 

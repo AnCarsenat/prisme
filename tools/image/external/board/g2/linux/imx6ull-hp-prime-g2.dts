@@ -197,12 +197,21 @@
  * The 50-key matrix. Positions from zephray's tree; which G2 key sits at each one is read
  * from zephray's comments (the key's alphabetic legend), to confirm on a unit (evtest).
  * Codes: the G2_KEYPAD table of crates/hal-linux/src/keymap.rs.
+ *
+ * Scan timing (board/g2/linux/patches/0003, bounds checked by tools/g2/check): a scan every
+ * 4 ms from a high-resolution timer, a press or release accepted after 2 identical scans
+ * (8 ms), a rescan every 10 ms while a key is held. The driver's defaults (10 ms, 3 scans,
+ * 60 ms, on a HZ=100 jiffies timer) lost fast taps on the G2: a press or a gap between two
+ * presses shorter than about 30-40 ms never became stable.
  */
 &kpp {
 	pinctrl-names = "default";
 	pinctrl-0 = <&pinctrl_kpp>;
 	keypad,num-rows = <8>;
 	keypad,num-columns = <8>;
+	pr1sme,scan-period-us = <4000>;
+	pr1sme,stable-scans = <2>;
+	pr1sme,held-scan-period-us = <10000>;
 	linux,keymap = <
 		MATRIX_KEY(1, 0, KEY_F23)		/* EEX (P) */
 		MATRIX_KEY(1, 1, KEY_KP0)		/* 0 (") */
