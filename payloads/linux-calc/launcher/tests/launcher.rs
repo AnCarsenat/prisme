@@ -499,6 +499,23 @@ fn golden_shell() {
     golden(&h, "shell.png");
 }
 
+/// The built-in shell scrolled back by a drag: the top bar says how far.
+#[test]
+fn golden_shell_scrolled_back() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D5));
+    type_line(&mut h, "help");
+    type_line(&mut h, "ls -l");
+    type_line(&mut h, "date");
+    type_line(&mut h, "help");
+    h.handle(Event::Touch { x: 150, y: 40, phase: TouchPhase::Down });
+    for y in (50..=112).step_by(6) {
+        h.handle(Event::Touch { x: 150, y, phase: TouchPhase::Move });
+    }
+    h.handle(Event::Touch { x: 150, y: 112, phase: TouchPhase::Up });
+    golden(&h, "shell-scrolled.png");
+}
+
 #[test]
 fn golden_calc_rpn_plus_timeline() {
     let mut h = host(LIGHT);
