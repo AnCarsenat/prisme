@@ -515,6 +515,78 @@ fn the_mxsfb_tuning_writes_only_lcdif_registers() {
     refused(&check_mxsfb_patch("+int x;\n"), "no tuning parameter");
 }
 
+const KEYPAD_PATCH: &str =
+    "tools/image/external/board/g2/linux/patches/0003-Input-imx_keypad-high-resolution-scan-timer-scan-tim.patch";
+const G2_DTS: &str = "tools/image/external/board/g2/linux/imx6ull-hp-prime-g2.dts";
+
+#[test]
+fn the_keypad_scan_timing_is_present_and_sane() {
+    let r = check_dtb(&read("dtb-good.dtb"), Dtb::Linux);
+    assert!(r.is_ok(), "{r:#?}");
+    assert!(
+        r.passed.iter().any(|p| p.contains("a scan every 4000 us, 2 stable scans, held-key rescan every 10000 us")),
+        "{r:#?}"
+    );
+    // Without the properties the driver keeps its old timing, which loses fast taps.
+    refused(&check_dtb(&read("dtb-kpp-default.dtb"), Dtb::Linux), "no pr1sme,scan-period-us");
+    refused(&check_dtb(&read("dtb-kpp-default.dtb"), Dtb::LinuxBackup), "no pr1sme,stable-scans");
+    // A debounce too short for contact bounce, one scan (no debounce), a held rescan too slow.
+    refused(&check_dtb(&read("dtb-kpp-fast.dtb"), Dtb::Linux), "debounce 2000 us");
+    refused(&check_dtb(&read("dtb-kpp-one-scan.dtb"), Dtb::Linux), "pr1sme,stable-scans = 1, outside 2..=5");
+    refused(
+        &check_dtb(&read("dtb-kpp-slow-held.dtb"), Dtb::Linux),
+        "pr1sme,held-scan-period-us = 100000, outside 1000..=60000",
+    );
+    // U-Boot has no keypad driver: its tree is not held to the timing.
+    assert!(check_dtb(&read("dtb-kpp-default.dtb"), Dtb::UBoot).is_ok());
+    // The driver's historical timing is inside the bounds (30 ms debounce, the upper one).
+    assert!(keypad_timing_problems(Some(10000), Some(3), Some(60000)).is_empty());
+    assert!(!keypad_timing_problems(Some(10000), Some(4), Some(60000)).is_empty());
+}
+
+#[test]
+fn the_shipped_g2_tree_sets_a_sane_keypad_timing() {
+    let dts = repo(G2_DTS);
+    let val = |name: &str| -> Option<u32> {
+        dts.lines().find_map(|l| l.trim().strip_prefix(&format!("{name} = <"))?.strip_suffix(">;")?.parse().ok())
+    };
+    let (scan, stable, held) =
+        (val("pr1sme,scan-period-us"), val("pr1sme,stable-scans"), val("pr1sme,held-scan-period-us"));
+    assert_eq!((scan, stable, held), (Some(4000), Some(2), Some(10000)));
+    assert!(keypad_timing_problems(scan, stable, held).is_empty());
+}
+
+#[test]
+fn the_keypad_patch_changes_only_the_scan_timing() {
+    let patch = repo(KEYPAD_PATCH);
+    let r = check_keypad_patch(&patch);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(patch.contains(from), "{from}");
+        check_keypad_patch(&patch.replacen(from, to, 1))
+    };
+    refused(
+        &swap("#define IMX_KEYPAD_SCAN_PERIOD_MIN_US\t1000", "#define IMX_KEYPAD_SCAN_PERIOD_MIN_US\t100"),
+        "the driver clamps pr1sme,scan-period-us to Some(100)",
+    );
+    refused(&swap("#define IMX_KEYPAD_STABLE_SCANS_MIN\t2", "#define IMX_KEYPAD_STABLE_SCANS_MIN\t1"), "clamps");
+    refused(&swap("\t\tval = clamp(val, min, max);", "\t\tval = val;"), "not clamped");
+    refused(&check_keypad_patch(&patch.replace("HRTIMER_MODE_REL_SOFT", "HRTIMER_MODE_REL")), "soft");
+    refused(&swap("\"pr1sme,stable-scans\"", "\"stable\""), "pr1sme,stable-scans is not read");
+    refused(
+        &swap(
+            "+\treturn HRTIMER_NORESTART;\n }",
+            "+\twritew(0, keypad->mmio_base + KDDR);\n+\treturn HRTIMER_NORESTART;\n }",
+        ),
+        "adds writew",
+    );
+    refused(
+        &check_keypad_patch(&format!("{patch}--- a/drivers/mtd/mtdcore.c\n+++ b/drivers/mtd/mtdcore.c\n")),
+        "only drivers/input/keyboard/imx_keypad.c",
+    );
+    refused(&check_keypad_patch("+int x;\n"), "no file changed");
+}
+
 // --- The read-only NAND backup kit (tools/g2/backup) ---------------------------------------
 
 #[test]

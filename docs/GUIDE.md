@@ -124,6 +124,14 @@ cable.
 keypad, the touch controller (Goodix GT5688), the battery voltage and MicroPython all work; the
 screen stayed dark (no display driver in milestone 1). Details: `docs/HARDWARE.md`.
 
+**Fast typing (since the kit after a149646).** The kernel's keypad driver now scans every 4 ms
+and accepts a press or release after 8 ms (it was 30-40 ms, and fast taps were lost). To check on
+the calculator: `dmesg | grep imx-keypad` shows `scan every 4000 us, 2 stable scans`; then
+`timeout 10 cat /dev/input/event0 > /tmp/k; wc -c /tmp/k` while tapping one key quickly 20 times:
+expect 1920 bytes (6 events of 16 bytes per tap). Each tap counts once; a key that seems to
+press twice (contact bounce) would mean the 8 ms is too short for this unit (report it; the values
+are in the G2 device tree, `pr1sme,scan-period-us` and `pr1sme,stable-scans`).
+
 ### Risks, read first
 
 | Risk | What to do |
