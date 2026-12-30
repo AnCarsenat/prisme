@@ -273,6 +273,9 @@ pub mod step {
     pub const MENU_SHOWN: u32 = 17;
     /// 5 held: HP's image loaded, the jump not taken (USB loading mode instead).
     pub const DRY_RUN: u32 = 18;
+    /// A USB loading mode asked for before this reset (`SRC_GPR9`/`GPR10`) that the ROM did not
+    /// give: the USB loading mode now ([`super::usb_request_pending`]).
+    pub const USB_REQUEST: u32 = 19;
 }
 
 /// Records one breadcrumb word.
@@ -817,6 +820,16 @@ fn wdog_reset() -> ! {
         w16(Reg::Wdog1Wcr, regs::WCR_RESET_NOW);
         spin(100_000);
     }
+}
+
+/// A USB loading mode asked for before this reset and not given by the ROM: `SRC_GPR9` = 0x20 with
+/// `SRC_GPR10` bit 28 (only `reboot -s`'s `pr1sme-reboot-usb` and [`usb_mode`] write them; a power-on
+/// reset clears them, HP's start and "Restart to HP OS" clear bit 28), yet the ROM booted the NAND.
+/// No guard against a second time: [`usb_mode`]'s warm reset from the loader is the one 2 + RESET
+/// makes, which always gave the serial downloader on the owner's G2; were the ROM to boot the NAND
+/// again, RESET (a power-on reset, which clears both registers) ends it.
+pub fn usb_request_pending() -> bool {
+    r32(regs::SRC_GPR9) == regs::GPR9_SERIAL_DOWNLOADER && r32(regs::SRC_GPR10) & regs::GPR10_BMODE != 0
 }
 
 /// The ROM's serial downloader (USB 15a2:0080) after a warm reset: `SRC_GPR9 = 0x20`,

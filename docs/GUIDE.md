@@ -760,6 +760,32 @@ kit (`tools/image/build.sh g2`) for "Restart to HP OS".
    RESET, `read-crumbs.sh --trail`: the previous trail's first event `ENTRY: the ROM started the
    loader; SRC_SRSR …` says the loader ran (and how it was reset); no trail means it did not.
 
+### `reboot -s` does not reach the USB loading mode (§9.11)
+
+`reboot -s` (or Settings > USB loading mode) dropped the USB cable but `15a2:0080` never came.
+The loader now answers a USB loading mode asked for before the reset itself, if the ROM booted the
+NAND instead. Nothing in the kit changed (the kernel's `reboot -s` is as before); the loader has to
+be RAM-tested and installed.
+
+1. **First, with what is installed now** (nothing written; tells which case it is): RAM-boot
+   Pr1sme, `reboot -s`. If `15a2:0080` does not come within 5 s: **2 + RESET**, then at once
+   `tools/g2/install/read-crumbs.sh --trail` and send its whole output. The previous trail's first
+   event says it: `ENTRY: the ROM started the loader; SRC_SRSR … GPR10 bit 28 …` = the ROM booted the
+   NAND despite the request (this PR's case); the previous trail being the 2 + RESET start from
+   before the RAM boot = the loader never ran after Linux (the chip did not restart: another cause,
+   this PR does not fix it). Also run `dmesg -w` on the computer during `reboot -s`: any line
+   about a new device (even an error) means the ROM's USB started.
+2. The RAM test: `tools/g2/install/try-loader.sh --backup …` (all steps), then from the USB
+   loading mode `uninstall.sh --backup …` and `install.sh --backup … --no-ramboot`.
+3. RAM-boot Pr1sme, `reboot -s`: `15a2:0080` within a few seconds (one restart more than before:
+   the screen may flash). Then `read-crumbs.sh --trail`: `step 19, a USB loading mode asked for
+   before the reset …` means the loader answered it (the ROM had booted the NAND); without step 19
+   the ROM gave it by itself.
+4. RESET with no key: HP OS, as before (a power-on reset clears the request). Settings > Restart to
+   HP OS: HP OS (this restart clears the request first).
+5. If the calculator restarts again and again after `reboot -s` (never seen; it would mean the ROM
+   ignores the request after the loader's reset too): RESET ends it. Send the trail.
+
 ### The black screen (#97/#98): the trail
 
 **What happened** (2026-12-29): with the #97/#98 loader installed, RESET with no key, 4 + RESET and

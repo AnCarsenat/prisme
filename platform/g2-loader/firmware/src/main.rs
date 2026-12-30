@@ -3,6 +3,8 @@
 //!
 //! ```text
 //! ROM ──> _start (SVC, IRQ/FIQ masked, own stack, .bss zeroed, own exception vectors)
+//!         │ SRC_GPR9 0x20 + GPR10 bit 28 (USB loading mode asked for, e.g. reboot -s, not given
+//!         │   by the ROM; not twice in a row) ─────────────> USB loading mode (GPR9/GPR10, warm reset)
 //!         │ SRC_GPR10 bit 30 set? (the ROM's secondary boot came back here) -> remember, clear it
 //!         │ "HP once" in SRC_GPR9 (the menu chose HP before this reset)? -> clear it, HP ─────┐
 //!         │ keys (KPP, debounced; KPP, pads and clock put back)                              │
@@ -295,6 +297,16 @@ extern "C" fn loader_main() -> ! {
     hw::crumb_flags(prisme_g2_loader::evidence::entry(rom_sctlr, hw::r32(prisme_g2_loader::regs::SRC_GPR10)));
     hw::crumb_step(step::START);
     platform::log("P1LD: start\n");
+    // `reboot -s` (or the loader's own USB loading mode) asked the ROM for its serial downloader,
+    // and the ROM booted the NAND instead: the USB loading mode now, never HP over the DRAM set-up
+    // Linux left (a hang, nothing on USB). Not in a RAM test (it comes from the serial downloader,
+    // whose request is still in the registers).
+    platform::usb_request_preset();
+    if !RAMTEST_BUILD && hw::usb_request_pending() {
+        hw::crumb_step(step::USB_REQUEST);
+        platform::log("P1LD: USB loading mode asked for before the reset\n");
+        fallback()
+    }
     if hw::take_secondary_flag() || platform::secondary_preset() {
         SECONDARY_TRIED.store(1, Ordering::Relaxed);
         platform::log("P1LD: the secondary boot came back\n");
@@ -634,6 +646,7 @@ mod platform {
     }
     pub fn trap_test() {}
     pub fn hp_once_preset() {}
+    pub fn usb_request_preset() {}
     pub fn keys() -> (Matrix, u32) {
         hw::keys_now()
     }
@@ -666,7 +679,8 @@ mod platform {
 #[cfg(feature = "qemu-test")]
 mod platform {
     pub use crate::qemu::{
-        debug, end, evidence, got, hp_once_preset, keys, log, nand, secondary_preset, stat, trap_test, RamNand as Flash,
+        debug, end, evidence, got, hp_once_preset, keys, log, nand, secondary_preset, stat, trap_test,
+        usb_request_preset, RamNand as Flash,
     };
 }
 

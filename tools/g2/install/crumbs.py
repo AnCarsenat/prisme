@@ -76,6 +76,7 @@ STEPS = {
     16: "boot menu running",
     17: "boot menu shown",
     18: "dry run (5 held): HP's image loaded, the jump NOT taken, USB loading mode instead",
+    19: "a USB loading mode asked for before the reset (reboot -s: SRC_GPR9 0x20, GPR10 bit 28) that the ROM did not give: USB loading mode",
 }
 CHOICES = {0: "(none yet)", 1: "HP (no key, or not exactly one of 1..5)", 2: "HP once 1 is up",
            3: "USB loading mode (2)", 4: "boot menu (3)", 6: "boot menu (--menu-on-reset)",

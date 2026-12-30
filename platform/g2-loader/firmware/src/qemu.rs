@@ -65,6 +65,21 @@ pub fn hp_once_preset() {
     }
 }
 
+/// Mailbox flag 0x800 stands for a USB loading mode asked for before the reset (`reboot -s`:
+/// `SRC_GPR9` = 0x20, `SRC_GPR10` bit 28; QEMU's own reset clears them, so the test build writes
+/// them at start).
+pub fn usb_request_preset() {
+    if mb(0) == u32::from_le_bytes(*b"KEYS") && mb(4) & 0x800 != 0 {
+        use prisme_g2_loader::regs::{GPR10_BMODE, GPR9_SERIAL_DOWNLOADER, SRC_GPR10, SRC_GPR9};
+        // SAFETY: QEMU's SRC_GPR9/GPR10; test builds only.
+        unsafe {
+            write_volatile(SRC_GPR9 as usize as *mut u32, GPR9_SERIAL_DOWNLOADER);
+            let v = read_volatile(SRC_GPR10 as usize as *const u32);
+            write_volatile(SRC_GPR10 as usize as *mut u32, v | GPR10_BMODE);
+        }
+    }
+}
+
 /// QEMU models no MMDC: mailbox flag 0x400 stands for "the DRAM controller is set up" (a warm reset
 /// after Linux).
 pub fn mmdc_live() -> bool {

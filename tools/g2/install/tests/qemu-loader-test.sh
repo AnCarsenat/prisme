@@ -492,6 +492,26 @@ secondary wR "--hp-start rom, the DRAM controller set up:" && [ "$g9" = 0x000000
     ok "  SRC_GPR9 cleared for the ROM's secondary boot; the trail's entry event $(tw wR 4) (SRSR 1, the DRAM controller set up)" ||
     bad "wR: GPR9 $g9, entry event $(tw wR 4)"
 
+echo "== reboot -s that the ROM did not give: its request still in SRC_GPR9/GPR10 at a NAND boot"
+# qemu.rs flag 0x800 stands for SRC_GPR9 = 0x20 and SRC_GPR10 bit 28 at entry (pr1sme-reboot-usb's
+# request; QEMU's reset clears them), 0x400 for the DRAM controller Linux left set up. Until this
+# version the loader went on to HP (no key) over that DRAM set-up: a hang, nothing on USB.
+run uA "$D/iA.chip" "$D/iA/loader.img" $NONE 0 $((0x800 | 0x400))
+usb uA "no key, a USB loading mode asked for before the reset" &&
+    [ "$(tlast uA 1)" = "$(step 19)" ] && [ "$(tpages uA)" = 0 ] && ! console uA | grep -q "FAKE-HP\|self-test" &&
+    ok "  answered at once (the trail: step 19, then the USB loading mode's step), no NAND read, never HP" ||
+    { bad "uA: trail $(tlast uA 1) $(tlast uA) pages $(tpages uA)"; console uA; }
+run uR "$D/iR.chip" "$D/iR/loader.img" $NONE 0 $((0x800 | 0x400))
+usb uR "--hp-start rom, a USB loading mode asked for before the reset (not the ROM's secondary boot)"
+run uK "$D/iA.chip" "$D/iA/loader.img" "$K3" 0 $((0x800))
+usb uK "3 held, a USB loading mode asked for before the reset (the request first, not the menu)" &&
+    [ "$(tlast uK 1)" = "$(step 19)" ] && ok "  step 19 before the USB loading mode" || bad "uK: trail $(tlast uK 1)"
+# Only the two together: GPR9 0x20 alone (bit 28 clear) is not a request; the "HP once" marker
+# (flag 8) with bit 28 clear still gives HP.
+run uH "$D/iA.chip" "$D/iA/loader.img" $NONE 0 8
+console uH | grep -q "HP once" && console uH | grep -q "FAKE-HP: .* sum=$(sum A fw1)" && ! console uH | grep -q "asked for before" &&
+    ok "the \"HP once\" marker in SRC_GPR9 (bit 28 clear): HP, no USB loading mode" || { bad "uH"; console uH; }
+
 echo "== the trail in the on-chip RAM (install-design §9.9)"
 # f2 ended in the USB loading mode: its trail holds the magic, its pages, and the step last.
 [ "$(tw f2 0)" = 0x52543150 ] && [ "$(tlast f2)" = "$(step 3)" ] && [ "$(tpages f2)" -ge 1 ] && [ "$(tw f2 4)" = 0xb0000001 ] &&

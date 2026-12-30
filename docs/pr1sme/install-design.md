@@ -1088,6 +1088,52 @@ controller was still set up) would have hung the same way; it never ran (the loa
 
 Sizes: production 18 356 of 18 432 bytes, RAM-test 18 160.
 
+### 9.11 `reboot -s` and the USB loading mode: what the loader does when the ROM did not
+
+**The report** (2026-12-30): `reboot -s` from Pr1sme (and Settings > USB loading mode) disconnected
+the USB gadget, `15a2:0080` never came, 2 + RESET needed; twice, with the a149646 kit and the HP
+restore kit (both with #101's kernel).
+
+**What it is not: #101's kernel change.** `pr1sme-reboot-usb`'s "usb" path is the same as #70's
+(three writes: GPR9 = 0x20, GPR10 |= bit 28, SCR |= warm_rst_enable); #101 changed only the other
+restarts. `tools/image/tests/reboot-usb-host-test.sh` compiles the driver from the patch and
+checks every write of every restart (the "usb" checks pass on #70's patch too); the QEMU image test
+(`tools/image/run-qemu.sh`) still sees the three registers set. The computer's USB log (its kernel
+journal, 2026-12-27..30) is consistent with this: a disconnect of the Linux gadget at 14:11 on
+2026-12-30 with the **9debca0 kit (before #101)** was followed by nothing for hours, as at 17:08
+with the #101 kit; that log shows no case where a Pr1sme gadget disconnect was followed within
+seconds by `15a2:0080`, except one (17:33:02, same second) that may as well be 2 + RESET. (What the
+owner did at each disconnect is not in the log.)
+
+**What changed on the calculator at that time:** #101's loader was installed (13:30). The loader
+runs only if the ROM boots the NAND, which it should not with GPR10 bit 28 set after a warm reset
+(the loader's own USB loading mode proves the ROM honours it after the loader's warm reset). But if
+the ROM did boot the NAND after Linux's reset, every loader since #99 continues to HP's start over
+the DRAM set-up Linux left (#101: HP's DCD over it; #99: a cold reset first, §9.10): a hang, the
+screen as it was, nothing on USB, exactly the report. (#96..#98's loaders failed before HP's start
+and fell back to the USB loading mode: any restart then "worked".) **Cause: not proven**;
+confidence low-medium that the ROM boots the NAND after Linux's restart. Why the ROM would ignore
+the request after Linux's reset but not after the loader's is not known (the difference is the
+state Linux leaves: the DRAM controller set up and in use, the USB controller and PHY, the clocks).
+
+**The change**: at entry (after the trail's entry event, before the secondary-boot flag, the "HP
+once" marker and the keys), the first stage checks for **`SRC_GPR9` = 0x20 with `SRC_GPR10` bit 28**
+(written only by `pr1sme-reboot-usb` on "usb" and by the loader's own USB loading mode; a power-on
+reset clears both, the menu's HP OS, the ROM's secondary boot and every other Linux restart clear
+bit 28) and answers it: step 19 in the breadcrumb and the trail, then the USB loading mode (the same
+warm reset as 2 + RESET's), no NAND read. Not in the RAM-test build (it is started by the serial
+downloader, whose request is still in the registers). No guard against a second time: the loader's
+warm reset is the one 2 + RESET makes, which always gave the serial downloader; were the ROM to boot
+the NAND again, RESET (a power-on reset) ends it. 36 bytes; 18 380 of 18 432. QEMU (`qemu-loader-
+test.sh`, flag 0x800): no key, `--hp-start rom`, and 3 held all give the USB loading mode with step 19
+before it and no page read; the "HP once" marker (bit 28 clear) still gives HP.
+
+**What the next device test tells** (docs/GUIDE.md): before installing, a failing `reboot -s`, 2 +
+RESET and `read-crumbs.sh --trail`: the previous trail's entry event (#101's loader writes it first)
+says whether the ROM ran the loader after Linux, with SRSR and GPR10 bit 28. A trail without it =
+the chip never restarted, and this change cannot help (next suspect: Linux's warm reset not
+completing, e.g. `SRC_SCR` warm_rst_bypass_count turning it into the cold one, §9.10).
+
 ## 10. Pr1sme only on the NAND, and the fast way back to HP OS (owner's decision, 2026-12-30)
 
 **The facts.** HP's own memory screen on the owner's G2: **459.28 MB of storage** (and 246.22 MB
