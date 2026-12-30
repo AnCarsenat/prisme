@@ -15,12 +15,17 @@
 //! The filesystem is the session's shared [`prisme_fs::SharedFs`]: in memory for now
 //! (simulator, tests), the device's real Linux filesystem later. ↑↓ recall earlier commands; Esc clears the line, or leaves the
 //! shell when it is empty.
+//!
+//! Both shells keep what went off the screen (the built-in one its last [`MAX_LINES`] lines, the
+//! terminal its last 1000 rows) and scroll back through it with a drag or Shift+↑↓: see
+//! [`scroll`].
 
 #![no_std]
 
 extern crate alloc;
 
 mod real;
+pub mod scroll;
 pub mod term;
 
 pub use real::{toolbox as terminal_toolbox, RealShell};
@@ -41,6 +46,7 @@ use prisme_cas::Cas;
 use prisme_fs::{Fs, SharedFs};
 use prisme_python::{Python, Services};
 use prisme_ui::procs::{SharedProcs, LAUNCHER_PID};
+use scroll::{Scrollback, View};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -53,7 +59,8 @@ pub enum Kind {
 const COLS: usize = ((prisme_ui::WIDTH_I - 12) / prisme_ui::font::MONO_W) as usize;
 const LINE: i32 = prisme_ui::font::ROW;
 const INPUT_Y: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - prisme_ui::font::ROW - 2;
-const MAX_LINES: usize = 300;
+/// Lines kept, on the screen and above it.
+pub const MAX_LINES: usize = 1000;
 const HOME: &str = "/home/user";
 const USER: &str = "user";
 
@@ -74,7 +81,9 @@ const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Au
 
 pub struct Shell {
     input: TextInput,
-    lines: Vec<(Kind, String)>,
+    lines: Scrollback<(Kind, String)>,
+    /// How far back the screen looks.
+    view: View,
     history: Vec<String>,
     recall: Option<usize>,
     fs: SharedFs,
@@ -157,7 +166,8 @@ impl Shell {
     pub fn with_fs(fs: SharedFs) -> Self {
         let mut s = Self {
             input: TextInput::new(),
-            lines: Vec::new(),
+            lines: Scrollback::new(MAX_LINES),
+            view: View::new(),
             history: Vec::new(),
             recall: None,
             fs,
@@ -178,9 +188,14 @@ impl Shell {
         self
     }
 
-    /// Everything on screen, oldest first.
-    pub fn lines(&self) -> &[(Kind, String)] {
+    /// Everything on screen and above it, oldest first.
+    pub fn lines(&self) -> &Scrollback<(Kind, String)> {
         &self.lines
+    }
+
+    /// Lines the view is scrolled back (0: at the bottom).
+    pub fn scrolled_back(&self) -> usize {
+        self.view.back()
     }
 
     pub fn cwd(&self) -> &str {
@@ -213,9 +228,17 @@ impl Shell {
                 self.lines.push((kind, chunk.iter().collect()));
             }
         }
-        if self.lines.len() > MAX_LINES {
-            self.lines.drain(..self.lines.len() - MAX_LINES);
-        }
+        self.view.bottom(); // new output: the live view
+    }
+
+    /// Text rows above the entry line.
+    fn rows() -> usize {
+        ((INPUT_Y - 4 - CONTENT.top_left.y) / LINE) as usize
+    }
+
+    /// Furthest back the view goes: the oldest line at the top.
+    fn max_back(&self) -> usize {
+        self.lines.len().saturating_sub(Self::rows())
     }
 
     /// Absolute, normalised path for `p` relative to the working directory.
@@ -302,6 +325,7 @@ impl Shell {
 
     /// Run one command line, as if typed and submitted.
     pub fn run(&mut self, line: &str, sys: &mut System) -> AppAction {
+        self.view.bottom();
         if self.py.is_some() && Self::python_blocked(sys) {
             // The exam started with the >>> prompt open: Python ends, its variables with it.
             self.py = None;
@@ -659,7 +683,12 @@ impl App for Shell {
 
     fn clear(&mut self, _: &mut System) -> bool {
         self.lines.clear();
+        self.view.bottom();
         true
+    }
+
+    fn title(&self, _: &System) -> String {
+        scroll::title("Shell", self.view.back())
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {
@@ -667,16 +696,37 @@ impl App for Shell {
     }
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
-        // A tap on the entry line puts the cursor where it lands.
-        if let Event::Touch { x, y, phase: prisme_hal::TouchPhase::Up } = ev {
-            let bottom = CONTENT.top_left.y + CONTENT.size.height as i32;
-            if (INPUT_Y - 2..bottom).contains(&(y as i32)) {
-                let prompt = self.prompt();
-                prisme_ui::input::tap_code_line(&mut self.input, &prompt, x as i32);
+        // A drag scrolls through the output; a tap on the entry line puts the cursor where it
+        // lands (and goes back to the bottom).
+        if let Event::Touch { x, y, phase } = ev {
+            return match self.view.touch(x, y, phase, LINE, self.max_back()) {
+                scroll::Touch::Moved => AppAction::Redraw,
+                scroll::Touch::None => AppAction::None,
+                scroll::Touch::Tap(x, y) => {
+                    let bottom = CONTENT.top_left.y + CONTENT.size.height as i32;
+                    if (INPUT_Y - 2..bottom).contains(&y) {
+                        self.view.bottom();
+                        let prompt = self.prompt();
+                        prisme_ui::input::tap_code_line(&mut self.input, &prompt, x);
+                        AppAction::Redraw
+                    } else {
+                        AppAction::None
+                    }
+                }
+            };
+        }
+        let Event::Key { key, pressed: true } = ev else { return AppAction::None };
+        // Scrolling back: Shift+↑↓, then ↑↓ ←→ while scrolled; Esc goes back to the bottom.
+        if !matches!(key, Key::Shift | Key::Alpha) {
+            let page = Self::rows().saturating_sub(1);
+            if let Some(n) = scroll::key_step(key, self.input.shift, self.view.scrolled(), page) {
+                self.input.shift = false;
+                return if self.view.by(n, self.max_back()) { AppAction::Redraw } else { AppAction::None };
+            }
+            if self.view.bottom() && key == Key::Esc {
                 return AppAction::Redraw;
             }
         }
-        let Event::Key { key, pressed: true } = ev else { return AppAction::None };
         match key {
             Key::Up | Key::Down => return self.recall(key),
             // Esc at an empty >>> prompt leaves Python, back to the shell.
@@ -722,6 +772,7 @@ impl App for Shell {
     }
 
     fn insert(&mut self, text: &str) -> Option<AppAction> {
+        self.view.bottom();
         self.input.type_text(text);
         Some(AppAction::Redraw)
     }
@@ -729,9 +780,10 @@ impl App for Shell {
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
         let t = sys.theme;
         let _ = fb.clear(t.paper);
-        let rows = ((INPUT_Y - 4 - CONTENT.top_left.y) / LINE) as usize;
-        let start = self.lines.len().saturating_sub(rows);
-        for (k, (kind, line)) in self.lines[start..].iter().enumerate() {
+        let rows = Self::rows();
+        let back = self.view.back().min(self.max_back());
+        let start = self.lines.len().saturating_sub(rows + back);
+        for (k, (kind, line)) in self.lines.iter().skip(start).take(rows).enumerate() {
             let color = match kind {
                 Kind::Command => t.muted,
                 Kind::Output => t.ink,
