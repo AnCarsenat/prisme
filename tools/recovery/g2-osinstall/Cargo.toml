@@ -1,0 +1,18 @@
+[package]
+name = "prisme-g2-nandosinstall"
+description = "Pr1sme in the NAND of an HP Prime G2, the calculator's side: writes and erases Pr1sme's region (blocks 3840..4095 only, never a bad block, each block erased, programmed raw and read back)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+libc = "0.2.191"
+prisme-g2-backup = { path = "../../g2/backup" }
+prisme-g2-loader = { path = "../../../platform/g2-loader" }
+
+[[bin]]
+name = "pr1sme-osinstall"
+path = "src/bin/pr1sme-osinstall.rs"

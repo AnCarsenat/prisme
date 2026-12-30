@@ -273,6 +273,10 @@ pub mod step {
     pub const MENU_SHOWN: u32 = 17;
     /// 5 held: HP's image loaded, the jump not taken (USB loading mode instead).
     pub const DRY_RUN: u32 = 18;
+    /// The menu's "Pr1sme": reading the NAND region (install-design §10).
+    pub const OS_LOAD: u32 = 19;
+    /// Every part loaded and checked: jumping to U-Boot.
+    pub const OS_JUMP: u32 = 20;
 }
 
 /// Records one breadcrumb word.

@@ -13,3 +13,4 @@ publish = false
 [dev-dependencies]
 prisme-g2-layout = { path = "../../tools/g2/layout" }
 png = { workspace = true }
+prisme-g2-backup = { path = "../../tools/g2/backup" }

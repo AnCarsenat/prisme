@@ -7,7 +7,10 @@
 //!   └─> _start (SVC, IRQ/FIQ masked, own stack in DRAM, .bss zeroed, own exception vectors)
 //!       the picture (prisme_g2_loader::menu) in the framebuffer, the display on, then the keys:
 //!       ├─ HP OS ──────────> "HP once" in SRC_GPR9, a cold reset (the first stage then starts HP)
-//!       ├─ Pr1sme, USB ────> USB loading mode (GPR9/GPR10, warm reset)
+//!       ├─ Pr1sme ─────────> Pr1sme from the NAND region (install-design §10): the header, every
+//!       │                    part loaded into DRAM and its SHA-256 checked, then U-Boot (as after a
+//!       │                    RAM boot); no Pr1sme there or any failure: USB loading mode
+//!       ├─ USB ────────────> USB loading mode (GPR9/GPR10, warm reset)
 //!       └─ Power off ──────> SNVS_LPCR DP_EN | TOP (still on, on USB power: says so, stays)
 //! ```
 //!
@@ -33,8 +36,12 @@ mod qemu;
 use core::arch::global_asm;
 
 use hw::step;
+use prisme_g2_loader::boot::Reader;
+use prisme_g2_loader::config::{self, Config};
 use prisme_g2_loader::keys;
 use prisme_g2_loader::menu::{self, Entry, Event, Menu};
+use prisme_g2_loader::osimage;
+use prisme_g2_loader::page::DATA;
 
 global_asm!(
     ".section .text._start",
@@ -78,8 +85,113 @@ global_asm!(
     "3:  b     3b",
 );
 
+// menu_jump(entry): U-Boot's entry in the ROM's CPU state, as the first stage's p1ld_jump: IRQ/FIQ
+// masked, SVC (the menu runs in it), MMU and data cache off (never turned on), instruction cache
+// and branch predictor invalidated (U-Boot was just written to DRAM), r0-r3 zero.
+global_asm!(
+    ".section .text.menu_jump",
+    ".global menu_jump",
+    "menu_jump:",
+    "    mov   r4, r0",
+    "    cpsid if",
+    "    mov   r0, #0",
+    "    dsb",
+    "    mcr   p15, 0, r0, c7, c5, 0", // ICIALLU
+    "    mcr   p15, 0, r0, c7, c5, 6", // BPIALL
+    "    dsb",
+    "    isb",
+    "    mov   r1, #0",
+    "    mov   r2, #0",
+    "    mov   r3, #0",
+    "    bx    r4",
+    "    bx    r4",
+);
+
 extern "C" {
     static menu_vectors: u8;
+    fn menu_jump(entry: u32) -> !;
+}
+
+/// The first stage's image in the on-chip RAM (its configuration block: HP's FCB layout, which the
+/// NAND region is written with). The first stage loaded this menu and is still there.
+const FIRST_STAGE: usize = 0x0090_7000;
+
+/// The first stage's configuration block, as it left it.
+fn first_stage_config() -> Result<Config, config::ConfigError> {
+    // SAFETY: the first stage's first page in the on-chip RAM (read only; nothing of the menu lives
+    // there). A menu started on its own (a RAM test) finds no valid block: refused.
+    let own: &[u8; DATA] = unsafe { &*(FIRST_STAGE as *const [u8; DATA]) };
+    Config::decode(&own[config::OFFSET..config::OFFSET + config::LEN])
+}
+
+/// The loading screen's bar, redrawn when it moves by a pixel or more.
+struct Bar<'a> {
+    fb: &'a mut [u32],
+    last: u32,
+}
+
+impl osimage::Progress for Bar<'_> {
+    fn step(&mut self, done: u32, total: u32) {
+        let w = if total == 0 { 0 } else { done * menu::BAR_W as u32 / total.max(1) };
+        if w != self.last || done == total {
+            self.last = w;
+            menu::render_progress(self.fb, done, total);
+        }
+    }
+}
+
+/// Reads the region: the header, then every part into DRAM, each checked. U-Boot's entry, or the
+/// breadcrumb's error code (`osimage::OsError::code`; 0x90 no configuration from the first stage,
+/// 0x91 its layout unusable, 0x2x the NAND controller).
+fn os_load(fb: &mut [u32]) -> Result<u32, u32> {
+    let cfg = first_stage_config().map_err(|_| 0x90u32)?;
+    let mut nand = platform::nand()?;
+    let Some(mut r) = Reader::new(&cfg) else {
+        platform::end(&mut nand);
+        return Err(0x91);
+    };
+    let mut bar = Bar { fb, last: u32::MAX };
+    let res = osimage::find_header(&mut r, &mut nand)
+        .and_then(|h| osimage::load(&h, &mut r, &mut nand, &mut hw::SocBus, &mut bar));
+    platform::end(&mut nand);
+    res.map_err(osimage::OsError::code)
+}
+
+/// The menu's "Pr1sme": from the NAND region, else (nothing installed, or any failure) the USB
+/// loading mode, the reason on the screen for a few seconds and in the breadcrumb. Never returns.
+fn os_boot(fb: &mut [u32]) -> ! {
+    hw::crumb_step(step::OS_LOAD);
+    platform::log("P1LD: menu: Pr1sme from the NAND\n");
+    menu::render_loading(fb);
+    match os_load(fb) {
+        Ok(entry) => {
+            hw::crumb_step(step::OS_JUMP);
+            platform::log("P1LD: menu: Pr1sme loaded and checked, starting U-Boot\n");
+            // The hand-over U-Boot's board code looks for (osimage::UBOOT_HANDOVER).
+            hw::crumb(hw::crumb::GPR10_AT_ENTRY, osimage::UBOOT_HANDOVER[0]);
+            hw::crumb(hw::crumb::PREVIOUS, osimage::UBOOT_HANDOVER[1]);
+            // U-Boot moves itself over the framebuffer: the screen off until Linux drives it.
+            hw::display_off();
+            hw::mark(entry);
+            // SAFETY: U-Boot's image just loaded and checked (its SHA-256), its entry inside it
+            // (osimage::Header::check).
+            unsafe { menu_jump(entry) }
+        }
+        Err(code) => {
+            hw::crumb(hw::crumb::ERROR, code);
+            platform::log("P1LD: menu: Pr1sme not loaded from the NAND: USB loading mode\n");
+            let mut why = *b"Pr1sme not loaded: error 0x00000000";
+            for k in 0..8 {
+                let d = ((code >> (4 * (7 - k))) & 0xf) as u8;
+                why[27 + k] = if d < 10 { b'0' + d } else { b'a' + d - 10 };
+            }
+            menu::render_failed(fb, core::str::from_utf8(&why).unwrap_or("Pr1sme not loaded"));
+            hw::ms(if cfg!(feature = "qemu-test") { 10 } else { 4000 });
+            hw::crumb_step(step::USB);
+            hw::display_off();
+            hw::usb_mode()
+        }
+    }
 }
 
 #[no_mangle]
@@ -131,7 +243,8 @@ extern "C" fn menu_main() -> ! {
                         hw::display_off();
                         hw::hp_once_reset()
                     }
-                    Entry::Pr1sme | Entry::Usb => {
+                    Entry::Pr1sme => os_boot(fb),
+                    Entry::Usb => {
                         platform::log("P1LD: menu: USB loading mode\n");
                         hw::crumb_step(step::USB);
                         hw::display_off();
@@ -158,15 +271,24 @@ extern "C" fn menu_main() -> ! {
 mod platform {
     use prisme_g2_loader::keys::Matrix;
 
+    use crate::hw::{self, Gpmi};
+
     pub fn log(_: &str) {}
     pub fn keys() -> Matrix {
         crate::hw::keys_now().0
+    }
+    /// The NAND reader, as the first stage left the controller (it ran after the ROM's NAND boot).
+    pub fn nand() -> Result<Gpmi, u32> {
+        hw::gpmi_begin()
+    }
+    pub fn end(n: &mut Gpmi) {
+        n.end()
     }
 }
 
 #[cfg(feature = "qemu-test")]
 mod platform {
-    pub use crate::qemu::log;
+    pub use crate::qemu::{end, log, nand};
     pub fn keys() -> prisme_g2_loader::keys::Matrix {
         crate::qemu::keys().0
     }

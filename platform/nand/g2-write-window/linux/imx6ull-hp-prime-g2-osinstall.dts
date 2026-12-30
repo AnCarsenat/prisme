@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * HP Prime G2: the device tree of Pr1sme's OS install kit (install-design section 10: write or
+ * erase Pr1sme in the NAND region the owner's evidence cleared). It is the read-only backup kit's
+ * tree (imx6ull-hp-prime-g2-backup.dts, included unchanged: the NAND controller with zephray's
+ * pins, no nand-on-flash-bbt, the whole chip one read-only partition, /dev/mtd0) with exactly one
+ * addition: a second partition holding blocks 3840..4095 (bytes 0x1e000000..0x1fffffff, the top
+ * 32 MiB of the chip), writeable, /dev/mtd1.
+ *
+ * As in the install kit: every byte of the chip keeps a read-only view (mtd0, through which the
+ * tool reads everything back), and the only writeable view is the region. Under it, the kernel's
+ * CONFIG_PR1SME_NAND_WRITE_WINDOW (blocks 3840..4095 in this kit only: the window patch plus
+ * platform/nand/g2-write-window/linux/osinstall) refuses any erase or program outside the region
+ * whatever partition it comes through, never erases a block Linux's table calls bad, and the GPMI
+ * driver keeps the chip's write-protect pin asserted except during an erase or program of the
+ * region. tools/g2/check.sh refuses the kit unless all of this holds.
+ */
+
+#include "imx6ull-hp-prime-g2-backup.dts"
+
+/ {
+	model = "HP Prime G2 (Pr1sme OS install, blocks 3840..4095 only)";
+};
+
+&gpmi {
+	partitions {
+		/*
+		 * Blocks 3840..4095, Pr1sme's region: the only writeable partition (not named
+		 * "partition@...": the whole chip's node in the included tree is partition@0).
+		 */
+		partition-os@1e000000 {
+			label = "pr1sme-os";
+			reg = <0x1e000000 0x2000000>;
+		};
+	};
+};
