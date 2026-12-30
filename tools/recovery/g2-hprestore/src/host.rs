@@ -199,13 +199,27 @@ pub fn decide(
     }
     let count = |a: Action| plan.iter().filter(|(_, x)| *x == a).count();
     let bad: Vec<u32> = plan.iter().filter(|(_, a)| *a == Action::Bad).map(|(b, _)| *b).collect();
-    text.push_str(&format!(
-        "  blocks {first}..{last}: {} already the backup's, {} to erase, {} to write, {} bad (never written: {bad:?})\n",
-        count(Action::Same),
-        count(Action::Erase),
-        count(Action::Write),
-        count(Action::Bad),
-    ));
+    match mode {
+        Mode::Restore => text.push_str(&format!(
+            "  blocks {first}..{last}: {} already the backup's (left alone), {} to erase (the backup's is erased), \
+             {} to write, {} bad (never written: {bad:?})\n",
+            count(Action::Same),
+            count(Action::Erase),
+            count(Action::Write),
+            count(Action::Bad),
+        )),
+        // The proof rewrites blocks that are ALL already the backup's (checked above): say so, and
+        // how (an erased one is erased again, a written one written again), not "0 already".
+        Mode::Proof(..) => text.push_str(&format!(
+            "  blocks {first}..{last}: ALL {} good blocks already hold the backup's bytes (checked on the calculator); \
+             the proof rewrites them identically: {} erased again (erased in the backup and now), {} written again \
+             (the same bytes); {} bad (never written: {bad:?})\n",
+            count(Action::Erase) + count(Action::Write),
+            count(Action::Erase),
+            count(Action::Write),
+            count(Action::Bad),
+        )),
+    }
     let new_bad: Vec<u32> =
         bad_now.iter().copied().filter(|k| (first..=last).contains(k) && !b.records[*k as usize].bad).collect();
     if !new_bad.is_empty() {
@@ -219,6 +233,27 @@ pub fn decide(
         text.push_str(&format!("  NOTE  blocks with unreadable pages now (rewritten): {unreadable:?}\n"));
     }
     Ok((plan, text))
+}
+
+/// One line per block of the plan: its action, the calculator's SHA-256 now and the backup's (the
+/// plan log, so every decision can be checked afterwards).
+pub fn plan_listing(mode: Mode, b: &Backup, now: &[String], plan: &[(u32, Action)]) -> String {
+    let ff = erased_hash(&b.geo);
+    let mut out = String::from("block\taction\tnow_sha256\tbackup_sha256\tnow_erased\tbackup_erased\n");
+    for (block, act) in plan {
+        let n = &now[(block - WINDOW_FIRST) as usize];
+        let w = b.hash(*block).unwrap_or("unusable");
+        let name = match (mode, act) {
+            (_, Action::Bad) => "bad",
+            (_, Action::Same) => "same",
+            (Mode::Proof(..), Action::Erase) => "same-erase-again",
+            (Mode::Proof(..), Action::Write) => "same-write-again",
+            (Mode::Restore, Action::Erase) => "erase",
+            (Mode::Restore, Action::Write) => "write",
+        };
+        out.push_str(&format!("{block}\t{name}\t{n}\t{w}\t{}\t{}\n", u8::from(*n == ff), u8::from(w == ff)));
+    }
+    out
 }
 
 /// A conversation with `pr1sme-hprestore`.
@@ -396,6 +431,8 @@ pub fn run<L: Link + ?Sized>(
     ));
     let (plan, text) = decide(mode, b, &now, bad_now, allow_unknown)?;
     out.text.push_str(&text);
+    out.log.push_str("\n== the plan, per block\n");
+    out.log.push_str(&plan_listing(mode, b, &now, &plan));
     let todo: Vec<(u32, Action)> =
         plan.iter().copied().filter(|(_, a)| matches!(a, Action::Erase | Action::Write)).collect();
     if !confirmed {

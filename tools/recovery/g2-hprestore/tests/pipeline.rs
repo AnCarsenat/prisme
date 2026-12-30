@@ -132,3 +132,35 @@ fn another_calculators_backup_is_refused() {
     assert!(e.unwrap_err().contains("this calculator's backup"));
     assert!(flash.erases.is_empty());
 }
+
+/// The owner's first proof on the calculator (2026-12-30, `--prove 2100..2300`): a range erased in
+/// the backup. The plan must say every block is already the backup's (they were: erased now too)
+/// and list each with its hashes; a range where the calculator holds anything else, even one spare
+/// byte of one page (HP's data, or its metadata alone), must be refused with nothing erased.
+#[test]
+fn a_proof_over_blocks_erased_in_the_backup_says_so_and_refuses_any_difference() {
+    let t = tmp("proof-erased");
+    let chip = synth_backup(&t.0, &geo(), &[4, 5, 6, 7, 10], &[], 5).unwrap();
+    let b = Backup::open(&t.0, geo()).unwrap();
+    let (r, flash) = with_calculator(&chip, &[], |s, bad| run(s, &b, Mode::Proof(40, 50), &bad, false, true).unwrap());
+    assert!(r.ok, "{}", r.text);
+    assert!(r.text.contains("ALL 11 good blocks already hold the backup's bytes"), "{}", r.text);
+    assert!(r.text.contains("11 erased again"), "{}", r.text);
+    assert!(!r.text.contains("0 already"), "{}", r.text);
+    let erased = prisme_g2_hprestore::host::erased_hash(&geo());
+    for k in 40..=50 {
+        assert!(r.log.contains(&format!("{k}\tsame-erase-again\t{erased}\t{erased}\t1\t1\n")), "{k}: {}", r.log);
+    }
+    assert_eq!(flash.erases, (40..=50).collect::<Vec<_>>());
+    // The calculator holds data in one block of the range (HP wrote there), or only one spare byte:
+    // refused, nothing erased.
+    let rb = geo().raw_block();
+    for (block, at) in [(45usize, 100usize), (50, 63 * 2112 + 2048 + 5)] {
+        let mut now = chip.clone();
+        now[block * rb + at] = 0x00;
+        let (e, flash) = with_calculator(&now, &[], |s, bad| run(s, &b, Mode::Proof(40, 50), &bad, false, true));
+        let e = e.unwrap_err();
+        assert!(e.contains("HP has written there") && e.contains(&block.to_string()), "{e}");
+        assert!(flash.erases.is_empty() && flash.programs.is_empty());
+    }
+}
