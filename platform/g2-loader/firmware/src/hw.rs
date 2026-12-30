@@ -41,7 +41,6 @@ pub enum Reg {
     KppKpcr,
     KppKddr,
     KppKpdr,
-    GpmiCtrl0,
     GpmiCtrl0Clr,
     GpmiTiming0,
     GpmiTiming1,
@@ -49,7 +48,14 @@ pub enum Reg {
     GpmiCtrl1Clr,
     GpmiEccctrlSet,
     GpmiEccctrlClr,
-    GpmiData,
+    /// The APBH-DMA, for the NAND reader (`prisme_g2_loader::gpmi`): channel 0's clock gate,
+    /// completion and error bits, reset, next descriptor and semaphore.
+    DmaGateClr,
+    DmaIrqClr,
+    DmaErrClr,
+    DmaReset,
+    DmaNext,
+    DmaSema,
     SrcScr,
     /// Breadcrumb word `i` (`regs::CRUMB_GPRS`: SRC_GPR3..SRC_GPR8).
     Crumb(usize),
@@ -109,7 +115,6 @@ impl Reg {
             Reg::KppKpcr => regs::KPP_KPCR,
             Reg::KppKddr => regs::KPP_KDDR,
             Reg::KppKpdr => regs::KPP_KPDR,
-            Reg::GpmiCtrl0 => regs::GPMI_CTRL0,
             Reg::GpmiCtrl0Clr => regs::GPMI_CTRL0_CLR,
             Reg::GpmiTiming0 => regs::GPMI_TIMING0,
             Reg::GpmiTiming1 => regs::GPMI_TIMING1,
@@ -117,7 +122,12 @@ impl Reg {
             Reg::GpmiCtrl1Clr => regs::GPMI_CTRL1_CLR,
             Reg::GpmiEccctrlSet => regs::GPMI_ECCCTRL_SET,
             Reg::GpmiEccctrlClr => regs::GPMI_ECCCTRL_CLR,
-            Reg::GpmiData => regs::GPMI_DATA,
+            Reg::DmaGateClr => regs::APBH_CTRL0_CLR,
+            Reg::DmaIrqClr => regs::APBH_CTRL1_CLR,
+            Reg::DmaErrClr => regs::APBH_CTRL2_CLR,
+            Reg::DmaReset => regs::APBH_CHANNEL_CTRL_SET,
+            Reg::DmaNext => regs::APBH_CH0_NXTCMDAR,
+            Reg::DmaSema => regs::APBH_CH0_SEMA,
             Reg::SrcScr => regs::SRC_SCR,
             Reg::Crumb(i) => regs::CRUMB_GPRS[i],
             Reg::CcmCcgr0 => regs::CCM_CCGR0,
@@ -316,9 +326,18 @@ pub fn mark(v: u32) {
     trail_w(trail::COUNT, n + 1);
 }
 
-/// At entry: the previous start's trail (if it holds the magic) copied to `trail::PREV`, then a
-/// new, empty trail.
-pub fn trail_begin() {
+/// Called by `_start` right after the swap fix, before `.bss` is zeroed (it uses no static): the
+/// trail begun, its first event the entry ([`entry_event`]), so that a start which stops anywhere
+/// after the ROM's hand-over leaves a mark (install-design §9.10).
+#[no_mangle]
+extern "C" fn p1ld_trail_start() {
+    trail_begin();
+    mark(trail::entry_event(r32(regs::SRC_SRSR), r32(regs::SRC_GPR10), mmdc_live()));
+}
+
+/// At entry (from `_start`): the previous start's trail (if it holds the magic) copied to
+/// `trail::PREV`, then a new, empty trail.
+fn trail_begin() {
     if r32(trail::BASE) == trail::MAGIC {
         for k in 0..trail::WORDS as u32 {
             trail_w(trail::PREV + 4 * k, r32(trail::BASE + 4 * k));
@@ -470,17 +489,30 @@ impl Regs for Hw {
     fn wr(&mut self, w: W, v: u32) {
         mark(w.addr());
         match w {
-            W::Ctrl0 => w32(Reg::GpmiCtrl0, v),
             W::Ctrl1Set => w32(Reg::GpmiCtrl1Set, v),
             W::Ctrl1Clr => w32(Reg::GpmiCtrl1Clr, v),
             W::EccctrlSet => w32(Reg::GpmiEccctrlSet, v),
             W::EccctrlClr => w32(Reg::GpmiEccctrlClr, v),
-            W::Data => w32(Reg::GpmiData, v),
+            W::DmaGateClr => w32(Reg::DmaGateClr, v & reader::CH0),
+            W::DmaIrqClr => w32(Reg::DmaIrqClr, v),
+            W::DmaErrClr => w32(Reg::DmaErrClr, v),
+            W::DmaReset => w32(Reg::DmaReset, v & reader::CH0_RESET),
+            W::DmaNext => w32(Reg::DmaNext, v),
+            W::DmaSema => w32(Reg::DmaSema, v),
         }
+    }
+
+    fn barrier(&mut self) {
+        // SAFETY: a barrier (the descriptors in memory before the DMA starts, its writes after).
+        unsafe { core::arch::asm!("dsb", options(nostack)) };
     }
 
     fn mark(&mut self, v: u32) {
         mark(v);
+    }
+
+    fn seen(&mut self, v: u32) {
+        trail_w(trail::SEEN, v);
     }
 
     fn progress(&mut self, bytes: u32) {
@@ -596,24 +628,6 @@ pub fn gpmi_debug() -> (u32, u32) {
     }
     mark(regs::GPMI_DEBUG2);
     (r32(regs::GPMI_DEBUG2), r32(regs::GPMI_DEBUG3))
-}
-
-/// 4 + RESET: the ROM's GPMI set-up as the loader finds it (nothing of the GPMI, the APBH-DMA or
-/// their clocks has been touched yet), into `SRC_GPR3..8` (`evidence::gpmi_facts`): reads only,
-/// of the GPMI and the APBH only if their clocks are on, of the GPMI's other registers only if
-/// its CTRL0 says it is out of reset (CTRL0 is read first); each address marked in the trail
-/// first. Then the caller's USB loading mode.
-pub fn gpmi_facts() {
-    // CTRL0 first (reader::running): the GPMI's and the APBH's registers only if it is clocked
-    // and out of reset.
-    let on = reader::running(&mut Hw);
-    for (i, a) in regs::GPMI_FACTS.iter().enumerate() {
-        let read = on || *a == regs::CCM_CS2CDR;
-        if read {
-            mark(*a);
-        }
-        crumb(i, if read { r32(*a) } else { prisme_g2_loader::evidence::FACT_GATED });
-    }
 }
 
 /// The evidence of the GPMI and its clocks (the breadcrumb's words 1 and 4, `prisme_g2_loader::
@@ -741,23 +755,38 @@ pub fn take_secondary_flag() -> bool {
 }
 
 /// The menu's "HP OS": the "HP once" marker in `SRC_GPR9` (`SRC_GPR10` bits 28 and 30 clear, so
-/// the ROM ignores GPR9 and boots the NAND as at power-on), then a **cold** watchdog reset
-/// (`SRC_SCR` warm_rst_enable cleared): the DRAM controller Pr1sme's DCD set up goes back to its
-/// reset state, so HP's DCD later runs on a clean controller, never over Pr1sme's set-up.
+/// the ROM ignores GPR9 and boots the NAND as at power-on), then the watchdog's **warm** reset, as
+/// every reset of the loader's: the cold one (`SRC_SCR` warm_rst_enable cleared) did not restart
+/// the owner's G2 (install-design §9.10: Linux's restart, which is cold, left it hung with the
+/// screen as it was). HP's own restarts are warm too (the SCR's reset value), so HP's DCD runs
+/// over a DRAM controller already set up whenever HP restarts itself.
 pub fn hp_once_reset() -> ! {
     w32(Reg::SrcGpr9, regs::HP_ONCE);
     w32(Reg::SrcGpr10, r32(regs::SRC_GPR10) & !(regs::GPR10_BMODE | regs::GPR10_PERSIST_SECONDARY));
-    wdog_reset_as(0)
+    wdog_reset()
 }
 
 /// Whether the DRAM controller is set up (`MMDC_MDCTL` SDE_0; read only, and only with its clock
 /// on): the chip came from a warm reset after HP, Pr1sme or a DCD ran (Linux's `reboot`), not from
-/// a power-on or cold reset.
+/// a power-on reset. Recorded in the trail's entry event only.
 pub fn mmdc_live() -> bool {
+    // (QEMU models no MMDC: the test's stand-in.)
+    if cfg!(feature = "qemu-test") {
+        return platform_mmdc_live();
+    }
     r32(regs::CCM_CCGR3) & regs::CCGR3_MMDC_IPG != 0 && {
         mark(regs::MMDC_MDCTL);
         r32(regs::MMDC_MDCTL) & regs::MDCTL_SDE0 != 0
     }
+}
+
+#[cfg(feature = "qemu-test")]
+fn platform_mmdc_live() -> bool {
+    crate::qemu::mmdc_live()
+}
+#[cfg(not(feature = "qemu-test"))]
+fn platform_mmdc_live() -> bool {
+    false
 }
 
 /// The "HP once" marker at entry (the menu chose HP before this reset): cleared if set.
@@ -779,15 +808,11 @@ pub fn reset_reading(src: ResetSource) -> u32 {
     })
 }
 
-fn wdog_reset() -> ! {
-    wdog_reset_as(regs::SCR_WARM_RESET)
-}
-
-/// The watchdog's reset now, warm (`SRC_SCR` warm_rst_enable set: SRC_GPR9/10 and the DRAM
-/// controller kept) or cold (cleared: the DRAM controller back in its reset state).
+/// The watchdog's reset now, warm (`SRC_SCR` warm_rst_enable set: SRC_GPR3..10 kept; the only
+/// kind of reset the loader makes, install-design §9.10).
 #[inline(never)]
-fn wdog_reset_as(warm: u32) -> ! {
-    w32(Reg::SrcScr, (r32(regs::SRC_SCR) & !regs::SCR_WARM_RESET) | warm);
+fn wdog_reset() -> ! {
+    w32(Reg::SrcScr, r32(regs::SRC_SCR) | regs::SCR_WARM_RESET);
     loop {
         w16(Reg::Wdog1Wcr, regs::WCR_RESET_NOW);
         spin(100_000);

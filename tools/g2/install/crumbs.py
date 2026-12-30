@@ -107,8 +107,7 @@ OUTCOMES = {0: "not tried", 1: "the controller stayed busy at a command/address 
             6: "read: all ones (erased, or a bus that reads nothing)",
             7: "decodes, but not the page expected (not the loader's own; no IVT in HP's)",
             8: "outside the chip",
-            9: "the controller KEPT bytes in its FIFO after a command/address cycle (they would go out as the next "
-               "cycles and fill the FIFO): stopped there"}
+            9: "the APBH-DMA reported an ERROR on the page's chain"}
 KINDS = {1: "read", 2: "uncorrectable page", 3: "DBBT", 4: "out of range", 5: "image headers", 6: "DCD",
          7: "not the menu image the configuration names"}
 CHUNK = {0: "clean", 1: "corrected", 2: "erased", 3: "UNCORRECTABLE"}
@@ -282,8 +281,8 @@ def decode(crumbs, elf=None):
                        ENFC_SRC.get(c & 7, "?"), (c >> 3 & 7) + 1, (c >> 6 & 0x3f) + 1, c >> 12 & 0xff,
                        c >> 20 & 3, "GATED" if c >> 22 & 1 else "on"))
         if stalled:
-            out.append("stopped:    the first read stopped in the controller after %d bytes of the page's 2112%s" % (
-                err >> 12 & 0xfff, " (only 'no data' counts them)" if (err & 0xff) != 0x33 else ""))
+            out.append("stopped:    the first read's DMA chain stopped at descriptor %d (%s)" % (
+                err >> 12 & 0xfff, DESCS.get(err >> 12 & 0xfff, "?")))
             out.append("            GPMI_DEBUG2 0x%08x: main state %s, pin state %s, busy %d, UDMA state %d; BCH "
                        "handshake 0x%02x; RDN tap %d" % (
                            keys, MSM.get(keys >> 16 & 0xf, "?"), PSM.get(keys >> 20 & 7, "?"), keys >> 23 & 1,
@@ -291,10 +290,7 @@ def decode(crumbs, elf=None):
             out.append("            GPMI_DEBUG3 0x%08x: APB word counter %d, device word counter %d" % (
                 prev, prev >> 16, prev & 0xffff))
         elif 0x30 <= (err & 0xff) < 0x40:
-            sv = err >> 12 & 0xfff
-            out.append("raw page:   BCH blocks %s; bits it would correct: %d" % (
-                ", ".join(CHUNK[sv >> 2 * k & 3] for k in range(4)), sv >> 8 & 0xf))
-            out.append("            bytes 0xFF: ~%d/8 of the page, bytes 0x00: ~%d/8" % (err >> 24 & 0xf, err >> 28 & 0xf))
+            out.append("raw page:   bytes 0xFF: ~%d/8 of the page, bytes 0x00: ~%d/8" % (err >> 24 & 0xf, err >> 28 & 0xf))
             ivt = keys.to_bytes(4, "little")
             out.append("            where the IVT is: %s (an IVT header reads d1 00 20 41)" % " ".join("%02x" % b for b in ivt))
         out.append("GPMI:       CTRL0 31..24 0x%02x (SFTRST %d, CLKGATE %d, RUN %d), CTRL1 7..0 0x%02x; at the failure "
@@ -354,18 +350,34 @@ REG_NAMES = {0x01806000: "GPMI_CTRL0", 0x01806004: "GPMI_CTRL0_SET", 0x01806008:
              0x01806020: "GPMI_ECCCTRL", 0x01806024: "GPMI_ECCCTRL_SET", 0x01806028: "GPMI_ECCCTRL_CLR",
              0x01806060: "GPMI_CTRL1", 0x01806064: "GPMI_CTRL1_SET", 0x01806068: "GPMI_CTRL1_CLR",
              0x01806070: "GPMI_TIMING0", 0x01806080: "GPMI_TIMING1", 0x018060A0: "GPMI_DATA",
-             0x018060B0: "GPMI_STAT", 0x018060E0: "GPMI_DEBUG2", 0x01804000: "APBH_CTRL0",
+             0x018060B0: "GPMI_STAT", 0x018060E0: "GPMI_DEBUG2", 0x01804000: "APBH_CTRL0", 0x01804008: "APBH_CTRL0_CLR (channel 0's clock gate opened)",
+             0x01804010: "APBH_CTRL1", 0x01804018: "APBH_CTRL1_CLR", 0x01804020: "APBH_CTRL2",
+             0x01804028: "APBH_CTRL2_CLR", 0x01804030: "APBH_CHANNEL_CTRL", 0x01804034: "APBH_CHANNEL_CTRL_SET",
+             0x01804100: "APBH_CH0_CURCMDAR", 0x01804110: "APBH_CH0_NXTCMDAR", 0x01804140: "APBH_CH0_SEMA",
+             0x021B0000: "MMDC_MDCTL",
              0x020C402C: "CCM_CS2CDR", 0x020C4068: "CCM_CCGR0", 0x020C4078: "CCM_CCGR4"}
 WHAT = {"GPMI_CTRL0": "a command started, or a wait for it to end",
         "GPMI_STAT": "a wait on the controller's status (FIFO room or data, the chip's ready line)",
         "GPMI_DATA": "the data register (a command/address byte written, or the page's data read)",
-        "GPMI_CTRL1": "the controller's CTRL1 read (opening the reader)"}
+        "GPMI_CTRL1": "the controller's CTRL1 read (opening the reader)",
+        "APBH_CTRL1": "waiting for the DMA chain of a page to complete",
+        "APBH_CH0_SEMA": "starting the DMA chain of a page",
+        "APBH_CHANNEL_CTRL": "waiting for DMA channel 0's reset to end"}
 
 
 def event(v):
     """One trail event, named."""
     if v >> 16 == 0x5031:
         return "0x%08x step %d, %s" % (v, v & 0xff, STEPS.get(v & 0xff, "?"))
+    if v >> 28 == 0xB:
+        srsr = v & 0xffff
+        why = ", ".join(n for b, n in ((0, "power-on/ipp"), (2, "CSU"), (3, "user (debug)"), (4, "WATCHDOG"),
+                                       (5, "JTAG"), (6, "JTAG software"), (7, "watchdog 3"), (8, "tempsense"))
+                        if srsr >> b & 1) or "none set"
+        return ("0x%08x ENTRY: the ROM started the loader; SRC_SRSR 0x%04x (%s)%s%s%s" % (
+            v, srsr, why, "; GPR10 bit 28 (boot-mode override) at entry" if v >> 16 & 1 else "",
+            "; GPR10 bit 30 (persistent secondary boot) at entry" if v >> 17 & 1 else "",
+            "; the DRAM controller already SET UP (a warm reset after Linux/HP)" if v >> 18 & 1 else ""))
     if v >> 28 == PAGE_TAG >> 28:
         p = v & 0x0FFFFFFF
         return "0x%08x reading NAND page %d (block %d, page %d of it)" % (v, p, p >> 6, p & 63)
@@ -383,13 +395,15 @@ def trail_lines(words, at):
     """Lines describing one trail's 36 words found at `at`."""
     if any(w is None for w in words):
         return ["trail at 0x%08x: not all %d words read" % (at, TRAIL_WORDS)]
-    magic, n, progress, page = words[:4]
+    magic, n, progress, seen = words[:4]
     if magic not in (TRAIL_MAGIC, TRAIL_SHOWN):
         return ["trail at 0x%08x: no trail (0x%08x: the on-chip RAM did not keep it, or no loader with a trail "
                 "ran)" % (at, magic)]
     out = ["trail at 0x%08x%s: %d events, the page being read had given %d bytes of 2112%s" % (
         at, " (already shown once in the breadcrumb)" if magic == TRAIL_SHOWN else "", n, progress,
         "; the last %d:" % TRAIL_RING if n > TRAIL_RING else ":")]
+    if seen:
+        out.append("  (the last value a wait of the reader gave up on, or the DMA's CURCMDAR at a stop: 0x%08x)" % seen)
     for k in range(max(0, n - TRAIL_RING), n):
         out.append("  %s%s" % (event(words[4 + k % TRAIL_RING]), "   <- the LAST" if k == n - 1 else ""))
     return out
@@ -405,6 +419,10 @@ def trails(vals):
         out += ["  " + x for x in trail_lines(words, at)]
     return out
 
+
+# The NAND reader's DMA chain (platform/g2-loader/src/gpmi.rs).
+DESCS = {0: "READ0 and the five address bytes", 1: "READSTART", 2: "waiting for the chip's ready line",
+         3: "the page's data", 4: "none of the chain's: it never started"}
 
 # GPMI_DEBUG2's state machines (U-Boot arch/arm/include/asm/mach-imx/regs-gpmi.h).
 MSM = {0: "IDLE", 1: "BYTCNT", 2: "WAITFE", 3: "WAITFR", 4: "DMAREQ", 5: "DMAACK", 6: "WAITFF", 7: "LDFIFO",
@@ -477,7 +495,7 @@ EXAMPLES = [
     ([0x5031_0003, 0x1001, 0xe0, 0, 0, 0xa00e_010a], ["CPU exception", "previous:   step 10"]),
     # The RAM-test build, a read stopped in the controller (evidence::stall_word): 4 bytes got.
     ([0x5031_2003, (0x3f_f147 << 8) | 1, 0x4133, 0x0023_0000, 0x0501_2100, 0x0000_0001],
-     ["after 4 bytes", "main state WAITFR", "pin state ADDR", "device word counter 1"]),
+     ["descriptor 4 (none of the chain's", "main state WAITFR", "pin state ADDR", "device word counter 1"]),
     ([0x5031_0012, 0x8 | 1 << 8 | 3 << 12, 0x101, 1, 0, 0], ["last step:  18", "jump NOT taken", "dry run of HP's start (5)"]),
     # A refused configuration block (install-design §9.8): intact in memory, then a wrong checksum.
     ([0x5031_0003, 0x1_3104, 0x10, 0x444C_3150, 2, 0], ["config:     magic 0x444c3150 (right), version 2 (right)",
@@ -496,13 +514,14 @@ EXAMPLES = [
      ["the previous start's trail", "6 events", "given 528 bytes", "LAST event: 0x018060a0 about to access GPMI_DATA",
       "the one before: 0x018060b0 about to access GPMI_STAT"]),
     # The reader's new outcome and --hp-start rom's came-back code.
-    ([0x5031_0003, 0x1, 0x39, 0, 0, 0], ["KEPT bytes in its FIFO"]),
+    ([0x5031_0003, 0x1, 0x39, 0, 0, 0], ["APBH-DMA reported an ERROR"]),
     ([0x5031_0003, 0x1, 0x13, 0, 0, 0], ["secondary boot came back"]),
 ]
 # A trail (trail.rs's test): decoded as.
-TRAIL_EXAMPLE = ([TRAIL_MAGIC, 6, 528, 0xA000_0301] + [0x5031_0001, 0x5031_0002, 0xA000_0301, 0x0180_6000, 0x0180_60b0,
-                                                         0x0180_60a0] + [0] * 26,
-                 ["6 events", "528 bytes", "step 1, started", "reading NAND page 769 (block 12, page 1",
+TRAIL_EXAMPLE = ([TRAIL_MAGIC, 7, 528, 0x0180_6000] + [0xB004_0011, 0x5031_0001, 0x5031_0002, 0xA000_0301, 0x0180_6000, 0x0180_60b0,
+                                                         0x0180_60a0] + [0] * 25,
+                 ["ENTRY: the ROM started the loader; SRC_SRSR 0x0011 (power-on/ipp, WATCHDOG); the DRAM controller "
+                  "already SET UP", "gave up on, or the DMA's CURCMDAR at a stop: 0x01806000", "7 events", "528 bytes", "step 1, started", "reading NAND page 769 (block 12, page 1",
                   "0x018060a0 about to access GPMI_DATA: the data register", "<- the LAST"])
 DEMANGLED = [("_ZN4p1ld2hw10gpmi_start17h57eedd607d090076E", "p1ld::hw::gpmi_start"), ("loader_main", "loader_main")]
 # 4 + RESET (evidence.rs's test and QEMU's): decoded as.

@@ -1024,3 +1024,66 @@ RESET with no key; if the screen stays black, 2 + RESET and `read-crumbs.sh --tr
 event names the register (or DCD address, or DRAM page) where the start stopped. Meanwhile the safe
 mode is `install.sh --hp-start rom`: HP through the ROM's secondary boot, the reader never used on
 the no-key path.
+
+### 9.10 #99 installed: no hang, but no data (0x33); "Restart to HP OS" never reaches the loader
+
+**The readings** (#99 installed, `--hp-start rom`, loader `d8aab574…`):
+
+- **3 + RESET** (the menu path, the loader's reader on a real NAND boot, the ROM's GPMI state,
+  clocks on): **no hang**, the USB loading mode by itself; error **0x33**, no data came. The trail
+  (1096 events): the command and address bytes all accepted (STAT waits, data-register writes),
+  then the data phase never got a byte; the next pages only reached "command started" (the GPMI
+  still running the first read). The same as RAM test 2 (§9.5) with the loader's own start-up:
+  **the GPMI does not hand the data of a programmed-I/O read to the CPU**, in the ROM's state as in
+  ours. ECCCTRL was not the cause: the reader cleared ENABLE_ECC before the read (and the trail
+  shows the write). Neither Linux nor U-Boot ever read NAND data by PIO; NXP documents the GPMI's
+  data path through the APBH-DMA only.
+- **RESET with no key**: HP OS. **Pr1sme's "Restart to HP OS"** (`reboot`, the console logged up to
+  `pr1sme-reboot-usb: boot-mode override cleared`): the screen stayed as it was, nothing on USB;
+  2 + RESET then showed that the previous trail was the key-2 start from **before** Linux ran: after
+  the kernel's restart **the loader never started**. Earlier, `reboot -h` from the install kit:
+  white screen (that kit does not drive the display), nothing on USB.
+
+**Restart to HP OS: the cause** (confidence: medium-high). Linux's `imx_src_init()` clears
+`SRC_SCR` warm_rst_enable ("force warm reset sources to generate cold reset for a more reliable
+restart"), so every restart but `reboot -s` (whose driver sets the bit again) is a **cold**
+watchdog reset (imx2_wdt: WCR WDE|WDA, three writes, ERR004346). Every warm reset ever made on this
+G2 restarted it (the loader's USB loading mode, `reboot -s`); every cold one did not (Restart to HP
+OS; `reboot -h` from the install kit), and the picture left on the screen says the chip was not
+reset at all (a reset stops the LCDIF). Why the cold reset does not complete on this board is not
+documented (its PMIC and reset wiring are HP's); the warm one is what HP's own restarts use (the
+SCR's reset value is warm). #99's own fix for `reboot -h` (a cold reset by the loader when the DRAM
+controller was still set up) would have hung the same way; it never ran (the loader did not start).
+
+**What changed** (this PR):
+
+1. **The reader is the APBH-DMA's** (`prisme_g2_loader::gpmi`), as U-Boot's `mxs_nand`: one chain
+   of four descriptors on channel 0 per page (READ0 + 5 address bytes with ECCCTRL 0, READSTART,
+   wait for ready, the 2112 raw bytes into the reader's buffer), started by NXTCMDAR and SEMA, done
+   on CTRL1's completion bit (bounded), an error on CTRL2's; a chain that does not end is stopped by
+   the channel's reset and is a failed read by the descriptor it stopped on (CURCMDAR: 0x31 at the
+   command, 0x32 waiting for ready, 0x33 at the data, **0x39** a DMA error). The CPU never touches
+   the data register. Channel 0 is reset when the reader opens. The same code runs in the RAM test
+   (its start-up already resets the APBH-DMA and sets its burst bits as Linux does). Host tests: a
+   simulated GPMI and APBH-DMA runs the chain from memory (the command bytes sent, the page
+   written), checks every PIO word (no RUN, ECCCTRL 0, the DMA count equal to XFER_COUNT), and
+   every fault (no clock, in reset, a dead DMA, never ready, no data, a DMA error, the clocks gone
+   after a page) gives its outcome, never a stall. A wait that gives up leaves the last value it
+   read in the trail's word 3 (for a stopped chain, CURCMDAR).
+2. **Every restart warm** (kernel, `pr1sme-reboot-usb`, critical path: for the owner's review):
+   on a restart other than "usb" it clears GPR10 bit 28 as before **and** sets `SRC_SCR`
+   warm_rst_enable, the same write as `reboot -s`'s (no new register write). `warm_reset=0` (module
+   parameter) keeps Linux's cold reset, for a test.
+3. **The loader makes only warm resets**: the menu's "HP OS" (`hw::hp_once_reset`) and #99's
+   cold reset before HP's start are gone. After a warm restart HP's DCD runs over the DRAM
+   controller as Linux left it, which is what happens whenever HP restarts itself.
+4. **The trail's first event is written by `_start`**, right after the swap fix and before
+   anything else (`hw::p1ld_trail_start`, which uses no static, so before `.bss` is zeroed): the
+   **entry event** `0xB…` with `SRC_SRSR` (the reset's causes), `SRC_GPR10` bits 28 and 30 at entry,
+   and whether the DRAM controller was already set up (`MMDC_MDCTL` SDE_0, read only, its clock
+   gate checked first). A trail without it means the ROM never ran the loader.
+5. **4 + RESET** no longer reads the GPMI (the USB loading mode, choice 7 in the breadcrumb): its
+   room went to the DMA reader; `tools/g2/probe` reads registers from the computer. The RAM-test
+   build's BCH survey of a page that does not decode is gone too (its room).
+
+Sizes: production 18 356 of 18 432 bytes, RAM-test 18 160.

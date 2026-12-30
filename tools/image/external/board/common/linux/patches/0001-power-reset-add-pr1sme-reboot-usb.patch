@@ -5,7 +5,9 @@ Subject: [PATCH] power: reset: add pr1sme-reboot-usb (i.MX6UL/ULL `reboot usb`)
 Controller's boot-mode override so the boot ROM enters Serial Download mode
 (USB 15a2:0080) after the watchdog reset: SRC_GPR9 = 0x20, SRC_GPR10 |= BIT(28)
 (U-Boot's `bmode usb` on MX6UL/MX6ULL), and SRC_SCR warm_rst_enable so that the
-reset is warm and keeps them. Any other restart clears GPR10 bit 28 if set.
+reset is warm and keeps them. Any other restart clears GPR10 bit 28 if set,
+and is made warm too: on the HP Prime G2 the cold reset Linux selects did not
+restart the chip.
 Nothing else is written: no storage, fuse or PMIC.
 
 Pr1sme (HP Prime G2): tools/image/external/board/common/linux/patches/. Its
@@ -17,7 +19,7 @@ arch/arm/mach-imx/init.c boot_mode_apply() (GPL-2.0+).
 diff -urN a/drivers/power/reset/Kconfig b/drivers/power/reset/Kconfig
 --- a/drivers/power/reset/Kconfig
 +++ b/drivers/power/reset/Kconfig
-@@ -339,6 +339,16 @@
+@@ -339,6 +339,17 @@
  	  then the bootloader can read it and take different
  	  action according to the mode.
  
@@ -29,7 +31,8 @@ diff -urN a/drivers/power/reset/Kconfig b/drivers/power/reset/Kconfig
 +	  System Reset Controller's boot-mode override (SRC_GPR9 = 0x20,
 +	  SRC_GPR10 bit 28, as U-Boot's `bmode usb`) so that the boot ROM
 +	  enters Serial Download mode after the reset. Any other restart
-+	  clears the override. Also sets SRC_SCR warm_rst_enable on "usb".
++	  clears the override. Every restart sets SRC_SCR warm_rst_enable
++	  (a warm reset; the cold one did not restart the HP Prime G2).
 +
  config POWER_MLXBF
  	tristate "Mellanox BlueField power handling driver"
@@ -45,7 +48,7 @@ diff -urN a/drivers/power/reset/Makefile b/drivers/power/reset/Makefile
 diff -urN a/drivers/power/reset/pr1sme-reboot-usb.c b/drivers/power/reset/pr1sme-reboot-usb.c
 --- a/drivers/power/reset/pr1sme-reboot-usb.c
 +++ b/drivers/power/reset/pr1sme-reboot-usb.c
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,136 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
 + * pr1sme-reboot-usb: `reboot usb` on the i.MX6UL/ULL restarts the chip into the boot ROM's
@@ -62,8 +65,9 @@ diff -urN a/drivers/power/reset/pr1sme-reboot-usb.c b/drivers/power/reset/pr1sme
 + *                                         reset that follows is a warm reset, which keeps
 + *                                         GPR9/GPR10 (Linux's imx_src_init() clears this bit;
 + *                                         the warm_reset=0 parameter leaves it cleared)
-+ * On any other restart it clears GPR10 bit 28 if it is set (and writes nothing otherwise),
-+ * so "Restart to HP OS" after a USB-loading restart boots from the pins again.
++ * On any other restart it clears GPR10 bit 28 if it is set, so "Restart to HP OS" after a
++ * USB-loading restart boots from the pins again, and sets SRC_SCR warm_rst_enable too: the
++ * cold reset Linux selects (imx_src_init()) did not restart the HP Prime G2.
 + * The reset itself is the usual restart handler (imx2_wdt: WDOG1 software reset).
 + *
 + * Values from U-Boot v2026.10 (GPL-2.0+), the `bmode usb` command:
@@ -102,7 +106,7 @@ diff -urN a/drivers/power/reset/pr1sme-reboot-usb.c b/drivers/power/reset/pr1sme
 +/* Make the watchdog reset a warm reset (the default; 0 keeps Linux's cold-reset choice). */
 +static bool warm_reset = true;
 +module_param(warm_reset, bool, 0644);
-+MODULE_PARM_DESC(warm_reset, "reboot usb: set SRC_SCR warm_rst_enable first (default 1)");
++MODULE_PARM_DESC(warm_reset, "every restart: set SRC_SCR warm_rst_enable first (default 1; 0: Linux's cold reset)");
 +
 +static int pr1sme_reboot_usb_notify(struct notifier_block *nb, unsigned long action, void *data)
 +{
@@ -130,6 +134,16 @@ diff -urN a/drivers/power/reset/pr1sme-reboot-usb.c b/drivers/power/reset/pr1sme
 +		writel(v & ~SRC_GPR10_BMODE, src + SRC_GPR10);
 +		pr_emerg("pr1sme-reboot-usb: boot-mode override cleared (SRC_GPR10=%#010x)\n",
 +			 readl(src + SRC_GPR10));
++	}
++	/*
++	 * Every restart warm, as "usb": on the HP Prime G2 the cold reset that Linux's
++	 * imx_src_init() selects did not restart the chip (Restart to HP OS: the screen stayed
++	 * as it was, nothing on USB, the loader never ran), while the warm one of `reboot -s`
++	 * always did. Pr1sme install-design 9.10.
++	 */
++	if (warm_reset) {
++		v = readl(src + SRC_SCR);
++		writel(v | SRC_SCR_WARM_RESET_ENABLE, src + SRC_SCR);
 +	}
 +	return NOTIFY_DONE;
 +}

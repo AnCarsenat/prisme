@@ -13,7 +13,7 @@
 //!   copy of it in the breadcrumb's registers too ([`summary`]).
 //! - **What**: word 0 [`MAGIC`], word 1 the events recorded since the start (`n`), word 2 the
 //!   bytes of the page being read that have come from the controller so far ([`PROGRESS`]), word
-//!   3 the page (with [`PAGE_TAG`]), words 4.. a ring of the last [`RING`] events: event `k` at
+//!   3 the last value a wait gave up on ([`SEEN`]), words 4.. a ring of the last [`RING`] events: event `k` at
 //!   `4 + k % RING`. An event is the step (the breadcrumb's word 0: `"P1"` in bits 31..16), the
 //!   address of the register or memory the loader is **about to** access (a GPMI register before
 //!   each write, each wait and the data reads; each DCD write and poll; each page copied into DRAM;
@@ -47,14 +47,30 @@ pub const SHOWN: u32 = u32::from_le_bytes(*b"P1TS");
 pub const COUNT: u32 = BASE + 4;
 /// Word 2: the bytes of the page being read that came from the controller so far.
 pub const PROGRESS: u32 = BASE + 8;
-/// Word 3: the page being read ([`PAGE_TAG`] | page).
-pub const PAGE: u32 = BASE + 12;
+/// Word 3: the last value a wait of the NAND reader read before it gave up (the register is the
+/// event before; `crate::gpmi`), or CURCMDAR when a DMA chain stopped.
+pub const SEEN: u32 = BASE + 12;
 /// Word 4: the ring's first slot.
 pub const RING_BASE: u32 = BASE + 16;
 /// A page read's start: `PAGE_TAG | page` (no register or memory address of the loader's has
 /// these top bits: DRAM is 0x80000000..0x9FFFFFFF, the registers 0x01800000..0x021FFFFF, OCRAM
 /// 0x009xxxxx, the steps 0x5031xxxx).
 pub const PAGE_TAG: u32 = 0xA000_0000;
+/// The first event of every start (`_start`, right after the swap fix): [`ENTRY_TAG`] | `SRC_SRSR`
+/// bits 15..0 (the reset's causes: 0 ipp/power-on, 4 watchdog, ...) | `SRC_GPR10` bit 28 in bit
+/// 16 and bit 30 in bit 17 (a boot-mode override, the persistent secondary boot) | bit 18 the DRAM
+/// controller already set up (`MMDC_MDCTL` SDE_0: a warm reset after Linux, HP or a DCD).
+pub const ENTRY_TAG: u32 = 0xB000_0000;
+
+/// The entry event ([`ENTRY_TAG`]).
+pub fn entry_event(srsr: u32, gpr10: u32, mmdc_live: bool) -> u32 {
+    ENTRY_TAG
+        | (srsr & 0xffff)
+        | (((gpr10 >> 28) & 1) << 16)
+        | (((gpr10 >> 30) & 1) << 17)
+        | (u32::from(mmdc_live) << 18)
+}
+
 /// The breadcrumb's word 5 when words 3..5 hold the previous trail's [`summary`]: `"TR"` in
 /// bits 31..16.
 pub const SUMMARY_TAG: u32 = 0x5452 << 16;
@@ -142,6 +158,8 @@ mod tests {
         assert_eq!(events(&t).count(), RING);
         assert_eq!(events(&t).next(), Some(0x8000_0000 + 0x800 * 8));
         assert_eq!(summary(|k| t[k as usize]), Some([0x8001_3800, 0x8001_3000, 0x5452_f000]));
+        assert_eq!(entry_event(0x11, 0x5000_0000, true), 0xB007_0011);
+        assert_eq!(entry_event(0x1, 0, false), 0xB000_0001);
         let mut shown = t;
         shown[0] = SHOWN;
         assert_eq!(summary(|k| shown[k as usize]), None);

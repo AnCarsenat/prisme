@@ -9,9 +9,9 @@
 //!   answer (the controller busy); bits 4, 5: the chip never ready, no data (the GPMI's faults,
 //!   `boot::outcome`); bit 6: wrong bytes delivered (every byte XOR 0x5A); bit 7: every page
 //!   reads all ones; bit 3: `SRC_GPR9` holds the menu's "HP once" marker, as after the menu's reset (QEMU's
-//!   own reset clears GPR9, so the test build writes it at start); bit 9: the first page read stalls the bus
-//!   as #97's reader did on the calculator (the trail marks the data register, half a page come, then the
-//!   CPU never returns), the chip's pages; then the boot menu's key script (phase 4b): a count, then one
+//!   own reset clears GPR9, so the test build writes it at start); bit 9: the first page read never returns
+//!   (a stall as #97's on the calculator: the trail marks APBH_CTRL1 and 1056 bytes come, then the CPU
+//!   never returns), the chip's pages; then the boot menu's key script (phase 4b): a count, then one
 //!   word per key (column in bits 0..7, row in bits 8..15), each up for 3 scans then down for 3,
 //!   after the first matrix's `stays` scans; all keys up after the script;
 //! - progress lines on UART1.
@@ -62,15 +62,6 @@ pub fn hp_once_preset() {
         unsafe {
             write_volatile(prisme_g2_loader::regs::SRC_GPR9 as usize as *mut u32, prisme_g2_loader::regs::HP_ONCE)
         };
-    }
-}
-
-/// 4 + RESET on QEMU (mailbox flag 0x100): the GPMI's clocks gated first (CCGR4 CG12..15), as
-/// after a power-on: QEMU models no GPMI (a read of it faults), so the test sees the facts' guard.
-pub fn facts_preset() {
-    if mb(0) == u32::from_le_bytes(*b"KEYS") && mb(4) & 0x100 != 0 {
-        let a = prisme_g2_loader::regs::CCM_CCGR4 as usize as *mut u32;
-        unsafe { write_volatile(a, read_volatile(a) & 0x00ff_ffff) };
     }
 }
 
@@ -134,7 +125,7 @@ impl Nand for RamNand {
         crate::hw::mark(trail::PAGE_TAG | page);
         if self.flags & 0x200 != 0 {
             crate::hw::trail_w(trail::PROGRESS, 1056);
-            crate::hw::mark(prisme_g2_loader::regs::GPMI_DATA);
+            crate::hw::mark(prisme_g2_loader::regs::APBH_CTRL1);
             loop {
                 core::hint::spin_loop();
             }
