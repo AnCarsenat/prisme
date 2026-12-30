@@ -28,6 +28,7 @@ members = [
     "tools/g2/install",
     "tools/g2/layout",
     "platform/g2-loader",
+    "tools/recovery/g2-hprestore",
     "tools/recovery/g2-install",
     "tools/recovery/g2-restore",
     "tools/sim",

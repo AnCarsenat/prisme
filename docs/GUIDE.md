@@ -929,6 +929,54 @@ Serial Download mode the way the label says (pad short, or after the install by 
 `--dry-run` prints the commands without touching USB. Send back the files in
 `~/.local/share/pr1sme/facts/` with their labels.
 
+## Back to HP OS: fast restore from the backup
+
+**Untested on hardware.** The quick way back to HP OS once Pr1sme owns the NAND (install-design
+§10), and, first, its **proof** with HP OS still in place. It puts blocks **4..4095** back from your
+backup (HP's DBBT, firmware images and storage), **only the blocks that differ**; blocks 0..3 (the
+loader) are never written, nor a bad block (2018 and 3707 on your unit). Everything happens from
+the USB loading mode: **2 + RESET** with the loader installed (no pads).
+
+### Before you start
+
+- The backup folder (`~/.local/share/pr1sme/backups/G2-20261228-1509`) and its copy.
+- Build the kit once: `tools/image/build.sh g2-hprestore` (about 20 minutes the first time; it is
+  checked by `tools/g2/check.sh` and deleted if a check fails).
+- `tools/g2/restore/restore-hp.sh --backup DIR --dry-run` checks the backup and the kit, touches no
+  USB device.
+
+### The proof (do this now: HP OS stays as it is)
+
+The proof rewrites a range of blocks that **already hold exactly the backup's bytes** (the tool
+checks every block of the range on the calculator first and refuses, writing nothing, if any
+differs: HP wrote there since the backup). Nothing visible changes.
+
+1. Hold **2**, press RESET (the USB loading mode), connect the cable.
+2. Proof A, erase only (blocks erased in your backup, above HP's used span):
+   `tools/g2/restore/restore-hp.sh --backup DIR --prove 2100..2300`; type `PROVE RESTORE`.
+   If it says HP has written there, pick another range of the backup's erased blocks (`3000..3200`).
+3. RESET with no key: HP OS starts as before.
+4. Proof B, real data rewritten identically (the end of HP's firmware 1, blocks 60..73):
+   2 + RESET, then `tools/g2/restore/restore-hp.sh --backup DIR --prove 60..73`; type
+   `PROVE RESTORE`. If it ever failed half-way, HP's firmware 1 would be damaged: the loader's
+   USB loading mode (2 + RESET) stays, and the full restore below puts it back.
+5. RESET with no key: HP OS starts as before. Send the logs (next to the backup folder: block
+   hashes and the kernel's messages, none of your data).
+
+### The restore (after Pr1sme took the NAND, or any time)
+
+1. 2 + RESET (or the menu's "USB loading mode"), connect the cable.
+2. `tools/g2/restore/restore-hp.sh --backup DIR`: it prints how many blocks are already the
+   backup's, how many it will erase and write; type `RESTORE HP OS`.
+3. A minute for the RAM boot, about two for the hashes, then about a second per block written (HP's
+   used span is about 1 100 blocks: a few minutes at most). Interrupted? Run it again: only what
+   still differs is written.
+4. RESET with no key: the loader starts HP OS, exactly as backed up (your files as they were at the
+   backup). For the stock calculator without the loader: `tools/g2/install/uninstall.sh`.
+
+If it refuses because blocks 4..7 (the DBBT, written at the factory) differ from the backup, it is
+not this calculator's backup: stop. A block that went bad since the backup is skipped and named.
+
 ## Try it without a calculator
 
 Everything in Pr1sme today runs in the desktop simulator (Rust needed):

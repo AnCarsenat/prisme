@@ -1929,3 +1929,245 @@ fn the_loaders_menu_writes_only_the_panels_allowed_registers() {
         "kernel driver's list",
     );
 }
+
+// --- The HP restore kit (HP OS back from the backup: blocks 4..4095) ------------------------------
+
+const HPRESTORE_PATCH: &str =
+    "platform/nand/g2-write-window/linux/hprestore/0001-mtd-PR1SME_NAND_WRITE_WINDOW-blocks-4-4095-HP-restore-kit.patch";
+
+#[test]
+fn the_hprestore_tree_writes_blocks_4_to_4095_and_the_other_kits_refuse_it() {
+    let good = check_dtb(&read("dtb-hprestore-good.dtb"), Dtb::LinuxHpRestore);
+    assert!(good.is_ok(), "{good:#?}");
+    assert!(good.passed.iter().any(|p| p.contains("blocks 4..4095 (0x80000..0x1fffffff)")), "{good:#?}");
+    refused(&check_dtb(&read("dtb-hprestore-good.dtb"), Dtb::LinuxInstall), "must be reg = <0x0 0x80000>");
+    refused(&check_dtb(&read("dtb-hprestore-good.dtb"), Dtb::LinuxRestore), "must be reg = <0x60000 0x20000>");
+    refused(&check_dtb(&read("dtb-hprestore-good.dtb"), Dtb::LinuxBackup), "has 2 partitions");
+    refused(&check_dtb(&read("dtb-hprestore-good.dtb"), Dtb::Linux), "is enabled");
+    refused(&check_dtb(&read("dtb-install-good.dtb"), Dtb::LinuxHpRestore), "(blocks 4..4095)");
+    refused(&check_dtb(&read("dtb-backup-good.dtb"), Dtb::LinuxHpRestore), "has 1 partitions");
+    for (f, needle) in [
+        ("dtb-hprestore-fcb.dtb", "(blocks 4..4095)"),
+        ("dtb-hprestore-short.dtb", "(blocks 4..4095)"),
+        ("dtb-hprestore-label.dtb", "must be labelled \"hp-restore\""),
+        ("dtb-hprestore-ro.dtb", "the window is read-only"),
+        ("dtb-install-three.dtb", "has 3 partitions"),
+        ("dtb-install-whole.dtb", "(the whole chip) is not read-only"),
+        ("dtb-backup-bbt.dtb", "nand-on-flash-bbt"),
+        ("dtb-pmic-okay.dtb", "PMIC node"),
+    ] {
+        refused(&check_dtb(&read(f), Dtb::LinuxHpRestore), needle);
+    }
+}
+
+#[test]
+fn the_hprestore_kernel_has_the_window_of_blocks_4_to_4095() {
+    let good = text("kernel-hprestore-good.config");
+    let r = check_kernel_config_of(&good, Kind::HpRestore);
+    assert!(r.is_ok(), "{r:#?}");
+    refused(&check_kernel_config_of(&good, Kind::Install), "CONFIG_PR1SME_NAND_WINDOW_FIRST=4 must be 0");
+    refused(&check_kernel_config_of(&good, Kind::Restore), "CONFIG_PR1SME_NAND_WINDOW_FIRST=4 must be 3");
+    refused(&check_kernel_config_of(&good, Kind::Backup), "CONFIG_PR1SME_NAND_WRITE_WINDOW=y is forbidden");
+    refused(&check_kernel_config(&good), "CONFIG_MTD=y is forbidden");
+    refused(
+        &check_kernel_config_of(&text("kernel-install-good.config"), Kind::HpRestore),
+        "CONFIG_PR1SME_NAND_WINDOW_FIRST=0 must be 4",
+    );
+    refused(
+        &check_kernel_config_of(&good.replace("WINDOW_FIRST=4", "WINDOW_FIRST=3"), Kind::HpRestore),
+        "CONFIG_PR1SME_NAND_WINDOW_FIRST=3 must be 4",
+    );
+    refused(
+        &check_kernel_config_of(&good.replace("CONFIG_PR1SME_NAND_WRITE_WINDOW=y", "# none"), Kind::HpRestore),
+        "PR1SME_NAND_WRITE_WINDOW",
+    );
+    refused(&check_kernel_config_of(&format!("{good}CONFIG_PR1SME_NAND_READONLY=y\n"), Kind::HpRestore), "READONLY");
+    refused(&check_kernel_config_of(&format!("{good}CONFIG_MTD_UBI=y\n"), Kind::HpRestore), "MTD_UBI");
+}
+
+#[test]
+fn the_hprestore_patch_changes_the_bounds_and_honours_bad_blocks_and_nothing_else() {
+    let p = repo(HPRESTORE_PATCH);
+    let r = check_nand_hprestore_patch(&p);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(p.contains(from), "{from}");
+        check_nand_hprestore_patch(&p.replacen(from, to, 1))
+    };
+    refused(&swap("+\trange 4 4095\n+\tdefault 4\n", "+\trange 0 4095\n+\tdefault 0\n"), "adds");
+    refused(
+        &swap("+\t\t     PR1SME_NAND_WINDOW_FIRST >= 4) &&", "+\t\t     PR1SME_NAND_WINDOW_FIRST >= 0) &&"),
+        "adds",
+    );
+    refused(&swap("+static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 4 &&", "+static_assert(1 ||"), "adds");
+    refused(
+        &check_nand_hprestore_patch(&format!(
+            "{p}diff --git a/drivers/mtd/mtdcore.c b/drivers/mtd/mtdcore.c\n--- a/drivers/mtd/mtdcore.c\n+++ b/drivers/mtd/mtdcore.c\n@@ -1 +1 @@\n-x\n+y\n"
+        )),
+        "only drivers/mtd/Kconfig",
+    );
+    refused(&check_nand_hprestore_patch(&repo(INSTALL_PATCH)), "nand-hprestore-window.patch");
+    refused(&check_nand_install_patch(&p), "nand-install-window.patch");
+}
+
+const HPRESTORE_INITTAB: &[u8] = b"::respawn:/usr/sbin/pr1sme-hprestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
+
+fn hprestore_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut files: Vec<(&str, &[u8])> = vec![
+        ("bin/busybox", BUSYBOX),
+        ("usr/sbin/pr1sme-hprestore", b"\x7fELF hprestore"),
+        ("etc/inittab", HPRESTORE_INITTAB),
+    ];
+    files.extend_from_slice(extra);
+    cpio(&files)
+}
+
+#[test]
+fn the_hprestore_root_filesystem_has_one_nand_writer_the_restore_tool() {
+    let r = check_hprestore_rootfs(&hprestore_rootfs(&[]));
+    assert!(r.is_ok(), "{r:#?}");
+    for name in ["usr/sbin/nandwrite", "usr/sbin/flash_erase", "usr/sbin/mtd-hprestoretest", "usr/sbin/ubiformat"] {
+        refused(&check_hprestore_rootfs(&hprestore_rootfs(&[(name, b"x")])), "a NAND, MTD or UBI writing tool");
+    }
+    for name in ["usr/sbin/pr1sme-nanddump", "usr/sbin/pr1sme-nandrestore", "usr/sbin/pr1sme-nandinstall"] {
+        refused(&check_hprestore_rootfs(&hprestore_rootfs(&[(name, b"\x7fELF")])), "another kit's NAND program");
+    }
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("etc/inittab", HPRESTORE_INITTAB)]);
+    refused(&check_hprestore_rootfs(&c), "no /usr/sbin/pr1sme-hprestore");
+    let twice = [HPRESTORE_INITTAB, INSTALL_INITTAB].concat();
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-hprestore", b"\x7fELF"), ("etc/inittab", &twice)]);
+    refused(&check_hprestore_rootfs(&c), "more than once");
+    // No other kit carries the restore tool.
+    refused(&check_install_rootfs(&install_rootfs(&[("usr/sbin/pr1sme-hprestore", b"\x7fELF")])), "another kit's");
+    refused(&check_restore_rootfs(&restore_rootfs(&[("usr/sbin/pr1sme-hprestore", b"\x7fELF")])), "pr1sme-hprestore");
+    refused(&check_backup_rootfs(&rootfs(&[("usr/sbin/pr1sme-hprestore", b"\x7fELF")])), "pr1sme-hprestore");
+}
+
+/// A fake HP restore kit: the install fake kit with the HP restore tree, kernel and patches.
+fn hprestore_kit(name: &str) -> PathBuf {
+    let dir = install_kit(name);
+    fs::remove_file(dir.join(INSTALL_DTB)).unwrap();
+    fs::remove_file(dir.join("nand-install-window.patch")).unwrap();
+    fs::write(dir.join(HPRESTORE_DTB), read("dtb-hprestore-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-hprestore-good.config")).unwrap();
+    fs::write(dir.join("nand-hprestore-window.patch"), repo(HPRESTORE_PATCH)).unwrap();
+    fs::write(dir.join("ramboot.uu"), repo("tools/g2/restore/ramboot-hp.uu")).unwrap();
+    dir
+}
+
+#[test]
+fn a_good_hprestore_kit_passes_and_its_parts_are_each_required() {
+    let dir = hprestore_kit("hprestore-good");
+    assert_eq!(kit_kind(&dir), Kind::HpRestore);
+    let r = check_kit_with(&dir, Some(&hprestore_rootfs(&[])));
+    assert!(r.is_ok(), "{r:#?}");
+    refused(&check_kit_with(&dir, None), "must be checked");
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "no /usr/sbin/pr1sme-hprestore");
+    fs::write(dir.join(HPRESTORE_DTB), read("dtb-hprestore-fcb.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&hprestore_rootfs(&[]))), "blocks 4..4095");
+    fs::write(dir.join(HPRESTORE_DTB), read("dtb-hprestore-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-install-good.config")).unwrap();
+    refused(&check_kit_with(&dir, Some(&hprestore_rootfs(&[]))), "must be 4");
+    fs::write(dir.join("linux.config"), read("kernel-hprestore-good.config")).unwrap();
+    fs::remove_file(dir.join("nand-hprestore-window.patch")).unwrap();
+    refused(&check_kit_with(&dir, Some(&hprestore_rootfs(&[]))), "nand-hprestore-window.patch: cannot read");
+    fs::write(dir.join("nand-hprestore-window.patch"), repo(INSTALL_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&hprestore_rootfs(&[]))), "nand-hprestore-window.patch");
+    fs::write(dir.join("nand-hprestore-window.patch"), repo(HPRESTORE_PATCH)).unwrap();
+    fs::write(dir.join(INSTALL_DTB), read("dtb-install-good.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&hprestore_rootfs(&[]))), "one tree and one set of NAND patches per kit");
+    fs::remove_file(dir.join(INSTALL_DTB)).unwrap();
+    let uu = repo("tools/g2/restore/ramboot-hp.uu").replace(HPRESTORE_DTB, INSTALL_DTB);
+    fs::write(dir.join("ramboot.uu"), uu).unwrap();
+    refused(&check_kit_with(&dir, Some(&hprestore_rootfs(&[]))), "which is not a kit image");
+    fs::remove_dir_all(dir).unwrap();
+    // The other kits refuse its parts.
+    let dir = install_kit("install-with-hprestore-parts");
+    fs::write(dir.join("nand-hprestore-window.patch"), repo(HPRESTORE_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "one tree and one set of NAND patches per kit");
+    fs::remove_dir_all(dir).unwrap();
+    let dir = backup_kit("backup-with-hprestore-parts");
+    fs::write(dir.join("nand-hprestore-window.patch"), repo(HPRESTORE_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "does not write the NAND");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The repository's HP restore sources follow the rules: the tree, the kernel fragment, the
+/// defconfig, the script, init, the restore tool's MTD code and window.
+#[test]
+fn the_repository_hprestore_sources_follow_the_rules() {
+    let dts = repo("platform/nand/g2-write-window/linux/imx6ull-hp-prime-g2-hprestore.dts");
+    assert!(dts.contains("#include \"imx6ull-hp-prime-g2-backup.dts\""), "the backup kit's tree, unchanged");
+    assert!(dts.contains(
+        "\t\tpartition-hp@80000 {\n\t\t\tlabel = \"hp-restore\";\n\t\t\treg = <0x80000 0x1ff80000>;\n\t\t};\n"
+    ));
+    assert!(!dts.contains("\t\tpartition@"), "never the whole chip's node name");
+    let frag = repo("tools/image/external/board/g2-hprestore/linux/linux.fragment");
+    let cfg = parse_config(&frag);
+    for (sym, v) in HPRESTORE_WINDOW_VALUES {
+        assert_eq!(cfg.get(*sym).map(String::as_str), Some(*v), "{sym}");
+    }
+    assert_eq!(cfg.get("PR1SME_NAND_WRITE_WINDOW").map(String::as_str), Some("y"));
+    for k in cfg.keys().filter(|k| k.starts_with("MTD") && cfg[*k] == "y") {
+        assert!(BACKUP_MTD_ALLOWED.contains(&k.as_str()), "{k}");
+    }
+    let def = repo("tools/image/external/configs/pr1sme_g2_hprestore_defconfig");
+    assert!(def.contains("g2-write-window/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/../../../platform/nand/g2-write-window/linux/hprestore\""));
+    assert!(!def.contains("g2-write-window/linux/install"));
+    for other in ["pr1sme_g2_install_defconfig", "pr1sme_g2_restore_defconfig", "pr1sme_g2_defconfig"] {
+        assert!(!repo(&format!("tools/image/external/configs/{other}")).contains("linux/hprestore"), "{other}");
+    }
+    let (r, cmds) = parse_uuu(&repo("tools/g2/restore/ramboot-hp.uu"));
+    assert!(r.is_ok(), "{r:#?}");
+    let (_, normal) = parse_uuu(&real_script());
+    let swapped: Vec<Sdp> = normal
+        .into_iter()
+        .map(|c| match c {
+            Sdp::Write(f, a) if f == LINUX_DTB => Sdp::Write(HPRESTORE_DTB.into(), a),
+            c => c,
+        })
+        .collect();
+    assert_eq!(cmds, swapped, "the same RAM loads as the RAM-boot kit's, but the tree");
+    let inittab = repo("tools/image/external/board/g2-hprestore/rootfs-overlay/etc/inittab");
+    assert!(inittab.lines().any(|l| l == "::respawn:/usr/sbin/pr1sme-hprestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1"));
+    assert!(!inittab.contains("pr1sme-nand"));
+    let window = repo("tools/recovery/g2-hprestore/src/window.rs");
+    assert!(
+        window.contains("pub const WINDOW_FIRST: u32 = 4;") && window.contains("pub const WINDOW_LAST: u32 = 4095;")
+    );
+    assert!(window.contains(&format!("pub const WINDOW_LABEL: &str = \"{HPRESTORE_LABEL}\";")));
+    let src = repo("tools/recovery/g2-hprestore/src/mtd.rs");
+    let r = check_hprestore_source(&src);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(src.contains(from), "{from}");
+        check_hprestore_source(&src.replacen(from, to, 1))
+    };
+    refused(
+        &swap("ioctl(self.ro.as_raw_fd(), MEMREAD, &mut req)", "ioctl(self.rw.as_raw_fd(), MEMREAD, &mut req)"),
+        "read-only device",
+    );
+    refused(
+        &swap(
+            "if !block_in_window(block) {\n            return Err(libc::EROFS);",
+            "if false {\n            return Err(libc::EROFS);",
+        ),
+        "MEMERASE is not in erase_block()",
+    );
+    refused(&swap("if u64::from(wi.size) != want_size", "if false"), "blocks 4..4095");
+    refused(&swap("if label != WINDOW_LABEL {", "if false {"), "label");
+    refused(&swap("if !in_window(&self.geo, page)\n", "if false\n"), "reads only inside the window");
+    refused(
+        &swap(
+            "ioctl(self.ro.as_raw_fd(), MEMGETBADBLOCK, &mut ofs)",
+            "ioctl(self.rw.as_raw_fd(), MEMSETBADBLOCK, &mut ofs)",
+        ),
+        "MEMSETBADBLOCK",
+    );
+    // The QEMU test image is never a kit.
+    let test = repo("tools/g2/restore/tests/qemu-hp/nandhprestore.fragment") + &frag;
+    refused(
+        &check_kernel_config_of(&format!("CONFIG_ARM=y\nCONFIG_SOC_IMX6UL=y\n{test}"), Kind::HpRestore),
+        "MTD_NAND_NANDSIM",
+    );
+}

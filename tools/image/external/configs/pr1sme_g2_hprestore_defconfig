@@ -1,0 +1,105 @@
+# Pr1sme's HP restore kit for the HP Prime G2 (HP OS back from the owner's backup, fast: every
+# block but the boot area's four FCB blocks, i.e. 4..4095): the install kit of
+# pr1sme_g2_install_defconfig with its write window at blocks 4..4095 and the tool that writes the
+# backup's blocks there (tools/recovery/g2-hprestore). Built by tools/image/build.sh g2-hprestore
+# (its own output, out-g2-hprestore, and kit), checked by tools/g2/check.sh, which refuses the kit
+# unless the window is exactly blocks 4..4095 in the device tree, the kernel configuration and the
+# kernel patches. Identical to pr1sme_g2_install_defconfig but for the lines marked "hprestore:".
+#
+# SAFETY RULES (binding; tools/g2/check.sh enforces them on the built files, not this comment):
+#   1. RAM boot only, as the RAM-boot kit.
+#   2. The NAND is read everywhere and written ONLY in blocks 4..4095: the device tree
+#      (platform/nand/g2-write-window/linux/imx6ull-hp-prime-g2-hprestore.dts) is the backup kit's
+#      plus one writeable partition, blocks 4..4095; the kernel has CONFIG_PR1SME_NAND_WRITE_WINDOW
+#      (the restore kit's patch, then platform/nand/g2-write-window/linux/hprestore: blocks 4..4095,
+#      a bad block never erased) with all of its layers and no UBI, UBIFS, JFFS2, mtdblock, MTD
+#      tests or command-line partitions; the root filesystem has no NAND writing tool but
+#      pr1sme-hprestore, whose only writes are blocks of 4..4095 in a declared, ascending plan.
+#   3. and 4. as pr1sme_g2_defconfig: no fuse (OCOTP) and no PF1550 voltage writes.
+
+# CPU
+BR2_arm=y
+BR2_cortex_a7=y
+BR2_ARM_EABIHF=y
+BR2_ARM_FPU_NEON_VFPV4=y
+
+# Toolchain: the project's Bootlin armv7-eabihf musl toolchain (GCC 15.3, musl 1.2.6,
+# headers 5.10), the one tools/giac/build-arm.sh downloads and Giac is built with.
+BR2_TOOLCHAIN_EXTERNAL=y
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
+BR2_TOOLCHAIN_EXTERNAL_PREINSTALLED=y
+BR2_TOOLCHAIN_EXTERNAL_PATH="$(PRISME_TC)"
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="arm-buildroot-linux-musleabihf"
+BR2_TOOLCHAIN_EXTERNAL_GCC_15=y
+BR2_TOOLCHAIN_EXTERNAL_HEADERS_5_10=y
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM_MUSL=y
+BR2_TOOLCHAIN_EXTERNAL_CXX=y
+BR2_TOOLCHAIN_EXTERNAL_OPENMP=y
+
+BR2_JLEVEL=4
+BR2_OPTIMIZE_S=y
+
+# System: BusyBox init, devtmpfs, no getty (board/common/rootfs-overlay/etc/inittab starts
+# pr1sme and a serial shell; board/g2/rootfs-overlay puts the shell on the USB serial port).
+# hprestore:
+BR2_TARGET_GENERIC_HOSTNAME="pr1sme-g2-hprestore"
+BR2_TARGET_GENERIC_ISSUE="Pr1sme"
+BR2_INIT_BUSYBOX=y
+# backup: BusyBox without its MTD/UBI writing applets (restore: the same fragment).
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_PRISME_PATH)/board/g2-backup/busybox.fragment"
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS=y
+# BR2_TARGET_GENERIC_GETTY is not set
+BR2_SYSTEM_DHCP=""
+# No network on the G2 (the kernel has no IPv4/IPv6): no ifupdown scripts, so no
+# "Starting network: ... FAIL" at boot.
+# BR2_PACKAGE_IFUPDOWN_SCRIPTS is not set
+# hprestore: the restore tool (pr1sme-hprestore) started by init on ttyGS1.
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_PRISME_PATH)/board/common/rootfs-overlay $(BR2_EXTERNAL_PRISME_PATH)/board/g2/rootfs-overlay $(BR2_EXTERNAL_PRISME_PATH)/board/g2-hprestore/rootfs-overlay"
+BR2_ROOTFS_DEVICE_TABLE="system/device_table.txt $(BR2_EXTERNAL_PRISME_PATH)/board/common/permissions.txt"
+# `reboot -s` (package/pr1sme-reboot-usb): restart into the boot ROM's USB loading mode.
+BR2_PACKAGE_PR1SME_REBOOT_USB=y
+# hprestore: installs pr1sme-hprestore and refuses a root filesystem with any other NAND writing tool.
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_PRISME_PATH)/board/common/post-build.sh $(BR2_EXTERNAL_PRISME_PATH)/board/g2-hprestore/post-build.sh"
+
+# Kernel: the 6.18 long-term series as pinned (and hashed) by this Buildroot release.
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_LATEST_6_18=y
+BR2_LINUX_KERNEL_USE_DEFCONFIG=y
+BR2_LINUX_KERNEL_DEFCONFIG="imx_v6_v7"
+# Pr1sme's kernel patches (board/common/linux/patches: pr1sme-reboot-usb, `reboot -s`) and the
+# display's (board/g2/linux/patches: DRM mxsfb 8-bit serial RGB, the G2 panel driver).
+# restore: and CONFIG_PR1SME_NAND_WRITE_WINDOW (platform/nand/g2-write-window/linux/patches), NOT the
+# backup kit's read-only patch (both change the same functions).
+# hprestore: then the window at blocks 4..4095 (platform/nand/g2-write-window/linux/hprestore).
+BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/../../../platform/nand/g2-write-window/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/../../../platform/nand/g2-write-window/linux/hprestore"
+# hprestore: MTD with the window of blocks 4..4095, the second USB serial port.
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux.fragment $(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/linux.fragment $(BR2_EXTERNAL_PRISME_PATH)/board/g2-hprestore/linux/linux.fragment"
+BR2_LINUX_KERNEL_ZIMAGE=y
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+# hprestore: this kit's tree includes the backup kit's, which includes the RAM-boot kit's (all three
+# copied, only the HP restore one is used).
+BR2_LINUX_KERNEL_CUSTOM_DTS_PATH="$(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/imx6ull-hp-prime-g2.dts $(BR2_EXTERNAL_PRISME_PATH)/board/g2-backup/linux/imx6ull-hp-prime-g2-backup.dts $(BR2_EXTERNAL_PRISME_PATH)/../../../platform/nand/g2-write-window/linux/imx6ull-hp-prime-g2-hprestore.dts"
+
+# Userspace: BusyBox (default). MicroPython (ADR-0015) is not Buildroot's package but the
+# pinned, tested static build of tools/micropython/build.sh --arm, installed by post-build.sh,
+# so the device runs exactly the interpreter Pr1sme's Python tests pass on.
+
+# Bootloader: mainline U-Boot (this Buildroot's pinned and hashed release) with the G2 board and
+# the read-only command set, board/g2/uboot/*.patch. Output: u-boot-dtb.imx (IVT + DCD for the ROM).
+BR2_TARGET_UBOOT=y
+BR2_TARGET_UBOOT_BUILD_SYSTEM_KCONFIG=y
+BR2_TARGET_UBOOT_LATEST_VERSION=y
+BR2_TARGET_UBOOT_PATCH="$(BR2_EXTERNAL_PRISME_PATH)/board/g2/uboot"
+BR2_TARGET_UBOOT_USE_DEFCONFIG=y
+BR2_TARGET_UBOOT_BOARD_DEFCONFIG="mx6ull_prime"
+BR2_TARGET_UBOOT_NEEDS_DTC=y
+BR2_TARGET_UBOOT_NEEDS_OPENSSL=y
+# BR2_TARGET_UBOOT_FORMAT_BIN is not set
+BR2_TARGET_UBOOT_FORMAT_DTB_IMX=y
+
+# Root filesystem: an initramfs only, also wrapped for U-Boot (rootfs.cpio.uboot: its size and
+# CRC32, checked by bootz before Linux starts).
+BR2_TARGET_ROOTFS_CPIO=y
+BR2_TARGET_ROOTFS_CPIO_GZIP=y
+BR2_TARGET_ROOTFS_CPIO_UIMAGE=y
+# BR2_TARGET_ROOTFS_TAR is not set
