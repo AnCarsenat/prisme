@@ -720,6 +720,7 @@ BASE = {
     "data_width": 32,  # the width of each GPMI_DATA read (32 as the loader; 8)
     "polls": POLLS,  # STAT reads before "no data" (per word)
     "read_bytes": 64,  # GPMI_DATA read for the first N bytes only (0: all; each word costs 2 uuu runs)
+    "dump": False,  # the bytes received printed whole (hex dump)
 }
 VARIANTS = {
     "loader": ({}, "(a) the loader's recipe today: RAM-test start-up (Linux's CTRL1, APBH reset), "
@@ -841,6 +842,7 @@ class Probe:
     def __init__(self, guard, out=print):
         self.g = guard
         self.out = out
+        self.reads = 0  # GPMI_DATA reads of the last read_data
 
     def snapshot(self, phase):
         self.out("  [%s]" % phase)
@@ -983,6 +985,7 @@ class Probe:
         v |= CTRL0_ADDRESS_INCREMENT if r["addr_incr"] else 0
         g.write(GPMI_CTRL0, v)
         got = []
+        self.reads = 0
         step = r["data_width"] // 8
         tr = g.trace
         upto = count if upto is None else min(upto, count)
@@ -992,6 +995,9 @@ class Probe:
                 g.trace = tr
                 return got, "no data came (STAT FIFO_EMPTY for %d reads) after %d bytes" % (r["polls"], len(got))
             w = g.data_read(r["data_width"])
+            self.reads += 1
+            # Low byte first: the first byte on the bus is bits 7..0 (checked against the installed
+            # image's raw page with --compare, which also tries the other order).
             got += [w >> (8 * k) & 0xFF for k in range(step)]
         g.trace = tr
         if upto < count:
@@ -1017,9 +1023,12 @@ class Probe:
         upto = min(count, r["read_bytes"]) if r["read_bytes"] else count
         got, e = self.read_data(r, count, upto)
         self.snapshot("after the read")
-        self.out("  bytes received: %d of %d asked (the transfer: %d)" % (len(got), upto, count))
+        self.out("  bytes received: %d of %d asked (the transfer: %d), in %d GPMI_DATA reads of %d bits" % (
+            len(got), upto, count, self.reads, r["data_width"]))
         if got:
             self.out("  first 64: " + " ".join("%02X" % b for b in got[:64]))
+        if r["dump"] and got:
+            hexdump(got, self.out)
         if e:
             self.out("FAIL at the read: %s" % e)
             return False, got
@@ -1119,21 +1128,79 @@ def cmd_readid(g, out, r):
     return 0 if ok else 1
 
 
-def cmd_read_page(g, out, page, names, sets):
+def hexdump(data, out):
+    for o in range(0, len(data), 32):
+        out("  %04X: %s" % (o, " ".join("%02X" % b for b in data[o:o + 32])))
+
+
+def reference_page(spec, page):
+    """The raw page to compare with, from `FILE` or `FILE:OFFSET`: a raw NAND dump with 2112-byte
+    pages (a one-block file, 64 pages, as the install kit's blockN.bin: page PAGE % 64; else page
+    PAGE), or the bytes at OFFSET."""
+    path, _, off = spec.rpartition(":") if re.search(r":(0x[0-9a-fA-F]+|\d+)$", spec) else (spec, "", "")
+    with open(path, "rb") as f:
+        data = f.read()
+    if off:
+        at = int(off, 0)
+    elif len(data) == 64 * RAW:
+        at = (page % 64) * RAW
+    else:
+        at = page * RAW
+    ref = data[at:at + RAW]
+    if len(ref) != RAW:
+        raise Refused("%s: no 2112-byte page at offset %d (%d bytes)" % (path, at, len(data)))
+    return ref, "%s at offset %d" % (path, at)
+
+
+def compare(got, ref, where, out):
+    """PASS when the bytes read equal the reference (a few flipped bits: what BCH corrects)."""
+    n = min(len(got), len(ref))
+    diff = [i for i in range(n) if got[i] != ref[i]]
+    bits = sum(bin(got[i] ^ ref[i]).count("1") for i in diff)
+    swapped = [got[i ^ 3] for i in range(n & ~3)]  # each 32-bit word's bytes in the other order
+    same_swapped = sum(1 for i in range(n & ~3) if swapped[i] == ref[i])
+    out("  compared with %s: %d of %d bytes equal, %d differ (%d bits)%s" % (
+        where, n - len(diff), n, len(diff), bits,
+        "; with each word's bytes the other way round: %d equal" % same_swapped))
+    for i in diff[:16]:
+        out("    offset %4d (0x%03X): read %02X, expected %02X" % (i, i, got[i], ref[i]))
+    if n < len(ref):
+        out("FAIL: only %d of the page's %d bytes read (--set read_bytes=0 reads all)" % (n, len(ref)))
+        return False
+    if not diff:
+        out("PASS: the page is byte for byte the reference (low byte of each GPMI_DATA word first)")
+        return True
+    if bits <= 16:
+        out("PASS (nearly): %d bit(s) differ, what BCH4 corrects (at most 4 a 512-byte chunk)" % bits)
+        return True
+    if same_swapped > n - len(diff):
+        out("FAIL: the other byte order matches better: the bytes of a GPMI_DATA word are high byte first")
+    else:
+        out("FAIL: the bytes differ from the reference")
+    return False
+
+
+def cmd_read_page(g, out, page, names, sets, ref_spec=None):
     if not 0 <= page < 4096 * 64:
         raise Refused("page %d: outside the chip (4096 blocks x 64 pages)" % page)
     if names == ["all"]:
         names = ORDER
+    ref = reference_page(ref_spec, page) if ref_spec else None
+    if ref:
+        # The whole page, unless --set read_bytes says otherwise.
+        sets = ["read_bytes=0"] + [x for x in sets]
     results = []
     for n in names:
         r = recipe([n], sets)
         out("== read-page %d, variant %s: %s" % (page, n, VARIANTS[n][1]))
         p = Probe(g, out)
         try:
-            ok, _ = p.run(r, 0x00, [0, 0, page, page >> 8, page >> 16], r["count"] or RAW, judge_page(page))
+            ok, got = p.run(r, 0x00, [0, 0, page, page >> 8, page >> 16], r["count"] or RAW, judge_page(page))
         except DeviceError:
             results.append((n, "NO ANSWER (the downloader stalled?)"))
             raise
+        if ok and ref:
+            ok = compare(got, ref[0], ref[1], out)
         results.append((n, "PASS" if ok else "FAIL"))
     if len(results) > 1:
         out("== summary: " + ", ".join("%s %s" % x for x in results))
@@ -1301,6 +1368,9 @@ def main(argv=None, out=print):
     s.add_argument("page", type=lambda x: int(x, 0))
     s.add_argument("--variant", default="loader")
     s.add_argument("--set", action="append", default=[])
+    s.add_argument("--compare", metavar="FILE[:OFFSET]", help="a raw NAND dump to compare the page with (a "
+                   "64-page blockN.bin: page PAGE %% 64); reads the whole page")
+    s.add_argument("--dump", action="store_true", help="print every byte received")
     s = sub.add_parser("script")
     s.add_argument("file")
     sub.add_parser("variants")
@@ -1342,7 +1412,8 @@ def main(argv=None, out=print):
         elif a.cmd == "readid":
             rc = cmd_readid(g, out, recipe(a.variant.split(","), a.set))
         elif a.cmd == "read-page":
-            rc = cmd_read_page(g, out, a.page, a.variant.split(","), a.set)
+            rc = cmd_read_page(g, out, a.page, a.variant.split(","), a.set + (["dump=1"] if a.dump else []),
+                               a.compare)
         else:
             rc = cmd_script(g, out, script)
         dev.flush()

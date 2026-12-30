@@ -46,6 +46,17 @@ the first 64 in hex, and one line `PASS: …` or `FAIL at <phase>: <why>`:
 - `read-page`: PASS when the bytes came; for page 1 it says whether the loader's `P1LD`
   configuration and its IVT (`D1 00 20 4x`) were seen in the raw page.
 
+Compare with the raw page as installed (a raw NAND dump with 2112-byte pages; a one-block
+`blockN.bin` of 64 pages gives page PAGE % 64; `FILE:OFFSET` for any offset). It reads the
+whole page, counts the bytes (each 32-bit GPMI_DATA read carries four, low byte first) and says
+PASS when they are equal (or differ by a few bits, what BCH4 corrects); it also tries the other
+byte order and says if that matched better. `--dump` prints every byte:
+
+```sh
+$P read-page 1 --compare ~/.local/share/pr1sme/backups/G2-20261228-1509-loader-images/block0.bin
+$P read-page 1 --dump
+```
+
 By default `read-page` asks the controller for the whole page (2112 bytes, as the loader) but
 reads only the first 64 (`--set read_bytes=0` for all: each 4 bytes cost two uuu runs).
 

@@ -219,6 +219,45 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("NAND 0x30 READSTART", out)
 
 
+class Compare(unittest.TestCase):
+    def block(self, page1):
+        """A one-block raw dump (64 pages of 2112 bytes) with `page1` as page 1."""
+        f = tempfile.NamedTemporaryFile("wb", suffix=".bin", delete=False)
+        f.write(bytes(P.RAW) + bytes(page1) + bytes(62 * P.RAW))
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        return f.name
+
+    def test_the_whole_page_is_read_low_byte_first_and_compared(self):
+        page = P.SimSoC.page(1)
+        rc, out = run(["--dry-run", "-q", "read-page", "1", "--compare", self.block(page)])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("2112 of 2112 asked (the transfer: 2112), in 528 GPMI_DATA reads of 32 bits", out)
+        self.assertIn("at offset 2112: 2112 of 2112 bytes equal", out)
+        self.assertIn("PASS: the page is byte for byte the reference", out)
+
+    def test_a_few_flipped_bits_pass_a_wrong_byte_order_is_named(self):
+        page = P.SimSoC.page(1)
+        page[100] ^= 1
+        page[900] ^= 4
+        rc, out = run(["--dry-run", "-q", "read-page", "1", "--compare", self.block(page)])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("PASS (nearly): 2 bit(s) differ", out)
+        sw = P.SimSoC.page(1)
+        sw = [sw[i ^ 3] for i in range(P.RAW)]
+        rc, out = run(["--dry-run", "-q", "read-page", "1", "--compare", self.block(sw)])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the other byte order matches better", out)
+
+    def test_an_explicit_offset_and_a_dump(self):
+        f = self.block(P.SimSoC.page(1))
+        rc, out = run(["--dry-run", "-q", "read-page", "1", "--dump", "--compare", f + ":2112"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("  0820: ", out)  # the last line of the dump (offset 2080)
+        rc, out = run(["--dry-run", "-q", "read-page", "1", "--compare", f + ":%d" % (63 * P.RAW + 1)])
+        self.assertEqual(rc, 2, out)
+
+
 class Scripts(unittest.TestCase):
     GOOD = """# READ STATUS by hand
 startup loader
