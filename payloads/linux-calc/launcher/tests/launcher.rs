@@ -146,7 +146,7 @@ fn up_down_stay_in_the_column_and_skip_empty_cells() {
 }
 
 #[test]
-fn digits_open_directly_and_alpha_jumps_by_letter() {
+fn digits_open_directly_and_alpha_selects_by_initial() {
     let mut l = Launcher::new();
     assert_eq!(l.handle(key(Key::D5)), Action::Launch(AppId::Shell));
     assert_eq!(l.handle(key(Key::D9)), Action::Launch(AppId::About));
@@ -159,6 +159,49 @@ fn digits_open_directly_and_alpha_jumps_by_letter() {
     l.handle(key(Key::Alpha));
     assert_eq!(l.handle(key(Key::D1)), Action::None);
     assert_eq!(l.selected(), AppId::Editor);
+}
+
+#[test]
+fn letters_open_the_apps_after_the_tenth_as_the_toolbox_picks_its_lines() {
+    // As in the Toolbox: 1-9, 0, then A, B, C... and a letter key needs no Alpha.
+    let mut l = Launcher::new();
+    assert_eq!(l.handle(key(Key::for_alpha('a').unwrap())), Action::Launch(AppId::Matrix), "A: the 11th");
+    assert_eq!(l.handle(key(Key::Toolbox)), Action::Launch(AppId::Solve), "B: the Toolbox key");
+    assert_eq!(l.handle(key(Key::Template)), Action::Launch(AppId::Stats), "C");
+    assert_eq!(l.selected(), AppId::Stats);
+    // No 14th app: D does nothing, nor does a letter further on.
+    assert_eq!(l.handle(key(Key::Xttn)), Action::None);
+    assert_eq!(l.handle(key(Key::Sin)), Action::None, "G");
+    assert_eq!(l.selected(), AppId::Stats);
+    // The same numbers as the menus use for their lines.
+    for (i, c) in [(0, '1'), (9, '0'), (10, 'A'), (12, 'C')] {
+        assert_eq!(prisme_ui::menu::label(i), Some(c));
+    }
+}
+
+#[test]
+fn letters_follow_the_sort_order_like_digits() {
+    let mut l = Launcher::new();
+    l.handle(tap(53 + 10, 232)); // Sort: A to Z
+    assert_eq!(l.sort(), prisme_launcher::Sort::Alphabetical);
+    // About CAS Calc Editor Files Graph Matrices Program Python Settings | Shell Solve Stats
+    assert_eq!(l.handle(key(Key::D1)), Action::Launch(AppId::About));
+    assert_eq!(l.handle(key(Key::D0)), Action::Launch(AppId::Settings));
+    assert_eq!(l.handle(key(Key::Vars)), Action::Launch(AppId::Shell), "A");
+    assert_eq!(l.handle(key(Key::Template)), Action::Launch(AppId::Stats), "C");
+}
+
+#[test]
+fn letter_keys_open_apps_from_the_host_too() {
+    let mut h = host(LIGHT);
+    press(&mut h, &[Key::Vars]);
+    assert_eq!(h.app_name(), Some("Matrices"));
+    press(&mut h, &[Key::Apps, Key::Toolbox]);
+    assert_eq!(h.app_name(), Some("Solve"), "on the home screen the Toolbox key is B");
+    // Alpha + letter still only selects by name (the letter does not open its cell).
+    press(&mut h, &[Key::Apps, Key::Alpha, Key::Template]);
+    assert_eq!(h.app_name(), None);
+    assert_eq!(h.home.selected(), AppId::Cas, "Alpha C: the first app starting with C");
 }
 
 #[test]
@@ -363,6 +406,16 @@ fn golden_home_light() {
 #[test]
 fn golden_home_dark() {
     golden(&host(DARK), "home-dark.png");
+}
+
+/// The cells after the tenth are labelled A, B, C (their keys); Alpha M selected Matrices, and
+/// its long description stops short of the hint.
+#[test]
+fn golden_library_letters() {
+    let mut h = host(LIGHT);
+    press(&mut h, &[Key::Alpha, Key::Neg]);
+    assert_eq!(h.home.selected(), AppId::Matrix);
+    golden(&h, "library-letters.png");
 }
 
 #[test]

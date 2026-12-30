@@ -4,6 +4,20 @@ What the built-in apps do, one section each. For writing your own, see [SDK.md](
 Each app keeps its data while it sits in the background (`ps` and `kill` in the built-in Shell
 show and free them).
 
+## The Application Library (home screen)
+
+A grid of 15 cells: the built-in apps, then the custom apps that fit. Each cell is numbered as
+the Toolbox numbers its lines: **1**–**9**, **0**, then **A**–**E**, and the key with that label
+opens the app. As in the Toolbox, a letter needs no Alpha: A to E are the Vars, Toolbox,
+Template, x t θ n and a b/c keys (on the home screen the Toolbox key is B). In the fixed order
+A is Matrices, B Solve, C Stats, D and E the first custom apps; with **Sort** (A to Z, recent
+first) the labels follow the cells, as the digits do. During an exam the custom apps are not
+listed, so no label reaches them.
+
+↑↓←→ move, **Enter** opens the selected app, **Alpha** then a letter selects the first app whose
+name starts with it (Alpha G: Graph) without opening it. The line under the grid names the
+selection and the keys there are (`1-9 0 A-C`).
+
 ## Soft keys from the keyboard (Shift+Menu)
 
 The six buttons along the bottom of the screen are touch buttons, as on HP OS. **Shift+Menu**
