@@ -56,10 +56,9 @@ pub mod outcome {
     pub const MISMATCH: u32 = 7;
     /// The page is outside the chip.
     pub const RANGE: u32 = 8;
-    /// The controller kept bytes in its FIFO after a command or address cycle (they would go out
-    /// as the next cycles and fill the FIFO): the read stopped there (`crate::gpmi`). Out of the
-    /// progress order: it stops at the first cycle.
-    pub const FIFO_KEPT: u32 = 9;
+    /// The APBH-DMA reported an error on the page's chain (`crate::gpmi`). Out of the progress
+    /// order. (9 was #99's "FIFO kept bytes" of the programmed-I/O reader.)
+    pub const DMA_ERROR: u32 = 9;
 }
 
 /// The outcome of a read that failed with `e` (`nand`'s [`Nand::fault`] for a read the controller
@@ -121,11 +120,13 @@ pub enum BootError {
     Menu,
 }
 
-/// A page reader with its buffers.
+/// A page reader with its buffers. `raw` first in a C layout aligned to 8: the DMA writes the raw
+/// page there (`crate::gpmi`), word aligned.
+#[repr(C, align(8))]
 pub struct Reader {
+    pub raw: [u8; RAW],
     pub layout: Layout,
     pub bch: Bch,
-    pub raw: [u8; RAW],
     pub payload: [u8; DATA],
     pub meta: [u8; META_MAX],
     pub ppb: u32,

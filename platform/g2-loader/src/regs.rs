@@ -73,6 +73,20 @@ pub const GPMI_FACTS: [u32; 6] = [GPMI_CTRL0, GPMI_CTRL1, GPMI_TIMING0, GPMI_TIM
 pub const APBH_CTRL0: u32 = 0x0180_4000;
 pub const APBH_CTRL0_SET: u32 = APBH_CTRL0 + 0x04;
 pub const APBH_CTRL0_CLR: u32 = APBH_CTRL0 + 0x08;
+/// The APBH-DMA's registers the NAND reader uses (`crate::gpmi`; U-Boot `regs-apbh.h`, the MX6
+/// layout: each register 16 bytes with its SET/CLR/TOG aliases, channel n's at 0x100 + 0x70·n):
+/// CTRL1 (the channels' completion bits 15..0), CTRL2 (their error bits 15..0), CHANNEL_CTRL (the
+/// channels' resets 31..16), and channel 0's (the GPMI's, chip select 0) current and next
+/// descriptor and semaphore.
+pub const APBH_CTRL1: u32 = APBH_CTRL0 + 0x10;
+pub const APBH_CTRL1_CLR: u32 = APBH_CTRL1 + 0x08;
+pub const APBH_CTRL2: u32 = APBH_CTRL0 + 0x20;
+pub const APBH_CTRL2_CLR: u32 = APBH_CTRL2 + 0x08;
+pub const APBH_CHANNEL_CTRL: u32 = APBH_CTRL0 + 0x30;
+pub const APBH_CHANNEL_CTRL_SET: u32 = APBH_CHANNEL_CTRL + 0x04;
+pub const APBH_CH0_CURCMDAR: u32 = APBH_CTRL0 + 0x100;
+pub const APBH_CH0_NXTCMDAR: u32 = APBH_CTRL0 + 0x110;
+pub const APBH_CH0_SEMA: u32 = APBH_CTRL0 + 0x140;
 /// APB_BURST_EN | APB_BURST8_EN (Linux `mxs_dma_init`, for the APBH).
 pub const APBH_BURST: u32 = (1 << 28) | (1 << 29);
 /// The BCH engine's control register and its SET/CLR aliases: the GPMI start-up takes the engine
@@ -418,16 +432,22 @@ pub const WRITTEN: &[Reg] = &[
         why: "GPMI start-up only: the APBH-DMA's block reset and its burst bits, as Linux's mxs_dma_init (no DMA channel is ever started)",
     },
     Reg {
-        addr: GPMI_CTRL0,
+        addr: APBH_CH0_NXTCMDAR,
         width: 4,
-        name: "GPMI_CTRL0",
-        why: "one PIO transfer: CLE/ALE write of READ0, address, READSTART; wait for ready; read",
+        name: "APBH_CH0_NXTCMDAR / APBH_CH0_SEMA",
+        why: "the NAND reader (gpmi.rs): DMA channel 0's chain (READ0 + address, READSTART, wait for ready, the page read into the on-chip RAM; ECCCTRL 0), then its semaphore 1 (the start); the GPMI's data register is never accessed by the CPU",
     },
     Reg {
-        addr: GPMI_DATA,
+        addr: APBH_CTRL0_CLR,
         width: 4,
-        name: "GPMI_DATA",
-        why: "the command bytes 0x00 and 0x30 and the address bytes, nothing else",
+        name: "APBH_CTRL0_CLR / CTRL1_CLR / CTRL2_CLR",
+        why: "the NAND reader: channel 0's clock gate opened (bit 0 only), its completion and error bits cleared",
+    },
+    Reg {
+        addr: APBH_CHANNEL_CTRL_SET,
+        width: 4,
+        name: "APBH_CHANNEL_CTRL_SET",
+        why: "the NAND reader: DMA channel 0's reset (bit 16 only), at the start and after a chain that did not end",
     },
     Reg {
         addr: SRC_SCR,

@@ -1,52 +1,76 @@
-//! The NAND reader: raw pages through the GPMI (the i.MX6ULL's NAND controller) by programmed
-//! I/O, written so that **no access it makes can stall the bus** (install-design §9.9). The
-//! firmware supplies the registers ([`Regs`]: `hw.rs`, the documented list); the host tests drive
-//! the same code against a simulated controller ([`tests`]) that fails the test on any access a
-//! real one could hold forever.
+//! The NAND reader: raw pages through the GPMI (the i.MX6ULL's NAND controller) driven by the
+//! **APBH-DMA**, as U-Boot's `mxs_nand` and Linux's `gpmi-nand` do (install-design §9.10). The CPU
+//! never touches the data register: #99's programmed-I/O reader, on a NAND boot as in the RAM
+//! tests, got its command and address bytes through but never a byte of data (0x33), and neither
+//! driver ever reads data by PIO. The firmware supplies the registers ([`Regs`]: `hw.rs`, the
+//! documented list); the host tests drive this code against a simulated GPMI and APBH-DMA
+//! ([`tests`]) that runs the chain from memory and fails the test on any access a real one could
+//! hold.
 //!
-//! What can hold the CPU on this bus (an AXI/APBH access that is never answered; no exception
-//! is taken, so no vector catches it: the 4b and #97 hangs, black screen, nothing on USB):
+//! One page is one chain of four descriptors on APBH channel 0 (`imx6ul.dtsi`: the GPMI's `dmas =
+//! <&dma_apbh 0>`; U-Boot `MXS_DMA_CHANNEL_AHB_APBH_GPMI0 = 0`), in the on-chip RAM (the loader's
+//! stack; the ROM's NAND boot has the DMA work in the on-chip RAM too):
 //!
-//! | Access | When it can stall | Here |
-//! |---|---|---|
-//! | any GPMI/APBH register | its clock gated (CCGR4 CG12..15, CCGR0 CG2) | [`clocked`] before the first access and before every page |
-//! | GPMI registers but CTRL0 | the block held in reset or its clock gated by CTRL0 (SFTRST, CLKGATE) | [`running`]: CTRL0 is read first |
-//! | `GPMI_DATA` read (PIO) | the data FIFO empty: the read waits for a byte | only after `STAT` says the FIFO is not empty (bounded wait) |
-//! | `GPMI_DATA` write (PIO) | the data FIFO full: the write waits for room | only after `STAT` says it is not full (bounded wait), and only inside a write command |
+//! | # | DMA command | GPMI CTRL0 (its PIO word) | |
+//! |---|---|---|---|
+//! | 0 | DMA_READ 6 bytes, CHAIN, WAIT4END, 3 PIO words | write, 8-bit, CS0, CLE, ADDRESS_INCREMENT, 6 | READ0, column 0 (2), row (3); COMPARE 0, **ECCCTRL 0** (the BCH engine off: the bytes go to memory, not to the BCH) |
+//! | 1 | DMA_READ 1 byte, CHAIN, WAIT4END, 1 PIO word | write, 8-bit, CS0, CLE, 1 | READSTART |
+//! | 2 | NO_DMAXFER, CHAIN, NAND_WAIT_4_READY, WAIT4END, 1 PIO word | wait for ready, 8-bit, CS0 | the chip ready |
+//! | 3 | DMA_WRITE 2112 bytes, IRQ, DEC_SEM, WAIT4END, 1 PIO word | read, 8-bit, CS0, data, 2112 | the page, raw, into the reader's buffer |
 //!
-//! Every wait is a bounded poll ([`TIMEOUT`] reads of a register that answers at once). A command
-//! that does not end, a chip that never says ready, data that never comes: a failed read with
-//! its [`crate::boot::outcome`], never a hang; the caller ends in the USB loading mode.
+//! (The descriptor bits: U-Boot `asm/mach-imx/dma.h`; the CTRL0 fields: `regs-gpmi.h`; the chain as
+//! `mxs_nand_cmd_ctrl` and `mxs_nand_read_buf` build it; the registers: `regs-apbh.h`, channel 0 at
+//! 0x100.) Started by NXTCMDAR = the chain and SEMA = 1 with the channel's clock gate open (U-Boot
+//! `mxs_dma_enable`); done when CTRL1 says the channel completed (a bounded wait), failed when CTRL2
+//! says so; a chain that does not end is stopped by the channel's reset (CHANNEL_CTRL, U-Boot
+//! `mxs_dma_reset`) and is a failed read ([`crate::boot::outcome`] by the descriptor it stopped on,
+//! CURCMDAR), never a hang; the caller ends in the USB loading mode.
 //!
-//! A command byte or an address byte is written as one 32-bit word with a transfer count of one;
-//! after the command the FIFO must be empty again: if the controller kept the word's other three
-//! bytes they would be sent as the next cycles and fill the FIFO, so the read stops there
-//! ([`crate::boot::outcome::FIFO_KEPT`]).
-//!
-//! Before each potentially stalling access the reader marks the address in the trail
-//! ([`Regs::mark`], [`crate::trail`]): a stall leaves the register it stopped at.
+//! What can hold the CPU on this bus is a register of a block whose clock is gated, or (but CTRL0)
+//! of a block held in reset: [`clocked`] before the first access, before every page (HP's DCD runs
+//! between two pages) and before `end`; the GPMI's and the APBH's CTRL0 read first. The data
+//! register is never read or written. Every wait is a bounded poll ([`TIMEOUT`]). Before each wait
+//! the reader marks the register in the trail ([`Regs::mark`]), and a wait that gives up leaves
+//! the last value it read ([`Regs::seen`], the trail's word 3).
 
 use crate::page::RAW;
 use crate::regs;
 
 pub const CTRL0_RUN: u32 = 1 << 29;
-pub const CTRL0_LOCK_CS: u32 = 1 << 27;
 pub const CTRL0_WRITE: u32 = 0 << 24;
 pub const CTRL0_READ: u32 = 1 << 24;
 pub const CTRL0_WAIT_READY: u32 = 3 << 24;
 pub const CTRL0_WORD8: u32 = 1 << 23;
 pub const CTRL0_CLE: u32 = 1 << 17;
-pub const CTRL0_ALE: u32 = 2 << 17;
+pub const CTRL0_ADDRESS_INCREMENT: u32 = 1 << 16;
 /// 1 = the NAND's write-protect pin released.
 pub const CTRL1_DEV_RESET: u32 = 1 << 3;
 pub const ECCCTRL_ENABLE: u32 = 1 << 12;
-pub const STAT_FIFO_FULL: u32 = 1 << 1;
-pub const STAT_FIFO_EMPTY: u32 = 1 << 2;
-pub const STAT_READY_CS0: u32 = 1 << 24;
 /// The mxs blocks' soft reset and clock gate (CTRL0 of the GPMI, CTRL of the BCH, CTRL0 of the
 /// APBH-DMA).
 pub const SFTRST: u32 = 1 << 31;
 pub const CLKGATE: u32 = 1 << 30;
+
+/// The APBH-DMA descriptor's command word (U-Boot `MXS_DMA_DESC_*`).
+pub mod desc {
+    pub const NO_DMAXFER: u32 = 0;
+    /// The DMA writes memory (a read from the device).
+    pub const DMA_WRITE: u32 = 1;
+    /// The DMA reads memory (a write to the device).
+    pub const DMA_READ: u32 = 2;
+    pub const CHAIN: u32 = 1 << 2;
+    pub const IRQ: u32 = 1 << 3;
+    pub const NAND_WAIT_4_READY: u32 = 1 << 5;
+    pub const DEC_SEM: u32 = 1 << 6;
+    pub const WAIT4END: u32 = 1 << 7;
+    pub const PIO_WORDS: u32 = 12;
+    pub const BYTES: u32 = 16;
+}
+
+/// Channel 0's bit in APBH CTRL0's clock gates, CTRL1's completion and CTRL2's error bits; its
+/// reset bit in CHANNEL_CTRL (U-Boot `regs-apbh.h`).
+pub const CH0: u32 = 1;
+pub const CH0_RESET: u32 = 1 << 16;
 
 /// Polls of a register before a wait gives up (each read answers at once: ~1 ms or more).
 pub const TIMEOUT: u32 = 200_000;
@@ -58,69 +82,114 @@ pub enum NandCmd {
     ReadStart = regs::NAND_READSTART as isize,
 }
 
-/// The GPMI registers the reader writes (the firmware maps each to its `Reg`).
+/// The registers the reader writes (the firmware maps each to its `Reg`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum W {
-    Ctrl0,
     Ctrl1Set,
     Ctrl1Clr,
     EccctrlSet,
     EccctrlClr,
-    /// The data register: command and address bytes only ([`Gpmi::cycle`]).
-    Data,
+    /// APBH-DMA: channel 0's clock gate opened (CTRL0_CLR, [`CH0`] only).
+    DmaGateClr,
+    /// APBH-DMA: channel 0's completion and error bits cleared (CTRL1_CLR, CTRL2_CLR, [`CH0`]).
+    DmaIrqClr,
+    DmaErrClr,
+    /// APBH-DMA: channel 0's reset (CHANNEL_CTRL_SET, [`CH0_RESET`] only).
+    DmaReset,
+    /// APBH-DMA channel 0: the chain's first descriptor, then the semaphore (the start).
+    DmaNext,
+    DmaSema,
 }
 
 impl W {
     /// Its address (the trail's mark).
     pub fn addr(self) -> u32 {
         match self {
-            W::Ctrl0 => regs::GPMI_CTRL0,
             W::Ctrl1Set => regs::GPMI_CTRL1_SET,
             W::Ctrl1Clr => regs::GPMI_CTRL1_CLR,
             W::EccctrlSet => regs::GPMI_ECCCTRL_SET,
             W::EccctrlClr => regs::GPMI_ECCCTRL_CLR,
-            W::Data => regs::GPMI_DATA,
+            W::DmaGateClr => regs::APBH_CTRL0_CLR,
+            W::DmaIrqClr => regs::APBH_CTRL1_CLR,
+            W::DmaErrClr => regs::APBH_CTRL2_CLR,
+            W::DmaReset => regs::APBH_CHANNEL_CTRL_SET,
+            W::DmaNext => regs::APBH_CH0_NXTCMDAR,
+            W::DmaSema => regs::APBH_CH0_SEMA,
         }
     }
 }
 
 /// The registers, as the firmware gives them.
 pub trait Regs {
-    /// Reads a register (the GPMI's, or the CCM's clock gates).
+    /// Reads a register (the GPMI's, the APBH-DMA's, or the CCM's clock gates).
     fn rd(&mut self, addr: u32) -> u32;
-    /// Writes a GPMI register.
+    /// Writes a register of the list.
     fn wr(&mut self, w: W, v: u32);
+    /// The bus address of memory the DMA reads or writes (the firmware: the address itself; the
+    /// MMU is off).
+    fn bus(&mut self, p: *const u32) -> u32 {
+        p as usize as u32
+    }
+    /// Memory written by the CPU reaches the bus before the DMA starts, and the DMA's writes are
+    /// seen after it ends (the firmware: `dsb`).
+    fn barrier(&mut self) {}
     /// The trail: `v` is what the reader is about to access ([`crate::trail`]).
     fn mark(&mut self, _v: u32) {}
+    /// The trail: the last value a wait that gave up read.
+    fn seen(&mut self, _v: u32) {}
     /// The trail: the bytes of the page that came so far.
     fn progress(&mut self, _bytes: u32) {}
 }
 
 /// Whether the GPMI's clocks (CCGR4 CG12..15) and its bus's, the APBH-DMA's (CCGR0 CG2), are on:
-/// only then is any GPMI register read.
+/// only then is any GPMI or APBH register read.
 pub fn clocked<R: Regs>(r: &mut R) -> bool {
     let g = r.rd(regs::CCM_CCGR4) >> 24;
     (0..4).all(|k| (g >> (2 * k)) & 3 != 0) && r.rd(regs::CCM_CCGR0) & regs::CCGR0_APBHDMA != 0
 }
 
-/// Whether the GPMI is clocked and out of reset (CTRL0 read first, the rest only then).
+/// Whether the GPMI and the APBH-DMA are clocked and out of reset (their CTRL0 read first, the
+/// rest only then).
 pub fn running<R: Regs>(r: &mut R) -> bool {
     clocked(r) && {
         r.mark(regs::GPMI_CTRL0);
-        r.rd(regs::GPMI_CTRL0) & (SFTRST | CLKGATE) == 0
+        r.rd(regs::GPMI_CTRL0) & (SFTRST | CLKGATE) == 0 && r.rd(regs::APBH_CTRL0) & (SFTRST | CLKGATE) == 0
     }
 }
 
-/// A bounded wait until `addr & mask == want`.
+/// A bounded wait until `addr & mask == want`; if it gives up, the last value read to the trail.
 fn wait<R: Regs>(r: &mut R, addr: u32, mask: u32, want: u32) -> bool {
     r.mark(addr);
-    (0..TIMEOUT).any(|_| r.rd(addr) & mask == want)
+    let mut v = 0;
+    if (0..TIMEOUT).any(|_| {
+        v = r.rd(addr);
+        v & mask == want
+    }) {
+        return true;
+    }
+    r.seen(v);
+    false
 }
 
-/// The NAND, read raw through the GPMI by programmed I/O: READ0, five address cycles,
-/// READSTART, wait for ready, read 2112 bytes. Opened by [`Gpmi::open`] (the controller running),
-/// which asserts the write-protect pin and turns the BCH engine off; [`Gpmi::end`] puts CTRL1's
-/// DEV_RESET and ECCCTRL's enable back as found.
+/// One DMA descriptor (U-Boot `struct mxs_dma_cmd`): the next descriptor's address, the command,
+/// the buffer's address, then the PIO words loaded into the GPMI's CTRL0, COMPARE, ECCCTRL; padded
+/// to 32 bytes (the DMA reads only the words the command names; the index of a descriptor from
+/// its address is then a shift: no division routine in the first stage).
+#[repr(C, align(32))]
+#[derive(Clone, Copy)]
+pub struct Desc {
+    pub next: u32,
+    pub cmd: u32,
+    pub buf: u32,
+    pub pio: [u32; 3],
+}
+
+const NO_DESC: Desc = Desc { next: 0, cmd: 0, buf: 0, pio: [0; 3] };
+const _: () = assert!(core::mem::size_of::<Desc>() == 32);
+
+/// The NAND, read raw through the GPMI and the APBH-DMA. Opened by [`Gpmi::open`] (both running,
+/// as the ROM's NAND boot leaves them), which asserts the write-protect pin, turns the BCH engine
+/// off and resets DMA channel 0; [`Gpmi::end`] puts CTRL1's DEV_RESET and ECCCTRL back.
 pub struct Gpmi<R: Regs> {
     pub regs: R,
     ctrl1: u32,
@@ -128,13 +197,17 @@ pub struct Gpmi<R: Regs> {
     /// Why the last read failed (`boot::outcome`), and GPMI_STAT then.
     fault: u32,
     pub stat: u32,
-    /// Bytes the last read got from the data register before it stopped.
+    /// After a failed chain the descriptor it stopped on (0..3; 4: not one of them, the chain never
+    /// started), else the bytes read.
     pub got: u32,
+    chain: [Desc; 4],
+    /// READ0, the five address bytes, READSTART (descriptors 0 and 1).
+    cmd: [u32; 2],
 }
 
 impl<R: Regs> Gpmi<R> {
-    /// The controller as the ROM's NAND boot left it (running: [`running`]), else `Err(0x20)`;
-    /// `Err(0x28)` if a transfer is still running.
+    /// The controller and its DMA as the ROM's NAND boot left them (running: [`running`]), else
+    /// `Err(0x20)`; `Err(0x28)` if the GPMI stays busy.
     pub fn open(mut regs: R) -> Result<Gpmi<R>, u32> {
         if !running(&mut regs) {
             return Err(0x20);
@@ -145,10 +218,23 @@ impl<R: Regs> Gpmi<R> {
         if !wait(&mut regs, regs::GPMI_CTRL0, CTRL0_RUN, 0) {
             return Err(0x28);
         }
-        // The write-protect pin asserted while the loader reads; the BCH engine off (raw).
+        // The write-protect pin asserted while the loader reads; the BCH engine off (raw; the
+        // chain's ECCCTRL word is 0 as well).
         regs.wr(W::Ctrl1Clr, CTRL1_DEV_RESET);
         regs.wr(W::EccctrlClr, ECCCTRL_ENABLE);
-        Ok(Gpmi { regs, ctrl1, eccctrl, fault: 0, stat: 0, got: 0 })
+        let mut g = Gpmi { regs, ctrl1, eccctrl, fault: 0, stat: 0, got: 0, chain: [NO_DESC; 4], cmd: [0; 2] };
+        // Whatever the ROM's last chain left on channel 0: reset (the bit clears itself when the
+        // reset is done; Linux and U-Boot do not wait for it), its bits cleared.
+        g.dma_reset();
+        Ok(g)
+    }
+
+    /// Channel 0's reset (U-Boot `mxs_dma_reset`), then its completion and error bits cleared.
+    fn dma_reset(&mut self) {
+        self.regs.wr(W::DmaReset, CH0_RESET);
+        let _ = wait(&mut self.regs, regs::APBH_CHANNEL_CTRL, CH0_RESET, 0);
+        self.regs.wr(W::DmaIrqClr, CH0);
+        self.regs.wr(W::DmaErrClr, CH0);
     }
 
     /// Puts the two bits [`Gpmi::open`] changed back as found: the write-protect pin (CTRL1
@@ -160,33 +246,10 @@ impl<R: Regs> Gpmi<R> {
         if self.ctrl1 & CTRL1_DEV_RESET != 0 {
             self.regs.wr(W::Ctrl1Set, CTRL1_DEV_RESET);
         }
-        if self.eccctrl & ECCCTRL_ENABLE != 0 {
-            self.regs.wr(W::EccctrlSet, ECCCTRL_ENABLE);
+        // (The chain's first descriptor wrote ECCCTRL 0: all of it put back.)
+        if self.eccctrl != 0 {
+            self.regs.wr(W::EccctrlSet, self.eccctrl);
         }
-    }
-
-    /// One command or address cycle (`ale`: an address byte, else a command byte): the transfer
-    /// started, the byte written once the FIFO has room, the transfer ended, the FIFO empty again.
-    /// The only writes of the data register.
-    fn cycle(&mut self, ale: bool, byte: u32) -> u32 {
-        use crate::boot::outcome;
-        let to = if ale { CTRL0_ALE } else { CTRL0_CLE };
-        self.regs.wr(W::Ctrl0, CTRL0_RUN | CTRL0_LOCK_CS | CTRL0_WORD8 | to | CTRL0_WRITE | 1);
-        if !wait(&mut self.regs, regs::GPMI_STAT, STAT_FIFO_FULL, 0) {
-            return outcome::BUSY;
-        }
-        self.regs.wr(W::Data, byte);
-        if !wait(&mut self.regs, regs::GPMI_CTRL0, CTRL0_RUN, 0) {
-            return outcome::BUSY;
-        }
-        if self.regs.rd(regs::GPMI_STAT) & STAT_FIFO_EMPTY == 0 {
-            return outcome::FIFO_KEPT;
-        }
-        0
-    }
-
-    fn cmd(&mut self, c: NandCmd) -> u32 {
-        self.cycle(false, c as u32)
     }
 
     /// One raw page; 0, or why not (`boot::outcome`).
@@ -196,61 +259,90 @@ impl<R: Regs> Gpmi<R> {
         self.regs.mark(crate::trail::PAGE_TAG | page);
         self.regs.progress(0);
         // The clocks again (HP's DCD, run between two pages, writes the CCM), then the controller
-        // idle with an empty FIFO.
+        // idle.
         if !clocked(&mut self.regs) || !wait(&mut self.regs, regs::GPMI_CTRL0, CTRL0_RUN, 0) {
             return outcome::BUSY;
         }
-        if self.regs.rd(regs::GPMI_STAT) & STAT_FIFO_EMPTY == 0 {
-            return outcome::FIFO_KEPT;
+        // READ0, column 0 (2 bytes), row (3 bytes), READSTART: bytes in memory order.
+        self.cmd = [
+            NandCmd::Read0 as u32 | (page & 0xff) << 24,
+            ((page >> 8) & 0xff) | ((page >> 16) & 0xff) << 8 | (NandCmd::ReadStart as u32) << 16,
+        ];
+        let c = self.regs.bus(self.cmd.as_ptr());
+        let d = self.regs.bus(self.chain.as_ptr() as *const u32);
+        let buf = self.regs.bus(raw.as_ptr() as *const u32);
+        if buf & 3 != 0 {
+            // (Never: `boot::Reader` aligns it. The DMA writes words.)
+            return outcome::BUSY;
         }
-        // READ0, column 0 (2 cycles), row (3 cycles), READSTART.
-        let mut o = self.cmd(NandCmd::Read0);
-        for b in [0, 0, page, page >> 8, page >> 16] {
-            if o == 0 {
-                o = self.cycle(true, b & 0xff);
+        let size = core::mem::size_of::<Desc>() as u32;
+        let pio = |n: u32| n << desc::PIO_WORDS;
+        let cmd = desc::DMA_READ | desc::CHAIN | desc::WAIT4END;
+        self.chain = [
+            Desc {
+                next: d + size,
+                cmd: cmd | pio(3) | 6 << desc::BYTES,
+                buf: c,
+                pio: [CTRL0_WORD8 | CTRL0_WRITE | CTRL0_CLE | CTRL0_ADDRESS_INCREMENT | 6, 0, 0],
+            },
+            Desc {
+                next: d + 2 * size,
+                cmd: cmd | pio(1) | 1 << desc::BYTES,
+                buf: c + 6,
+                pio: [CTRL0_WORD8 | CTRL0_WRITE | CTRL0_CLE | 1, 0, 0],
+            },
+            Desc {
+                next: d + 3 * size,
+                cmd: desc::NO_DMAXFER | desc::CHAIN | desc::NAND_WAIT_4_READY | desc::WAIT4END | pio(1),
+                buf: 0,
+                pio: [CTRL0_WORD8 | CTRL0_WAIT_READY, 0, 0],
+            },
+            Desc {
+                next: 0,
+                cmd: desc::DMA_WRITE
+                    | desc::IRQ
+                    | desc::DEC_SEM
+                    | desc::WAIT4END
+                    | pio(1)
+                    | (RAW as u32) << desc::BYTES,
+                buf,
+                pio: [CTRL0_WORD8 | CTRL0_READ | RAW as u32, 0, 0],
+            },
+        ];
+        self.regs.barrier();
+        self.regs.wr(W::DmaIrqClr, CH0);
+        self.regs.wr(W::DmaErrClr, CH0);
+        self.regs.wr(W::DmaNext, d);
+        self.regs.wr(W::DmaGateClr, CH0);
+        self.regs.wr(W::DmaSema, 1);
+        // Done (channel 0's completion) or failed (its error), or neither in time.
+        let done = wait(&mut self.regs, regs::APBH_CTRL1, CH0, CH0);
+        self.regs.barrier();
+        let err = self.regs.rd(regs::APBH_CTRL2) & CH0 != 0;
+        if done && !err {
+            if !wait(&mut self.regs, regs::GPMI_CTRL0, CTRL0_RUN, 0) {
+                return outcome::BUSY_AFTER;
             }
+            self.regs.wr(W::DmaIrqClr, CH0);
+            self.got = RAW as u32;
+            self.regs.progress(RAW as u32);
+            return 0;
         }
-        if o == 0 {
-            o = self.cmd(NandCmd::ReadStart);
+        // Which descriptor it stopped on (CURCMDAR) to the trail; then the channel reset.
+        let at = self.regs.rd(regs::APBH_CH0_CURCMDAR);
+        self.regs.seen(at);
+        let cur = at.wrapping_sub(d) >> 5;
+        self.got = cur.min(4);
+        self.dma_reset();
+        if err {
+            return outcome::DMA_ERROR;
         }
-        if o != 0 {
-            return o;
+        // (Outside the chain: it never started.)
+        match cur {
+            2 => outcome::NOT_READY,
+            3 => outcome::NO_DATA,
+            _ => outcome::BUSY,
         }
-        crate::gpmi::pause(200); // tWB: the chip goes busy
-        self.regs.wr(W::Ctrl0, CTRL0_RUN | CTRL0_WORD8 | CTRL0_WAIT_READY);
-        if !wait(&mut self.regs, regs::GPMI_CTRL0, CTRL0_RUN, 0)
-            || !wait(&mut self.regs, regs::GPMI_STAT, STAT_READY_CS0, STAT_READY_CS0)
-        {
-            return outcome::NOT_READY;
-        }
-        self.regs.wr(W::Ctrl0, CTRL0_RUN | CTRL0_WORD8 | CTRL0_READ | RAW as u32);
-        let mut i = 0;
-        while i < RAW {
-            // The only reads of the data register: each after STAT said the FIFO holds data.
-            if !wait(&mut self.regs, regs::GPMI_STAT, STAT_FIFO_EMPTY, 0) {
-                self.got = i as u32;
-                return outcome::NO_DATA;
-            }
-            self.regs.mark(regs::GPMI_DATA);
-            let w = self.regs.rd(regs::GPMI_DATA);
-            raw[i..i + 4].copy_from_slice(&w.to_le_bytes());
-            i += 4;
-            self.regs.progress(i as u32);
-        }
-        self.got = i as u32;
-        if wait(&mut self.regs, regs::GPMI_CTRL0, CTRL0_RUN, 0) {
-            0
-        } else {
-            outcome::BUSY_AFTER
-        }
-    }
-}
-
-/// A pause of about `n` loop turns (tWB; the host tests do not wait).
-#[inline(never)]
-pub fn pause(n: u32) {
-    for _ in 0..n {
-        core::hint::spin_loop();
     }
 }
 
@@ -271,32 +363,28 @@ impl<R: Regs> crate::boot::Nand for Gpmi<R> {
 
 #[cfg(test)]
 mod tests {
-    //! A simulated GPMI: the reader's every access is checked against what would stall a real
-    //! controller (the test panics: "STALL"), and its waits are bounded whatever the controller
-    //! does.
+    //! A simulated GPMI and APBH-DMA: the reader's every access is checked against what would
+    //! stall a real controller (the test panics: "STALL"), its chain is run as the DMA would (the
+    //! descriptors and the command bytes read from memory, the page written to the buffer), and
+    //! its waits are bounded whatever the controller does.
     use super::*;
     use crate::boot::{outcome, Nand};
-    use std::collections::VecDeque;
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum Fault {
         None,
         /// The clock gates off.
         Gated,
-        /// CTRL0 held in reset.
+        /// The GPMI held in reset.
         InReset,
-        /// RUN never clears for a write (a command never ends).
-        WriteStuck,
-        /// The FIFO reads full for ever.
-        FifoFull,
-        /// Each 32-bit write puts four bytes in the FIFO; one is sent, three stay.
-        KeepsBytes,
-        /// The chip never ready.
+        /// The chain never runs (the DMA never answers).
+        Dead,
+        /// The chip never ready: the chain stops at descriptor 2.
         NeverReady,
-        /// No byte ever comes for a read; RUN stays set.
+        /// No data: the chain stops at descriptor 3.
         NoData,
-        /// Half the page comes, then nothing.
-        HalfPage,
+        /// The DMA reports an error at descriptor 3.
+        Error,
         /// HP's DCD gated the clocks after the first page.
         GatedAfterFirst,
     }
@@ -304,20 +392,22 @@ mod tests {
     struct Sim {
         fault: Fault,
         gated: bool,
-        run: bool,
-        mode: u32,
-        count: u32,
-        fifo: VecDeque<u8>,
-        sent: Vec<(bool, u8)>,
         page: Vec<u8>,
-        at: usize,
-        reads: usize,
+        /// Bus address -> host address (the reader's memory, as the DMA sees it).
+        map: Vec<(u32, usize)>,
+        next: u32,
+        irq: bool,
+        err: bool,
+        cur: u32,
+        gate_open: bool,
+        sent: Vec<(bool, u8)>,
+        pio: Vec<[u32; 3]>,
         accesses: usize,
-        pages_read: usize,
         marks: Vec<u32>,
+        seen: Vec<u32>,
         ctrl1: u32,
         eccctrl: u32,
-        last_ctrl0: u32,
+        gate_later: bool,
     }
 
     impl Sim {
@@ -325,32 +415,30 @@ mod tests {
             Sim {
                 fault,
                 gated: fault == Fault::Gated,
-                run: false,
-                mode: 0,
-                count: 0,
-                fifo: VecDeque::new(),
-                sent: Vec::new(),
                 page: (0..RAW).map(|i| (i * 7 + 3) as u8).collect(),
-                at: 0,
-                reads: 0,
+                map: Vec::new(),
+                next: 0,
+                irq: false,
+                err: false,
+                cur: 0,
+                gate_open: false,
+                sent: Vec::new(),
+                pio: Vec::new(),
                 accesses: 0,
-                pages_read: 0,
                 marks: Vec::new(),
+                seen: Vec::new(),
                 ctrl1: CTRL1_DEV_RESET | 4,
                 eccctrl: ECCCTRL_ENABLE,
-                last_ctrl0: 0,
+                gate_later: false,
             }
-        }
-
-        fn gpmi(&self, addr: u32) -> bool {
-            (regs::GPMI..regs::GPMI + 0x2000).contains(&addr)
         }
 
         fn check(&mut self, addr: u32) {
             self.accesses += 1;
             assert!(self.accesses < 20_000_000, "unbounded");
-            if self.gpmi(addr) {
-                assert!(!self.gated, "STALL: a GPMI access ({addr:#x}) with its clocks gated");
+            assert!(addr != regs::GPMI_DATA, "the CPU touched GPMI_DATA");
+            if (0x0180_4000..0x0180_8000).contains(&addr) {
+                assert!(!self.gated, "STALL: a GPMI/APBH access ({addr:#x}) with its clocks gated");
                 assert!(
                     self.fault != Fault::InReset || addr == regs::GPMI_CTRL0,
                     "STALL: a GPMI register ({addr:#x}) read while the block is in reset"
@@ -358,135 +446,139 @@ mod tests {
             }
         }
 
-        /// The controller's progress between two accesses.
-        fn step(&mut self) {
-            if !self.run {
-                return;
-            }
-            match self.mode {
-                0 => {
-                    // A write: one byte taken per word while the count lasts.
-                    if self.fault != Fault::WriteStuck {
-                        while self.count > 0 {
-                            let Some(b) = self.fifo.pop_front() else { break };
-                            self.sent.push((self.ale(), b));
-                            self.count -= 1;
-                        }
-                        if self.count == 0 {
-                            self.run = false;
-                            if self.fault != Fault::KeepsBytes {
-                                self.fifo.clear();
-                            }
-                        }
-                    }
-                }
-                3 => self.run = false,
-                1 => {
-                    let stop = match self.fault {
-                        Fault::NoData => 0,
-                        Fault::HalfPage => RAW / 2,
-                        _ => RAW,
-                    };
-                    while self.fifo.len() < 64 && self.at < stop {
-                        self.fifo.push_back(self.page[self.at]);
-                        self.at += 1;
-                    }
-                    if self.at == RAW && self.fifo.is_empty() {
-                        self.run = false;
-                        self.pages_read += 1;
-                        if self.fault == Fault::GatedAfterFirst {
-                            self.gated = true;
-                        }
-                    }
-                }
-                _ => {}
-            }
+        fn host(&self, bus: u32) -> usize {
+            let (b, h) = self
+                .map
+                .iter()
+                .copied()
+                .rfind(|(b, _)| *b <= bus && bus < *b + 0x1_0000)
+                .expect("a DMA address the reader never gave");
+            h + (bus - b) as usize
         }
 
-        fn ale(&self) -> bool {
-            self.last_ctrl0 & CTRL0_ALE != 0
+        /// The DMA runs the chain from NXTCMDAR (the semaphore was raised).
+        fn run(&mut self) {
+            if self.fault == Fault::Dead || !self.gate_open {
+                return;
+            }
+            let mut at = self.next;
+            for k in 0.. {
+                self.cur = at;
+                // SAFETY: the reader's descriptors, alive during the read (the test's memory).
+                let d: Desc = unsafe { *(self.host(at) as *const Desc) };
+                let words = d.cmd >> desc::PIO_WORDS & 0xf;
+                self.pio.push(d.pio);
+                assert!(words >= 1 && d.pio[0] & CTRL0_RUN == 0, "PIO word 0 with RUN (the DMA starts the GPMI)");
+                if words >= 3 {
+                    assert_eq!(d.pio[2] & ECCCTRL_ENABLE, 0, "the BCH engine on for a raw read");
+                }
+                let bytes = (d.cmd >> desc::BYTES) as usize;
+                assert_eq!(bytes as u32, d.pio[0] & 0xffff, "the DMA's count and the GPMI's XFER_COUNT differ");
+                match (k, self.fault) {
+                    (2, Fault::NeverReady) | (3, Fault::NoData) => return,
+                    (3, Fault::Error) => {
+                        self.err = true;
+                        return;
+                    }
+                    _ => {}
+                }
+                match d.cmd & 3 {
+                    desc::DMA_READ => {
+                        for i in 0..bytes {
+                            // SAFETY: the command bytes the descriptor names.
+                            let b = unsafe { *((self.host(d.buf) + i) as *const u8) };
+                            self.sent.push((d.pio[0] & CTRL0_ADDRESS_INCREMENT != 0 && i > 0, b));
+                        }
+                    }
+                    desc::DMA_WRITE => {
+                        for i in 0..bytes {
+                            // SAFETY: the reader's raw buffer, RAW bytes.
+                            unsafe { *((self.host(d.buf) + i) as *mut u8) = self.page[i] };
+                        }
+                        if self.fault == Fault::GatedAfterFirst {
+                            // (Gated by "HP's DCD" before the next page: at the next look at the
+                            // gates.)
+                            self.gate_later = true;
+                        }
+                    }
+                    _ => {}
+                }
+                if d.cmd & desc::IRQ != 0 {
+                    self.irq = true;
+                }
+                if d.cmd & desc::CHAIN == 0 {
+                    return;
+                }
+                at = d.next;
+            }
         }
     }
 
     impl Regs for Sim {
         fn rd(&mut self, addr: u32) -> u32 {
             self.check(addr);
-            self.step();
-            let s = self;
             match addr {
-                regs::CCM_CCGR4 => {
-                    if s.gated {
-                        0
-                    } else {
-                        0xffff_ffff
-                    }
-                }
-                regs::CCM_CCGR0 => {
-                    if s.gated {
+                regs::CCM_CCGR4 | regs::CCM_CCGR0 => {
+                    self.gated |= self.gate_later;
+                    if self.gated {
                         0
                     } else {
                         0xffff_ffff
                     }
                 }
                 regs::GPMI_CTRL0 => {
-                    (if s.fault == Fault::InReset { SFTRST | CLKGATE } else { 0 }) | if s.run { CTRL0_RUN } else { 0 }
-                }
-                regs::GPMI_CTRL1 => s.ctrl1,
-                regs::GPMI_ECCCTRL => s.eccctrl,
-                regs::GPMI_STAT => {
-                    let full = s.fault == Fault::FifoFull || s.fifo.len() >= 64;
-                    let ready = s.fault != Fault::NeverReady;
-                    1 | if full { STAT_FIFO_FULL } else { 0 }
-                        | if s.fifo.is_empty() { STAT_FIFO_EMPTY } else { 0 }
-                        | if ready { STAT_READY_CS0 } else { 0 }
-                }
-                regs::GPMI_DATA => {
-                    assert!(!s.fifo.is_empty(), "STALL: GPMI_DATA read with the FIFO empty");
-                    let mut w = 0u32;
-                    for k in 0..4 {
-                        w |= u32::from(s.fifo.pop_front().unwrap_or(0)) << (8 * k);
+                    if self.fault == Fault::InReset {
+                        SFTRST | CLKGATE
+                    } else {
+                        0
                     }
-                    s.reads += 1;
-                    w
                 }
+                regs::APBH_CTRL0 | regs::APBH_CHANNEL_CTRL => 0,
+                regs::GPMI_CTRL1 => self.ctrl1,
+                regs::GPMI_ECCCTRL => self.eccctrl,
+                regs::GPMI_STAT => 1,
+                regs::APBH_CTRL1 => u32::from(self.irq),
+                regs::APBH_CTRL2 => u32::from(self.err),
+                regs::APBH_CH0_CURCMDAR => self.cur,
                 _ => panic!("read of {addr:#x}"),
             }
         }
 
         fn wr(&mut self, w: W, v: u32) {
             self.check(w.addr());
-            let s = &mut *self;
             match w {
-                W::Ctrl0 => {
-                    assert!(!s.run, "CTRL0 written during a transfer");
-                    s.last_ctrl0 = v;
-                    s.mode = (v >> 24) & 3;
-                    s.count = v & 0xffff;
-                    s.run = v & CTRL0_RUN != 0;
-                    if s.mode == 1 {
-                        s.at = 0;
-                    }
+                W::Ctrl1Set => self.ctrl1 |= v,
+                W::Ctrl1Clr => self.ctrl1 &= !v,
+                W::EccctrlSet => self.eccctrl |= v,
+                W::EccctrlClr => self.eccctrl &= !v,
+                W::DmaGateClr => {
+                    assert_eq!(v, CH0);
+                    self.gate_open = true;
                 }
-                W::Data => {
-                    assert!(
-                        s.fifo.len() + 4 <= 64 && s.fault != Fault::FifoFull,
-                        "STALL: GPMI_DATA write with the FIFO full"
-                    );
-                    assert!(s.run && s.mode == 0, "a data write outside a write command");
-                    for k in 0..4 {
-                        s.fifo.push_back((v >> (8 * k)) as u8);
-                    }
+                W::DmaIrqClr => self.irq = false,
+                W::DmaErrClr => self.err = false,
+                W::DmaReset => assert_eq!(v, CH0_RESET),
+                W::DmaNext => self.next = v,
+                W::DmaSema => {
+                    assert_eq!(v, 1);
+                    self.run();
                 }
-                W::Ctrl1Set => s.ctrl1 |= v,
-                W::Ctrl1Clr => s.ctrl1 &= !v,
-                W::EccctrlSet => s.eccctrl |= v,
-                W::EccctrlClr => s.eccctrl &= !v,
             }
-            self.step();
+        }
+
+        fn bus(&mut self, p: *const u32) -> u32 {
+            // A distinct small bus address for each host pointer the reader gives.
+            let b = 0x0090_0000 + 0x1_0000 * self.map.len() as u32;
+            self.map.push((b, p as usize));
+            b
         }
 
         fn mark(&mut self, v: u32) {
             self.marks.push(v);
+        }
+
+        fn seen(&mut self, v: u32) {
+            self.seen.push(v);
         }
     }
 
@@ -495,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn a_page_is_read_and_the_cycles_are_read0_the_address_and_readstart() {
+    fn a_page_is_read_by_the_dma_with_read0_the_address_and_readstart() {
         let mut g = open(Fault::None).unwrap();
         assert_eq!(g.regs.ctrl1 & CTRL1_DEV_RESET, 0, "the write-protect pin asserted");
         assert_eq!(g.regs.eccctrl & ECCCTRL_ENABLE, 0, "raw");
@@ -506,10 +598,12 @@ mod tests {
             g.regs.sent,
             [(false, 0x00), (true, 0), (true, 0), (true, 0x45), (true, 0x23), (true, 0x01), (false, 0x30)]
         );
-        assert_eq!(g.got, RAW as u32);
-        // The trail: the page, then each register before it is accessed; the data register last.
+        // U-Boot's words: write, 8-bit, CS0, CLE, address increment, 6; READSTART; wait for
+        // ready; read, data, 2112.
+        let p: Vec<u32> = g.regs.pio.iter().map(|w| w[0]).collect();
+        assert_eq!(p, [0x0083_0006, 0x0082_0001, 0x0380_0000, 0x0180_0000 | RAW as u32]);
         assert!(g.regs.marks.contains(&(crate::trail::PAGE_TAG | 0x01_2345)));
-        assert_eq!(g.regs.marks.iter().rev().find(|m| **m == regs::GPMI_DATA), Some(&regs::GPMI_DATA));
+        assert!(g.read_raw(64, &mut raw), "a second page: the chain built again");
         g.end();
         assert_ne!(g.regs.ctrl1 & CTRL1_DEV_RESET, 0, "put back as found");
         assert_ne!(g.regs.eccctrl & ECCCTRL_ENABLE, 0);
@@ -519,27 +613,20 @@ mod tests {
     fn a_controller_that_misbehaves_gives_an_outcome_never_a_stall() {
         assert_eq!(open(Fault::Gated).err(), Some(0x20), "nothing of the GPMI touched");
         assert_eq!(open(Fault::InReset).err(), Some(0x20), "only CTRL0 read");
-        for (f, want) in [
-            (Fault::WriteStuck, outcome::BUSY),
-            (Fault::FifoFull, outcome::BUSY),
-            (Fault::KeepsBytes, outcome::FIFO_KEPT),
-            (Fault::NeverReady, outcome::NOT_READY),
-            (Fault::NoData, outcome::NO_DATA),
-            (Fault::HalfPage, outcome::NO_DATA),
+        for (f, want, at) in [
+            (Fault::Dead, outcome::BUSY, 4),
+            (Fault::NeverReady, outcome::NOT_READY, 2),
+            (Fault::NoData, outcome::NO_DATA, 3),
+            (Fault::Error, outcome::DMA_ERROR, 3),
         ] {
             let mut g = open(f).unwrap();
             let mut raw = [0u8; RAW];
             assert!(!g.read_raw(64, &mut raw), "{f:?}");
-            assert_eq!(g.fault(), want, "{f:?}");
-            if f == Fault::HalfPage {
-                assert_eq!(g.got, RAW as u32 / 2);
-            }
-            // A second read after a stuck one: again an outcome, no stall (RUN may still be set).
-            assert!(!g.read_raw(65, &mut raw), "{f:?}");
+            assert_eq!((g.fault(), g.got), (want, at), "{f:?}: the outcome and the descriptor it stopped on");
+            assert!(!g.regs.seen.is_empty(), "{f:?}: the last value seen recorded");
+            assert!(!g.read_raw(65, &mut raw), "{f:?}: again a failure, no stall");
             g.end();
         }
-        // The clocks gone between two pages (HP's DCD): the next page is refused before any GPMI
-        // access, and end() touches nothing.
         let mut g = open(Fault::GatedAfterFirst).unwrap();
         let mut raw = [0u8; RAW];
         assert!(g.read_raw(1, &mut raw));

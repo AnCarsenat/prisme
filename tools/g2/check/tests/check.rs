@@ -1652,11 +1652,7 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
     );
     refused(
         &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::GpmiData, 0x80);"),
-        "only the reader's register map",
-    );
-    refused(
-        &swap("W::Data => w32(Reg::GpmiData, v),", "W::Data => w32(Reg::GpmiData, v | 0x80),"),
-        "reader's register map",
+        "the CPU never touches it",
     );
     // The trail: only inside its memory.
     refused(
@@ -1782,18 +1778,6 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
         &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::ApbhCtrl0Set, 0);"),
         "GPMI start-up register",
     );
-    // 4 + RESET: reads only.
-    refused(
-        &swap(
-            "    let on = reader::running(&mut Hw);\n    for (i, a)",
-            "    let on = reader::running(&mut Hw);\n    w32(Reg::GpmiCtrl0, 0);\n    for (i, a)",
-        ),
-        "gpmi_facts() (4 + RESET)",
-    );
-    refused(
-        &check_loader_source(&hw, &main, &regs.replace("APBH_CTRL0, CCM_CS2CDR];", "GPMI_DATA, CCM_CS2CDR];")),
-        "gpmi_facts() (4 + RESET)",
-    );
     // p1ld_swap_fix (install-design §9.8): exactly as listed; no other store in main's assembly.
     let m = |from: &str, to: &str| {
         assert!(main.contains(from), "{from}");
@@ -1830,8 +1814,9 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
     );
 }
 
-/// install-design §9.9: the reader never makes an access that can stall the bus; the trail stays
-/// between the stack and the ROM's data.
+/// install-design §9.9, §9.10: the reader (the APBH-DMA's) never makes an access that can stall
+/// the bus and never touches the data register; the trail stays between the stack and the ROM's
+/// data.
 #[test]
 fn the_loaders_nand_reader_never_stalls_the_bus_and_the_trail_stays_in_its_memory() {
     let reader = repo("platform/g2-loader/src/gpmi.rs");
@@ -1849,43 +1834,39 @@ fn the_loaders_nand_reader_never_stalls_the_bus_and_the_trail_stays_in_its_memor
         ),
         "only READ0 and READSTART",
     );
-    // A data read without the wait for data, a write without the wait for room, a second write.
-    refused(
-        &swap("            if !wait(&mut self.regs, regs::GPMI_STAT, STAT_FIFO_EMPTY, 0) {", "            if false {"),
-        "right after",
-    );
-    refused(
-        &swap("        if !wait(&mut self.regs, regs::GPMI_STAT, STAT_FIFO_FULL, 0) {", "        if false {"),
-        "after `if !wait(&mut self.regs, regs::GPMI_STAT, STAT_FIFO_FULL, 0) {`",
-    );
-    refused(
-        &swap("        if self.regs.rd(regs::GPMI_STAT) & STAT_FIFO_EMPTY == 0 {\n            return outcome::FIFO_KEPT;\n        }\n        0", "        0"),
-        "the FIFO checked empty after",
-    );
     refused(
         &swap(
-            "    fn cmd(&mut self, c: NandCmd) -> u32 {",
-            "    fn cmd(&mut self, c: NandCmd) -> u32 {\n        self.regs.wr(W::Data, 0x80);",
+            "        let err = self.regs.rd(regs::APBH_CTRL2) & CH0 != 0;",
+            "        let err = self.regs.rd(regs::GPMI_DATA) != 0;",
         ),
-        "the data register written in cmd()",
+        "the data register named",
     );
     refused(
-        &swap(
-            "        self.got = i as u32;\n        if wait(",
-            "        self.got = self.regs.rd(regs::GPMI_DATA);\n        if wait(",
-        ),
-        "the data register read",
+        &swap("CTRL0_ADDRESS_INCREMENT | 6, 0, 0],", "CTRL0_ADDRESS_INCREMENT | 6, 0, ECCCTRL_ENABLE],"),
+        "ECCCTRL 0",
+    );
+    refused(&swap("| (RAW as u32) << desc::BYTES,", "| 4096 << desc::BYTES,"), "one raw page");
+    refused(
+        &swap("        self.regs.wr(W::DmaGateClr, CH0);", "        self.regs.wr(W::DmaGateClr, 0xffff);"),
+        "channel 0 only",
     );
     refused(
-        &swap(
-            "    (0..TIMEOUT).any(|_| r.rd(addr) & mask == want)",
-            "    loop {\n        if r.rd(addr) & mask == want {\n            break true;\n        }\n    }",
-        ),
-        "unbounded",
+        &swap("        self.regs.wr(W::DmaReset, CH0_RESET);", "        self.regs.wr(W::DmaReset, 0xffff_0000);"),
+        "channel 0 only",
     );
-    refused(&swap("        r.rd(regs::GPMI_CTRL0) & (SFTRST | CLKGATE) == 0", "        true"), "running()");
+    refused(&swap("    if (0..TIMEOUT).any(|_| {", "    if (0..).any(|_| {"), "not bounded");
+    refused(
+        &swap("        r.rd(regs::GPMI_CTRL0) & (SFTRST | CLKGATE) == 0 && r.rd(regs::APBH_CTRL0) & (SFTRST | CLKGATE) == 0", "        true"),
+        "running()",
+    );
     refused(&swap("        if !running(&mut regs) {\n            return Err(0x20);\n        }\n", ""), "Gpmi::open()");
-    refused(&swap("        if !clocked(&mut self.regs) || !wait(&mut self.regs, regs::GPMI_CTRL0, CTRL0_RUN, 0) {\n            return outcome::BUSY;", "        if !wait(&mut self.regs, regs::GPMI_CTRL0, CTRL0_RUN, 0) {\n            return outcome::BUSY;"), "read_page() does not check the clocks");
+    refused(
+        &swap(
+            "        if !clocked(&mut self.regs) || !wait(&mut self.regs, regs::GPMI_CTRL0, CTRL0_RUN, 0) {\n            return outcome::BUSY;",
+            "        if !wait(&mut self.regs, regs::GPMI_CTRL0, CTRL0_RUN, 0) {\n            return outcome::BUSY;",
+        ),
+        "read_page() does not check the clocks",
+    );
     refused(
         &swap(
             "            self.regs.wr(W::Ctrl1Set, CTRL1_DEV_RESET);",
@@ -1893,7 +1874,6 @@ fn the_loaders_nand_reader_never_stalls_the_bus_and_the_trail_stays_in_its_memor
         ),
         "CTRL1_SET",
     );
-    // The trail's memory.
     refused(
         &check_loader_reader(&reader, &trail.replace("BASE: u32 = 0x0090_F800;", "BASE: u32 = 0x0091_8000;")),
         "BASE",
