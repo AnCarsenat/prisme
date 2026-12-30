@@ -249,6 +249,23 @@ impl Touch {
         None
     }
 
+    /// After dropped records ([`Decoder::resync`]): whether a finger is on the screen now. A
+    /// lift that was lost ends the touch (an Up where it was last seen); a finger put down
+    /// meanwhile starts at the next report.
+    pub fn resync(&mut self, touching: bool) -> Option<Event> {
+        self.touching = touching;
+        if touching {
+            return None;
+        }
+        match self.gesture {
+            Gesture::Single => self.sent.take().map(|(x, y)| Event::Touch { x, y, phase: TouchPhase::Up }),
+            _ => {
+                self.end(0);
+                None
+            }
+        }
+    }
+
     /// The first two slots with a finger, and how many there are.
     fn fingers(&self) -> (Option<(usize, usize)>, usize) {
         let mut down = self.contacts.iter().enumerate().filter(|(_, c)| c.id >= 0).map(|(i, _)| i);
@@ -338,26 +355,105 @@ impl Touch {
     }
 }
 
+/// Bytes of a key-state bitmap (`EVIOCGKEY`): one bit per code up to `KEY_MAX`.
+pub const KEY_BYTES: usize = crate::keymap::code::KEY_MAX as usize / 8 + 1;
+
 /// Records → events for one device that may be a keyboard, a touchscreen, or both.
+///
+/// It follows which keys are down, so that records the kernel dropped (`SYN_DROPPED`: its
+/// queue for us was full) lose nothing for good: after the drop it skips to the next report,
+/// as the kernel asks, and then [`Decoder::needs_resync`]; the device reads the keys' real
+/// state (`EVIOCGKEY`) and [`Decoder::resync`] sends what changed meanwhile — the release of a
+/// key that would otherwise stay down, the press of a key still held.
 #[derive(Clone, Debug)]
 pub struct Decoder {
     pub keys: Option<crate::keymap::Keymap>,
     pub touch: Option<Touch>,
+    /// The codes reported down and not up yet.
+    held: [u8; KEY_BYTES],
+    /// After `SYN_DROPPED`, up to the next report: key records are skipped.
+    dropped: bool,
+    resync: bool,
+}
+
+fn bit_set(bits: &[u8], code: usize) -> bool {
+    bits.get(code / 8).is_some_and(|b| b & (1 << (code % 8)) != 0)
 }
 
 impl Decoder {
+    pub fn new(keys: Option<crate::keymap::Keymap>, touch: Option<Touch>) -> Decoder {
+        Decoder { keys, touch, held: [0; KEY_BYTES], dropped: false, resync: false }
+    }
+
+    /// A touchscreen's BTN_TOUCH (or a tablet's button) is not a key.
+    fn is_touch_button(&self, code: u16) -> bool {
+        self.touch.is_some() && matches!(code, BTN_TOUCH | BTN_LEFT)
+    }
+
     pub fn feed(&mut self, e: RawEvent, out: &mut Vec<Event>) {
+        match (e.kind, e.code) {
+            (EV_SYN, SYN_DROPPED) => self.dropped = true,
+            (EV_SYN, SYN_REPORT) if self.dropped => {
+                self.dropped = false;
+                self.resync = true;
+            }
+            _ => {}
+        }
         if let Some(t) = &mut self.touch {
             if let Some(ev) = t.record(e) {
                 out.push(ev);
             }
-            // A touchscreen's BTN_TOUCH is not a key.
-            if e.kind == EV_KEY && matches!(e.code, BTN_TOUCH | BTN_LEFT) {
-                return;
+        }
+        if e.kind != EV_KEY || self.is_touch_button(e.code) || self.dropped {
+            return;
+        }
+        let c = e.code as usize;
+        if c < KEY_BYTES * 8 {
+            match e.value {
+                0 => self.held[c / 8] &= !(1 << (c % 8)),
+                _ => self.held[c / 8] |= 1 << (c % 8),
             }
         }
-        if let (Some(k), EV_KEY) = (&mut self.keys, e.kind) {
+        if let Some(k) = &mut self.keys {
             out.extend(k.key(e.code, e.value));
+        }
+    }
+
+    /// Records were dropped: the device should read the keys' state and call [`Decoder::resync`].
+    pub fn needs_resync(&self) -> bool {
+        self.resync
+    }
+
+    /// After dropped records: `down` is the device's key state now (`EVIOCGKEY`; `None` if it
+    /// could not be read: every key is then taken as up, so none stays stuck). Sends the
+    /// releases and presses that were lost, and ends a touch whose lift was lost.
+    pub fn resync(&mut self, down: Option<&[u8; KEY_BYTES]>, out: &mut Vec<Event>) {
+        use crate::keymap::code::{KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTCTRL, KEY_RIGHTSHIFT};
+        self.resync = false;
+        let none = [0u8; KEY_BYTES];
+        let down = down.unwrap_or(&none);
+        if let Some(t) = &mut self.touch {
+            let touching = bit_set(down, BTN_TOUCH as usize) || bit_set(down, BTN_LEFT as usize);
+            out.extend(t.resync(touching));
+        }
+        // The releases first, then the presses: a key let go comes before one held now.
+        for c in
+            (0..KEY_BYTES * 8).filter(|&c| !bit_set(down, c)).chain((0..KEY_BYTES * 8).filter(|&c| bit_set(down, c)))
+        {
+            let (was, now) = (bit_set(&self.held, c), bit_set(down, c));
+            let code = c as u16;
+            if was == now || self.is_touch_button(code) {
+                continue;
+            }
+            // A PC keyboard's lost press is typed already or never: only its modifiers count.
+            let pc = self.keys.as_ref().is_some_and(|k| k.kind() == crate::keymap::Kind::Pc);
+            if now && pc && !matches!(code, KEY_LEFTSHIFT | KEY_RIGHTSHIFT | KEY_LEFTCTRL | KEY_RIGHTCTRL) {
+                continue;
+            }
+            self.held[c / 8] ^= 1 << (c % 8);
+            if let Some(k) = &mut self.keys {
+                out.extend(k.key(code, now as i32));
+            }
         }
     }
 }
@@ -447,9 +543,14 @@ mod dev {
                 path: path.into(),
                 name,
                 file,
-                decoder: Decoder { keys: keymap, touch },
+                decoder: Decoder::new(keymap, touch),
                 buf: alloc::vec![0; EVENT_SIZE * 64],
             })
+        }
+
+        /// A device already open, read with `decoder` (tests: a socket standing in for it).
+        pub fn from_parts(path: PathBuf, file: File, decoder: Decoder) -> InputDevice {
+            InputDevice { path, name: String::new(), file, decoder, buf: alloc::vec![0; EVENT_SIZE * 64] }
         }
 
         /// What it was taken for, for the log.
@@ -478,6 +579,11 @@ mod dev {
                         for (e, t) in decode_timed(&self.buf[..n]) {
                             let before = out.len();
                             self.decoder.feed(e, out);
+                            if self.decoder.needs_resync() {
+                                let mut down = [0u8; KEY_BYTES];
+                                let ok = sys::eviocgkey(&self.file, &mut down).is_ok();
+                                self.decoder.resync(ok.then_some(&down), out);
+                            }
                             if out.len() > before && oldest.is_none() {
                                 oldest = Some(t);
                             }
@@ -828,7 +934,7 @@ mod tests {
         .iter()
         .flat_map(|r| record(r.kind, r.code, r.value))
         .collect();
-        let mut d = Decoder { keys: None, touch: Some(goodix()) };
+        let mut d = Decoder::new(None, Some(goodix()));
         let mut out = Vec::new();
         for e in decode(&bytes) {
             d.feed(e, &mut out);
@@ -869,6 +975,100 @@ mod tests {
         assert_eq!(ev, [Event::Touch { x: 5, y: 0, phase: TouchPhase::Down }]);
     }
 
+    fn keypad() -> Decoder {
+        Decoder::new(Some(crate::keymap::Keymap::new(crate::keymap::Kind::Keypad)), None)
+    }
+
+    fn feed_bytes(d: &mut Decoder, recs: &[RawEvent]) -> Vec<Event> {
+        let bytes: Vec<u8> = recs.iter().flat_map(|r| record(r.kind, r.code, r.value)).collect();
+        let mut out = Vec::new();
+        for e in decode(&bytes) {
+            d.feed(e, &mut out);
+        }
+        out
+    }
+
+    fn down(codes: &[u16]) -> [u8; KEY_BYTES] {
+        let mut b = [0u8; KEY_BYTES];
+        for &c in codes {
+            b[c as usize / 8] |= 1 << (c % 8);
+        }
+        b
+    }
+
+    use crate::keymap::code::{KEY_KP7, KEY_LEFTSHIFT};
+    use prisme_hal::Key;
+    const DROP: RawEvent = RawEvent { kind: EV_SYN, code: SYN_DROPPED, value: 0 };
+
+    /// Swallowed input: the kernel dropped records (its queue was full) and with them a key's
+    /// release; the key stayed down for the apps (Python's iskeydown, a held Shift) for good.
+    #[test]
+    fn a_release_lost_in_dropped_records_is_sent_after_them() {
+        let mut d = keypad();
+        let ev = feed_bytes(&mut d, &[raw(EV_KEY, KEY_LEFTSHIFT, 1), SYN]);
+        assert_eq!(ev, [Event::Key { key: Key::Shift, pressed: true }]);
+        // Dropped: Shift went up meanwhile; the tail of a packet up to the next report is skipped.
+        let ev = feed_bytes(&mut d, &[DROP, raw(EV_KEY, KEY_KP7, 0), SYN]);
+        assert_eq!(ev, []);
+        assert!(d.needs_resync());
+        let mut out = Vec::new();
+        d.resync(Some(&down(&[KEY_KP7])), &mut out);
+        assert!(!d.needs_resync());
+        assert_eq!(
+            out,
+            [Event::Key { key: Key::Shift, pressed: false }, Event::Key { key: Key::D7, pressed: true }],
+            "Shift is up; 7 is held now: its lost press comes too"
+        );
+        // Then as usual; the state read is now ours.
+        let ev = feed_bytes(&mut d, &[raw(EV_KEY, KEY_KP7, 0), SYN]);
+        assert_eq!(ev, [Event::Key { key: Key::D7, pressed: false }]);
+        let mut out = Vec::new();
+        d.resync(None, &mut out);
+        assert_eq!(out, [], "nothing held: nothing to release");
+    }
+
+    #[test]
+    fn a_state_that_cannot_be_read_releases_every_key() {
+        let mut d = keypad();
+        feed_bytes(&mut d, &[raw(EV_KEY, KEY_KP7, 1), SYN, DROP, SYN]);
+        let mut out = Vec::new();
+        d.resync(None, &mut out);
+        assert_eq!(out, [Event::Key { key: Key::D7, pressed: false }], "no key stays stuck");
+    }
+
+    /// Swallowed tap: the lift was among the dropped records, so the touch never ended, and the
+    /// next tap was taken for a move of the old one (no Down: nothing pressed).
+    #[test]
+    fn a_lift_lost_in_dropped_records_ends_the_touch() {
+        let mut d = Decoder::new(None, Some(touch(Calibration::default())));
+        let ev = feed_bytes(&mut d, &[raw(EV_ABS, ABS_X, 40), raw(EV_KEY, BTN_TOUCH, 1), SYN]);
+        assert_eq!(ev, [Event::Touch { x: 40, y: 0, phase: TouchPhase::Down }]);
+        feed_bytes(&mut d, &[DROP, SYN]);
+        let mut out = Vec::new();
+        d.resync(Some(&down(&[])), &mut out);
+        assert_eq!(out, [Event::Touch { x: 40, y: 0, phase: TouchPhase::Up }]);
+        let ev = feed_bytes(&mut d, &[raw(EV_ABS, ABS_X, 90), raw(EV_KEY, BTN_TOUCH, 1), SYN]);
+        assert_eq!(ev, [Event::Touch { x: 90, y: 0, phase: TouchPhase::Down }], "the next tap is a tap");
+    }
+
+    #[test]
+    fn many_events_in_one_read_all_count() {
+        // One read() hands out many records: a key's press, release, and another's, in order.
+        let mut d = keypad();
+        let ev = feed_bytes(
+            &mut d,
+            &[raw(EV_KEY, KEY_KP7, 1), SYN, raw(EV_KEY, KEY_KP7, 2), SYN, raw(EV_KEY, KEY_KP7, 0), SYN],
+        );
+        assert_eq!(
+            ev,
+            [
+                Event::Key { key: Key::D7, pressed: true },
+                Event::Key { key: Key::D7, pressed: true },
+                Event::Key { key: Key::D7, pressed: false }
+            ]
+        );
+    }
+
     #[test]
     fn calibration() {
         assert_eq!(
@@ -888,10 +1088,10 @@ mod tests {
 
     #[test]
     fn a_tablet_with_a_button_is_touch_not_keys() {
-        let mut d = Decoder {
-            keys: Some(crate::keymap::Keymap::new(crate::keymap::Kind::Keypad)),
-            touch: Some(touch(Calibration::default())),
-        };
+        let mut d = Decoder::new(
+            Some(crate::keymap::Keymap::new(crate::keymap::Kind::Keypad)),
+            Some(touch(Calibration::default())),
+        );
         let mut out = Vec::new();
         for r in [raw(EV_ABS, ABS_X, 3), raw(EV_KEY, BTN_LEFT, 1), SYN, raw(EV_KEY, 1, 1), SYN] {
             d.feed(r, &mut out);
