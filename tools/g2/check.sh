@@ -25,7 +25,9 @@
 #    The HP restore kit (the kit with imx6ull-hp-prime-g2-hprestore.dtb): as the install kit, but
 #    the second partition is blocks 4..4095, the window 4..4095 (the window patch plus the hprestore
 #    patch: its bounds, and a bad block never erased), pr1sme-hprestore the only NAND writing tool.
-# 3. A second opinion on the Linux device tree with dtc, if installed: decompiled, the NAND
+# 3. The keypad scan patch in the kernel: its three device-tree property names in the decompressed
+#    zImage (the values: prisme-g2-check, on the tree).
+# 4. A second opinion on the Linux device tree with dtc, if installed: decompiled, the NAND
 #    controller must read status = "disabled" (the backup kit: "okay", with read-only; the
 #    restore kit: "okay", two partitions, only block 3's not read-only).
 set -euo pipefail
@@ -72,6 +74,20 @@ echo "== safety rules (prisme-g2-check)"
 (cd "$ROOT" && CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} cargo build -q --release --locked -p prisme-g2-check) ||
     fail "could not build prisme-g2-check"
 "$ROOT/target/release/prisme-g2-check" "$KIT" "${ARGS[@]}" || fail "a safety rule failed (above)"
+
+# The keypad scan patch (board/g2/linux/patches/0003) is in the kernel the kit boots: the
+# names of its three device-tree properties in the decompressed zImage (CONFIG_KERNEL_GZIP: the
+# first gzip member after the decompressor; gzip's complaint about the trailing bytes is
+# expected). The tree's values are checked by prisme-g2-check above.
+echo "== keypad scan timing in the kernel (zImage)"
+off=$(LC_ALL=C grep -obUaP '\x1f\x8b\x08' "$KIT/zImage" | head -1 | cut -d: -f1 || true)
+[ -n "$off" ] || fail "no gzip payload in zImage (the kernel must be CONFIG_KERNEL_GZIP)"
+kstrings=$(tail -c +"$((off + 1))" "$KIT/zImage" | { gzip -dc 2>/dev/null || true; } |
+    LC_ALL=C grep -aoE 'pr1sme,(scan-period-us|stable-scans|held-scan-period-us)' | sort -u || true)
+for p in pr1sme,scan-period-us pr1sme,stable-scans pr1sme,held-scan-period-us; do
+    printf '%s\n' "$kstrings" | grep -qx "$p" || fail "the kernel does not read $p: the keypad patch is not in it"
+done
+echo "  ok    the kernel reads pr1sme,scan-period-us, pr1sme,stable-scans, pr1sme,held-scan-period-us"
 
 if command -v dtc >/dev/null; then
     echo "== second opinion (dtc)"

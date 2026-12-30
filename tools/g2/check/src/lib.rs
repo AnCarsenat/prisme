@@ -10,7 +10,7 @@
 //!
 //! | File | Rules |
 //! |---|---|
-//! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node; Linux: the OCOTP (fuse) node disabled; on an SPI bus, only the G2 panel (`hp,prime-g2-panel`); a watchdog (`fsl,imx21-wdt`) enabled for the restart, none with `fsl,ext-reset-output`; exactly one SRC (`fsl,imx6ul-src`), at `0x020d8000`, not a `syscon`; no `syscon-reboot` or `*reboot-mode` node; Linux: no power key or power-off node but the SNVS's own (at `0x020cc000`): `snvs-powerkey` (`KEY_POWER`, no `power-off-time-sec`) and `syscon-poweroff` setting exactly `SNVS_LPCR` DP_EN\|TOP (offset `0x38`, mask and value `0x60`) |
+//! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node; Linux: the OCOTP (fuse) node disabled; on an SPI bus, only the G2 panel (`hp,prime-g2-panel`); a watchdog (`fsl,imx21-wdt`) enabled for the restart, none with `fsl,ext-reset-output`; exactly one SRC (`fsl,imx6ul-src`), at `0x020d8000`, not a `syscon`; no `syscon-reboot` or `*reboot-mode` node; Linux: no power key or power-off node but the SNVS's own (at `0x020cc000`): `snvs-powerkey` (`KEY_POWER`, no `power-off-time-sec`) and `syscon-poweroff` setting exactly `SNVS_LPCR` DP_EN\|TOP (offset `0x38`, mask and value `0x60`); Linux: an enabled keypad (`fsl,imx21-kpp`) carries the G2 scan timing, inside bounds ([`keypad_timing_problems`]) |
 //! | `linux.config` | no modules, no MTD at all, no OCOTP nvmem, no MMC, no PF1550 drivers, no cpufreq, no `/dev/mem`, no I2C or SPI userspace access, not mainline's ILI9322 panel driver; an initramfs and the USB serial gadget; the i.MX watchdog driver (restart), a watchdog left running before Linux fed until userspace takes it, forever (`WATCHDOG_OPEN_TIMEOUT=0`), no `WATCHDOG_NOWAYOUT`; `pr1sme-reboot-usb` (`reboot -s`), no `syscon-reboot` and no reboot-mode framework; the SNVS power key and the syscon power-off (On and Off) |
 //! | `u-boot.config` | the `mx6ull_prime` board; environment in RAM only; the read-only command set (`PRISME_READONLY`); no NAND, MTD, UBI, MMC, SPI flash, fuse, DFU, fastboot, SDP, mass-storage, bmode, saveenv, PMIC, regulator or GPIO commands; no watchdog driver (nothing starts the watchdog before Linux) |
 //!
@@ -51,6 +51,15 @@
 //! write behind that list; [`check_mxsfb_patch`] holds the timing parameters to LCDIF registers.
 //! Repository tests run both on the shipped patches (`tools/image/external/board/g2/linux/
 //! patches`).
+//!
+//! **The keypad's scan timing.** Mainline `imx_keypad` scans on a jiffies timer (10 ms at
+//! HZ=100) and accepts a state after 3 identical scans: fast taps on the G2 were lost. The G2
+//! patch (`patches/0003`) scans from a high-resolution timer with the timing from the device
+//! tree; the Linux trees must set it, inside [`KEYPAD_SCAN_PERIOD_US`], [`KEYPAD_STABLE_SCANS`],
+//! [`KEYPAD_HELD_PERIOD_US`] and a debounce time inside [`KEYPAD_DEBOUNCE_US`];
+//! [`check_keypad_patch`] holds the patch to that file and those bounds, with no register write
+//! added (a repository test runs it on the shipped patch), and `check.sh` finds the
+//! properties' names in the kit's kernel.
 //!
 //! | `u-boot-dtb.imx` | an i.MX IVT without plugin; its DCD (run by the ROM) writes only the clock, pin and DRAM controllers; no help text of a command `PRISME_READONLY` compiles out |
 //! | `ramboot.uu` | only `SDP: boot -nojump`, `SDP: write -addr` and `SDP: jump -ivt` lines (no `FB:`, `ucmd`, flash, NAND, fuse, burn, erase…); every write inside DRAM, below U-Boot's relocation area, overlapping neither U-Boot nor another write, at the address U-Boot's environment boots from |
@@ -244,6 +253,9 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
                     ));
                 }
             }
+        }
+        if linux && enabled && compat.iter().any(|c| c == "fsl,imx21-kpp") {
+            check_keypad(&mut r, tag, path, node);
         }
         if linux && enabled && any_contains(&compat, &["fsl,imx21-wdt"]) {
             if node.prop("fsl,ext-reset-output").is_some() {
@@ -478,6 +490,124 @@ fn check_snvs(r: &mut Report, tag: &str, path: &str, node: &fdt::Node) -> Vec<St
         allowed.clear();
     }
     allowed
+}
+
+/// The keypad's scan timing properties (`board/g2/linux/patches/0003`, `imx_keypad`): the
+/// period between two debounce scans, the identical scans that accept a state, the rescan
+/// period while a key is held. The bounds are the driver's own clamps.
+pub const KEYPAD_SCAN_PERIOD_US: (&str, u32, u32) = ("pr1sme,scan-period-us", 1000, 10000);
+/// See [`KEYPAD_SCAN_PERIOD_US`].
+pub const KEYPAD_STABLE_SCANS: (&str, u32, u32) = ("pr1sme,stable-scans", 2, 5);
+/// See [`KEYPAD_SCAN_PERIOD_US`].
+pub const KEYPAD_HELD_PERIOD_US: (&str, u32, u32) = ("pr1sme,held-scan-period-us", 1000, 60000);
+/// The debounce time (scan period × stable scans), in µs: long enough to filter contact
+/// bounce (at least 4 ms), short enough that a quick tap and the gap between two taps are seen
+/// (at most the driver's historical 30 ms).
+pub const KEYPAD_DEBOUNCE_US: (u32, u32) = (4000, 30000);
+
+/// The problems with a keypad scan timing (each value `None` when the property is absent):
+/// every property present, inside its bounds, and the debounce time inside
+/// [`KEYPAD_DEBOUNCE_US`]. Empty: the timing is sane.
+pub fn keypad_timing_problems(scan: Option<u32>, stable: Option<u32>, held: Option<u32>) -> Vec<String> {
+    let mut bad = Vec::new();
+    for ((name, lo, hi), v) in
+        [(KEYPAD_SCAN_PERIOD_US, scan), (KEYPAD_STABLE_SCANS, stable), (KEYPAD_HELD_PERIOD_US, held)]
+    {
+        match v {
+            None => bad.push(format!("no {name} (one u32 cell)")),
+            Some(v) if v < lo || v > hi => bad.push(format!("{name} = {v}, outside {lo}..={hi}")),
+            Some(_) => {}
+        }
+    }
+    if let (Some(p), Some(n)) = (scan, stable) {
+        let (lo, hi) = KEYPAD_DEBOUNCE_US;
+        let d = u64::from(p) * u64::from(n);
+        if d < u64::from(lo) || d > u64::from(hi) {
+            bad.push(format!("debounce {d} us (scan period × stable scans), outside {lo}..={hi}"));
+        }
+    }
+    bad
+}
+
+/// An enabled i.MX keypad (`fsl,imx21-kpp`) in a Linux tree: the G2's scan timing, every
+/// property present and sane ([`keypad_timing_problems`]). Without it the driver falls back to
+/// its historical timing, which loses fast taps on the G2.
+fn check_keypad(r: &mut Report, tag: &str, path: &str, node: &fdt::Node) {
+    let u32_prop = |name: &str| node.prop(name).filter(|v| v.len() == 4).and_then(|v| be32(v, 0));
+    let (scan, stable, held) =
+        (u32_prop(KEYPAD_SCAN_PERIOD_US.0), u32_prop(KEYPAD_STABLE_SCANS.0), u32_prop(KEYPAD_HELD_PERIOD_US.0));
+    let bad = keypad_timing_problems(scan, stable, held);
+    if bad.is_empty() {
+        r.ok(format!(
+            "{tag}: keypad {path}: a scan every {} us, {} stable scans, held-key rescan every {} us",
+            scan.unwrap_or(0),
+            stable.unwrap_or(0),
+            held.unwrap_or(0)
+        ));
+    } else {
+        r.fail(format!("{tag}: keypad {path}: {}", bad.join("; ")));
+    }
+}
+
+/// The added lines of the keypad patch (`board/g2/linux/patches/0003`, `imx_keypad`): it
+/// changes `drivers/input/keyboard/imx_keypad.c` alone; it reads the three timing properties
+/// with the bounds of [`KEYPAD_SCAN_PERIOD_US`], [`KEYPAD_STABLE_SCANS`] and
+/// [`KEYPAD_HELD_PERIOD_US`] as its clamps; it scans from a soft high-resolution timer; it adds
+/// no register write nor any way to reach other hardware (the scan and its register accesses are
+/// mainline's, unchanged).
+pub fn check_keypad_patch(patch: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "imx_keypad scan timing";
+    let files: Vec<&str> = patch.lines().filter_map(|l| l.strip_prefix("+++ ")).collect();
+    if files.is_empty() {
+        r.fail(format!("{tag}: no file changed: is this the keypad patch?"));
+        return r;
+    }
+    if let Some(f) = files.iter().find(|f| **f != "b/drivers/input/keyboard/imx_keypad.c") {
+        r.fail(format!("{tag}: changes {f}: only drivers/input/keyboard/imx_keypad.c may change"));
+    }
+    let code = added_code(patch);
+    let define = |name: &str| -> Option<u32> {
+        code.iter().find_map(|l| {
+            let rest = l.strip_prefix("#define ")?.trim_start();
+            let v = rest.strip_prefix(name)?;
+            if !v.starts_with(char::is_whitespace) {
+                return None;
+            }
+            v.trim().parse().ok()
+        })
+    };
+    for ((prop, lo, hi), macro_) in [
+        (KEYPAD_SCAN_PERIOD_US, "IMX_KEYPAD_SCAN_PERIOD"),
+        (KEYPAD_STABLE_SCANS, "IMX_KEYPAD_STABLE_SCANS"),
+        (KEYPAD_HELD_PERIOD_US, "IMX_KEYPAD_HELD_PERIOD"),
+    ] {
+        if !code.iter().any(|l| l.contains(&format!("\"{prop}\""))) {
+            r.fail(format!("{tag}: {prop} is not read"));
+        }
+        let unit = if macro_ == "IMX_KEYPAD_STABLE_SCANS" { "" } else { "_US" };
+        let (min, max) = (define(&format!("{macro_}_MIN{unit}")), define(&format!("{macro_}_MAX{unit}")));
+        if (min, max) != (Some(lo), Some(hi)) {
+            r.fail(format!("{tag}: the driver clamps {prop} to {min:?}..={max:?}, the check's bounds are {lo}..={hi}"));
+        }
+    }
+    if !code.iter().any(|l| l.contains("val = clamp(val, min, max);")) {
+        r.fail(format!("{tag}: the timing properties are not clamped"));
+    }
+    if !code.iter().any(|l| l.contains("HRTIMER_MODE_REL_SOFT")) {
+        r.fail(format!("{tag}: the scans do not run from a soft (softirq) high-resolution timer"));
+    }
+    for prim in ["writew", "writel", "writeb", "iowrite", "ioremap", "regmap_"] {
+        if let Some(l) = code.iter().find(|l| l.contains(prim)) {
+            r.fail(format!("{tag}: `{l}` adds {prim}: the patch may change only the scan timing"));
+        }
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: imx_keypad.c alone, the three timing properties clamped to the check's bounds, no register write added"
+        ));
+    }
+    r
 }
 
 /// Parse a Kconfig `.config`: symbol → value, for the lines `CONFIG_X=value` only.
