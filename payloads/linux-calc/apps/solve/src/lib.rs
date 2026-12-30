@@ -902,6 +902,10 @@ impl App for Solve {
         })
     }
 
+    fn letters(&self) -> bool {
+        self.edit.as_ref().is_some_and(|e| e.letters())
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         if self.edit.is_some() {
             return ["", "", "", "", "cancel", "ok"];

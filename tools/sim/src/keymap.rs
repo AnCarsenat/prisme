@@ -1,6 +1,6 @@
 //! PC keyboard → G2 keys, by **character** (what your layout types), not physical position, so
 //! AZERTY, QWERTZ and others work. Letters are typed the G2 way ([`Key::for_char`]): a small
-//! letter is Shift, Alpha, key; a capital is Alpha, key — what you practise here works on the
+//! letter is Alpha, key; a capital is Shift, Alpha, key — what you practise here works on the
 //! calculator. The device backend (`crates/hal-linux`) maps a PC keyboard the same way.
 
 use prisme_hal::Key;
@@ -87,8 +87,8 @@ mod tests {
     #[test]
     fn characters_not_positions() {
         // On AZERTY the key left of Z types "a": what matters is the character.
-        assert_eq!(translate(&ch("a"), Some("a"), false), [Key::Shift, Key::Alpha, Key::Vars]);
-        assert_eq!(translate(&ch("A"), Some("A"), false), [Key::Alpha, Key::Vars]);
+        assert_eq!(translate(&ch("a"), Some("a"), false), [Key::Alpha, Key::Vars]);
+        assert_eq!(translate(&ch("A"), Some("A"), false), [Key::Shift, Key::Alpha, Key::Vars]);
         assert_eq!(translate(&ch("7"), Some("7"), false), [Key::D7]);
         assert_eq!(translate(&ch("("), Some("("), false), [Key::Paren]);
         assert_eq!(translate(&ch("="), Some("="), false), [Key::Shift, Key::Dot]);

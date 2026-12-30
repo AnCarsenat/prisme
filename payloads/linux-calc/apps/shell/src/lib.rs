@@ -691,6 +691,10 @@ impl App for Shell {
         scroll::title("Shell", self.view.back())
     }
 
+    fn letters(&self) -> bool {
+        self.input.letters()
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         ["help", "ls", "cd ..", "hist", "clear", "exit"]
     }

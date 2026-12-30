@@ -234,6 +234,10 @@ impl App for Files {
         "Files"
     }
 
+    fn letters(&self) -> bool {
+        matches!(&self.mode, Mode::NewFolder(t) | Mode::Rename(t) if t.letters())
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         match self.mode {
             Mode::Browse => ["open", "up", "folder", "rename", "delete", "back"],

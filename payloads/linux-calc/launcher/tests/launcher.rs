@@ -21,7 +21,7 @@ fn host(theme: Theme) -> Host {
 }
 
 /// The G2 keys a person presses to type `s`: digits and operators directly, lowercase letters as
-/// Shift, Alpha, key.
+/// Alpha, key; capitals as Shift, Alpha, key.
 fn keys_for(s: &str) -> Vec<Key> {
     const DIGITS: [Key; 10] =
         [Key::D0, Key::D1, Key::D2, Key::D3, Key::D4, Key::D5, Key::D6, Key::D7, Key::D8, Key::D9];
@@ -57,11 +57,11 @@ fn keys_for(s: &str) -> Vec<Key> {
             }
             ')' => Key::Right, // Paren typed "()": step over the closing bracket
             c if c.is_ascii_lowercase() => {
-                out.extend([Key::Shift, Key::Alpha]);
+                out.push(Key::Alpha);
                 Key::for_alpha(c).unwrap()
             }
             c if c.is_ascii_uppercase() => {
-                out.push(Key::Alpha);
+                out.extend([Key::Shift, Key::Alpha]);
                 Key::for_alpha(c.to_ascii_lowercase()).unwrap()
             }
             // Other Alpha legends: # : " _ ;
@@ -497,6 +497,31 @@ fn golden_shell() {
     type_line(&mut h, "foo");
     press(&mut h, &keys_for("uname"));
     golden(&h, "shell.png");
+}
+
+/// Shift and Alpha, NumWorks' way, in a text line (Shell) and in Textbook (Calc): the badge at
+/// the right end of the line says what the next key types. `a*` small letters locked, Shift in
+/// the lock: `A*`; one Shift, Alpha in Calc: `A`.
+#[test]
+fn golden_typing_badges() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D5));
+    // Alpha, Alpha: "ls" in small letters, then Shift switches the lock to capitals.
+    press(&mut h, &[Key::Alpha, Key::Alpha, Key::Square, Key::D9]);
+    golden(&h, "typing-lower-lock.png");
+    press(&mut h, &[Key::Shift]);
+    golden(&h, "typing-upper-lock.png");
+    // That Shift chose the case: it starts no Shift combination, Home is the Home view.
+    h.handle(key(Key::Home));
+    assert_eq!(h.app_name(), Some("Calc"), "Shift in a lock is not Shift+Home");
+    // Alpha, Shift: one capital (the other order of Shift, Alpha).
+    press(&mut h, &[Key::D2, Key::Alpha, Key::Shift]);
+    golden(&h, "typing-capital.png");
+    press(&mut h, &[Key::Shift, Key::Menu]);
+    assert_eq!(h.softkeys_armed(), None, "Alpha, Shift, Shift: a small letter, not Shift+Menu");
+    // The letter typed ("a" on Vars), Alpha is off: Shift starts Shift+Home again.
+    press(&mut h, &[Key::Vars, Key::Shift, Key::Home]);
+    assert_eq!(h.app_name(), Some("Settings"));
 }
 
 /// The built-in shell scrolled back by a drag: the top bar says how far.

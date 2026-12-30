@@ -1347,6 +1347,15 @@ impl Host {
                     self.shift = false;
                     return HostAction::Redraw;
                 }
+                // With Alpha on in the app's text entry, Shift picks the letters' case (as on
+                // NumWorks): no Shift combination starts.
+                Key::Shift
+                    if self.toolbox.is_none()
+                        && self.panel.is_none()
+                        && self.app.as_ref().is_some_and(|a| a.letters()) =>
+                {
+                    self.shift = false
+                }
                 Key::Shift => self.shift = !self.shift,
                 _ => self.shift = false,
             }

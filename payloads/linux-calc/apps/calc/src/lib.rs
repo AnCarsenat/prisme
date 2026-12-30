@@ -821,6 +821,14 @@ impl App for Calc {
         true
     }
 
+    fn letters(&self) -> bool {
+        if self.math_active {
+            self.math.letters()
+        } else {
+            self.input.letters()
+        }
+    }
+
     fn softkeys(&self, sys: &System) -> [&str; 6] {
         match sys.entry {
             Entry::Rpn => ["SWAP", "DROP", "DUP", "ROT", "UNDO", "CLEAR"],

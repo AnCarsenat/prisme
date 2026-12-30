@@ -154,6 +154,13 @@ pub trait App {
         false
     }
 
+    /// A text entry of the app has Alpha on (a letter or a lock pending, see
+    /// [`input::modifier_key`]): Shift there switches the letters' case, so the host does not
+    /// take it as the start of Shift+Home, Shift+Menu or Shift+On.
+    fn letters(&self) -> bool {
+        false
+    }
+
     /// A global Shift combination (Shift+Home, Shift+Menu...) was used by the host: forget the
     /// Shift the app saw first. By default a second Shift cancels it, as the keyboard would.
     fn cancel_shift(&mut self, sys: &mut System) {

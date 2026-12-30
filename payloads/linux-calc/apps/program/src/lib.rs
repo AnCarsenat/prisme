@@ -369,6 +369,15 @@ impl App for Program {
         }
     }
 
+    fn letters(&self) -> bool {
+        match &self.view {
+            View::NewName(t) => t.letters(),
+            View::Edit => self.editor.letters(),
+            View::Run { .. } => self.runner.letters(),
+            _ => false,
+        }
+    }
+
     fn softkeys(&self, sys: &System) -> [&str; 6] {
         match &self.view {
             View::Catalog => ["edit", "new", "run", "", "delete", ""],

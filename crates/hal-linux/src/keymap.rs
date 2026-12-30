@@ -421,10 +421,10 @@ mod tests {
     #[test]
     fn pc_keyboard_types_characters_like_the_simulator() {
         let mut m = Keymap::new(Kind::Pc);
-        assert_eq!(m.key(KEY_A, 1), taps(&[Key::Shift, Key::Alpha, Key::Vars]));
+        assert_eq!(m.key(KEY_A, 1), taps(&[Key::Alpha, Key::Vars]));
         assert!(m.key(KEY_A, 0).is_empty(), "releases are part of the taps");
         assert!(m.key(KEY_LEFTSHIFT, 1).is_empty());
-        assert_eq!(m.key(KEY_A, 1), taps(&[Key::Alpha, Key::Vars]), "Shift+a is A");
+        assert_eq!(m.key(KEY_A, 1), taps(&[Key::Shift, Key::Alpha, Key::Vars]), "Shift+a is A");
         assert_eq!(m.key(KEY_9, 1), taps(&[Key::Paren]), "Shift+9 is (");
         assert_eq!(m.key(KEY_EQUAL, 1), taps(&[Key::Plus]), "Shift+= is +");
         assert!(m.key(KEY_LEFTSHIFT, 0).is_empty());
@@ -453,7 +453,7 @@ mod tests {
         assert_eq!(m.key(KEY_1, 1), taps(&[Key::Shift, Key::Menu, Key::D1]), "soft key 1");
         assert_eq!(m.key(KEY_6, 1), taps(&[Key::Shift, Key::Menu, Key::D6]));
         m.key(KEY_LEFTCTRL, 0);
-        assert_eq!(m.key(KEY_G, 1), taps(&[Key::Shift, Key::Alpha, Key::Sin]), "g is the letter on Sin");
+        assert_eq!(m.key(KEY_G, 1), taps(&[Key::Alpha, Key::Sin]), "g is the letter on Sin");
     }
 
     #[test]

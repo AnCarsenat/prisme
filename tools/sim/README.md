@@ -18,7 +18,7 @@ between runs. Delete the folder to start again from the example files.
 
 Keys are read as the **characters your keyboard layout types**, so AZERTY, QWERTZ and others
 work; held keys repeat. Letters are typed the G2 way, so what you practise here works on the
-calculator: a small letter is sent as **Shift, Alpha, key**, a capital as **Alpha, key**. On the
+calculator: a small letter is sent as **Alpha, key**, a capital as **Shift, Alpha, key**. On the
 home screen, Alpha + letter jumps to the app starting with it.
 
 | PC | G2 | | PC | G2 |

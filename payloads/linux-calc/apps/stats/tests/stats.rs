@@ -63,7 +63,7 @@ fn a_bad_expression_keeps_the_entry_open() {
 fn home_variables_and_angle_work_in_cells() {
     let mut h = app();
     h.sys.vars[0] = Some(4.0);
-    h.keys(&[Key::Alpha, Key::Vars, Key::Multiply, Key::D2, Key::Enter]);
+    h.keys(&[Key::Shift, Key::Alpha, Key::Vars, Key::Multiply, Key::D2, Key::Enter]);
     assert_eq!(h.app.column(0), [8.0]);
 }
 

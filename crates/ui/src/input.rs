@@ -1,8 +1,11 @@
-//! One-line text entry with the HP Prime's keyboard rules.
+//! One-line text entry with the calculator's keyboard rules.
 //!
-//! - **Alpha**: next key types its capital letter. **Alpha twice**: capitals lock. Alpha again: off.
-//! - **Shift, Alpha**: next key types a small letter. Twice: small letters lock.
+//! Shift and Alpha work as on a NumWorks calculator:
+//! - **Alpha**: next key types its small letter. **Alpha twice**: letters lock. Alpha again: off.
+//! - **Shift** with Alpha (before or after it): capitals. Shift, Alpha, Alpha: capitals lock.
+//!   In a lock, Shift switches between small letters and capitals.
 //! - **Shift**: next key types its second function (`asin(`, `sqrt(`, `pi`, `=`, `<`, `>`...).
+//!   Shift again: cancelled.
 //! - Otherwise keys type what is printed on them: digits, operators, `sin(`, `^2`...
 //! - Backspace deletes before the cursor (Shift+Backspace: after). ←→ move (Shift: line ends).
 //! - Enter submits. Other keys (↑↓, Esc, Menu...) are left to the app.
@@ -170,7 +173,14 @@ impl TextInput {
         self.set("");
     }
 
-    /// Short mode label for display: "", "A", "A·", "a", "a·", with a trailing "S" for Shift.
+    /// Alpha is on (a letter or a lock pending): Shift picks the letters' case, it does not
+    /// start a Shift combination ([`crate::App::letters`]).
+    pub fn letters(&self) -> bool {
+        self.alpha != Alpha::Off
+    }
+
+    /// Short mode label for display: "" (nothing pending), "S" (Shift), "a" / "A" (one small or
+    /// capital letter), "a*" / "A*" (locked).
     pub fn mode(&self) -> &'static str {
         match (self.alpha, self.shift) {
             (Alpha::Off, false) => "",
@@ -266,26 +276,35 @@ pub(crate) fn ends_with_value(mut rev: impl Iterator<Item = char>) -> bool {
     }
 }
 
-/// Shift and Alpha, the Prime's way: Shift toggles; Alpha gives one capital, twice caps lock,
-/// again off; Shift then Alpha gives one small letter, twice small-letter lock. Returns true
-/// when `key` was one of them. Shared by every text entry so they all type the same.
+/// Shift and Alpha, NumWorks' way. Returns true when `key` was one of them. Shared by every text
+/// entry so they all type the same.
+///
+/// | state                | Shift             | Alpha                  |
+/// |----------------------|-------------------|------------------------|
+/// | nothing              | Shift             | small letter (one key) |
+/// | Shift                | nothing           | capital (one key)      |
+/// | small letter         | capital           | small letters lock     |
+/// | capital              | small letter      | capitals lock          |
+/// | small letters lock   | capitals lock     | nothing                |
+/// | capitals lock        | small letters lock| nothing                |
+///
+/// `shift` is only ever set without Alpha: with Alpha on, Shift chooses the case instead.
 pub fn modifier_key(key: Key, alpha: &mut Alpha, shift: &mut bool) -> bool {
     match key {
-        Key::Shift => *shift = !*shift,
+        Key::Shift => match *alpha {
+            Alpha::Off => *shift = !*shift,
+            Alpha::Lower => *alpha = Alpha::Upper,
+            Alpha::Upper => *alpha = Alpha::Lower,
+            Alpha::LowerLock => *alpha = Alpha::UpperLock,
+            Alpha::UpperLock => *alpha = Alpha::LowerLock,
+        },
         Key::Alpha => {
-            *alpha = if *shift {
-                *shift = false;
-                if *alpha == Alpha::Lower {
-                    Alpha::LowerLock
-                } else {
-                    Alpha::Lower
-                }
-            } else {
-                match *alpha {
-                    Alpha::Off => Alpha::Upper,
-                    Alpha::Upper => Alpha::UpperLock,
-                    _ => Alpha::Off,
-                }
+            *alpha = match *alpha {
+                Alpha::Off if core::mem::take(shift) => Alpha::Upper,
+                Alpha::Off => Alpha::Lower,
+                Alpha::Lower => Alpha::LowerLock,
+                Alpha::Upper => Alpha::UpperLock,
+                Alpha::LowerLock | Alpha::UpperLock => Alpha::Off,
             };
         }
         _ => return false,
@@ -467,16 +486,44 @@ mod tests {
         assert_eq!(typed(&[Key::D2, Key::Square, Key::Plus, Key::D1]).text(), "2^2+1");
     }
 
+    /// The badge after `keys`, then what Sin, 8 type (G and R on Alpha, asin( and 8 plain).
+    fn after(keys: &[Key]) -> (&'static str, String) {
+        let mut t = typed(keys);
+        let mode = t.mode();
+        t.key(Key::Sin);
+        t.key(Key::D8);
+        (mode, String::from(t.text()))
+    }
+
     #[test]
-    fn alpha_one_shot_lock_and_lowercase() {
-        // Alpha G = "G", then back to numbers: 7.
-        assert_eq!(typed(&[Key::Alpha, Key::Sin, Key::D7]).text(), "G7");
-        // Alpha Alpha locks capitals.
-        assert_eq!(typed(&[Key::Alpha, Key::Alpha, Key::Sin, Key::D8]).text(), "GR");
-        // Shift Alpha: one small letter. Twice: lock.
-        assert_eq!(typed(&[Key::Shift, Key::Alpha, Key::Cos, Key::D9]).text(), "h9");
-        let help = [Key::Shift, Key::Alpha, Key::Shift, Key::Alpha, Key::Cos, Key::AbC, Key::Square, Key::Eex];
+    fn shift_and_alpha_work_as_on_numworks() {
+        use Key::{Alpha as A, Shift as S};
+        let cases: &[(&[Key], &str, &str)] = &[
+            (&[], "", "sin(8)"),
+            (&[S], "S", "asin(8)"),
+            (&[S, S], "", "sin(8)"),
+            (&[A], "a", "g8"),
+            (&[A, A], "a*", "gr"),
+            (&[A, A, A], "", "sin(8)"),
+            (&[S, A], "A", "G8"),
+            (&[S, A, A], "A*", "GR"),
+            (&[S, A, A, A], "", "sin(8)"),
+            (&[A, S], "A", "G8"),
+            (&[A, S, S], "a", "g8"),
+            (&[A, S, A], "A*", "GR"),
+            (&[A, A, S], "A*", "GR"),
+            (&[A, A, S, S], "a*", "gr"),
+            (&[S, A, A, S], "a*", "gr"),
+            (&[A, A, S, A], "", "sin(8)"),
+        ];
+        for &(keys, mode, text) in cases {
+            assert_eq!(after(keys), (mode, String::from(text)), "{keys:?}");
+        }
+        let help = [A, A, Key::Cos, Key::AbC, Key::Square, Key::Eex];
         assert_eq!(typed(&help).text(), "help");
+        // In a lock, Shift switches case for good, as NumWorks does: "aBCd".
+        let t = typed(&[A, A, Key::Vars, S, Key::Toolbox, Key::Template, S, Key::Xttn]);
+        assert_eq!(t.text(), "aBCd");
     }
 
     #[test]

@@ -140,6 +140,11 @@ impl Form {
         Form { fields, sel: 0, edit: None, list: None, error: None }
     }
 
+    /// A text field is being edited with Alpha on ([`crate::App::letters`]).
+    pub fn letters(&self) -> bool {
+        self.edit.as_ref().is_some_and(|e| e.letters())
+    }
+
     pub fn value(&self, label: &str) -> Option<&Value> {
         self.fields.iter().find(|f| f.label == label).map(|f| &f.value)
     }

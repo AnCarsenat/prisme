@@ -525,6 +525,11 @@ impl App for PythonApp {
         self.dialog.as_ref().and_then(|d| d.help()).map(String::from)
     }
 
+    fn letters(&self) -> bool {
+        // The shell's line, or input()'s; not a script reading keys or showing a dialog.
+        matches!((self.running, self.wait), (false, _) | (true, Some(Wait::Line))) && self.input.letters()
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         if let Some(k) = self.dialog.as_ref().and_then(|d| d.softkeys()) {
             return k;
