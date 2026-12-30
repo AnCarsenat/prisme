@@ -79,7 +79,7 @@ impl Reader {
         while matches!((&self.wake).read(&mut b), Ok(n) if n > 0) {}
         let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
         let taken = Taken { events: inbox.events.len(), stamp: inbox.stamp.take() };
-        out.extend(inbox.events.drain(..));
+        out.append(&mut inbox.events);
         taken
     }
 }
