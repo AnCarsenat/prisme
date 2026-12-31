@@ -8,6 +8,8 @@
 ::sysinit:/bin/mount -o remount,rw /
 ::sysinit:/bin/mkdir -p /dev/pts /dev/shm
 ::sysinit:/bin/mount -a
+# No idle power-off while this kit runs (pr1sme's PRISME_IDLE_INHIBIT; /run is a tmpfs).
+::sysinit:/bin/touch /run/pr1sme-idle-inhibit
 # debugfs, read-only, for the clock tree (pr1sme logs the ARM clock from kernel/debug/clk at start).
 ::sysinit:/bin/mount -t debugfs -o ro,nosuid,nodev,noexec debugfs /sys/kernel/debug
 ::sysinit:/bin/hostname -F /etc/hostname

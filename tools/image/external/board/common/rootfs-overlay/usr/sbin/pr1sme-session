@@ -22,6 +22,11 @@ cd "$HOME" 2>/dev/null || cd /
 if [ -r /etc/default/pr1sme ]; then
     . /etc/default/pr1sme
 fi
+# A NAND kit's settings (board/g2-*/rootfs-overlay/etc/default/pr1sme-kit), last so they win
+# over the board's and the kernel command line's: no idle power-off during a long NAND job.
+if [ -r /etc/default/pr1sme-kit ]; then
+    . /etc/default/pr1sme-kit
+fi
 
 if [ "$1" != --logged ]; then
     # The outer part's own output (an error from reboot, say) goes to the log file too.

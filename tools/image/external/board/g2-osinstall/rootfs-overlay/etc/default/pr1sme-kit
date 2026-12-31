@@ -1,0 +1,10 @@
+# Pr1sme settings for the Pr1sme install kit (blocks 12..4095, tools/recovery/g2-osinstall), read by /usr/sbin/pr1sme-session after
+# /etc/default/pr1sme, so these win over the board's defaults and the kernel command line.
+#
+# No idle power-off: the kit's NAND job is driven from the computer for many minutes (the
+# Pr1sme install writes for well over 15) and nobody presses a key on the calculator meanwhile;
+# the default 15-minute idle power-off cut a G2 off mid-write. /etc/inittab also creates the
+# idle inhibit file, which holds the power-off on its own. tools/g2/check refuses a NAND kit
+# without both. The RAM-boot kit (board/g2) keeps its idle power-off.
+export PRISME_IDLE_OFF=0
+export PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit
