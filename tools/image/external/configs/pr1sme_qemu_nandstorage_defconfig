@@ -1,0 +1,45 @@
+# TEST IMAGE, never for a calculator: the QEMU test of the G2 kit's storage (the window at blocks
+# 512..4095, UBI, UBIFS, S10pr1sme-storage; tools/g2/storage/tests/qemu-storage-test.sh). Built by
+# tools/image/build.sh qemu-nandstorage. The kernel is the QEMU image's with the G2 kit's storage
+# options (board/g2/linux/storage.fragment) and both CONFIG_PR1SME_NAND_WRITE_WINDOW patches
+# (platform/nand/g2-write-window/linux/patches, then storage), plus nandsim (a simulated NAND:
+# refused in any G2 kit by tools/g2/check) split on the command line; the root filesystem is
+# BusyBox with the G2 kit's applets (board/g2/busybox.fragment), the G2 kit's storage script and
+# mtd-storagetest (tries erases, writes and marks inside and outside blocks 512.., replays a dump).
+BR2_arm=y
+BR2_cortex_a7=y
+BR2_ARM_EABIHF=y
+BR2_ARM_FPU_NEON_VFPV4=y
+BR2_TOOLCHAIN_EXTERNAL=y
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM=y
+BR2_TOOLCHAIN_EXTERNAL_PREINSTALLED=y
+BR2_TOOLCHAIN_EXTERNAL_PATH="$(PRISME_TC)"
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM_PREFIX="arm-buildroot-linux-musleabihf"
+BR2_TOOLCHAIN_EXTERNAL_GCC_15=y
+BR2_TOOLCHAIN_EXTERNAL_HEADERS_5_10=y
+BR2_TOOLCHAIN_EXTERNAL_CUSTOM_MUSL=y
+BR2_TOOLCHAIN_EXTERNAL_CXX=y
+BR2_TOOLCHAIN_EXTERNAL_OPENMP=y
+BR2_JLEVEL=4
+BR2_OPTIMIZE_S=y
+BR2_TARGET_GENERIC_HOSTNAME="pr1sme-nandstorage"
+BR2_TARGET_GENERIC_ISSUE="Pr1sme"
+BR2_INIT_BUSYBOX=y
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_DEVTMPFS=y
+# BR2_TARGET_GENERIC_GETTY is not set
+BR2_SYSTEM_DHCP=""
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_PRISME_PATH)/board/g2/busybox.fragment"
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_PRISME_PATH)/../../g2/storage/tests/qemu/overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_PRISME_PATH)/../../g2/storage/tests/qemu/post-build.sh"
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_LATEST_6_18=y
+BR2_LINUX_KERNEL_USE_DEFCONFIG=y
+BR2_LINUX_KERNEL_DEFCONFIG="imx_v6_v7"
+BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/../../../platform/nand/g2-write-window/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/../../../platform/nand/g2-write-window/linux/storage"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_PRISME_PATH)/board/common/linux.fragment $(BR2_EXTERNAL_PRISME_PATH)/board/g2/linux/storage.fragment $(BR2_EXTERNAL_PRISME_PATH)/../../g2/storage/tests/qemu/nandstorage.fragment"
+BR2_LINUX_KERNEL_ZIMAGE=y
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+BR2_LINUX_KERNEL_INTREE_DTS_NAME="nxp/imx/imx6ul-14x14-evk"
+BR2_TARGET_ROOTFS_CPIO=y
+BR2_TARGET_ROOTFS_CPIO_GZIP=y
+# BR2_TARGET_ROOTFS_TAR is not set

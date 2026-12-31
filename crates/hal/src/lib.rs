@@ -138,6 +138,12 @@ pub trait Platform {
         BootSource::Unknown
     }
 
+    /// The apps' files survive a power-off: they are on Pr1sme's storage in the NAND (after a NAND
+    /// boot, when it could be mounted), not in RAM. The default: no.
+    fn files_kept(&self) -> bool {
+        false
+    }
+
     /// Battery state, if known.
     fn battery(&self) -> Option<Battery> {
         None

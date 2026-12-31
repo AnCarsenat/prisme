@@ -159,7 +159,7 @@ grep -q "gpr7=424e3150 gpr8=bdb1ceaf" <<<"$line" && ok "the hand-over: SRC_GPR7/
 cpsr=$(sed 's/.*cpsr=\([0-9a-f]*\).*/\1/' <<<"$line"); sctlr=$(sed 's/.*sctlr=\([0-9a-f]*\).*/\1/' <<<"$line")
 [ $((0x$cpsr & 0xdf)) = $((0xd3)) ] && [ $((0x$sctlr & 0x5)) = 0 ] && grep -q "r0-r3=00000000" <<<"$line" &&
     ok "entered in SVC, IRQ/FIQ masked, MMU and data cache off, r0..r3 zero" || bad "CPU state: $line"
-for p in kernel:zImage dtb:imx6ull-hp-prime-g2.dtb rootfs:rootfs.cpio.uboot; do
+for p in kernel:zImage dtb:imx6ull-hp-prime-g2-nand.dtb rootfs:rootfs.cpio.uboot; do
     n=${p%%:*}; f=${p#*:}
     sz=$(stat -c %s "$D/kit/$f")
     cmp -s -n "$sz" "$D/boot.$n" "$D/kit/$f" && ok "the $n in DRAM is the kit's $f, byte for byte ($sz bytes)" || bad "the $n in DRAM differs from $f"

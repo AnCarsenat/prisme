@@ -1163,8 +1163,8 @@ g2-osinstall`): the HP restore kit's writer (#104, proven on the owner's G2) wit
   block with both hashes in the log; `INSTALL PR1SME`; ascending, each erased, checked, programmed
   raw, read back, its neighbours hashed; everything hashed again here. Bad blocks: Linux's flags in
   the backup and on the calculator (a new one not in the image: refused).
-- **Pr1sme's own storage** (later): a UBI/UBIFS partition owned by Pr1sme after its image, which needs
-  `MTD_UBI`/`UBIFS_FS` in Pr1sme's runtime kernel for that partition only (a new kit kind).
+- **Pr1sme's own storage**: blocks 512..4095, a UBI/UBIFS partition owned by Pr1sme after its image
+  (section 10.5). The install keeps it or erases it (`--storage`); the image must end before it.
 
 ### 10.3 Stage 3 (implemented, untested on hardware): booting Pr1sme from the NAND, the default
 
@@ -1209,3 +1209,72 @@ HP's code (ADR-0003); a storage layer that finds a foreign or missing structure 
 which would erase Pr1sme (and possibly write bad-block markers or its own tables anywhere on the
 chip). Nothing in Pr1sme can bound HP's writes once HP runs. **Not implemented; the quick path to
 compare HP and Pr1sme is the restore (minutes) and the Pr1sme install (minutes).**
+
+### 10.5 Stage 4 (implemented, untested on hardware): Pr1sme's files survive power-off
+
+**The aim** (owner's decision, 2026-12-31): after a NAND boot, the apps' files (`/var/lib/pr1sme`: the
+home folder `/home/user`, the exam store, custom apps) stay through Off, RESET and power cuts. A RAM
+boot keeps today's behaviour: files in RAM only, the NAND never touched.
+
+**The region**: blocks **512..4095** (448 MiB, `STORAGE_FIRST` in `tools/recovery/g2-osinstall/src/
+window.rs`; the same number in the tree, the kernel window and its patch, held together by
+`tools/g2/check`). Pr1sme's image starts at block 77 and is 220 blocks today (about 300 with Doom):
+blocks 77..511 leave it twice that room; the installer refuses an image that would reach block 512.
+Blocks 0..511 never get an MTD device after a NAND boot.
+
+**Why UBI + UBIFS**: wear levelling over the whole region, bad-block handling (a block that fails is
+tortured and marked bad, inside the region only), power-cut safety (UBI's headers, UBIFS's journal).
+No fastmap (a full scan at attach: ~3600 blocks, about a second, the simplest on-flash state), no UBI
+block device, no gluebi.
+
+**One kit, two device trees.** The G2 kit (`tools/image/build.sh g2`, `tools/g2/check` `Kind::Storage`)
+keeps `imx6ull-hp-prime-g2.dtb` for the RAM boot (the NAND controller **disabled**: no driver binds,
+no MTD device exists; `ramboot.uu` must load this tree and never the other) and adds
+`imx6ull-hp-prime-g2-nand.dtb` (`platform/nand/g2-write-window/linux/imx6ull-hp-prime-g2-nand.dts`),
+which `install-pr1sme.sh` puts into the NAND image instead: the NAND controller enabled with **one**
+partition, `pr1sme-data`, blocks 512..4095, writeable. The kernel is the same for both boots and has
+`CONFIG_PR1SME_NAND_WRITE_WINDOW` with the window at 512..4095 (the window patch, then
+`platform/nand/g2-write-window/linux/storage`): every erase, program and bad-block mark outside it
+refused at the MTD core, the raw NAND core (row addresses) and the GPMI driver (write-protect pin);
+inside it, instead of the NAND kits' raw writes, **ECC page writes of data only** (raw, OOB-only and
+spare-area writes refused) and **bad-block marks**; a bad block never erased; no bad-block table
+written; `OF_OVERLAY` off (nothing can enable the RAM boot's NAND controller at run time).
+
+**First boot and every boot** (`/etc/init.d/S10pr1sme-storage`, before pr1sme starts): only with
+`PRISME_BOOT=nand` (U-Boot's `pr1sme_nand`, which only a NAND boot through the menu runs); finds
+the partition by label and checks it starts at block 512; refuses (never attaches, never erases) a
+region whose first four blocks are neither erased nor UBI blocks; `ubiattach` (an erased region:
+UBI formats it itself, lazily); `ubimkvol -N pr1sme -m` if the device has no volume (the first
+boot); `mount -t ubifs ubi0:pr1sme /var/lib/pr1sme`. pr1sme seeds the home folder on its first start
+there, as on a RAM boot. Any failure: the files stay in RAM, said in `dmesg` and `/run/pr1sme-storage`.
+`pr1sme-session` sets `PRISME_FILES=nand` when `/var/lib/pr1sme` is that UBIFS: Off's question then
+says "Your files are kept". Off, the restarts and the idle power-off sync first (`pr1sme-poweroff`,
+pr1sme). BusyBox has `ubiattach` and `ubimkvol` and no other MTD or UBI writing applet.
+
+**RAM boots: decided RAM only.** A RAM boot's tree has no NAND at all, whatever the NAND holds (HP
+OS with its own storage over these blocks, or Pr1sme): mounting Pr1sme's storage from a RAM boot
+could only be offered after proving the NAND holds Pr1sme, and HP OS's flash layer owns those blocks
+otherwise (section 10). Not offered; a later opt-in would need its own tree and rules.
+
+**Exam mode**: unchanged guarantees. Hidden files go to `/var/exam-hidden` (outside the home folder,
+out of Python's Landlock reach) on the same volume, by one rename; the exam state itself is never
+stored, so a power-off ends the exam (ADR-0016, as before) and the next start puts the hidden files
+back (`exam_files::recover`), where they used to be lost with the RAM.
+
+**Install, reinstall, HP restore.** `install-pr1sme.sh --storage auto|keep|wipe` (default `auto`):
+the calculator's tool reads up to 8 used blocks of 512..4095 raw (`RAW`): all UBI blocks
+(`UBI#` at the start of the page): **kept** (a reinstall or update keeps the files); none: **erased**
+(HP OS's data after `restore-hp.sh`); a mix: refused, the owner chooses `keep` or `wipe`. The plan
+lists kept blocks as `keep-storage`. `restore-hp.sh` is unchanged: it writes blocks 4..4095 from the
+backup, so it overwrites Pr1sme's storage (the files are lost; copy them first over the console). A
+block UBI marked bad is bad in Linux's table: both tools skip it (the installer's image skips it,
+the HP restore names it).
+
+**Tests**: `tools/g2/storage/tests/qemu-storage-test.sh` (`tools/image/build.sh qemu-nandstorage`:
+nandsim, four boots, the storage dumped and replayed between them): the window's refusals and
+allowances on a running kernel, nothing attached without `PRISME_BOOT=nand`, the first boot's format
+and volume, every file (3 MiB of random bytes byte for byte) after a "power cut" and the next boot,
+a foreign region refused and untouched; `tools/g2/check` (`check_storage_nand`,
+`check_nand_storage_patch`, `check_storage_kernel_config`, `check_storage_busybox_config`,
+`check_storage_rootfs`, the kit's parts); the installer's storage decision in its pipeline test.
+Not testable before the device: the GPMI driver's ECC page write and write-protect pin in the window.

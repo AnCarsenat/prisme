@@ -163,6 +163,9 @@ pub enum Dtb {
     /// The Pr1sme install kit's kernel tree: as [`Dtb::LinuxBackup`], plus one writeable partition,
     /// blocks 12..4095 ([`check_osinstall_nand`]).
     LinuxOsInstall,
+    /// The G2 kit's NAND boot tree (in the NAND image only): as [`Dtb::Linux`], but the NAND
+    /// controller enabled with one partition, blocks 512..4095, writeable ([`check_storage_nand`]).
+    LinuxStorage,
 }
 
 fn any_contains(list: &[String], needles: &[&str]) -> bool {
@@ -184,10 +187,16 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
         Dtb::LinuxInstall => "Linux DTB (install)",
         Dtb::LinuxHpRestore => "Linux DTB (HP restore)",
         Dtb::LinuxOsInstall => "Linux DTB (Pr1sme install)",
+        Dtb::LinuxStorage => "Linux DTB (NAND boot, storage)",
     };
     let nand_kit = matches!(
         which,
-        Dtb::LinuxBackup | Dtb::LinuxRestore | Dtb::LinuxInstall | Dtb::LinuxHpRestore | Dtb::LinuxOsInstall
+        Dtb::LinuxBackup
+            | Dtb::LinuxRestore
+            | Dtb::LinuxInstall
+            | Dtb::LinuxHpRestore
+            | Dtb::LinuxOsInstall
+            | Dtb::LinuxStorage
     );
     let linux = which != Dtb::UBoot;
     let mut nand_enabled = 0;
@@ -229,6 +238,8 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
                         check_hprestore_nand(&mut r, tag, path, node);
                     } else if which == Dtb::LinuxOsInstall {
                         check_osinstall_nand(&mut r, tag, path, node);
+                    } else if which == Dtb::LinuxStorage {
+                        check_storage_nand(&mut r, tag, path, node);
                     } else {
                         check_backup_nand(&mut r, tag, path, node);
                     }
@@ -358,6 +369,11 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
         } else if which == Dtb::LinuxOsInstall {
             r.ok(format!(
                 "{tag}: the NAND controller alone, read-only but blocks 12..4095; no flash, SD/eMMC or PMIC node, no nand-on-flash-bbt"
+            ));
+        } else if which == Dtb::LinuxStorage {
+            r.ok(format!(
+                "{tag}: the NAND controller alone, blocks 512..4095 only (no device elsewhere); no flash, SD/eMMC or PMIC node, \
+                 no nand-on-flash-bbt"
             ));
         } else {
             r.ok(format!("{tag}: no enabled NAND, flash, SD/eMMC or PMIC node, no nand-on-flash-bbt"));
@@ -1005,6 +1021,7 @@ pub fn check_kernel_config_of(text: &str, kind: Kind) -> Report {
         Kind::Install => check_install_kernel_config(&mut r, &cfg),
         Kind::HpRestore => check_hprestore_kernel_config(&mut r, &cfg),
         Kind::OsInstall => check_osinstall_kernel_config(&mut r, &cfg),
+        Kind::Storage => check_storage_kernel_config(&mut r, &cfg),
     }
     // Not a y/n option: 0 means fed until userspace opens it, however long that takes.
     match cfg.get("WATCHDOG_OPEN_TIMEOUT").map(String::as_str) {
@@ -1787,6 +1804,7 @@ pub const ROOTFS_FORBIDDEN: &[&str] = &[
     "mtd-installtest",
     "mtd-hprestoretest",
     "mtd-osinstalltest",
+    "mtd-storagetest",
 ];
 
 /// The files of a `newc` cpio archive: (name, data).
@@ -1997,6 +2015,11 @@ pub enum Kind {
     HpRestore,
     /// The Pr1sme install kit (`tools/recovery/g2-osinstall`): writes blocks 12..4095 only.
     OsInstall,
+    /// The G2 kit with Pr1sme's storage (`tools/image/build.sh g2`, the kit holding
+    /// [`STORAGE_DTB`]): the RAM-boot kit's rules for its RAM boot (its tree's NAND controller
+    /// disabled, `ramboot.uu` loading that tree), and a NAND boot tree whose only partition,
+    /// blocks 512..4095, the kernel's window lets UBI write.
+    Storage,
 }
 
 /// The RAM-boot kit's Linux device tree.
@@ -2029,6 +2052,8 @@ pub fn kit_kind(dir: &Path) -> Kind {
         Kind::Restore
     } else if dir.join(BACKUP_DTB).exists() {
         Kind::Backup
+    } else if dir.join(STORAGE_DTB).exists() {
+        Kind::Storage
     } else {
         Kind::RamBoot
     }
@@ -2137,6 +2162,7 @@ pub fn check_kit_with(dir: &Path, rootfs_cpio: Option<&[u8]>) -> Report {
         Kind::Install => (INSTALL_KIT_FILES, INSTALL_DTB),
         Kind::HpRestore => (HPRESTORE_KIT_FILES, HPRESTORE_DTB),
         Kind::OsInstall => (OSINSTALL_KIT_FILES, OSINSTALL_DTB),
+        Kind::Storage => (STORAGE_KIT_FILES, LINUX_DTB),
     };
     r.ok(match kind {
         Kind::RamBoot => "kit: the RAM-boot kit (no NAND access)".to_string(),
@@ -2145,6 +2171,9 @@ pub fn check_kit_with(dir: &Path, rootfs_cpio: Option<&[u8]>) -> Report {
         Kind::Install => "kit: the NAND install kit (phase 4a: writes blocks 0..3 only)".to_string(),
         Kind::HpRestore => "kit: the HP restore kit (writes blocks 4..4095 only)".to_string(),
         Kind::OsInstall => "kit: the Pr1sme install kit (writes blocks 12..4095 only)".to_string(),
+        Kind::Storage => {
+            "kit: the G2 kit (RAM boot: no NAND access; NAND boot: Pr1sme's storage, blocks 512..4095)".to_string()
+        }
     });
     if kind == Kind::Backup && dir.join(LINUX_DTB).exists() {
         r.fail(format!("kit: a backup kit with the RAM-boot kit's {LINUX_DTB} too: one tree per kit"));
@@ -2152,6 +2181,8 @@ pub fn check_kit_with(dir: &Path, rootfs_cpio: Option<&[u8]>) -> Report {
     if kind == Kind::Restore {
         for other in [
             LINUX_DTB,
+            STORAGE_DTB,
+            "nand-storage-window.patch",
             BACKUP_DTB,
             INSTALL_DTB,
             HPRESTORE_DTB,
@@ -2169,6 +2200,8 @@ pub fn check_kit_with(dir: &Path, rootfs_cpio: Option<&[u8]>) -> Report {
     if kind == Kind::Install {
         for other in [
             LINUX_DTB,
+            STORAGE_DTB,
+            "nand-storage-window.patch",
             BACKUP_DTB,
             RESTORE_DTB,
             OSINSTALL_DTB,
@@ -2184,6 +2217,8 @@ pub fn check_kit_with(dir: &Path, rootfs_cpio: Option<&[u8]>) -> Report {
     if kind == Kind::HpRestore {
         for other in [
             LINUX_DTB,
+            STORAGE_DTB,
+            "nand-storage-window.patch",
             BACKUP_DTB,
             RESTORE_DTB,
             INSTALL_DTB,
@@ -2202,6 +2237,8 @@ pub fn check_kit_with(dir: &Path, rootfs_cpio: Option<&[u8]>) -> Report {
     if kind == Kind::OsInstall {
         for other in [
             LINUX_DTB,
+            STORAGE_DTB,
+            "nand-storage-window.patch",
             BACKUP_DTB,
             RESTORE_DTB,
             INSTALL_DTB,
@@ -2224,6 +2261,37 @@ pub fn check_kit_with(dir: &Path, rootfs_cpio: Option<&[u8]>) -> Report {
             }
         }
     }
+    if kind == Kind::Backup {
+        for other in [STORAGE_DTB, "nand-storage-window.patch", "nand-write-window.patch"] {
+            if dir.join(other).exists() {
+                r.fail(format!("kit: {other} in the read-only backup kit"));
+            }
+        }
+    }
+    if kind == Kind::RamBoot {
+        for other in ["nand-storage-window.patch", "nand-write-window.patch", "busybox.config"] {
+            if dir.join(other).exists() {
+                r.fail(format!("kit: {other} in a RAM-boot kit without the storage's tree ({STORAGE_DTB})"));
+            }
+        }
+    }
+    if kind == Kind::Storage {
+        for other in [
+            BACKUP_DTB,
+            RESTORE_DTB,
+            INSTALL_DTB,
+            HPRESTORE_DTB,
+            OSINSTALL_DTB,
+            "nand-readonly.patch",
+            "nand-install-window.patch",
+            "nand-hprestore-window.patch",
+            "nand-osinstall-window.patch",
+        ] {
+            if dir.join(other).exists() {
+                r.fail(format!("kit: the G2 kit with {other}: one set of NAND patches, no NAND kit's tree"));
+            }
+        }
+    }
     let mut data: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for f in files {
         match fs::read(dir.join(f)) {
@@ -2239,6 +2307,19 @@ pub fn check_kit_with(dir: &Path, rootfs_cpio: Option<&[u8]>) -> Report {
     let text = |f: &str| String::from_utf8_lossy(&data[f]).into_owned();
     match kind {
         Kind::RamBoot => r.merge(check_dtb(&data[dtb], Dtb::Linux)),
+        Kind::Storage => {
+            r.merge(check_dtb(&data[dtb], Dtb::Linux));
+            r.merge(check_dtb(&data[STORAGE_DTB], Dtb::LinuxStorage));
+            r.merge(check_nand_window_patch(&text("nand-write-window.patch")));
+            r.merge(check_nand_storage_patch(&text("nand-storage-window.patch")));
+            r.merge(check_storage_busybox_config(&text("busybox.config")));
+            match rootfs_cpio {
+                Some(c) => r.merge(check_storage_rootfs(c)),
+                None => {
+                    r.fail("rootfs: the G2 kit's root filesystem must be checked (check.sh unpacks it)".to_string())
+                }
+            }
+        }
         Kind::Backup => {
             r.merge(check_dtb(&data[dtb], Dtb::LinuxBackup));
             r.merge(check_nand_readonly_patch(&text("nand-readonly.patch")));
@@ -2319,6 +2400,24 @@ pub fn check_kit_with(dir: &Path, rootfs_cpio: Option<&[u8]>) -> Report {
     if let Some(Sdp::Boot(f)) = cmds.first() {
         if f != "u-boot-dtb.imx" {
             r.fail(format!("ramboot.uu: boots {f}, expected u-boot-dtb.imx"));
+        }
+    }
+    // The NAND boot's tree is for the NAND image: a RAM boot never gets the NAND controller.
+    if kind == Kind::Storage {
+        let trees: Vec<&String> = cmds
+            .iter()
+            .filter_map(|c| match c {
+                Sdp::Write(f, _) if f.ends_with(".dtb") => Some(f),
+                _ => None,
+            })
+            .collect();
+        if trees != [LINUX_DTB] {
+            r.fail(format!(
+                "ramboot.uu: loads the trees {trees:?}: the RAM boot loads {LINUX_DTB} alone (NAND disabled), never \
+                 {STORAGE_DTB}"
+            ));
+        } else {
+            r.ok(format!("ramboot.uu: the RAM boot loads {LINUX_DTB} (NAND disabled), never {STORAGE_DTB}"));
         }
     }
     let sizes = data.iter().map(|(k, v)| (k.clone(), v.len() as u64)).collect();
@@ -4945,6 +5044,473 @@ pub fn check_loader_display(display: &str, patch: &str) -> Report {
     if r.is_ok() {
         r.ok(format!(
             "{tag}: panel writes ({writes} in the sequences) only to the kernel driver's allow-list, never 0x42-0x44"
+        ));
+    }
+    r
+}
+
+// --- The G2 kit with Pr1sme's storage (install-design section 10.5) ------------------------------
+
+/// The G2 kit's NAND boot tree (Pr1sme's storage, blocks 512..4095). It goes into the NAND image
+/// (`tools/g2/osinstall`); the RAM boot never loads it (its `ramboot.uu` loads [`LINUX_DTB`], whose
+/// NAND controller stays disabled).
+pub const STORAGE_DTB: &str = "imx6ull-hp-prime-g2-nand.dtb";
+/// Pr1sme's storage: blocks 512..4095, after its image (77.., which the installer keeps below 512).
+pub const STORAGE_WINDOW: std::ops::RangeInclusive<u32> = 512..=4095;
+/// The storage partition's label in the NAND boot tree (`/dev/mtd0` there).
+pub const STORAGE_LABEL: &str = "pr1sme-data";
+/// The storage window's integer options and the only value each may have.
+pub const STORAGE_WINDOW_VALUES: &[(&str, &str)] =
+    &[("PR1SME_NAND_WINDOW_FIRST", "512"), ("PR1SME_NAND_WINDOW_LAST", "4095")];
+/// The storage's start script in the G2 kit's root filesystem.
+pub const STORAGE_SCRIPT: &str = "etc/init.d/S10pr1sme-storage";
+
+/// The files of the G2 kit with Pr1sme's storage: the RAM-boot kit's, the NAND boot tree, BusyBox's
+/// configuration and both NAND patches.
+pub const STORAGE_KIT_FILES: &[&str] = &[
+    "u-boot-dtb.imx",
+    "u-boot.dtb",
+    "u-boot.config",
+    "zImage",
+    LINUX_DTB,
+    STORAGE_DTB,
+    "linux.config",
+    "rootfs.cpio.uboot",
+    "ramboot.uu",
+    "busybox.config",
+    "nand-write-window.patch",
+    "nand-storage-window.patch",
+];
+
+/// The NAND boot tree's enabled NAND controller: the i.MX GPMI at `0x01806000`, whose only child
+/// is one `fixed-partitions` node holding exactly one partition, blocks 512..4095, labelled
+/// [`STORAGE_LABEL`], writeable, without sub-partitions. Nothing else of the chip gets a device.
+pub fn check_storage_nand(r: &mut Report, tag: &str, path: &str, node: &fdt::Node) {
+    let before = r.failures.len();
+    let compat = node.strings("compatible");
+    if compat != ["fsl,imx6q-gpmi-nand"] {
+        r.fail(format!("{tag}: NAND controller {path} is {compat:?}, not the i.MX6 GPMI (fsl,imx6q-gpmi-nand)"));
+    }
+    if node.prop("reg").and_then(|v| be32(v, 0)) != Some(0x0180_6000) {
+        r.fail(format!("{tag}: NAND controller {path} is not at 0x01806000"));
+    }
+    let names: Vec<&str> = node.children.iter().map(|c| c.name.as_str()).collect();
+    if names != ["partitions"] {
+        r.fail(format!(
+            "{tag}: NAND controller {path} has children {names:?}: exactly one, `partitions`, is allowed \
+             (without it Linux registers the whole chip writeable)"
+        ));
+        return;
+    }
+    let parts = &node.children[0];
+    if parts.strings("compatible") != ["fixed-partitions"] {
+        r.fail(format!("{tag}: {path}/partitions is not compatible = \"fixed-partitions\""));
+    }
+    let cells = |n: &str| parts.prop(n).and_then(|v| be32(v, 0));
+    if cells("#address-cells") != Some(1) || cells("#size-cells") != Some(1) {
+        r.fail(format!("{tag}: {path}/partitions needs #address-cells = <1> and #size-cells = <1>"));
+    }
+    if parts.children.len() != 1 {
+        r.fail(format!(
+            "{tag}: {path}/partitions has {} partitions: exactly one, Pr1sme's storage (blocks 512..4095)",
+            parts.children.len()
+        ));
+        return;
+    }
+    let p = &parts.children[0];
+    let start = STORAGE_WINDOW.start() * NAND_BLOCK;
+    let size = (STORAGE_WINDOW.end() - STORAGE_WINDOW.start() + 1) * NAND_BLOCK;
+    let reg = p.prop("reg").filter(|v| v.len() == 8).map(|v| (be32(v, 0), be32(v, 4)));
+    if reg != Some((Some(start), Some(size))) {
+        r.fail(format!(
+            "{tag}: {path}/partitions/{}: the storage must be reg = <{start:#x} {size:#x}> (blocks 512..4095)",
+            p.name
+        ));
+    }
+    if p.strings("label") != [STORAGE_LABEL] {
+        r.fail(format!("{tag}: {path}/partitions/{}: the storage must be labelled \"{STORAGE_LABEL}\"", p.name));
+    }
+    if p.prop("read-only").is_some() {
+        r.fail(format!("{tag}: {path}/partitions/{}: the storage is read-only: nothing could be kept", p.name));
+    }
+    if !p.children.is_empty() {
+        r.fail(format!("{tag}: {path}/partitions/{} has sub-partitions", p.name));
+    }
+    if r.failures.len() == before {
+        r.ok(format!(
+            "{tag}: NAND controller {path} enabled with one partition, {}, blocks 512..4095 ({start:#x}..{:#x}), \
+             \"{STORAGE_LABEL}\"; nothing else of the chip has a device",
+            p.name,
+            start + size - 1
+        ));
+    }
+}
+
+/// The MTD options the G2 kit may have on: the backup kit's ([`BACKUP_MTD_ALLOWED`]) and UBI.
+pub const STORAGE_MTD_ALLOWED: &[&str] = &[
+    "MTD",
+    "MTD_OF_PARTS",
+    "MTD_RAW_NAND",
+    "MTD_NAND_CORE",
+    "MTD_NAND_ECC",
+    "MTD_NAND_ECC_SW_HAMMING",
+    "MTD_NAND_GPMI_NAND",
+    "MTD_MAP_BANK_WIDTH_1",
+    "MTD_MAP_BANK_WIDTH_2",
+    "MTD_MAP_BANK_WIDTH_4",
+    "MTD_CFI_I1",
+    "MTD_CFI_I2",
+    "MTD_UBI",
+];
+
+/// Kernel options the G2 kit must not have (beyond the RAM-boot kit's list but its MTD rules).
+pub const STORAGE_KERNEL_FORBIDDEN: &[(&str, &str)] = &[
+    ("PR1SME_NAND_READONLY", "the backup kit's read-only patch: not in the G2 kit (it would refuse the window)"),
+    ("MTD_PARTITIONED_MASTER", "the whole chip registered beside the storage partition, writeable"),
+    ("MTD_CMDLINE_PARTS", "partitions from the command line would replace the device tree's one"),
+    ("MTD_TESTS", "the MTD tests erase and write"),
+    ("MTD_NAND_NANDSIM", "a simulated NAND (QEMU test image only)"),
+    ("MTD_BLOCK", "no MTD block device"),
+    ("MTD_BLOCK_RO", "no MTD block device"),
+    ("MTD_OOPS", "mtdoops writes panic logs to flash"),
+    ("MTD_PSTORE", "mtdpstore writes to flash"),
+    ("MTD_SWAP", "swap on flash"),
+    ("MTD_UBI_FASTMAP", "no fastmap: UBI scans every attach (the simplest on-flash state)"),
+    ("MTD_UBI_GLUEBI", "no MTD device over a UBI volume"),
+    ("MTD_UBI_BLOCK", "no block device over a UBI volume"),
+    ("MTD_UBI_FAULT_INJECTION", "no injected flash errors"),
+    ("UBIFS_FS_AUTHENTICATION", "no UBIFS authentication (keys)"),
+    ("JFFS2_FS", "no JFFS2: one flash file system, UBIFS"),
+    ("PSTORE*", "no persistent store"),
+    ("FTL", "no flash translation layer"),
+    ("NFTL", "no flash translation layer"),
+    ("INFTL", "no flash translation layer"),
+    ("RFD_FTL", "no flash translation layer"),
+    ("SSFDC", "no flash translation layer"),
+    ("SM_FTL", "no flash translation layer"),
+    ("OF_OVERLAY", "nothing may change the device tree at run time (a RAM boot's NAND controller stays disabled)"),
+    ("OF_CONFIGFS", "nothing may change the device tree at run time"),
+];
+
+/// Kernel options the G2 kit's storage needs.
+pub const STORAGE_KERNEL_REQUIRED: &[(&str, &str)] = &[
+    ("MTD", "the NAND boot's storage partition (mtdchar is part of the MTD core)"),
+    ("MTD_OF_PARTS", "the NAND boot tree's one partition"),
+    ("MTD_RAW_NAND", "the raw NAND core"),
+    ("MTD_NAND_GPMI_NAND", "the i.MX NAND controller"),
+    ("MXS_DMA", "the GPMI's DMA"),
+    (
+        "PR1SME_NAND_WRITE_WINDOW",
+        "every erase, program and bad-block mark outside blocks 512..4095 refused (nand-write-window.patch, \
+         nand-storage-window.patch)",
+    ),
+    ("MTD_UBI", "UBI: wear levelling, bad blocks, power cuts"),
+    ("UBIFS_FS", "the file system of /var/lib/pr1sme after a NAND boot"),
+];
+
+fn check_storage_kernel_config(r: &mut Report, cfg: &BTreeMap<String, String>) {
+    let forbidden: Vec<(&str, &str)> = KERNEL_FORBIDDEN
+        .iter()
+        .copied()
+        .filter(|(s, _)| *s != "MTD" && *s != "MTD_*")
+        .chain(STORAGE_KERNEL_FORBIDDEN.iter().copied())
+        .collect();
+    let required: Vec<(&str, &str)> =
+        KERNEL_REQUIRED.iter().copied().chain(STORAGE_KERNEL_REQUIRED.iter().copied()).collect();
+    check_config(r, "linux.config", cfg, &forbidden, &required);
+    for (sym, want) in STORAGE_WINDOW_VALUES {
+        match cfg.get(*sym).map(String::as_str) {
+            Some(v) if v == *want => r.ok(format!("linux.config: CONFIG_{sym}={v} (the window is blocks 512..4095)")),
+            v => r.fail(format!(
+                "linux.config: CONFIG_{sym}={} must be {want}: the storage window is blocks 512..4095",
+                v.unwrap_or("(unset)")
+            )),
+        }
+    }
+    let extra: Vec<&String> = cfg
+        .keys()
+        .filter(|k| k.starts_with("MTD") && on(cfg, k) && !STORAGE_MTD_ALLOWED.contains(&k.as_str()))
+        .collect();
+    if extra.is_empty() {
+        r.ok(format!("linux.config: the MTD options on are only {}", STORAGE_MTD_ALLOWED.join(", ")));
+    }
+    for k in extra {
+        r.fail(format!("linux.config: CONFIG_{k}={} is not one of the G2 kit's MTD options", cfg[k]));
+    }
+}
+
+/// The lines the storage window patch removes (trimmed), in order: the window's bounds, 0001's
+/// raw-write tests, its always-refusing bad-block marks, the probe's message, the erase's
+/// bad-block bypass and the `static_assert` with its comment.
+pub const STORAGE_PATCH_REMOVED: &[&str] = &[
+    "range 3 3",
+    "default 3",
+    "range 3 3",
+    "default 3",
+    "(ops->mode != MTD_OPS_RAW || !ops->datbuf ||",
+    "return -EROFS;\t/* Pr1sme restore kit: raw, data, the window */",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))",
+    "return -EROFS;\t/* Pr1sme restore kit: never */",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))",
+    "return -EROFS;\t/* Pr1sme restore kit: never */",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))",
+    "return -EROFS;\t/* Pr1sme restore kit: never */",
+    "\"pr1sme: write window blocks %d..%d only (raw; every other write, erase and bad-block mark refused); status %d 0x%02x, write-protect pin %s\\n\",",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))",
+    "return -EROFS;\t/* Pr1sme restore kit: never */",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))",
+    "return -EROFS;\t/* Pr1sme restore kit: never */",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))",
+    "return -EROFS;\t/* Pr1sme restore kit: never */",
+    "(ops->mode != MTD_OPS_RAW || !pr1sme_nand_window_ok(mtd, to, ops->len)))",
+    "return -EROFS;\t/* Pr1sme restore kit: raw, the window */",
+    "if (!IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))",
+    "return -EROFS;\t/* Pr1sme restore kit: never */",
+    "* Pr1sme restore kit (CONFIG_PR1SME_NAND_WRITE_WINDOW): the only blocks of the",
+    "* chip that may be erased or programmed. Phase 3: block 3 alone, the fourth",
+    "* FCB copy of the HP Prime G2 (tools/g2/check holds the kit to it).",
+    "static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 3 &&",
+    "CONFIG_PR1SME_NAND_WINDOW_LAST == 3,",
+    "\"Pr1sme phase 3: the write window is block 3 alone\");",
+];
+
+/// The lines the storage window patch adds instead (trimmed), in order: Kconfig `range 512 4095`
+/// (defaults 512 and 4095); ECC page writes of data only, in the window (`mtd_write_oob`,
+/// `nand_do_write_ops`, `gpmi_ecc_write_page`); bad-block marks of a window block only
+/// (`mtd_block_markbad`, `gpmi_block_markbad`, `nand_do_write_oob`, `nand_markbad_bbm`,
+/// `nand_block_markbad_lowlevel`, `nand_block_markbad`); the probe's message; the bad-block table
+/// honoured on erase; the `static_assert` pinned to 512 and 4095.
+pub const STORAGE_PATCH_ADDED: &[&str] = &[
+    "range 512 4095",
+    "default 512",
+    "range 512 4095",
+    "default 4095",
+    "(ops->mode != MTD_OPS_PLACE_OOB || !ops->datbuf || ops->oobbuf ||",
+    "ops->ooblen ||",
+    "return -EROFS;\t/* Pr1sme storage: ECC, data only, the window */",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&",
+    "(ofs < 0 || ofs >= mtd->size ||",
+    "!pr1sme_nand_window_ok(master, mtd_get_master_ofs(mtd, ofs), 1)))",
+    "return -EROFS;\t/* Pr1sme storage: a block of the window only */",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&",
+    "!pr1sme_nand_window_ok(mtd, (u64)page * mtd->writesize, mtd->writesize))",
+    "return -EROFS;\t/* Pr1sme storage: a page of the window only */",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&",
+    "!pr1sme_nand_window_ok(mtd, ofs, 1))",
+    "return -EROFS;\t/* Pr1sme storage: a block of the window only */",
+    "\"pr1sme: storage window blocks %d..%d only (ECC pages, erases, bad-block marks; everything else refused); status %d 0x%02x, write-protect pin %s\\n\",",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&",
+    "!pr1sme_nand_window_ok(mtd, to, 1))",
+    "return -EROFS;\t/* Pr1sme storage: the window only (bad-block marks) */",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&",
+    "!pr1sme_nand_window_ok(nand_to_mtd(chip), ofs, 1))",
+    "return -EROFS;\t/* Pr1sme storage: a block of the window only */",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&",
+    "!pr1sme_nand_window_ok(mtd, ofs, 1))",
+    "return -EROFS;\t/* Pr1sme storage: a block of the window only */",
+    "(ops->mode != MTD_OPS_PLACE_OOB || ops->oobbuf ||",
+    "!pr1sme_nand_window_ok(mtd, to, ops->len)))",
+    "return -EROFS;\t/* Pr1sme storage: ECC, data only, the window */",
+    "* A window from block 4 on (Pr1sme's storage) holds no FCB",
+    "* block: the in-RAM table is honoured, a bad block never erased.",
+    "if ((!IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) ||",
+    "PR1SME_NAND_WINDOW_FIRST >= 4) &&",
+    "if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&",
+    "!pr1sme_nand_window_ok(mtd, ofs, 1))",
+    "return -EROFS;\t/* Pr1sme storage: a block of the window only */",
+    "* Pr1sme storage (CONFIG_PR1SME_NAND_WRITE_WINDOW in the G2 kit): the only",
+    "* blocks of the chip that may be erased or programmed: blocks 512..4095,",
+    "* Pr1sme's UBI storage, after its image (tools/g2/check holds the kit to it).",
+    "static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 512 &&",
+    "CONFIG_PR1SME_NAND_WINDOW_LAST == 4095,",
+    "\"Pr1sme storage: the write window is blocks 512..4095\");",
+];
+
+/// The functions the storage patch changes, in its order (the `@@` hunks' context names
+/// aside, each change is matched by its lines in [`STORAGE_PATCH_REMOVED`] and
+/// [`STORAGE_PATCH_ADDED`]): every one stays inside the window.
+pub const STORAGE_PATCH_FILES: &[&str] = &[
+    "drivers/mtd/Kconfig",
+    "drivers/mtd/mtdcore.c",
+    "drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c",
+    "drivers/mtd/nand/raw/nand_base.c",
+    "include/linux/mtd/mtd.h",
+];
+
+/// Check the G2 kit's second kernel patch (`nand-storage-window.patch`,
+/// `platform/nand/g2-write-window/linux/storage/0001-…`): it changes [`STORAGE_PATCH_FILES`]
+/// only, and only by exactly [`STORAGE_PATCH_REMOVED`] replaced by [`STORAGE_PATCH_ADDED`]: the
+/// window's bounds (512..4095), ECC data writes instead of raw ones, bad-block marks of a window
+/// block, the bad-block table honoured on erase. Every refusal of the first patch the storage does
+/// not need (OTP, lock, panic writes, OOB-only writes through MTD, raw writes, the command filter,
+/// the write-protect pin) is untouched: the first patch's own check
+/// ([`check_nand_window_patch`]) holds it.
+pub fn check_nand_storage_patch(patch: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "nand-storage-window.patch";
+    let files: Vec<&str> = patch.lines().filter_map(|l| l.strip_prefix("+++ b/")).collect();
+    if files != STORAGE_PATCH_FILES {
+        r.fail(format!("{tag}: changes {files:?}: only {STORAGE_PATCH_FILES:?} are allowed"));
+    }
+    if patch.lines().any(|l| l.starts_with("--- ") && !l.starts_with("--- a/") && l != "--- ") {
+        r.fail(format!("{tag}: a file without an a/ path"));
+    }
+    let body: Vec<&str> =
+        patch.lines().skip_while(|l| !l.starts_with("diff --git ")).take_while(|l| *l != "-- ").collect();
+    let removed: Vec<&str> =
+        body.iter().filter(|l| l.starts_with('-') && !l.starts_with("---")).map(|l| l[1..].trim()).collect();
+    let added: Vec<&str> =
+        body.iter().filter(|l| l.starts_with('+') && !l.starts_with("+++")).map(|l| l[1..].trim()).collect();
+    if removed != STORAGE_PATCH_REMOVED {
+        r.fail(format!("{tag}: removes {removed:?}, expected exactly {STORAGE_PATCH_REMOVED:?}"));
+    }
+    if added != STORAGE_PATCH_ADDED {
+        r.fail(format!("{tag}: adds {added:?}, expected exactly {STORAGE_PATCH_ADDED:?}"));
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: the window's bounds (Kconfig range 512 4095, static_assert FIRST == 512 && LAST == 4095), ECC data \
+             writes and bad-block marks of the window only, the bad-block table honoured on erase; {} lines replaced, \
+             nothing else",
+            added.len()
+        ));
+    }
+    r
+}
+
+/// BusyBox applets the G2 kit's storage needs: attaching the storage partition and creating its
+/// volume the first time (`S10pr1sme-storage`).
+pub const STORAGE_BUSYBOX_APPLETS: &[&str] = &["ubiattach", "ubimkvol"];
+
+/// Check BusyBox's `.config` of the G2 kit: [`BUSYBOX_FORBIDDEN`] but [`STORAGE_BUSYBOX_APPLETS`],
+/// which must be on.
+pub fn check_storage_busybox_config(text: &str) -> Report {
+    let mut r = Report::default();
+    let cfg = parse_config(text);
+    if !on(&cfg, "BUSYBOX") && !cfg.contains_key("HAVE_DOT_CONFIG") {
+        r.fail("busybox.config: not a BusyBox configuration".to_string());
+    }
+    let forbidden: Vec<(&str, &str)> = BUSYBOX_FORBIDDEN
+        .iter()
+        .copied()
+        .filter(|(s, _)| *s != "UBI*")
+        .chain([
+            ("UBIDETACH", "not needed"),
+            ("UBIRMVOL", "removes a UBI volume (your files)"),
+            ("UBIRSVOL", "resizes a UBI volume"),
+            ("UBIUPDATEVOL", "overwrites a UBI volume"),
+            ("UBIRENAME", "renames UBI volumes"),
+            ("NANDDUMP", "not needed"),
+        ])
+        .collect();
+    let required = [
+        ("UBIATTACH", "attaches the storage partition (S10pr1sme-storage, NAND boot only)"),
+        ("UBIMKVOL", "creates the storage's one volume the first time"),
+    ];
+    check_config(&mut r, "busybox.config", &cfg, &forbidden, &required);
+    r
+}
+
+/// Lines the storage script must have, trimmed, in this order: it does nothing unless Pr1sme was
+/// started from the NAND, finds the partition by its label, refuses a region that is neither UBI
+/// nor erased, attaches it, creates the volume only on an empty device and mounts it on the apps'
+/// files.
+pub const STORAGE_SCRIPT_LINES: &[&str] = &[
+    "LABEL=pr1sme-data",
+    "VOLUME=pr1sme",
+    "ROOT=/var/lib/pr1sme",
+    "[ \"$(boot_source)\" = nand ] || { state ram \"not a NAND boot: the files stay in RAM\"; return 0; }",
+    "mtd=$(sed -n 's/^mtd\\([0-9][0-9]*\\): [0-9a-f]* [0-9a-f]* \"pr1sme-data\"$/\\1/p' /proc/mtd)",
+    "region_is_ubi_or_erased \"$mtd\" || { state refused \"blocks 512.. hold something else than Pr1sme's storage: not attached (install-pr1sme.sh --storage wipe)\"; return 0; }",
+    "ubiattach -m \"$mtd\" -d 0 /dev/ubi_ctrl > /dev/null 2>&1 || { state error \"ubiattach failed\"; return 0; }",
+    "ubimkvol /dev/ubi0 -N \"$VOLUME\" -m > /dev/null 2>&1 || { state error \"ubimkvol failed\"; return 0; }",
+    "mount -t ubifs -o noatime,nosuid,nodev \"ubi0:$VOLUME\" \"$ROOT\" || { state error \"mount failed\"; return 0; }",
+];
+
+/// Check the G2 kit's root filesystem: no NAND, MTD or UBI writing tool but BusyBox's
+/// [`STORAGE_BUSYBOX_APPLETS`]; no NAND kit's program, no module; the storage script
+/// ([`STORAGE_SCRIPT`], [`STORAGE_SCRIPT_LINES`]) and the session's `PRISME_FILES` line.
+pub fn check_storage_rootfs(cpio: &[u8]) -> Report {
+    let mut r = Report::default();
+    let tag = "rootfs";
+    let files = match parse_cpio(cpio) {
+        Ok(f) => f,
+        Err(e) => {
+            r.fail(format!("{tag}: {e}"));
+            return r;
+        }
+    };
+    let allowed = |b: &str| STORAGE_BUSYBOX_APPLETS.contains(&b);
+    for (name, data) in &files {
+        let base = name.rsplit('/').next().unwrap_or(name);
+        // BusyBox's applets are symbolic links to it (the cpio holds the link's target).
+        let is_busybox_link = data.len() < 64 && data.ends_with(b"bin/busybox");
+        if (ROOTFS_FORBIDDEN.contains(&base) || base.starts_with("flash_") || base.starts_with("ubi"))
+            && !(allowed(base) && is_busybox_link)
+        {
+            r.fail(format!("{tag}: /{name}: a NAND, MTD or UBI writing tool"));
+        }
+        if ["pr1sme-nanddump", "pr1sme-nandrestore", "pr1sme-nandinstall", "pr1sme-hprestore", "pr1sme-osinstall"]
+            .contains(&base)
+        {
+            r.fail(format!("{tag}: /{name}: a NAND kit's program in the G2 kit"));
+        }
+        if base.ends_with(".ko") {
+            r.fail(format!("{tag}: /{name}: a kernel module"));
+        }
+    }
+    match files.iter().find(|(n, _)| n == "bin/busybox") {
+        None => r.fail(format!("{tag}: no /bin/busybox")),
+        Some((_, bb)) => {
+            if !find(bb, b"\0getty\0") {
+                r.fail(format!("{tag}: BusyBox's applet table not found"));
+            }
+            for a in ROOTFS_FORBIDDEN.iter().filter(|a| !allowed(a)) {
+                if find(bb, format!("\0{a}\0").as_bytes()) {
+                    r.fail(format!("{tag}: BusyBox has the applet {a}"));
+                }
+            }
+        }
+    }
+    let text = |n: &str| files.iter().find(|(f, _)| f == n).map(|(_, d)| String::from_utf8_lossy(d).into_owned());
+    match text(STORAGE_SCRIPT) {
+        None => r.fail(format!("{tag}: no /{STORAGE_SCRIPT}: Pr1sme's files would never be kept")),
+        Some(s) => {
+            let code: Vec<&str> = s.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+            let mut at = 0;
+            for want in STORAGE_SCRIPT_LINES {
+                match code[at..].iter().position(|l| l == want) {
+                    Some(i) => at += i + 1,
+                    None => r.fail(format!("{tag}: /{STORAGE_SCRIPT} lacks, in its order, the line `{want}`")),
+                }
+            }
+            for bad in ["ubiformat", "flash_erase", "nandwrite", "ubirmvol", "ubiupdatevol", "of=/dev", "mtd_debug"] {
+                if code.iter().any(|l| l.contains(bad)) {
+                    r.fail(format!("{tag}: /{STORAGE_SCRIPT} uses {bad}: it never erases or writes the NAND itself"));
+                }
+            }
+            if code.iter().filter(|l| l.contains("ubimkvol")).count() != 1
+                || code.iter().filter(|l| l.contains("ubiattach")).count() != 1
+            {
+                r.fail(format!("{tag}: /{STORAGE_SCRIPT} must attach once and create the volume in one place"));
+            }
+        }
+    }
+    let session = text("usr/sbin/pr1sme-session").unwrap_or_default();
+    if !session
+        .lines()
+        .any(|l| l.trim() == "grep -q ' /var/lib/pr1sme ubifs ' /proc/mounts && export PRISME_FILES=nand")
+    {
+        r.fail(format!(
+            "{tag}: /usr/sbin/pr1sme-session does not tell pr1sme where its files are (PRISME_FILES from /proc/mounts)"
+        ));
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: {} files, no NAND/MTD/UBI writing tool but BusyBox's ubiattach and ubimkvol; /{STORAGE_SCRIPT} \
+             attaches blocks 512..4095 after a NAND boot only, never erases",
+            files.len()
         ));
     }
     r

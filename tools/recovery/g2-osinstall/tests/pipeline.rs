@@ -12,7 +12,7 @@ use prisme_g2_layout::structs::Fcb;
 use prisme_g2_loader::config::HpStart;
 use prisme_g2_loader::osimage::{REGION_BLOCKS, REGION_FIRST, SKIP_BYTES};
 use prisme_g2_osinstall::flash::FakeFlash;
-use prisme_g2_osinstall::host::{check_info, run, Session};
+use prisme_g2_osinstall::host::{check_info, run, Session, StorageChoice};
 use prisme_g2_osinstall::image::{build, test_kit, Image};
 use prisme_g2_osinstall::serve::Server;
 
@@ -71,7 +71,7 @@ fn the_install_writes_the_image_erases_hps_firmware_and_storage_and_never_blocks
     let before: BTreeMap<u32, Vec<u8>> = (0..12).map(|b| (b, hp_chip(&bad).block(b))).collect();
     let (r, flash) = with_calculator(hp_chip(&bad), |s, bad_now| {
         assert_eq!(bad_now, bad);
-        run(s, &geo(), &img.blocks, &bad, &bad_now, true).unwrap()
+        run(s, &geo(), &img.blocks, &bad, &bad_now, StorageChoice::Auto, true).unwrap()
     });
     assert!(r.ok, "{}", r.text);
     assert!(
@@ -95,7 +95,9 @@ fn the_install_writes_the_image_erases_hps_firmware_and_storage_and_never_blocks
     assert_eq!(flash.refused, 0);
     // Again: nothing to do.
     let n = flash.erases.len();
-    let (r2, flash2) = with_calculator(flash, |s, bad_now| run(s, &geo(), &img.blocks, &bad, &bad_now, true).unwrap());
+    let (r2, flash2) = with_calculator(flash, |s, bad_now| {
+        run(s, &geo(), &img.blocks, &bad, &bad_now, StorageChoice::Auto, true).unwrap()
+    });
     assert!(r2.ok && r2.written.is_empty() && r2.erased.is_empty(), "{}", r2.text);
     assert_eq!(flash2.erases.len(), n);
 }
@@ -103,11 +105,85 @@ fn the_install_writes_the_image_erases_hps_firmware_and_storage_and_never_blocks
 #[test]
 fn without_confirmation_nothing_is_written_and_a_new_bad_block_is_refused() {
     let img = image(&[]);
-    let (r, flash) =
-        with_calculator(hp_chip(&[]), |s, bad_now| run(s, &geo(), &img.blocks, &[], &bad_now, false).unwrap());
+    let (r, flash) = with_calculator(hp_chip(&[]), |s, bad_now| {
+        run(s, &geo(), &img.blocks, &[], &bad_now, StorageChoice::Auto, false).unwrap()
+    });
     assert!(r.text.contains("nothing written") && flash.erases.is_empty() && flash.programs.is_empty());
     // The calculator has a bad block the image does not skip: refused.
-    let (e, flash) = with_calculator(hp_chip(&[90]), |s, bad_now| run(s, &geo(), &img.blocks, &[], &bad_now, true));
+    let (e, flash) = with_calculator(hp_chip(&[90]), |s, bad_now| {
+        run(s, &geo(), &img.blocks, &[], &bad_now, StorageChoice::Auto, true)
+    });
     assert!(e.unwrap_err().contains("not skipped by the image"));
     assert!(flash.erases.is_empty());
+}
+
+/// A chip with Pr1sme's storage (blocks 512..): 530 blocks, HP's data in 0..150, and in blocks 512,
+/// 515, 529 either UBI blocks (`ubi`) or HP's data.
+fn chip_with_storage(ubi: &[u32], hp: &[u32]) -> FakeFlash {
+    let g = Geometry { size: 530 * u64::from(G2.erasesize), ..G2 };
+    let mut flash = FakeFlash::new(g);
+    for b in 0..150 {
+        flash.put_block(b, &vec![(b as u8) ^ 0x3C; g.raw_block()]);
+    }
+    for &b in ubi {
+        let mut raw = vec![0x11u8; g.raw_block()];
+        raw[..4].copy_from_slice(b"UBI#");
+        flash.put_block(b, &raw);
+    }
+    for &b in hp {
+        flash.put_block(b, &vec![0x5Au8; g.raw_block()]);
+    }
+    flash
+}
+
+fn storage_run(flash: FakeFlash, choice: StorageChoice) -> (Result<prisme_g2_osinstall::host::Run, String>, FakeFlash) {
+    let g = Geometry { size: 530 * u64::from(G2.erasesize), ..G2 };
+    let (a, mut b) = UnixStream::pair().unwrap();
+    let srv = thread::spawn(move || {
+        let mut s = Server::new(flash, String::new());
+        let _ = s.serve(&mut b);
+        s.flash().clone()
+    });
+    let mut a = a;
+    let mut s = Session::new(&mut a);
+    let info = s.hello().unwrap();
+    let bad_now = check_info(&info, &g).unwrap();
+    let img = image(&[]);
+    let out = run(&mut s, &g, &img.blocks, &[], &bad_now, choice, true);
+    drop(s);
+    drop(a);
+    (out, srv.join().unwrap())
+}
+
+#[test]
+fn pr1smes_storage_is_kept_hps_data_there_erased_and_a_mix_refused() {
+    let raw = |f: &FakeFlash, b: u32| f.block(b);
+    // Pr1sme's UBI storage: kept, byte for byte; everything else as before.
+    let before = chip_with_storage(&[512, 515, 529], &[]);
+    let (r, flash) = storage_run(before.clone(), StorageChoice::Auto);
+    let r = r.unwrap();
+    assert!(r.ok, "{}", r.text);
+    assert!(r.text.contains("Pr1sme's storage (UBI in blocks [512, 515, 529]): KEPT"), "{}", r.text);
+    assert!(r.log.contains("\n515\tkeep-storage\t"), "the plan lists the kept blocks");
+    for b in [512, 515, 529] {
+        assert_eq!(raw(&flash, b), raw(&before, b), "block {b} kept");
+    }
+    assert!(flash.erases.iter().all(|b| *b < 512), "nothing of 512.. erased");
+    assert_eq!(raw(&flash, 100), vec![0xFF; G2.raw_block()], "HP's storage below 512 erased");
+    // HP's data there (after restore-hp.sh): erased.
+    let (r, flash) = storage_run(chip_with_storage(&[], &[512, 515]), StorageChoice::Auto);
+    let r = r.unwrap();
+    assert!(r.ok && r.text.contains("not Pr1sme's storage"), "{}", r.text);
+    assert!(flash.erases.contains(&512) && flash.erases.contains(&515));
+    // A mix: refused, nothing written.
+    let (e, flash) = storage_run(chip_with_storage(&[512], &[515]), StorageChoice::Auto);
+    assert!(e.unwrap_err().contains("choose --storage keep"));
+    assert!(flash.erases.is_empty() && flash.programs.is_empty());
+    // The owner's choice wins (keep: `decide`'s unit test).
+    let (r, flash) = storage_run(chip_with_storage(&[512, 515, 529], &[]), StorageChoice::Wipe);
+    let r = r.unwrap();
+    assert!(r.ok && r.text.contains("ERASED (--storage wipe)"), "{}", r.text);
+    for b in [512, 515, 529] {
+        assert_eq!(raw(&flash, b), vec![0xFF; G2.raw_block()], "block {b} wiped");
+    }
 }

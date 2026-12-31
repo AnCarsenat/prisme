@@ -27,6 +27,9 @@ fi
 if [ -r /etc/default/pr1sme-kit ]; then
     . /etc/default/pr1sme-kit
 fi
+# Where the apps' files live: on the NAND when /etc/init.d/S10pr1sme-storage (the G2 kit, after a
+# NAND boot) mounted Pr1sme's UBIFS volume on /var/lib/pr1sme, else in RAM. pr1sme says so at Off.
+grep -q ' /var/lib/pr1sme ubifs ' /proc/mounts && export PRISME_FILES=nand
 
 if [ "$1" != --logged ]; then
     # The outer part's own output (an error from reboot, say) goes to the log file too.

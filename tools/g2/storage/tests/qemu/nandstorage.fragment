@@ -1,0 +1,8 @@
+# QEMU test kernel of the G2 kit's storage (tools/g2/storage/tests/qemu-storage-test.sh), NEVER a
+# calculator kit: the G2 kit's storage options (board/g2/linux/storage.fragment: MTD, the window at
+# blocks 512..4095, UBI, UBIFS) and both CONFIG_PR1SME_NAND_WRITE_WINDOW patches, plus a simulated
+# NAND (nandsim: refused in any G2 kit by tools/g2/check) split on the command line into the NAND
+# boot tree's partition (blocks 512..) and a writeable one over blocks 504..519, where only the
+# kernel's window stands between a write and the chip.
+CONFIG_MTD_NAND_NANDSIM=y
+CONFIG_MTD_CMDLINE_PARTS=y

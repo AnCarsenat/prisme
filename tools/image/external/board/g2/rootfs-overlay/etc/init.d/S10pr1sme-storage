@@ -1,0 +1,110 @@
+#!/bin/sh
+# Pr1sme's files on the NAND (install-design section 10.5), before pr1sme starts.
+#
+# After a NAND boot only (PRISME_BOOT=nand on the kernel command line, set by U-Boot's pr1sme_nand
+# when the boot menu loaded Pr1sme from the NAND): the NAND boot's device tree has one MTD partition,
+# "pr1sme-data", blocks 512..4095, and the kernel's write window lets nothing else of the chip be
+# written. This script
+#   1. finds that partition by its label (none: a RAM boot's tree, nothing done);
+#   2. refuses a region whose first blocks hold anything but UBI headers or erased pages (HP OS's
+#      storage after restore-hp.sh, say: never attached, never erased here; install-pr1sme.sh
+#      --storage wipe erases it);
+#   3. attaches it to UBI (an erased region is formatted by UBI itself, lazily), creates the one
+#      volume "pr1sme" if the device has none (the first boot), and mounts it, UBIFS, on
+#      /var/lib/pr1sme: the apps' files (home folder, exam store, custom apps). pr1sme seeds the home
+#      folder on its first start there, as on a RAM boot.
+# Any failure leaves /var/lib/pr1sme in RAM, as on a RAM boot (pr1sme then says the files are
+# lost at Off). It never erases, formats or writes the NAND itself: UBI and UBIFS do, inside the
+# window. A RAM boot (PRISME_BOOT absent) keeps everything in RAM: the NAND controller is not
+# even enabled in its device tree.
+#
+# The outcome is one word in /run/pr1sme-storage (ram, nand, refused, error) and a line in the
+# kernel log (dmesg); nothing on the console (the USB serial port may block). pr1sme-session tells
+# pr1sme (PRISME_FILES=nand) when /var/lib/pr1sme is this UBIFS. Off and the restarts sync first
+# (pr1sme-poweroff, pr1sme); UBIFS survives a power cut anyway (its journal), losing at most the
+# writes of the last seconds.
+LABEL=pr1sme-data
+VOLUME=pr1sme
+ROOT=/var/lib/pr1sme
+STATUS=/run/pr1sme-storage
+
+say() { echo "pr1sme-storage: $*" > /dev/kmsg 2>/dev/null || true; }
+state() { echo "$1" > "$STATUS" 2>/dev/null; say "$2"; }
+
+# PRISME_BOOT from the environment (init passes the command line's NAME=value words), else from
+# /proc/cmdline; the last one wins, as in pr1sme (crates/hal-linux).
+boot_source() {
+    v=${PRISME_BOOT:-}
+    if [ -z "$v" ]; then
+        for w in $(cat /proc/cmdline 2>/dev/null); do
+            case $w in PRISME_BOOT=*) v=${w#PRISME_BOOT=} ;; esac
+        done
+    fi
+    echo "$v"
+}
+
+# The first four blocks of the partition: each unreadable (a bad block), erased (its first page
+# all 0xFF) or a UBI block (its first page starts with the erase-counter header's "UBI#").
+region_is_ubi_or_erased() {
+    ws=$(cat "/sys/class/mtd/mtd$1/writesize") || return 1
+    es=$(cat "/sys/class/mtd/mtd$1/erasesize") || return 1
+    [ "$ws" -gt 0 ] && [ "$es" -ge "$ws" ] || return 1
+    b=0
+    while [ "$b" -lt 4 ]; do
+        page=$((b * es / ws))
+        if dd if="/dev/mtd$1" bs="$ws" skip="$page" count=1 of=/tmp/pr1sme-storage.page 2>/dev/null; then
+            magic=$(head -c 4 /tmp/pr1sme-storage.page)
+            rest=$(tr -d '\377' < /tmp/pr1sme-storage.page | wc -c)
+            if [ "$magic" != "UBI#" ] && [ "$rest" -ne 0 ]; then
+                rm -f /tmp/pr1sme-storage.page
+                return 1
+            fi
+        fi
+        b=$((b + 1))
+    done
+    rm -f /tmp/pr1sme-storage.page
+    return 0
+}
+
+start() {
+    [ "$(boot_source)" = nand ] || { state ram "not a NAND boot: the files stay in RAM"; return 0; }
+    mtd=$(sed -n 's/^mtd\([0-9][0-9]*\): [0-9a-f]* [0-9a-f]* "pr1sme-data"$/\1/p' /proc/mtd)
+    case $mtd in
+        '' | *[!0-9]*) state error "no single MTD partition \"$LABEL\": the files stay in RAM"; return 0 ;;
+    esac
+    # Blocks 512.. of the chip, writeable (the device tree's partition; the kernel's window is
+    # the same blocks).
+    es=$(cat "/sys/class/mtd/mtd$mtd/erasesize")
+    off=$(cat "/sys/class/mtd/mtd$mtd/offset")
+    if [ "$off" != $((512 * es)) ]; then
+        state error "mtd$mtd ($LABEL) starts at $off, not block 512: not attached"
+        return 0
+    fi
+    region_is_ubi_or_erased "$mtd" || { state refused "blocks 512.. hold something else than Pr1sme's storage: not attached (install-pr1sme.sh --storage wipe)"; return 0; }
+    if [ ! -d /sys/class/ubi/ubi0 ]; then
+        ubiattach -m "$mtd" -d 0 /dev/ubi_ctrl > /dev/null 2>&1 || { state error "ubiattach failed"; return 0; }
+    fi
+    # The device node appears a moment after the attach (devtmpfs).
+    n=0
+    while [ ! -e /dev/ubi0 ] && [ "$n" -lt 50 ]; do
+        sleep 0.1
+        n=$((n + 1))
+    done
+    if [ "$(cat /sys/class/ubi/ubi0/volumes_count 2>/dev/null)" = 0 ]; then
+        say "first start on this NAND: creating the volume $VOLUME"
+        ubimkvol /dev/ubi0 -N "$VOLUME" -m > /dev/null 2>&1 || { state error "ubimkvol failed"; return 0; }
+    fi
+    if [ "$(cat /sys/class/ubi/ubi0_0/name 2>/dev/null)" != "$VOLUME" ]; then
+        state error "ubi0 holds no volume \"$VOLUME\": not mounted"
+        return 0
+    fi
+    mkdir -p "$ROOT"
+    mount -t ubifs -o noatime,nosuid,nodev "ubi0:$VOLUME" "$ROOT" || { state error "mount failed"; return 0; }
+    state nand "files kept on the NAND: ubi0:$VOLUME (mtd$mtd, blocks 512..) on $ROOT"
+}
+
+case ${1:-start} in
+    start) start ;;
+    stop) sync ;;
+esac
+exit 0

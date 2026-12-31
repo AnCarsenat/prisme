@@ -4,7 +4,7 @@
 //! ```text
 //! prisme-g2-osinstall images  --backup DIR --kit DIR --out DIR [--bad LIST]
 //! prisme-g2-osinstall hello   [--port PATH|auto] [--wait SECS]
-//! prisme-g2-osinstall install --backup DIR --kit DIR [--default pr1sme|menu] [--confirm "INSTALL PR1SME"] [--log FILE] [--port ..] [--wait ..]
+//! prisme-g2-osinstall install --backup DIR --kit DIR [--default pr1sme|menu] [--storage auto|keep|wipe] [--confirm "INSTALL PR1SME"] [--log FILE] [--port ..] [--wait ..]
 //! prisme-g2-osinstall make-test-kit --out DIR [--code FILE] [--rootfs-bytes N]
 //! ```
 //!
@@ -14,6 +14,10 @@
 //! `--default`: what a start with no key does once installed (the header's default, read by the
 //! boot menu): `pr1sme` (the default: Pr1sme at once) or `menu`. Changing it later: `install` again
 //! with the other value (only the two header blocks differ).
+//! `--storage`: Pr1sme's storage, blocks 512..4095 (the apps' files after a NAND boot): `auto` (the
+//! default) keeps it when it holds UBI blocks, erases it when it holds something else (HP OS's
+//! storage after `restore-hp.sh`), refuses a mix; `keep` keeps it whatever it holds; `wipe` erases
+//! it (the files are gone).
 //! `images` builds the image and checks it with the menu's own code (no device); `--bad`: more
 //! blocks to skip (tests). `install` without `--confirm` prints the plan and writes nothing. The
 //! backup gives HP's FCB layout (block 0) and the bad blocks it saw; it is also what
@@ -32,7 +36,7 @@ use prisme_g2_install::fcb::decode_hp;
 use prisme_g2_install::images::config_from;
 use prisme_g2_loader::config::{Config, HpStart};
 use prisme_g2_loader::osimage::{REGION_BLOCKS, REGION_FIRST, SKIP_BYTES};
-use prisme_g2_osinstall::host::{check_info, run, Session, CONFIRM_INSTALL};
+use prisme_g2_osinstall::host::{check_info, run, Session, StorageChoice, CONFIRM_INSTALL};
 use prisme_g2_osinstall::image::{build, simulate, Image, Kit, KIT_FILES};
 use prisme_g2_restore::backup::parse_blocks_tsv;
 
@@ -50,6 +54,7 @@ struct Args {
     code: Option<PathBuf>,
     rootfs_bytes: Option<u64>,
     default: Option<String>,
+    storage: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -70,6 +75,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--code" => a.code = Some(v.into()),
             "--rootfs-bytes" => a.rootfs_bytes = Some(num(v)?),
             "--default" => a.default = Some(v.clone()),
+            "--storage" => a.storage = Some(v.clone()),
             "--bad" => {
                 a.bad = v
                     .split(',')
@@ -183,6 +189,10 @@ fn write_log(path: Option<&Path>, text: &str) {
 
 fn device(a: &Args, install: bool) -> Result<(), String> {
     let geo = geometry(a);
+    let choice = match a.storage.as_deref() {
+        None => StorageChoice::Auto,
+        Some(v) => StorageChoice::parse(v).ok_or_else(|| format!("--storage {v}: auto, keep or wipe"))?,
+    };
     let confirmed = match a.confirm.as_deref() {
         Some(c) if c == CONFIRM_INSTALL => true,
         Some(c) => return Err(format!("--confirm {c:?} is not {CONFIRM_INSTALL:?}: nothing sent")),
@@ -226,7 +236,7 @@ fn device(a: &Args, install: bool) -> Result<(), String> {
     };
     print!("{text}");
     log.push_str(&format!("\n== the image\n{text}"));
-    let r = match run(&mut s, &geo, &img.blocks, &bad, &bad_now, confirmed) {
+    let r = match run(&mut s, &geo, &img.blocks, &bad, &bad_now, choice, confirmed) {
         Ok(r) => r,
         Err(e) => {
             println!("  REFUSED: {e}");

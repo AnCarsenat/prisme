@@ -1,0 +1,66 @@
+#!/bin/sh
+# The QEMU test of the G2 kit's storage (tools/g2/storage/tests/qemu-storage-test.sh reads these
+# lines on the console). A simulated 128 MiB NAND, split on the command line: /dev/mtd0 blocks
+# 512..1023 ("pr1sme-data", as the NAND boot tree's partition), /dev/mtd1 blocks 504..519,
+# writeable, where only CONFIG_PR1SME_NAND_WRITE_WINDOW stands in the way. Block 519 is bad
+# (nandsim.badblocks). The command line says what this boot does (STORAGE_TEST=...):
+#   window  the window's refusals (mtd-storagetest window), then the storage script on a boot
+#           without PRISME_BOOT: nothing attached, nothing mounted;
+#   first   PRISME_BOOT=nand on an erased region: UBI formats, the volume is created, UBIFS
+#           mounted on /var/lib/pr1sme; files written, synced; the region dumped on the second
+#           UART (gzip, base64) between STDUMP-BEGIN and STDUMP-END, still mounted (a power cut
+#           after the sync, as Off does);
+#   again   PRISME_BOOT=nand on the first boot's dump (/dump.gz, replayed): the same volume,
+#           the files as written, nothing formatted;
+#   foreign PRISME_BOOT=nand on a region whose first block holds something else (/dump.gz):
+#           refused, not attached, the block unchanged.
+echo "STTEST: begin"
+cat /proc/mtd
+for m in mtd0 mtd1; do
+    echo "STTEST: $m name=$(cat /sys/class/mtd/$m/name) flags=$(cat /sys/class/mtd/$m/flags) offset=$(cat /sys/class/mtd/$m/offset) size=$(cat /sys/class/mtd/$m/size)"
+done
+mode=
+for w in $(cat /proc/cmdline); do
+    case $w in STORAGE_TEST=*) mode=${w#STORAGE_TEST=} ;; esac
+done
+echo "STTEST: mode $mode"
+if [ -f /dump.gz ]; then
+    gunzip -c /dump.gz > /tmp/dump.bin && /usr/sbin/mtd-storagetest replay /dev/mtd0 /tmp/dump.bin
+    rm -f /tmp/dump.bin
+fi
+case $mode in
+    window) /usr/sbin/mtd-storagetest window /dev/mtd1 ;;
+esac
+first_page() { dd if=/dev/mtd0 bs=2048 count=1 2>/dev/null | md5sum | cut -d' ' -f1; }
+before=$(first_page)
+/usr/sbin/S10pr1sme-storage start
+echo "STTEST: state $(cat /run/pr1sme-storage 2>/dev/null || echo none)"
+echo "STTEST: ubi $( [ -d /sys/class/ubi/ubi0 ] && echo attached || echo none)"
+echo "STTEST: mount $(grep ' /var/lib/pr1sme ' /proc/mounts | cut -d' ' -f1,3 || true)"
+[ "$(first_page)" = "$before" ] && echo "STTEST: first page unchanged by the script" || echo "STTEST: first page changed"
+case $mode in
+    first)
+        mkdir -p /var/lib/pr1sme/home/user/programs /var/lib/pr1sme/var/exam-hidden
+        echo "kept across the power cut" > /var/lib/pr1sme/home/user/notes.txt
+        echo "print(42)" > /var/lib/pr1sme/home/user/programs/p.py
+        echo "hidden by an exam" > /var/lib/pr1sme/var/exam-hidden/s.txt
+        dd if=/dev/urandom of=/var/lib/pr1sme/home/user/big.bin bs=64k count=48 2>/dev/null
+        md5sum /var/lib/pr1sme/home/user/big.bin | cut -d' ' -f1 > /var/lib/pr1sme/home/user/big.md5
+        echo "STTEST: written big $(cat /var/lib/pr1sme/home/user/big.md5)"
+        sync
+        echo "STTEST: synced"
+        # On the second UART (a file on the computer): nothing else writes there.
+        { echo "STDUMP-BEGIN"; dd if=/dev/mtd0 bs=131072 conv=noerror,sync 2>/dev/null | gzip -c | base64; echo "STDUMP-END"; } > /dev/ttymxc1
+        echo "STTEST: dumped"
+        ;;
+    again)
+        echo "STTEST: notes $(cat /var/lib/pr1sme/home/user/notes.txt 2>&1)"
+        echo "STTEST: program $(cat /var/lib/pr1sme/home/user/programs/p.py 2>&1)"
+        echo "STTEST: hidden $(cat /var/lib/pr1sme/var/exam-hidden/s.txt 2>&1)"
+        echo "STTEST: big $(md5sum /var/lib/pr1sme/home/user/big.bin | cut -d' ' -f1) want $(cat /var/lib/pr1sme/home/user/big.md5)"
+        echo "again" >> /var/lib/pr1sme/home/user/notes.txt && sync && echo "STTEST: writable again"
+        ;;
+esac
+echo "STTEST: volumes $(cat /sys/class/ubi/ubi0/volumes_count 2>/dev/null || echo -) name $(cat /sys/class/ubi/ubi0_0/name 2>/dev/null || echo -)"
+dmesg | grep -i "ubi\|pr1sme\|nand" | sed 's/^/STTEST: kmsg /'
+echo "STTEST: end"

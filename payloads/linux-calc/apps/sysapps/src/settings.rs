@@ -707,7 +707,7 @@ impl App for Settings {
             Some(Ask::RestartPrisme) => Some(String::from(PRISME_QUESTION)),
             Some(Ask::RestartHpOs) => Some(String::from(RESTART_QUESTION)),
             Some(Ask::RestartUsb) => Some(String::from(USB_QUESTION)),
-            Some(Ask::PowerOff) => Some(String::from(off_question(sys.boot))),
+            Some(Ask::PowerOff) => Some(String::from(off_question(sys.boot, sys.files_kept))),
             Some(Ask::EnterExam) => Some(String::from(match sys.exam_cfg.data {
                 ExamData::Erase => "Enter exam mode? Your files will be ERASED.",
                 ExamData::Hide => "Enter exam mode? Your files are hidden until it ends.",

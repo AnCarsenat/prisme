@@ -138,6 +138,9 @@ pub struct Config {
     pub trace: bool,
     /// Where Pr1sme was started from ([`boot_source`]): `PRISME_BOOT` and `PRISME_BOARD`.
     pub boot: prisme_hal::BootSource,
+    /// The files survive a power-off ([`Platform::files_kept`]): `PRISME_FILES=nand`, set by
+    /// `pr1sme-session` when `/var/lib/pr1sme` is Pr1sme's UBIFS volume on the NAND.
+    pub files_kept: bool,
 }
 
 impl Default for Config {
@@ -185,6 +188,7 @@ impl Config {
     /// | `PRISME_TRACE` | — | `1`: log each frame's timings (also toggled by SIGUSR1) |
     /// | `PRISME_BOOT` | — | `nand`: started from the NAND (U-Boot's `pr1sme_nand`), see [`boot_source`] |
     /// | `PRISME_BOARD` | — | `g2`: the G2's U-Boot (both boots), see [`boot_source`] |
+    /// | `PRISME_FILES` | — | `nand`: the apps' files are on the NAND (kept at Off); anything else: in RAM |
     pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Config {
         let path = |k: &str, d: &str| PathBuf::from(get(k).unwrap_or_else(|| d.into()));
         let tty = match get("PRISME_TTY").as_deref() {
@@ -233,6 +237,7 @@ impl Config {
             poweroff_cmd: get("PRISME_POWEROFF_CMD").unwrap_or_else(|| POWEROFF_CMD.into()),
             trace: get("PRISME_TRACE").is_some_and(|v| !matches!(v.trim(), "" | "0" | "off")),
             boot: boot_source(get("PRISME_BOOT").as_deref(), get("PRISME_BOARD").as_deref()),
+            files_kept: get("PRISME_FILES").as_deref().map(str::trim) == Some("nand"),
         }
     }
 }
@@ -894,6 +899,10 @@ mod device {
             self.cfg.boot
         }
 
+        fn files_kept(&self) -> bool {
+            self.cfg.files_kept
+        }
+
         fn power_off(&mut self) -> bool {
             // A pending RTC alarm would turn the calculator back on.
             self.set_alarm(None);
@@ -986,6 +995,15 @@ mod tests {
         assert_eq!(c.idle_inhibit, Some(PathBuf::from("/run/pr1sme-idle-inhibit")));
         assert!(!c.battery.off);
         assert_eq!(c.boot, prisme_hal::BootSource::Unknown, "no U-Boot said where it booted from");
+    }
+
+    #[test]
+    fn the_files_are_kept_only_when_the_session_says_so() {
+        let cfg = |v: Option<&str>| Config::from_vars(|k| (k == "PRISME_FILES").then(|| v.map(String::from)).flatten());
+        assert!(!cfg(None).files_kept, "in RAM unless told");
+        assert!(cfg(Some("nand")).files_kept);
+        assert!(!cfg(Some("ram")).files_kept);
+        assert!(!cfg(Some("")).files_kept);
     }
 
     #[test]

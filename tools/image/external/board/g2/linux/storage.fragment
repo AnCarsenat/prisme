@@ -1,0 +1,92 @@
+# Pr1sme on the HP Prime G2: its files on the NAND (install-design section 10.5). Applied after
+# board/common/linux.fragment and board/g2/linux/linux.fragment, in the G2 kit only (not in the
+# NAND kits, whose fragments come after board/g2's and never take this one). tools/g2/check.sh
+# checks the built .config and refuses the kit otherwise.
+#
+# The kernel can drive the NAND, but the RAM boot's device tree (imx6ull-hp-prime-g2.dts) keeps
+# the controller disabled: no driver binds, no MTD device exists. Only the NAND boot's tree
+# (platform/nand/g2-write-window/linux/imx6ull-hp-prime-g2-nand.dts, in the NAND image) enables
+# it, with one partition, blocks 512..4095. Under it, CONFIG_PR1SME_NAND_WRITE_WINDOW (the window
+# patch, then platform/nand/g2-write-window/linux/storage: blocks 512..4095, ECC page writes, erases
+# and bad-block marks there only, a bad block never erased) refuses every write anywhere else.
+
+# --- The NAND: MTD (its character device is part of the core in 6.18), the raw NAND core, the
+# i.MX GPMI controller and its DMA; the write window at blocks 512..4095 --------------------------
+CONFIG_MTD=y
+CONFIG_MTD_OF_PARTS=y
+CONFIG_MTD_RAW_NAND=y
+CONFIG_MTD_NAND_GPMI_NAND=y
+CONFIG_MXS_DMA=y
+CONFIG_PR1SME_NAND_WRITE_WINDOW=y
+CONFIG_PR1SME_NAND_WINDOW_FIRST=512
+CONFIG_PR1SME_NAND_WINDOW_LAST=4095
+# The backup kit's read-only patch is not applied to this kernel (it would refuse the window).
+
+# --- UBI (wear levelling, bad-block handling, power-cut safety) and UBIFS ----------------------
+# Attached by /etc/init.d/S10pr1sme-storage on a NAND boot only (no ubi.mtd= on the command line),
+# without fastmap (a full scan at every attach: slower, the simplest on-flash state), without
+# the UBI block device and gluebi.
+CONFIG_MTD_UBI=y
+CONFIG_MTD_UBI_WL_THRESHOLD=4096
+CONFIG_MTD_UBI_BEB_LIMIT=20
+# CONFIG_MTD_UBI_FASTMAP is not set
+# CONFIG_MTD_UBI_GLUEBI is not set
+# CONFIG_MTD_UBI_BLOCK is not set
+# CONFIG_MTD_UBI_FAULT_INJECTION is not set
+CONFIG_UBIFS_FS=y
+CONFIG_UBIFS_FS_LZO=y
+CONFIG_UBIFS_FS_ZLIB=y
+CONFIG_UBIFS_FS_ZSTD=y
+# CONFIG_UBIFS_ATIME_SUPPORT is not set
+# CONFIG_UBIFS_FS_AUTHENTICATION is not set
+# Nothing may change the device tree at run time (a RAM boot's disabled NAND controller stays so).
+# CONFIG_OF_OVERLAY is not set
+# CONFIG_OF_CONFIGFS is not set
+
+# --- Nothing else that writes, or offers a way to write, the NAND ----------------------------
+# Only the NAND boot's device tree partition (blocks 512..4095): no partitions from the command
+# line, and the whole chip is not registered as a writeable master.
+# CONFIG_MTD_CMDLINE_PARTS is not set
+# CONFIG_MTD_PARTITIONED_MASTER is not set
+# CONFIG_MTD_TESTS is not set
+# CONFIG_MTD_BLOCK is not set
+# CONFIG_MTD_BLOCK_RO is not set
+# CONFIG_MTD_OOPS is not set
+# CONFIG_MTD_PSTORE is not set
+# CONFIG_MTD_SWAP is not set
+# CONFIG_JFFS2_FS is not set
+# CONFIG_MTD_NAND_NANDSIM is not set
+# CONFIG_MTD_NAND_DISKONCHIP is not set
+# CONFIG_MTD_SPI_NAND is not set
+# CONFIG_MTD_SPI_NOR is not set
+# CONFIG_MTD_ONENAND is not set
+# CONFIG_MTD_MTDRAM is not set
+# CONFIG_MTD_BLOCK2MTD is not set
+# imx_v6_v7_defconfig turns these on: none is the G2's NAND, several could write.
+# CONFIG_MTD_CFI is not set
+# CONFIG_MTD_CFI_INTELEXT is not set
+# CONFIG_MTD_CFI_AMDSTD is not set
+# CONFIG_MTD_CFI_STAA is not set
+# CONFIG_MTD_JEDECPROBE is not set
+# CONFIG_MTD_PHYSMAP is not set
+# CONFIG_MTD_PHYSMAP_OF is not set
+# CONFIG_MTD_DATAFLASH is not set
+# CONFIG_MTD_SST25L is not set
+# CONFIG_MTD_NAND_VF610_NFC is not set
+# CONFIG_MTD_NAND_MXC is not set
+# CONFIG_MTD_SLRAM is not set
+# CONFIG_MTD_PHRAM is not set
+# CONFIG_MTD_AR7_PARTS is not set
+# CONFIG_MTD_REDBOOT_PARTS is not set
+# CONFIG_MTD_AFS_PARTS is not set
+# CONFIG_MTD_NAND_ECC_SW_BCH is not set
+# CONFIG_MTD_NAND_ECC_MXIC is not set
+# CONFIG_MTD_HYPERBUS is not set
+# CONFIG_MTD_LPDDR is not set
+# CONFIG_FTL is not set
+# CONFIG_NFTL is not set
+# CONFIG_INFTL is not set
+# CONFIG_RFD_FTL is not set
+# CONFIG_SSFDC is not set
+# CONFIG_SM_FTL is not set
+# CONFIG_PSTORE is not set

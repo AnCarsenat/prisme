@@ -1,0 +1,17 @@
+# Pr1sme's G2 kit: BusyBox with exactly the UBI applets its storage needs (/etc/init.d/
+# S10pr1sme-storage: ubiattach, ubimkvol) and none that write, erase, lock or mark an
+# MTD device or change a UBI volume's contents. tools/g2/check.sh checks the built busybox.config
+# and the root filesystem (no other such applet in BusyBox's applet table, no such file).
+CONFIG_UBIATTACH=y
+CONFIG_UBIMKVOL=y
+# CONFIG_NANDWRITE is not set
+# CONFIG_NANDDUMP is not set
+# CONFIG_FLASHCP is not set
+# CONFIG_FLASH_ERASEALL is not set
+# CONFIG_FLASH_LOCK is not set
+# CONFIG_FLASH_UNLOCK is not set
+# CONFIG_UBIDETACH is not set
+# CONFIG_UBIRMVOL is not set
+# CONFIG_UBIRSVOL is not set
+# CONFIG_UBIUPDATEVOL is not set
+# CONFIG_UBIRENAME is not set

@@ -392,19 +392,28 @@ fn power_off_is_in_settings_and_asks_first() {
 
 /// What a power-off loses and what the next On starts depend on the boot: after a NAND boot
 /// the next On starts Pr1sme again (HP OS is erased), after a RAM boot what the NAND holds.
-/// Every boot says the files are lost (no NAND storage yet). Each question fits the screen.
+/// The files are kept only after a NAND boot with Pr1sme's storage mounted; every other case says
+/// they are lost. Each question fits the screen.
 #[test]
 fn the_power_off_question_follows_the_boot_source() {
-    use prisme_launcher::{off_question, OFF_QUESTION_NAND, OFF_QUESTION_RAM, OFF_QUESTION_UNKNOWN};
-    assert_eq!(off_question(BootSource::Ram), OFF_QUESTION_RAM);
-    assert_eq!(off_question(BootSource::Nand), OFF_QUESTION_NAND);
-    assert_eq!(off_question(BootSource::Unknown), OFF_QUESTION_UNKNOWN);
+    use prisme_launcher::{
+        off_question, OFF_QUESTION_NAND, OFF_QUESTION_NAND_KEPT, OFF_QUESTION_RAM, OFF_QUESTION_UNKNOWN,
+    };
+    assert_eq!(off_question(BootSource::Ram, false), OFF_QUESTION_RAM);
+    assert_eq!(off_question(BootSource::Nand, false), OFF_QUESTION_NAND);
+    assert_eq!(off_question(BootSource::Nand, true), OFF_QUESTION_NAND_KEPT);
+    assert_eq!(off_question(BootSource::Unknown, false), OFF_QUESTION_UNKNOWN);
+    assert_eq!(off_question(BootSource::Ram, true), OFF_QUESTION_RAM, "kept only on a NAND boot's storage");
+    assert!(OFF_QUESTION_NAND_KEPT.contains("kept") && !OFF_QUESTION_NAND_KEPT.contains("lost"));
+    assert!(OFF_QUESTION_NAND_KEPT.contains("starts Pr1sme again") && !OFF_QUESTION_NAND_KEPT.contains("HP OS"));
     assert!(OFF_QUESTION_NAND.contains("lost") && OFF_QUESTION_NAND.contains("starts Pr1sme again"));
     assert!(!OFF_QUESTION_NAND.contains("HP OS"), "HP OS is erased after a NAND install");
     assert!(OFF_QUESTION_RAM.contains("lost") && OFF_QUESTION_RAM.contains("HP OS, if still there"));
     assert!(OFF_QUESTION_UNKNOWN.contains("lost") && !OFF_QUESTION_UNKNOWN.contains("HP OS"));
-    for boot in [BootSource::Ram, BootSource::Nand, BootSource::Unknown] {
-        let lines = prisme_ui::font::wrap(off_question(boot), 320 - 20);
+    for (boot, kept) in
+        [(BootSource::Ram, false), (BootSource::Nand, false), (BootSource::Nand, true), (BootSource::Unknown, false)]
+    {
+        let lines = prisme_ui::font::wrap(off_question(boot, kept), 320 - 20);
         assert!(lines.len() <= 3, "{boot:?}: short, three lines at most: {lines:?}");
     }
     let mut h = host(LIGHT);
