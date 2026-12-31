@@ -459,7 +459,7 @@ impl Stats {
             return self.handle_results(key);
         }
         if let Some(inp) = &mut self.edit {
-            if key == Key::Esc {
+            if key == Key::Esc && !inp.selecting() {
                 self.edit = None;
                 self.note = None;
                 return AppAction::Redraw;
@@ -1498,6 +1498,15 @@ impl App for Stats {
             return true;
         }
         false
+    }
+
+    /// The clipboard on the cell being typed or the form's field (prisme_ui::clipboard).
+    fn clip(&mut self, op: prisme_sdk::ui::clipboard::Clip, sys: &mut System) -> bool {
+        match (&mut self.edit, &mut self.form) {
+            (Some(e), _) => e.clip(op, sys),
+            (None, Some((_, f))) => f.clip(op, sys),
+            (None, None) => false,
+        }
     }
 
     fn alpha(&self) -> Alpha {

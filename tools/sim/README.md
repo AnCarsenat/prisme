@@ -30,12 +30,14 @@ home screen, Alpha + letter jumps to the app starting with it.
 | Alt | Alpha | | F8 / F9 / F10 / F11 | Menu / Vars / Toolbox / Template |
 | letters, digits, `. , space` | same | | F12 or Pause | **On** (suspend; any key wakes) |
 | `+ - * / ^` `=` `<` `>` | operators, relations | | `(` / `[` / `)` `]` | ( ) / [ ] (Shift+bracket) / step over |
-| left mouse / wheel | finger (a click on an entry line puts the cursor there) / pinch (zoom) | | Ctrl+S C T L G | SIN COS TAN LN LOG |
-| | | | Ctrl+P Q N E X A | x^y, x², +/−, EEX, x t θ n, a b/c |
-| | | | Ctrl+1 … Ctrl+6 | soft key 1 … 6 (sends Shift, Menu, digit) |
+| left mouse / wheel | finger (a click on an entry line puts the cursor there) / pinch (zoom) | | Ctrl+S O T L G | SIN COS TAN LN LOG |
+| Shift+arrows | select (Shift, arrow) | | Ctrl+P Q N E K A | x^y, x², +/−, EEX, x t θ n, a b/c |
+| | | | Ctrl+X / C / V | cut / copy / paste (Shift+Help / View / Menu) |
+| | | | Ctrl+1 … Ctrl+6 | soft key 1 … 6 |
 
 The soft keys can also be clicked, or pressed the G2 way: **Tab, F8** (Shift+Menu) numbers them,
-then a digit 1–6 presses one ([APPS.md](../../docs/APPS.md#soft-keys-from-the-keyboard-shiftmenu)).
+then a digit 1–6 presses one ([APPS.md](../../docs/APPS.md#soft-keys-from-the-keyboard-shiftmenu));
+Tab, F8 pastes instead when there is something to paste into a text entry.
 On layouts where the digits need Shift (AZERTY), Ctrl+1…6 may not reach them: use Tab, F8, digit.
 
 ## Known differences from the real G2

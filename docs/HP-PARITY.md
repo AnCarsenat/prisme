@@ -38,4 +38,7 @@ does not start under Wine 11 (it calls WinRT DNS-SD discovery, which Wine does n
 - Exam settings with files hidden or erased, a password and a time limit; an honest build check.
 - **Shift+Menu** presses the soft keys from the keyboard (numbers 1–6 on the labels); on HP OS
   they are touch only. See [APPS.md](APPS.md#soft-keys-from-the-keyboard-shiftmenu).
+- **Cut, copy, paste** in every text entry and between apps (Shift+Help, Shift+View,
+  Shift+Menu; Shift+arrows select), Textbook structure kept, emptied by exam mode. See
+  [APPS.md](APPS.md#cut-copy-and-paste-shifthelp-shiftview-shiftmenu).
 - Shell, Files, Editor and Python shell on a real Linux; real Giac, newer than HP's.

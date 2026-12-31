@@ -6,7 +6,12 @@
 //! - x^y opens a raised exponent; x² adds `²`; Shift+x² is a square root; ( ) and functions
 //!   (`sin(`) are bracket templates. Empty places show as small boxes.
 //! - ← → move through the structure (into and out of fractions, exponents, roots, brackets);
-//!   ↑ ↓ move between numerator and denominator; Shift+← → go to the start/end of the line.
+//!   ↑ ↓ move between numerator and denominator.
+//! - **Selection** ([`crate::clipboard`]): Shift+← → select in the line the cursor is in (the
+//!   top line, a numerator, an exponent...), a fraction or a root counting as one; Shift+↑ ↓
+//!   to its start or end. Then the arrows alone go on until the selection is used (typing,
+//!   Backspace, cut, copy) or Esc ends it. What is copied is the one-line form of the
+//!   selection (`(1)/(3)`), and a paste builds it again in 2D.
 //! - Backspace deletes; at the start of a template it removes the template and keeps what was
 //!   inside.
 //! - Enter gives the expression as one line (`(1)/(3)+2^(10)`), ready for the parser.
@@ -86,6 +91,8 @@ pub struct MathInput {
     pos: usize,
     pub alpha: Alpha,
     pub shift: bool,
+    /// Where the selection started in the cursor's row, while selecting; it runs to the cursor.
+    anchor: Option<usize>,
 }
 
 /// A row that reads the same with or without brackets around it: one number (`64`, `2.5`)
@@ -273,6 +280,7 @@ impl MathInput {
     }
 
     pub fn clear(&mut self) {
+        self.anchor = None;
         self.root.clear();
         self.path.clear();
         self.pos = 0;
@@ -407,11 +415,103 @@ impl MathInput {
         self.pos += 1;
     }
 
+    /// Selecting (Shift and an arrow started it; it may still be empty).
+    pub fn selecting(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    /// The selection: a range of the cursor's row (empty while it is just started).
+    fn selection(&self) -> Option<core::ops::Range<usize>> {
+        let a = self.anchor?;
+        Some(a.min(self.pos)..a.max(self.pos))
+    }
+
+    /// What is selected, as one line ("" without a selection).
+    pub fn selected(&self) -> String {
+        let mut s = String::new();
+        if let Some(r) = self.selection() {
+            linear(&self.row()[r], &mut s);
+        }
+        s
+    }
+
+    /// Delete what is selected. False: nothing was selected.
+    pub fn delete_selection(&mut self) -> bool {
+        let Some(r) = self.selection() else { return false };
+        self.anchor = None;
+        if r.is_empty() {
+            return false;
+        }
+        self.row_mut().drain(r.clone());
+        self.pos = r.start;
+        true
+    }
+
+    /// Copy: the selection (or the whole expression when nothing is selected) as one line;
+    /// `None` when that is empty.
+    pub fn copy(&mut self) -> Option<String> {
+        let s = match self.selected() {
+            s if s.is_empty() => self.to_linear(),
+            s => s,
+        };
+        self.anchor = None;
+        (!s.is_empty()).then_some(s)
+    }
+
+    /// Cut: [`MathInput::copy`], and what it took is deleted.
+    pub fn cut(&mut self) -> Option<String> {
+        let s = self.copy_and_mark()?;
+        if !self.delete_selection() {
+            self.clear();
+        }
+        Some(s)
+    }
+
+    /// [`MathInput::copy`], keeping the selection (for [`MathInput::cut`] to delete it).
+    fn copy_and_mark(&mut self) -> Option<String> {
+        let anchor = self.anchor;
+        let s = self.copy();
+        self.anchor = anchor;
+        s
+    }
+
+    /// Paste the one-line `s` at the cursor in 2D ([`MathInput::insert_linear`]), in place of
+    /// the selection. Shift and Alpha stay as they are.
+    pub fn paste(&mut self, s: &str) {
+        self.delete_selection();
+        self.insert_linear(&crate::clipboard::one_line(s));
+    }
+
+    /// A clipboard command on this entry ([`crate::App::clip`]): cut or copy into
+    /// `sys.clipboard`, or paste from it. False when there was nothing to do.
+    pub fn clip(&mut self, op: crate::clipboard::Clip, sys: &mut System) -> bool {
+        use crate::clipboard::Clip;
+        match op {
+            Clip::Copy | Clip::Cut => {
+                let got = if op == Clip::Cut { self.cut() } else { self.copy() };
+                match got {
+                    Some(s) => {
+                        sys.clipboard = s;
+                        true
+                    }
+                    None => false,
+                }
+            }
+            Clip::Paste if sys.clipboard.is_empty() => false,
+            Clip::Paste => {
+                let s = sys.clipboard.clone();
+                self.paste(&s);
+                true
+            }
+        }
+    }
+
     /// Insert a one-line expression at the cursor in 2D ([`structure`]): `1/3` becomes a
     /// fraction, `2^10` an exponent, `sqrt(2)` a root. The cursor goes after it. When it would
     /// run into what is beside it (a fraction after `2` would read as `21/3`), it goes in
-    /// brackets, so the line still means what it shows.
+    /// brackets, so the line still means what it shows. It takes the place of the selection.
     pub fn insert_linear(&mut self, s: &str) {
+        self.delete_selection();
         let mut items = structure(s);
         if items.is_empty() {
             return;
@@ -438,8 +538,9 @@ impl MathInput {
         self.pos = 0;
     }
 
-    /// Type what a key produced (`7`, `sin()`, `^2`, `/`...).
+    /// Type what a key produced (`7`, `sin()`, `^2`, `/`...), in place of the selection.
     pub fn type_text(&mut self, t: &str) {
+        self.delete_selection();
         match t {
             "/" => self.fraction(),
             "^" => self.insert_and_enter(Item::Sup(Vec::new()), 0),
@@ -589,8 +690,19 @@ impl MathInput {
                 self.clear();
                 return Input::Submit(line);
             }
-            Key::Left if shift => self.pos = 0,
-            Key::Right if shift => self.pos = self.row().len(),
+            // Selecting, in the cursor's row: Shift and an arrow start it, the arrows go on.
+            Key::Left | Key::Right | Key::Up | Key::Down if shift || self.anchor.is_some() => {
+                self.anchor.get_or_insert(self.pos);
+                let len = self.row().len();
+                self.pos = match key {
+                    Key::Left => self.pos.saturating_sub(1),
+                    Key::Right => (self.pos + 1).min(len),
+                    Key::Up => 0,
+                    _ => len,
+                };
+            }
+            Key::Esc if self.anchor.is_some() => self.anchor = None,
+            Key::Backspace if self.delete_selection() => {}
             Key::Left => self.left(),
             Key::Right => self.right(),
             Key::Up | Key::Down => {
@@ -603,6 +715,7 @@ impl MathInput {
             // At the end of a non-empty bracket, the bracket key closes it (leaves it).
             Key::Paren
                 if !shift
+                    && self.anchor.is_none()
                     && self.alpha == Alpha::Off
                     && self.pos == self.row().len()
                     && matches!(self.parent(), Some((Item::Paren(_), _)))
@@ -633,7 +746,9 @@ impl MathInput {
 
     /// Draw with the left edge at `x` and the baseline at `base`, with the cursor.
     pub fn draw(&self, fb: &mut Framebuffer, x: i32, base: i32, sys: &System) {
-        let c = Colors { ink: sys.theme.ink, muted: sys.theme.muted, caret: sys.theme.accent };
+        let t = sys.theme;
+        let sel = self.selection().filter(|r| !r.is_empty()).map(|r| (r.start, r.end, t.sel, t.sel_ink));
+        let c = Colors { ink: t.ink, muted: t.muted, caret: t.accent, sel };
         draw_row(fb, &self.root, x, base, false, &c, Some((&self.path, self.pos)), true);
     }
 
@@ -641,6 +756,7 @@ impl MathInput {
     /// the cursor goes to the nearest place in the 2D layout (inside a numerator, a
     /// denominator, an exponent, a root or a bracket when the tap is over it).
     pub fn tap(&mut self, x: i32, base: i32, px: i32, py: i32) {
+        self.anchor = None;
         let (path, pos) = hit_row(&self.root, x, base, false, px, py);
         self.path = path;
         self.pos = pos;
@@ -651,6 +767,8 @@ struct Colors {
     ink: Rgb565,
     muted: Rgb565,
     caret: Rgb565,
+    /// The selection in the cursor's row: items `start..end` on `bg`, drawn in `ink`.
+    sel: Option<(usize, usize, Rgb565, Rgb565)>,
 }
 
 /// (width, up, down) of one character: Prisme Sans for normal text, the small face raised.
@@ -828,7 +946,17 @@ fn draw_row(fb: &mut Framebuffer, row: &[Item], x: i32, base: i32, small: bool, 
             _ => None,
         };
         let (w, _, _) = item_metrics(it, small);
-        draw_item(fb, it, cx, base, small, c, &child);
+        match c.sel {
+            Some((a, b, bg, ink)) if caret_at.is_some() && (a..b).contains(&k) => {
+                fill(fb, Rectangle::new(Point::new(cx, base - up), Size::new(w as u32, (up + down) as u32)), bg);
+                let hc = Colors { ink, muted: ink, caret: c.caret, sel: None };
+                draw_item(fb, it, cx, base, small, &hc, &child);
+            }
+            _ => draw_item(fb, it, cx, base, small, c, &child),
+        }
+        if caret_at == Some(k) && c.sel.is_some() {
+            caret(fb, cx); // over the highlight
+        }
         cx += w;
     }
     if caret_at == Some(row.len()) {
@@ -986,6 +1114,80 @@ mod tests {
         let (_, u1, d1) = typed(&[Key::D1]).metrics();
         let (_, u2, d2) = typed(&[Key::D1, Key::Divide, Key::D2]).metrics();
         assert!(u2 + d2 > u1 + d1 + 8);
+    }
+
+    #[test]
+    fn shift_and_the_arrows_select_in_the_cursor_row() {
+        use crate::clipboard::Clip;
+        // 1+2/3: the fraction counts as one.
+        let mut m = typed(&[Key::D1, Key::Plus, Key::D2, Key::Divide, Key::D3, Key::Right]);
+        assert_eq!(m.cursor(), (0, 3));
+        m.key(Key::Shift);
+        m.key(Key::Left);
+        assert_eq!(m.selected(), "2/3");
+        m.key(Key::Left);
+        assert_eq!(m.selected(), "+2/3", "the arrows alone go on");
+        let mut sys = System::default();
+        assert!(m.clip(Clip::Cut, &mut sys));
+        assert_eq!((sys.clipboard.as_str(), m.to_linear().as_str()), ("+2/3", "1"));
+        // Pasted back: a fraction again, in 2D.
+        assert!(m.clip(Clip::Paste, &mut sys));
+        assert_eq!(m.to_linear(), "1+2/3");
+        assert!(matches!(m.items().last(), Some(Item::Frac(..))));
+        // Inside a numerator: only that row; Shift+Up selects to its start.
+        let mut m = typed(&[Key::D1, Key::D2, Key::Divide, Key::D3]);
+        m.key(Key::Up); // the numerator
+        m.key(Key::Right); // at its end
+        m.key(Key::Shift);
+        m.key(Key::Up);
+        assert_eq!(m.selected(), "12");
+        assert!(m.clip(Clip::Copy, &mut sys));
+        assert_eq!(sys.clipboard, "12");
+        assert!(!m.selecting(), "copy ends the selection");
+        // Esc ends a selection; then it is the app's.
+        let mut m = typed(&[Key::D1, Key::D2]);
+        m.key(Key::Shift);
+        m.key(Key::Left);
+        assert_eq!(m.key(Key::Esc), Input::Changed);
+        assert_eq!(m.key(Key::Esc), Input::Unhandled(Key::Esc));
+        // Typing replaces; Backspace deletes.
+        let mut m = typed(&[Key::D1, Key::D2, Key::D3]);
+        for k in [Key::Shift, Key::Left, Key::Left, Key::D9] {
+            m.key(k);
+        }
+        assert_eq!(m.to_linear(), "19");
+        for k in [Key::Shift, Key::Up, Key::Backspace] {
+            m.key(k);
+        }
+        assert!(m.is_empty());
+        // Nothing selected: copy takes the whole expression, cut empties it.
+        let mut m = typed(&[Key::D1, Key::Divide, Key::D2]);
+        assert!(m.clip(Clip::Copy, &mut sys));
+        assert_eq!(sys.clipboard, "1/2");
+        assert!(m.clip(Clip::Cut, &mut sys) && m.is_empty());
+        assert!(!m.clip(Clip::Copy, &mut sys), "nothing to copy");
+        // A paste next to a number keeps its meaning (brackets): 2 then 1/3.
+        let mut m = typed(&[Key::D2]);
+        m.paste("1/3");
+        assert_eq!(m.to_linear(), "2(1/3)");
+    }
+
+    #[test]
+    fn the_selection_is_drawn_highlighted() {
+        let sys = System::default();
+        let lit = |m: &MathInput| {
+            let mut fb = Framebuffer::new();
+            m.draw(&mut fb, 10, 50, &sys);
+            (0..120u32)
+                .flat_map(|x| (30..70u32).map(move |y| (x, y)))
+                .filter(|&(x, y)| fb.pixel(x, y) == Some(sys.theme.sel))
+                .count()
+        };
+        let mut m = typed(&[Key::D1, Key::D2, Key::Divide, Key::D3, Key::Right]);
+        let none = lit(&m); // the light theme's selection colour is its ink
+        m.key(Key::Shift);
+        m.key(Key::Left);
+        assert!(lit(&m) > none + 20, "a highlight behind the fraction");
     }
 
     #[test]

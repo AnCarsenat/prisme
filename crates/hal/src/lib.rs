@@ -48,6 +48,10 @@ pub enum Event {
     /// text entry's current Shift and Alpha state, so an Alpha lock stays on
     /// (`prisme_ui::input::keys_for_char`); apps only ever see the keys.
     Char(char),
+    /// Soft key `0..=5` pressed from a PC keyboard (Ctrl+1..6), as Shift+Menu then its number
+    /// does on the G2. A keyboard of its own, because Shift+Menu pastes in a text entry when the
+    /// clipboard holds something (`prisme_ui::clipboard`). The host presses it; apps never see it.
+    Softkey(u8),
     /// A touch contact, in panel pixels.
     Touch { x: u16, y: u16, phase: TouchPhase },
     /// Two-finger pinch around (x, y): `scale_milli` is the change in finger distance, 1000 = none,
