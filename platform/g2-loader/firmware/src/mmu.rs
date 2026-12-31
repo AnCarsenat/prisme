@@ -64,17 +64,18 @@ pub fn section(base: u32) -> u32 {
 const _: () = assert!(display::FB & 0xF_FFFF == 0 && display::FB_BYTES <= 0x10_0000);
 
 extern "C" {
-    /// Invalidates the whole data cache by set/way (no clean: run with the MMU off, when no line
-    /// can hold the menu's data).
-    fn menu_dcache_invalidate_all();
+    /// Cleans and invalidates the whole data cache by set/way. Clean too, not only invalidate:
+    /// should the ROM have left its MMU and data cache on (its serial downloader, a RAM test),
+    /// the menu's image, its stack and the table just written may sit in dirty lines.
+    fn menu_dcache_flush_all();
 }
 
 core::arch::global_asm!(
-    ".section .text.menu_dcache_invalidate_all",
-    ".global menu_dcache_invalidate_all",
-    "menu_dcache_invalidate_all:",
+    ".section .text.menu_dcache_flush_all",
+    ".global menu_dcache_flush_all",
+    "menu_dcache_flush_all:",
     "    push  {{r4-r11, lr}}",
-    "    mov   r12, #0", // DCISW
+    "    mov   r12, #1", // DCCISW
     "    bl    menu_dcache_setway",
     "    pop   {{r4-r11, pc}}",
     "",
@@ -135,12 +136,12 @@ pub fn on() {
         *e = section((i as u32) << 20);
     }
     let ttbr = t.as_ptr() as u32;
-    // SAFETY: with the MMU off every data access goes to memory: the table is in DRAM as written.
-    // The data cache is invalidated before it is turned on (nothing of the menu's is in it), TLBs,
-    // instruction cache and branch predictor too; the map is the identity, so the next fetch after
-    // the MMU comes on is the next instruction.
+    // SAFETY: the whole data cache cleaned to memory and invalidated first (the table, written
+    // just before, then in DRAM for the table walks, which do not look in the cache), TLBs,
+    // instruction cache and branch predictor invalidated; the map is the identity (also if the ROM
+    // left an MMU on, whose map is the identity too), so the next fetch is the next instruction.
     unsafe {
-        menu_dcache_invalidate_all();
+        menu_dcache_flush_all();
         core::arch::asm!(
             "mcr p15, 0, {z}, c2, c0, 2", // TTBCR = 0: TTBR0 for everything
             "mcr p15, 0, {ttbr}, c2, c0, 0", // TTBR0: walks non-cacheable
