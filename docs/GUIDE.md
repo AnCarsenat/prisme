@@ -259,7 +259,7 @@ What to report about the screen: a photo, and which of these you see:
 | Mirrored or upside down | the panel's scan direction: report it (not tunable yet) |
 | Rolling, striped or noisy | the clock edge: `pr1sme-display clk=0`, then `clk=1` |
 | White screen, no launcher, but the console works | run `pr1sme-display apply` (one display off/on cycle; the boot does it once since the first-boot white screen of 2026-12-28) and report it |
-| Backlight on, but white or black, no picture | the panel did not take its setup (SPI) or gets no 3.3 V (PMIC LDO1 off): send `dmesg` and, from U-Boot (press a key during its 5 seconds), `i2c dev 0; i2c md 0x08 0x4c 8` (read-only) |
+| Backlight on, but white or black, no picture | the panel gets less than 3.3 V (PMIC LDO1 at its 1.8 V default after a power cycle: the white screen of 2026-12-31) or did not take its setup (SPI). U-Boot's console prints `PMIC: LDO1 (panel) ...` at every start: send that line and `dmesg`; from U-Boot (a RAM boot: press a key during its 5 seconds) `i2c dev 0`, then one byte per command (this PF1550 does not auto-increment): `i2c md 0x08 0x4c 1`, `i2c md 0x08 0x4d 1` (read-only; 0x1f and bit 0 set = 3.3 V, on) |
 | Completely dark, backlight off | the backlight did not start: `dmesg`, `ls /sys/class/backlight` |
 | No `fb0` (`pr1sme-session: no /dev/fb0` in the console) | the display driver did not probe: `dmesg` |
 

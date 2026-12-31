@@ -1723,7 +1723,7 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
         "WCR_RESET_NOW",
     );
     refused(
-        &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::GpmiData, 0x80);"),
+        &swap("pub fn display_release() {", "pub fn display_release() {\n    w32(Reg::GpmiData, 0x80);"),
         "the CPU never touches it",
     );
     // The trail: only inside its memory.
@@ -1763,8 +1763,8 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
     );
     refused(
         &swap(
-            "pub fn display_off() {",
-            "pub fn display_off() {\n    w32(Reg::SnvsLpcr, r32(regs::SNVS_LPCR) | regs::LPCR_DP_EN | regs::LPCR_TOP);",
+            "pub fn display_release() {",
+            "pub fn display_release() {\n    w32(Reg::SnvsLpcr, r32(regs::SNVS_LPCR) | regs::LPCR_DP_EN | regs::LPCR_TOP);",
         ),
         "only power_off()",
     );
@@ -1779,13 +1779,16 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
     );
     refused(
         &swap(
-            "pub fn display_off() {",
-            "pub fn display_off() {\n    gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, 21, false);",
+            "pub fn display_release() {",
+            "pub fn display_release() {\n    gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, 21, false);",
         ),
         "GPIO4_DR",
     );
     refused(
-        &swap("pub fn display_off() {", "pub fn display_off() {\n    let _ = panel::write(&mut PanelBus, 0x42, 1);"),
+        &swap(
+            "pub fn display_release() {",
+            "pub fn display_release() {\n    let _ = panel::write(&mut PanelBus, 0x42, 1);",
+        ),
         "panel::write",
     );
     // Pr1sme's DRAM set-up: only as a DCD through SocBus (dcd_write).
@@ -1817,14 +1820,14 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
     );
     // The GPMI start-up's registers: only in gpmi_start, only as listed.
     refused(
-        &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::GpmiTiming0, 0);"),
-        "GPMI start-up register written in display_off()",
+        &swap("pub fn display_release() {", "pub fn display_release() {\n    w32(Reg::GpmiTiming0, 0);"),
+        "GPMI start-up register written in display_release()",
     );
     refused(&swap("w32(Reg::NandPadMux(i), 0);", "w32(Reg::NandPadMux(i), 5);"), "only gpmi_start and stmp_reset");
     refused(&swap("w32(set, SFTRST);", "w32(set, SFTRST | 1);"), "stmp_reset() writes otherwise");
     refused(
-        &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::BchCtrlSet, 0);"),
-        "GPMI start-up register written in display_off()",
+        &swap("pub fn display_release() {", "pub fn display_release() {\n    w32(Reg::BchCtrlSet, 0);"),
+        "GPMI start-up register written in display_release()",
     );
     refused(
         &swap(
@@ -1847,7 +1850,7 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
         "GPMI_CTRL1_SET written otherwise",
     );
     refused(
-        &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::ApbhCtrl0Set, 0);"),
+        &swap("pub fn display_release() {", "pub fn display_release() {\n    w32(Reg::ApbhCtrl0Set, 0);"),
         "GPMI start-up register",
     );
     // p1ld_swap_fix (install-design §9.8): exactly as listed; no other store in main's assembly.
@@ -2000,6 +2003,30 @@ fn the_loaders_menu_writes_only_the_panels_allowed_registers() {
         &check_loader_display(&display, &patch.replace("\t0x30,\t/* display on/off", "\t0x31,\t/* display on/off")),
         "kernel driver's list",
     );
+}
+
+#[test]
+fn uboots_only_pmic_write_is_ldo1_to_3v3() {
+    let patch =
+        repo("tools/image/external/board/g2/uboot/0001-board-hp-add-mx6ull_prime-the-HP-Prime-G2-RAM-boot-o.patch");
+    let r = check_uboot_pmic(&patch);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(patch.contains(from), "{from}");
+        check_uboot_pmic(&patch.replacen(from, to, 1))
+    };
+    refused(&swap("#define PF1550_LDO1_VOLT\t0x4c", "#define PF1550_LDO1_VOLT\t0x4f"), "PF1550_LDO1_VOLT");
+    refused(&swap("#define PF1550_LDO1_VSEL_3V3\t0x1f", "#define PF1550_LDO1_VSEL_3V3\t0x1c"), "VSEL_3V3");
+    refused(
+        &swap("cset = pr1sme_ldo1_set(dev, PF1550_LDO1_CTRL,", "cset = pr1sme_ldo1_set(dev, 0x80,"),
+        "another register",
+    );
+    refused(
+        &swap("\tpr1sme_panel_power();\n", "\tpr1sme_panel_power();\n+\tdm_i2c_reg_write(dev, 0x82, 1);\n"),
+        "dm_i2c_reg_write",
+    );
+    refused(&swap("\tif (id != PF1550_ID) {", "\tif (0) {"), "device ID");
+    refused(&swap("PF1550_I2C_BUS, PF1550_ADDR, 1, &dev", "1, 0x14, 1, &dev"), "another I2C chip");
 }
 
 // --- The HP restore kit (HP OS back from the backup: blocks 4..4095) ------------------------------
