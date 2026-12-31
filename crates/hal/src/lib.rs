@@ -82,6 +82,21 @@ pub struct Clock {
     pub minute: u8,
 }
 
+/// Where this Pr1sme was started from ([`Platform::boot_source`]): it says what the next power-on
+/// starts and whether HP OS is there to restart into.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BootSource {
+    /// Loaded into RAM over USB (the RAM boot): the NAND is untouched, and the next power-on
+    /// starts what it holds (HP OS, or Pr1sme if it was installed there).
+    Ram,
+    /// Started from the NAND (Pr1sme installed in place of HP's firmware, which is erased): the
+    /// next power-on starts Pr1sme again; there is no HP OS to restart into.
+    Nand,
+    /// Not known (QEMU, a board that does not say).
+    #[default]
+    Unknown,
+}
+
 /// What a payload needs from the machine. Implemented by each backend.
 pub trait Platform {
     /// The back buffer apps draw into. Shown by [`Platform::present`].
@@ -108,6 +123,11 @@ pub trait Platform {
     /// default: no power-off.
     fn power_off(&mut self) -> bool {
         false
+    }
+
+    /// Where this Pr1sme was started from. The default: not known.
+    fn boot_source(&self) -> BootSource {
+        BootSource::Unknown
     }
 
     /// Battery state, if known.

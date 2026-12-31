@@ -522,7 +522,7 @@ index 00000000..304b459f
 +	setenv stderr serial,usbacm
 +pr1sme_banner=echo; echo "Pr1sme for the HP Prime G2: RAM boot.";
 +	echo "Nothing is written to the NAND or the fuses; of the PMIC only LDO1 (panel) to 3.3 V.";
-+	echo "Power off or press RESET to return to HP OS."; echo
++	echo "Power off or press RESET to leave: the NAND starts HP OS, or Pr1sme if installed."; echo
 +
 +/* Read-only diagnostics: hab_status, fuse shadows, boot mode, I2C, PMIC, keypad. */
 +pr1sme_diag=echo "== Pr1sme G2 diagnostics (read-only) =="; version;

@@ -6,11 +6,22 @@ use alloc::vec::Vec;
 
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
-use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
+use prisme_hal::{BootSource, Event, Framebuffer, Key, TouchPhase};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::{icons, text, App, AppAction, System, CONTENT};
 
 const LINE: i32 = prisme_ui::font::LROW + 1;
+/// The line of [`About::lines`] that says where Pr1sme runs from ([`where_from`]).
+const WHERE_LINE: usize = 2;
+
+/// Where Pr1sme runs from, for the boot source ([`System::boot`]).
+pub fn where_from(boot: BootSource) -> &'static str {
+    match boot {
+        BootSource::Ram => "Runs from RAM, next to HP OS.",
+        BootSource::Nand => "Installed in the NAND, in place of HP OS.",
+        BootSource::Unknown => "Runs from RAM.",
+    }
+}
 
 pub struct About {
     lines: Vec<String>,
@@ -23,7 +34,7 @@ impl About {
         let lines = [
             format!("Pr1sme {}  (prisme)", env!("CARGO_PKG_VERSION")),
             "Open firmware for the HP Prime G2.".into(),
-            "Runs next to HP OS; never replaces it.".into(),
+            String::new(), // where it runs from: [`where_from`], at draw time
             String::new(),
             format!("CAS engine: {cas_engine}"),
             "Licence: GPL-3.0-or-later".into(),
@@ -43,9 +54,17 @@ impl About {
         Self { lines, scroll: 0, drag: None }
     }
 
-    /// The text shown, for tests.
-    pub fn lines(&self) -> &[String] {
-        &self.lines
+    /// The text shown for `sys`, for tests.
+    pub fn lines(&self, sys: &System) -> Vec<String> {
+        (0..self.lines.len()).map(|i| self.line(i, sys).into()).collect()
+    }
+
+    fn line<'a>(&'a self, i: usize, sys: &System) -> &'a str {
+        if i == WHERE_LINE {
+            where_from(sys.boot)
+        } else {
+            &self.lines[i]
+        }
     }
 
     fn rows() -> usize {
@@ -111,7 +130,7 @@ impl App for About {
         let top = CONTENT.top_left.y + 6;
         icons::draw(fb, icons::LOGO, Point::new(10, top + 3), t.ink, t.accent);
         text(fb, "Pr1sme", Point::new(28, top), MonoTextStyle::new(BODY, t.ink));
-        for (k, l) in self.lines.iter().skip(self.scroll).take(Self::rows()).enumerate() {
+        for (k, l) in (self.scroll..self.lines.len()).map(|i| self.line(i, sys)).take(Self::rows()).enumerate() {
             let st = MonoTextStyle::new(LABEL, if l.starts_with(' ') { t.muted } else { t.ink });
             text(fb, l, Point::new(10, top + 22 + k as i32 * LINE), st);
         }

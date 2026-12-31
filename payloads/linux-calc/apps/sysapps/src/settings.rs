@@ -16,7 +16,8 @@
 //! **Restart to HP OS** closes Pr1sme and restarts the calculator into HP's own system
 //! ([`AppAction::RestartToHpOs`]). Not during an exam: the row then says to leave exam mode
 //! first (through its password), so hidden files are brought back the normal way and the
-//! password cannot be skipped from the menu.
+//! password cannot be skipped from the menu. Not after a NAND boot either ([`BootSource::Nand`]):
+//! installing Pr1sme in the NAND erased HP's firmware, so the row says so instead.
 //!
 //! **USB loading mode** (Restart into USB loading mode, for a new kit) closes Pr1sme and resets
 //! the chip into the boot ROM's Serial Download mode ([`AppAction::RestartToUsbLoading`]), so
@@ -29,7 +30,7 @@ use alloc::vec::Vec;
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
-use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
+use prisme_hal::{BootSource, Event, Framebuffer, Key, TouchPhase};
 use prisme_math::NumFormat;
 use prisme_ui::build::Build;
 use prisme_ui::font::LABEL;
@@ -53,6 +54,9 @@ const RESTART_LABEL: &str = "Restart to HP OS";
 /// bring the ROM's USB loading mode back instead of HP OS (docs/GUIDE.md).
 const RESTART_QUESTION: &str = "Restart into HP OS? Pr1sme closes; unsaved work is lost. Remove any short on the \
      BOOT_MODE1 pad first, or the calculator restarts into USB loading mode.";
+/// The Restart to HP OS row after a NAND boot: HP's firmware was erased to install Pr1sme.
+const NO_HP_OS: &str = "HP OS erased";
+const NO_HP_OS_MESSAGE: &str = "No HP OS: Pr1sme is installed in its place.";
 const USB_LABEL: &str = "USB loading mode";
 /// The question before restarting into the boot ROM's USB loading mode (Serial Download).
 const USB_QUESTION: &str = "Restart into USB loading mode? Pr1sme closes; the calculator waits for a computer \
@@ -168,7 +172,9 @@ impl Settings {
                 } else {
                     Row::Act(Action::RestartPrisme, PRISME_LABEL, "Restart".into())
                 },
-                if sys.exam {
+                if sys.boot == BootSource::Nand {
+                    Row::Info(RESTART_LABEL, NO_HP_OS.into())
+                } else if sys.exam {
                     Row::Info(RESTART_LABEL, "leave exam mode first".into())
                 } else {
                     Row::Act(Action::RestartHpOs, RESTART_LABEL, "Restart".into())
@@ -366,7 +372,7 @@ impl Settings {
             Action::Reset => self.ask = Some(Ask::Reset),
             Action::RestartPrisme if !sys.exam => self.ask = Some(Ask::RestartPrisme),
             Action::RestartPrisme => {}
-            Action::RestartHpOs if !sys.exam => self.ask = Some(Ask::RestartHpOs),
+            Action::RestartHpOs if !sys.exam && sys.boot != BootSource::Nand => self.ask = Some(Ask::RestartHpOs),
             Action::RestartHpOs => {}
             Action::RestartUsb if !sys.exam => self.ask = Some(Ask::RestartUsb),
             Action::RestartUsb => {}
@@ -397,6 +403,7 @@ impl Settings {
             Some(Ask::RestartPrisme) if sys.exam => self.message = Some("Leave exam mode first."),
             Some(Ask::RestartPrisme) => return AppAction::RestartPr1sme,
             Some(Ask::RestartHpOs) if sys.exam => self.message = Some("Leave exam mode first."),
+            Some(Ask::RestartHpOs) if sys.boot == BootSource::Nand => self.message = Some(NO_HP_OS_MESSAGE),
             Some(Ask::RestartHpOs) => return AppAction::RestartToHpOs,
             Some(Ask::RestartUsb) if sys.exam => self.message = Some("Leave exam mode first."),
             Some(Ask::RestartUsb) => return AppAction::RestartToUsbLoading,
