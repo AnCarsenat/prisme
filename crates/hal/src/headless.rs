@@ -6,7 +6,7 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::vec::Vec;
 
-use crate::{Battery, Clock, Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
+use crate::{Battery, BootSource, Clock, Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
 
 /// A [`Platform`] with no display: events come from a script, frames are kept in memory.
 #[derive(Debug, Default)]
@@ -28,6 +28,8 @@ pub struct Headless {
     pub clock: Option<Clock>,
     /// Steady time to report, in milliseconds (fixed unless a test moves it).
     pub millis: Option<u64>,
+    /// Boot source to report ([`Platform::boot_source`]; default: not known).
+    pub boot: BootSource,
 }
 
 impl Headless {
@@ -111,6 +113,10 @@ impl Platform for Headless {
     fn power_off(&mut self) -> bool {
         self.power_offs += 1;
         false
+    }
+
+    fn boot_source(&self) -> BootSource {
+        self.boot
     }
 
     fn battery(&self) -> Option<Battery> {

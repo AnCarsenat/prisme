@@ -9,7 +9,8 @@
 //! never drops input while a screen is being drawn.
 //!
 //! `cargo run -p prisme-sim` (options: `-- --dark`, `-- --scale 1|2|3|4`, `-- --mem`,
-//! `-- --real-shell`).
+//! `-- --nand`, `-- --real-shell`). `--nand` acts as after a NAND boot (Pr1sme installed, HP OS
+//! erased: Off's question and Settings say so); by default the simulator is a RAM boot.
 //!
 //! The Shell app is the built-in shell, as in the tests. `--real-shell` (Linux only, off by
 //! default) makes it a terminal running your own `$SHELL -l` on a pseudo-terminal, starting in
@@ -29,7 +30,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use prisme_hal::{Battery, Clock, Event, Framebuffer, Platform, TouchPhase, HEIGHT, WIDTH};
+use prisme_hal::{Battery, BootSource, Clock, Event, Framebuffer, Platform, TouchPhase, HEIGHT, WIDTH};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -66,6 +67,8 @@ struct Sim {
     start: Instant,
     /// `--real-shell`: where the Shell app's real shell starts.
     shell_home: Option<std::path::PathBuf>,
+    /// `--nand`: act as after a NAND boot (no HP OS); otherwise a RAM boot.
+    boot: BootSource,
 }
 
 impl Sim {
@@ -127,6 +130,10 @@ impl Platform for Sim {
                 Ok(ToCalc::Event(_)) => {}
             }
         }
+    }
+
+    fn boot_source(&self) -> BootSource {
+        self.boot
     }
 
     fn battery(&self) -> Option<Battery> {
@@ -299,7 +306,7 @@ impl ApplicationHandler<ToWindow> for Ui {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: prisme-sim [--dark] [--scale 1|2|3|4] [--mem] [--real-shell (Linux)]");
+    eprintln!("usage: prisme-sim [--dark] [--scale 1|2|3|4] [--mem] [--nand] [--real-shell (Linux)]");
     std::process::exit(2)
 }
 
@@ -340,11 +347,13 @@ fn main() {
     let mut theme = prisme_launcher::LIGHT;
     let mut mem = false;
     let mut real_shell = false;
+    let mut boot = BootSource::Ram;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--dark" => theme = prisme_launcher::DARK,
             "--mem" => mem = true,
+            "--nand" => boot = BootSource::Nand,
             "--real-shell" if cfg!(target_os = "linux") => real_shell = true,
             "--scale" => match args.next().and_then(|s| s.parse().ok()) {
                 Some(s @ 1..=4) => scale = s,
@@ -372,6 +381,7 @@ fn main() {
         backlight: 255,
         start: Instant::now(),
         shell_home: None,
+        boot,
     };
     if real_shell {
         let home = data_dir()

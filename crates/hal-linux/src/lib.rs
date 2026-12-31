@@ -109,6 +109,8 @@ pub struct Config {
     pub poweroff_cmd: String,
     /// Log each frame's timings ([`Device`]'s trace): `PRISME_TRACE=1`, or SIGUSR1 at any time.
     pub trace: bool,
+    /// Where Pr1sme was started from ([`boot_source`]): `PRISME_BOOT` and `PRISME_BOARD`.
+    pub boot: prisme_hal::BootSource,
 }
 
 impl Default for Config {
@@ -118,9 +120,17 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Settings from the process environment ([`Config::from_vars`]).
+    /// Settings from the process environment ([`Config::from_vars`]). `PRISME_BOOT` and
+    /// `PRISME_BOARD` come from U-Boot's kernel command line: the kernel hands them to init as
+    /// variables, and they are also read from `/proc/cmdline` when the environment lacks them
+    /// (a shell or a script that did not pass them on).
     pub fn from_env() -> Config {
-        Config::from_vars(|k| std::env::var(k).ok())
+        let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+        Config::from_vars(|k| {
+            std::env::var(k)
+                .ok()
+                .or_else(|| matches!(k, "PRISME_BOOT" | "PRISME_BOARD").then(|| cmdline_var(&cmdline, k)).flatten())
+        })
     }
 
     /// Settings from variables (`get(name)`), each with a default:
@@ -142,6 +152,8 @@ impl Config {
     /// | `PRISME_IDLE_INHIBIT` | [`IDLE_INHIBIT`] | no idle power-off while this file exists; `none`: no inhibit |
     /// | `PRISME_POWEROFF_CMD` | `pr1sme-poweroff` | Off (Shift+On), run with `/bin/sh -c` |
     /// | `PRISME_TRACE` | — | `1`: log each frame's timings (also toggled by SIGUSR1) |
+    /// | `PRISME_BOOT` | — | `nand`: started from the NAND (U-Boot's `pr1sme_nand`), see [`boot_source`] |
+    /// | `PRISME_BOARD` | — | `g2`: the G2's U-Boot (both boots), see [`boot_source`] |
     pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Config {
         let path = |k: &str, d: &str| PathBuf::from(get(k).unwrap_or_else(|| d.into()));
         let tty = match get("PRISME_TTY").as_deref() {
@@ -173,8 +185,31 @@ impl Config {
             },
             poweroff_cmd: get("PRISME_POWEROFF_CMD").unwrap_or_else(|| POWEROFF_CMD.into()),
             trace: get("PRISME_TRACE").is_some_and(|v| !matches!(v.trim(), "" | "0" | "off")),
+            boot: boot_source(get("PRISME_BOOT").as_deref(), get("PRISME_BOARD").as_deref()),
         }
     }
+}
+
+/// Where Pr1sme was started from, from U-Boot's kernel command line. The G2's U-Boot always
+/// passes `PRISME_BOARD=g2`; its NAND boot (`pr1sme_nand`, after the loader's menu) adds
+/// `PRISME_BOOT=nand`, the RAM boot adds nothing. Anything else (QEMU): not known.
+pub fn boot_source(boot: Option<&str>, board: Option<&str>) -> prisme_hal::BootSource {
+    use prisme_hal::BootSource;
+    match (boot.map(str::trim), board.map(str::trim)) {
+        (Some("nand"), _) => BootSource::Nand,
+        (Some("ram"), _) | (None | Some(""), Some("g2")) => BootSource::Ram,
+        _ => BootSource::Unknown,
+    }
+}
+
+/// The value of `name=value` on a kernel command line (`/proc/cmdline`), the last one winning
+/// as for the kernel.
+pub fn cmdline_var(cmdline: &str, name: &str) -> Option<String> {
+    cmdline
+        .split_ascii_whitespace()
+        .filter_map(|w| w.strip_prefix(name)?.strip_prefix('='))
+        .next_back()
+        .map(String::from)
 }
 
 /// The idle power-off timer: input restarts it; it fires once per idle period.
@@ -355,7 +390,7 @@ mod device {
     use std::collections::VecDeque;
     use std::io;
 
-    use prisme_hal::{Battery, Clock, Event, Framebuffer, Platform, TouchPhase};
+    use prisme_hal::{Battery, BootSource, Clock, Event, Framebuffer, Platform, TouchPhase};
 
     const BATTERY_EVERY: Duration = Duration::from_secs(10);
 
@@ -402,6 +437,7 @@ mod device {
                 l.line_length
             );
             log!("{}", crate::sysfs::cpu_report(&cfg.sys));
+            log!("boot source: {:?}", cfg.boot);
             sys::catch_trace_toggle();
             if cfg.trace {
                 log!("trace on (PRISME_TRACE): one line per frame; SIGUSR1 switches it off");
@@ -644,6 +680,10 @@ mod device {
             self.write_backlight(level);
         }
 
+        fn boot_source(&self) -> BootSource {
+            self.cfg.boot
+        }
+
         fn power_off(&mut self) -> bool {
             sync_files();
             self.write_backlight(0);
@@ -737,6 +777,31 @@ mod tests {
         assert_eq!(c.poweroff_cmd, "pr1sme-poweroff");
         assert_eq!(c.idle_inhibit, Some(PathBuf::from("/run/pr1sme-idle-inhibit")));
         assert!(!c.battery.off);
+        assert_eq!(c.boot, prisme_hal::BootSource::Unknown, "no U-Boot said where it booted from");
+    }
+
+    #[test]
+    fn boot_source_from_the_kernel_command_line() {
+        use prisme_hal::BootSource;
+        // U-Boot's bootargs (tools/image/external/board/g2/uboot): the RAM boot, then pr1sme_nand.
+        let ram = "console=ttymxc0,115200 console=ttyGS0,115200 PRISME_BOARD=g2";
+        let nand = "console=ttymxc0,115200 console=ttyGS0,115200 PRISME_BOARD=g2 PRISME_BOOT=nand";
+        let from = |line: &str| {
+            let line = line.to_string();
+            Config::from_vars(move |k| cmdline_var(&line, k)).boot
+        };
+        assert_eq!(from(ram), BootSource::Ram);
+        assert_eq!(from(nand), BootSource::Nand);
+        assert_eq!(from("console=ttyAMA0 root=/dev/vda"), BootSource::Unknown, "QEMU: no PRISME_BOARD");
+        assert_eq!(boot_source(Some("nand"), None), BootSource::Nand);
+        assert_eq!(boot_source(Some("usb"), Some("g2")), BootSource::Unknown, "a value it does not know");
+        assert_eq!(cmdline_var("A=1 PRISME_BOOTX=2 PRISME_BOOT=nand", "PRISME_BOOT").as_deref(), Some("nand"));
+        assert_eq!(
+            cmdline_var("PRISME_BOOT=ram PRISME_BOOT=nand", "PRISME_BOOT").as_deref(),
+            Some("nand"),
+            "last wins"
+        );
+        assert_eq!(cmdline_var("PRISME_BOOT", "PRISME_BOOT"), None);
     }
 
     #[test]

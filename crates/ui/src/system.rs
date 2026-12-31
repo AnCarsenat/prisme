@@ -1,6 +1,6 @@
 //! State every screen shares: modes, theme, and the machine's clock and battery.
 
-use prisme_hal::{Battery, Clock};
+use prisme_hal::{Battery, BootSource, Clock};
 
 use crate::theme::Theme;
 
@@ -246,6 +246,9 @@ pub struct System {
     pub exam_note: Option<alloc::string::String>,
     pub battery: Option<Battery>,
     pub clock: Option<Clock>,
+    /// Where Pr1sme was started from ([`prisme_hal::Platform::boot_source`], set by the
+    /// launcher): what Off's question says, and whether Settings offers Restart to HP OS.
+    pub boot: BootSource,
     /// Milliseconds on the machine's steady clock (from an arbitrary start; never goes back),
     /// set by the launcher before every `handle`, `tick` and `draw`. `None` without one. For
     /// animations and timers; `clock` is the time of day, to the minute.
@@ -274,6 +277,7 @@ impl Default for System {
             exam_note: None,
             battery: None,
             clock: None,
+            boot: BootSource::Unknown,
             millis: None,
             vars: [None; 26],
             matrices: Default::default(),
@@ -293,8 +297,8 @@ impl System {
     }
 
     /// Back to the default settings (angle, CAS, entry, theme, brightness, number format,
-    /// display). Exam mode (and its note), the clock, the steady clock, the battery, the Home variables, the
-    /// matrices and the lists are not settings and stay.
+    /// display). Exam mode (and its note), the clock, the steady clock, the battery, the boot
+    /// source, the Home variables, the matrices and the lists are not settings and stay.
     pub fn reset_settings(&mut self) {
         let d = System::default();
         *self = System {
@@ -304,6 +308,7 @@ impl System {
             exam_note: self.exam_note.take(),
             battery: self.battery,
             clock: self.clock,
+            boot: self.boot,
             millis: self.millis,
             vars: self.vars,
             matrices: core::mem::take(&mut self.matrices),
