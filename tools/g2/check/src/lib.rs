@@ -92,6 +92,12 @@
 //! ([`check_loader_source`]; its boot menu's panel and SNVS writes, phase 4b:
 //! [`check_loader_display`]) to their rules; U-Boot's board code its one PMIC write, the panel's
 //! LDO1 to 3.3 V ([`check_uboot_pmic`], the owner's exception of 2026-12-31).
+//!
+//! **Every NAND kit** (backup, restore, install, HP restore, Pr1sme install) runs a long job
+//! driven from the computer while nobody touches the calculator, so its root filesystem must turn
+//! pr1sme's idle power-off off ([`check_no_idle_poweroff`]): `/etc/default/pr1sme-kit` sets
+//! `PRISME_IDLE_OFF=0` and the inhibit file, read by `pr1sme-session` after the board's defaults,
+//! and `/etc/inittab` creates [`IDLE_INHIBIT`]. The RAM-boot kit keeps its 15-minute power-off.
 
 pub mod fdt;
 
@@ -1866,6 +1872,7 @@ pub fn check_backup_rootfs(cpio: &[u8]) -> Report {
     {
         r.fail(format!("{tag}: /etc/inittab does not start pr1sme-nanddump on ttyGS1 for /dev/mtd0"));
     }
+    check_no_idle_poweroff(&mut r, tag, &files);
     if r.is_ok() {
         r.ok(format!(
             "{tag}: {} files, no NAND/MTD/UBI writing tool or applet, no module; pr1sme-nanddump on ttyGS1",
@@ -1873,6 +1880,106 @@ pub fn check_backup_rootfs(cpio: &[u8]) -> Report {
         ));
     }
     r
+}
+
+/// The idle inhibit file every NAND kit's `/etc/inittab` creates (pr1sme's `PRISME_IDLE_INHIBIT`,
+/// `crates/hal-linux`): while it exists, pr1sme's idle power-off waits.
+pub const IDLE_INHIBIT: &str = "/run/pr1sme-idle-inhibit";
+/// The kit's settings, read by `/usr/sbin/pr1sme-session` after the board's.
+pub const KIT_DEFAULTS: &str = "etc/default/pr1sme-kit";
+
+/// The last value given to `name` in a shell settings file (`name=v` or `export name=v`, quotes
+/// stripped), or why it cannot be trusted: a line that names it any other way (`unset`, a
+/// `${…}` default, a condition) is refused, since its outcome is not a plain constant.
+fn shell_setting(text: &str, name: &str) -> Result<Option<String>, String> {
+    let mut last = None;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('#') || !mentions(line, name) {
+            continue;
+        }
+        let assign = line.strip_prefix("export ").unwrap_or(line).trim_start();
+        let Some(v) = assign.strip_prefix(name).and_then(|r| r.strip_prefix('=')) else {
+            return Err(format!("{name} set other than by a plain assignment: {line:?}"));
+        };
+        let v = v
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| v.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+            .unwrap_or(v);
+        if v.chars().any(|c| matches!(c, '$' | '`' | ';' | '&' | '|' | ' ' | '"' | '\'')) {
+            return Err(format!("{name} set to an expression, not a constant: {line:?}"));
+        }
+        last = Some(v.to_string());
+    }
+    Ok(last)
+}
+
+/// `name` appears in `line` as a whole word (not inside `PRISME_IDLE_OFF_CMD`, say).
+fn mentions(line: &str, name: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    line.match_indices(name).any(|(i, _)| {
+        !line[..i].chars().next_back().is_some_and(ident) && !line[i + name.len()..].chars().next().is_some_and(ident)
+    })
+}
+
+/// A kit that reads or writes the NAND as a long job driven from the computer (backup, restore,
+/// install, HP restore, Pr1sme install) must never power off on idle meanwhile: nobody presses a
+/// key, and the RAM-boot default (15 minutes) cut a G2 off mid-write. Two independent holds,
+/// both required: `/etc/default/pr1sme-kit` sets `PRISME_IDLE_OFF=0` and the inhibit path, and
+/// `/usr/sbin/pr1sme-session` reads it after the board's defaults (so the kernel command line
+/// cannot turn the power-off back on); `/etc/inittab` creates [`IDLE_INHIBIT`] at boot.
+pub fn check_no_idle_poweroff(r: &mut Report, tag: &str, files: &[(String, Vec<u8>)]) {
+    let file = |n: &str| files.iter().find(|(f, _)| f == n).map(|(_, d)| String::from_utf8_lossy(d).into_owned());
+    let before = r.failures.len();
+    match file(KIT_DEFAULTS) {
+        None => r.fail(format!(
+            "{tag}: no /{KIT_DEFAULTS}: a NAND kit with the idle power-off on (it must set PRISME_IDLE_OFF=0)"
+        )),
+        Some(t) => {
+            match shell_setting(&t, "PRISME_IDLE_OFF") {
+                Ok(Some(v)) if v == "0" => {}
+                Ok(Some(v)) => r.fail(format!(
+                    "{tag}: /{KIT_DEFAULTS}: PRISME_IDLE_OFF={v}: a NAND kit with the idle power-off on (must be 0)"
+                )),
+                Ok(None) => r.fail(format!(
+                    "{tag}: /{KIT_DEFAULTS} does not set PRISME_IDLE_OFF=0: a NAND kit with the idle power-off on"
+                )),
+                Err(e) => r.fail(format!("{tag}: /{KIT_DEFAULTS}: {e}")),
+            }
+            match shell_setting(&t, "PRISME_IDLE_INHIBIT") {
+                Ok(Some(v)) if v == IDLE_INHIBIT => {}
+                Ok(v) => r.fail(format!(
+                    "{tag}: /{KIT_DEFAULTS}: PRISME_IDLE_INHIBIT is {v:?}, must be {IDLE_INHIBIT} (the file inittab creates)"
+                )),
+                Err(e) => r.fail(format!("{tag}: /{KIT_DEFAULTS}: {e}")),
+            }
+        }
+    }
+    let session = file("usr/sbin/pr1sme-session").unwrap_or_default();
+    let code: Vec<&str> = session.lines().map(str::trim).filter(|l| !l.starts_with('#')).collect();
+    let board = code.iter().position(|l| *l == ". /etc/default/pr1sme");
+    let kit = code.iter().rposition(|l| *l == format!(". /{KIT_DEFAULTS}"));
+    match kit {
+        Some(k) if board.map_or(true, |b| b < k) => {
+            if code[k + 1..].iter().any(|l| l.contains("PRISME_IDLE")) {
+                r.fail(format!("{tag}: /usr/sbin/pr1sme-session changes PRISME_IDLE_* after reading /{KIT_DEFAULTS}"));
+            }
+        }
+        Some(_) => r.fail(format!(
+            "{tag}: /usr/sbin/pr1sme-session reads /{KIT_DEFAULTS} before the board's defaults (they would win)"
+        )),
+        None => r.fail(format!(
+            "{tag}: /usr/sbin/pr1sme-session does not read /{KIT_DEFAULTS}: a NAND kit with the idle power-off on"
+        )),
+    }
+    let inittab = file("etc/inittab").unwrap_or_default();
+    let want = format!("::sysinit:/bin/touch {IDLE_INHIBIT}");
+    if !inittab.lines().any(|l| l.trim() == want) {
+        r.fail(format!("{tag}: /etc/inittab does not create {IDLE_INHIBIT}: a NAND kit with the idle power-off on"));
+    }
+    if r.failures.len() == before {
+        r.ok(format!("{tag}: no idle power-off (PRISME_IDLE_OFF=0 in /{KIT_DEFAULTS}, {IDLE_INHIBIT} held from boot)"));
+    }
 }
 
 /// Which kit a directory holds: the backup kit has the backup device tree.
@@ -2859,6 +2966,7 @@ pub fn check_restore_rootfs(cpio: &[u8]) -> Report {
             "{tag}: /etc/inittab does not start pr1sme-nandrestore on ttyGS1 with /dev/mtd0 (read-only) and /dev/mtd1"
         )),
     }
+    check_no_idle_poweroff(&mut r, tag, &files);
     if r.is_ok() {
         r.ok(format!(
             "{tag}: {} files, no NAND/MTD/UBI writing tool or applet but pr1sme-nandrestore, on ttyGS1; no module",
@@ -3224,6 +3332,7 @@ pub fn check_install_rootfs(cpio: &[u8]) -> Report {
             "{tag}: /etc/inittab does not start pr1sme-nandinstall on ttyGS1 with /dev/mtd0 (read-only) and /dev/mtd1"
         )),
     }
+    check_no_idle_poweroff(&mut r, tag, &files);
     if r.is_ok() {
         r.ok(format!(
             "{tag}: {} files, no NAND/MTD/UBI writing tool or applet but pr1sme-nandinstall, on ttyGS1; no module",
@@ -3591,6 +3700,7 @@ pub fn check_hprestore_rootfs(cpio: &[u8]) -> Report {
             "{tag}: /etc/inittab does not start pr1sme-hprestore on ttyGS1 with /dev/mtd0 (read-only) and /dev/mtd1"
         )),
     }
+    check_no_idle_poweroff(&mut r, tag, &files);
     if r.is_ok() {
         r.ok(format!(
             "{tag}: {} files, no NAND/MTD/UBI writing tool or applet but pr1sme-hprestore, on ttyGS1; no module",
@@ -3969,6 +4079,7 @@ pub fn check_osinstall_rootfs(cpio: &[u8]) -> Report {
             "{tag}: /etc/inittab does not start pr1sme-osinstall on ttyGS1 with /dev/mtd0 (read-only) and /dev/mtd1"
         )),
     }
+    check_no_idle_poweroff(&mut r, tag, &files);
     if r.is_ok() {
         r.ok(format!(
             "{tag}: {} files, no NAND/MTD/UBI writing tool or applet but pr1sme-osinstall, on ttyGS1; no module",

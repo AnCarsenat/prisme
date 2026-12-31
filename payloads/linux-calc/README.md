@@ -143,6 +143,7 @@ pr1sme --log-forward [--console DEV] [LOG]
 | `PRISME_OFF` | `blank` | what the On key's "off" does: `blank` (backlight off, wait for a key or touch) or `mem` (suspend to RAM via `/sys/power/state`, blanking if refused) |
 | `PRISME_IDLE_OFF` | `15` | minutes without input (on or blanked) before `PRISME_IDLE_OFF_CMD` runs; `0`: never |
 | `PRISME_IDLE_OFF_CMD` | `pr1sme-poweroff` | run with `/bin/sh -c`; the panel is blanked first |
+| `PRISME_IDLE_INHIBIT` | `/run/pr1sme-idle-inhibit` | while this file exists the idle power-off waits (the timer starts over); the NAND kits create it at boot and also set `PRISME_IDLE_OFF=0` (`/etc/default/pr1sme-kit`); `none`: no inhibit |
 | `PRISME_POWEROFF_CMD` | `pr1sme-poweroff` | Off (Shift+On, confirmed): run with `/bin/sh -c` after a `sync`; if it returns, the screen goes off instead |
 | `PRISME_OFF_WAIT` | `5` | `pr1sme-poweroff`: seconds to wait after the power-off request before deciding the power stayed on |
 | `PRISME_TRACE` | — | `1`: one timing line per frame on stderr (below); `killall -USR1 pr1sme` switches it on or off at any time |

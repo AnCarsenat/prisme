@@ -788,11 +788,18 @@ fn cpio(files: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 const BUSYBOX: &[u8] = b"\x7fELF...\0[\0[[\0cat\0dd\0getty\0ls\0sh\0";
-const INITTAB: &[u8] = b"::respawn:/usr/sbin/pr1sme-nanddump serve /dev/ttyGS1 /dev/mtd0\n";
+/// A NAND kit's settings and session: no idle power-off (`check_no_idle_poweroff`).
+const IDLE_FILES: &[(&str, &[u8])] = &[("etc/default/pr1sme-kit", KIT_IDLE), ("usr/sbin/pr1sme-session", SESSION)];
+const KIT_IDLE: &[u8] = b"export PRISME_IDLE_OFF=0\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n";
+const SESSION: &[u8] =
+    b"if [ -r /etc/default/pr1sme ]; then\n    . /etc/default/pr1sme\nfi\nif [ -r /etc/default/pr1sme-kit ]; then\n    . /etc/default/pr1sme-kit\nfi\n/usr/bin/pr1sme\n";
+const INITTAB: &[u8] =
+    b"::sysinit:/bin/touch /run/pr1sme-idle-inhibit\n::respawn:/usr/sbin/pr1sme-nanddump serve /dev/ttyGS1 /dev/mtd0\n";
 
 fn rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
     let mut files: Vec<(&str, &[u8])> =
         vec![("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nanddump", b"\x7fELF reader"), ("etc/inittab", INITTAB)];
+    files.extend_from_slice(IDLE_FILES);
     files.extend_from_slice(extra);
     cpio(&files)
 }
@@ -1199,7 +1206,8 @@ fn the_window_patch_refuses_every_write_outside_block_3() {
     refused(&check_nand_window_patch("+int x;\n"), "does not refuse");
 }
 
-const RESTORE_INITTAB: &[u8] = b"::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
+const RESTORE_INITTAB: &[u8] =
+    b"::sysinit:/bin/touch /run/pr1sme-idle-inhibit\n::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
 
 fn restore_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
     let mut files: Vec<(&str, &[u8])> = vec![
@@ -1207,6 +1215,7 @@ fn restore_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
         ("usr/sbin/pr1sme-nandrestore", b"\x7fELF restore"),
         ("etc/inittab", RESTORE_INITTAB),
     ];
+    files.extend_from_slice(IDLE_FILES);
     files.extend_from_slice(extra);
     cpio(&files)
 }
@@ -1232,7 +1241,22 @@ fn the_restore_root_filesystem_has_one_nand_writer_the_restore_tool() {
     let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nandrestore", b"\x7fELF"), ("etc/inittab", twice)]);
     refused(&check_restore_rootfs(&c), "more than once");
     let commented = b"# pr1sme-nandrestore: the restore tool\n::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n".as_slice();
-    let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nandrestore", b"\x7fELF"), ("etc/inittab", commented)]);
+    let c = cpio(
+        &[
+            &[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nandrestore", b"\x7fELF"), ("etc/inittab", commented)],
+            IDLE_FILES,
+        ]
+        .concat(),
+    );
+    refused(&check_restore_rootfs(&c), "does not create /run/pr1sme-idle-inhibit");
+    let commented = [b"::sysinit:/bin/touch /run/pr1sme-idle-inhibit\n".as_slice(), commented].concat();
+    let c = cpio(
+        &[
+            &[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nandrestore", b"\x7fELF"), ("etc/inittab", &commented)],
+            IDLE_FILES,
+        ]
+        .concat(),
+    );
     assert!(check_restore_rootfs(&c).is_ok());
     // The backup kit's root filesystem must never carry the restore tool or the window test.
     refused(&check_backup_rootfs(&rootfs(&[("usr/sbin/pr1sme-nandrestore", b"\x7fELF")])), "pr1sme-nandrestore");
@@ -1498,7 +1522,8 @@ fn the_install_patch_changes_the_window_bounds_and_nothing_else() {
     refused(&check_nand_install_patch(&repo(WINDOW_PATCH)), "nand-install-window.patch");
 }
 
-const INSTALL_INITTAB: &[u8] = b"::respawn:/usr/sbin/pr1sme-nandinstall serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
+const INSTALL_INITTAB: &[u8] =
+    b"::sysinit:/bin/touch /run/pr1sme-idle-inhibit\n::respawn:/usr/sbin/pr1sme-nandinstall serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
 
 fn install_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
     let mut files: Vec<(&str, &[u8])> = vec![
@@ -1506,6 +1531,7 @@ fn install_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
         ("usr/sbin/pr1sme-nandinstall", b"\x7fELF install"),
         ("etc/inittab", INSTALL_INITTAB),
     ];
+    files.extend_from_slice(IDLE_FILES);
     files.extend_from_slice(extra);
     cpio(&files)
 }
@@ -2109,7 +2135,8 @@ fn the_hprestore_patch_changes_the_bounds_and_honours_bad_blocks_and_nothing_els
     refused(&check_nand_install_patch(&p), "nand-install-window.patch");
 }
 
-const HPRESTORE_INITTAB: &[u8] = b"::respawn:/usr/sbin/pr1sme-hprestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
+const HPRESTORE_INITTAB: &[u8] =
+    b"::sysinit:/bin/touch /run/pr1sme-idle-inhibit\n::respawn:/usr/sbin/pr1sme-hprestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
 
 fn hprestore_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
     let mut files: Vec<(&str, &[u8])> = vec![
@@ -2117,6 +2144,7 @@ fn hprestore_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
         ("usr/sbin/pr1sme-hprestore", b"\x7fELF hprestore"),
         ("etc/inittab", HPRESTORE_INITTAB),
     ];
+    files.extend_from_slice(IDLE_FILES);
     files.extend_from_slice(extra);
     cpio(&files)
 }
@@ -2353,7 +2381,8 @@ fn the_osinstall_patch_changes_the_bounds_and_honours_bad_blocks_and_nothing_els
     refused(&check_nand_hprestore_patch(&p), "nand-hprestore-window.patch");
 }
 
-const OSINSTALL_INITTAB: &[u8] = b"::respawn:/usr/sbin/pr1sme-osinstall serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
+const OSINSTALL_INITTAB: &[u8] =
+    b"::sysinit:/bin/touch /run/pr1sme-idle-inhibit\n::respawn:/usr/sbin/pr1sme-osinstall serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
 
 fn osinstall_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
     let mut files: Vec<(&str, &[u8])> = vec![
@@ -2361,6 +2390,7 @@ fn osinstall_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
         ("usr/sbin/pr1sme-osinstall", b"\x7fELF osinstall"),
         ("etc/inittab", OSINSTALL_INITTAB),
     ];
+    files.extend_from_slice(IDLE_FILES);
     files.extend_from_slice(extra);
     cpio(&files)
 }
@@ -2514,4 +2544,98 @@ fn the_repository_osinstall_sources_follow_the_rules() {
         &check_kernel_config_of(&format!("CONFIG_ARM=y\nCONFIG_SOC_IMX6UL=y\n{test}"), Kind::OsInstall),
         "MTD_NAND_NANDSIM",
     );
+}
+
+/// Every NAND kit (backup, restore, install, HP restore, Pr1sme install) is refused with the
+/// idle power-off on: a G2 powered off after 15 idle minutes in the middle of a Pr1sme install.
+#[test]
+fn a_nand_kit_with_the_idle_power_off_on_is_refused() {
+    type Check = fn(&[u8]) -> Report;
+    type Build = fn(&[(&str, &[u8])]) -> Vec<u8>;
+    let kits: [(&str, Check, Build); 5] = [
+        ("backup", check_backup_rootfs, rootfs),
+        ("restore", check_restore_rootfs, restore_rootfs),
+        ("install", check_install_rootfs, install_rootfs),
+        ("hprestore", check_hprestore_rootfs, hprestore_rootfs),
+        ("osinstall", check_osinstall_rootfs, osinstall_rootfs),
+    ];
+    // Each builder puts IDLE_FILES first; a file is found by its first entry, so a test
+    // replaces one by rebuilding the cpio without it.
+    let without = |build: Build, drop: &str, add: &[(&str, &[u8])]| -> Vec<u8> {
+        let all = parse_cpio(&build(&[])).unwrap();
+        let mut files: Vec<(&str, &[u8])> =
+            all.iter().filter(|(n, _)| n != drop).map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+        files.extend_from_slice(add);
+        cpio(&files)
+    };
+    for (kit, check, build) in kits {
+        let r = check(&build(&[]));
+        assert!(r.is_ok(), "{kit}: {r:#?}");
+        assert!(r.passed.iter().any(|p| p.contains("no idle power-off")), "{kit}: {r:#?}");
+        let defaults = "etc/default/pr1sme-kit";
+        refused(&check(&without(build, defaults, &[])), "no /etc/default/pr1sme-kit");
+        for (bad, why) in [
+            (b"export PRISME_IDLE_OFF=15\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n".as_slice(), "must be 0"),
+            (b"export PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n", "does not set PRISME_IDLE_OFF=0"),
+            (b"# PRISME_IDLE_OFF=0\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n", "does not set"),
+            // The last word wins, as in the shell.
+            (b"PRISME_IDLE_OFF=0\nexport PRISME_IDLE_OFF=1\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n", "=1"),
+            // A default the kernel command line could override: not a constant.
+            (
+                b"export PRISME_IDLE_OFF=${PRISME_IDLE_OFF:-0}\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n",
+                "not a constant",
+            ),
+            (
+                b"export PRISME_IDLE_OFF=0\nunset PRISME_IDLE_OFF\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n",
+                "other than by a plain assignment",
+            ),
+            (b"export PRISME_IDLE_OFF=0\n", "PRISME_IDLE_INHIBIT is None"),
+            (b"export PRISME_IDLE_OFF=0\nexport PRISME_IDLE_INHIBIT=none\n", "must be /run/pr1sme-idle-inhibit"),
+        ] {
+            refused(&check(&without(build, defaults, &[(defaults, bad)])), why);
+        }
+        // Another variable that starts with the same name is not the setting.
+        let cmd = b"export PRISME_IDLE_OFF_CMD=true\nexport PRISME_IDLE_OFF=0\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n";
+        assert!(check(&without(build, defaults, &[(defaults, cmd.as_slice())])).is_ok(), "{kit}: _CMD");
+        // Quotes are fine.
+        let quoted = b"export PRISME_IDLE_OFF=\"0\"\nPRISME_IDLE_INHIBIT='/run/pr1sme-idle-inhibit'\n".as_slice();
+        assert!(check(&without(build, defaults, &[(defaults, quoted)])).is_ok(), "{kit}: quoted");
+        let session = "usr/sbin/pr1sme-session";
+        refused(&check(&without(build, session, &[])), "does not read /etc/default/pr1sme-kit");
+        let before = b". /etc/default/pr1sme-kit\n. /etc/default/pr1sme\n".as_slice();
+        refused(&check(&without(build, session, &[(session, before)])), "before the board's defaults");
+        let after = b". /etc/default/pr1sme\n. /etc/default/pr1sme-kit\nexport PRISME_IDLE_OFF=15\n".as_slice();
+        refused(&check(&without(build, session, &[(session, after)])), "changes PRISME_IDLE_* after");
+        let commented = b". /etc/default/pr1sme\n# . /etc/default/pr1sme-kit\n".as_slice();
+        refused(&check(&without(build, session, &[(session, commented)])), "does not read");
+        // The inhibit file: created by inittab, not in a comment.
+        let all = parse_cpio(&build(&[])).unwrap();
+        let tab = String::from_utf8(all.iter().find(|(n, _)| n == "etc/inittab").unwrap().1.clone()).unwrap();
+        let off = tab.replace("::sysinit:/bin/touch", "#::sysinit:/bin/touch");
+        refused(&check(&without(build, "etc/inittab", &[("etc/inittab", off.as_bytes())])), "does not create");
+    }
+}
+
+/// The shipped image: each NAND kit's overlay has the settings and the inittab line, the common
+/// session reads them last, and the RAM-boot kit (board/g2) keeps its idle power-off.
+#[test]
+fn the_shipped_nand_kits_have_no_idle_power_off() {
+    let board = "tools/image/external/board";
+    let session = repo(&format!("{board}/common/rootfs-overlay/usr/sbin/pr1sme-session"));
+    for kit in ["g2-backup", "g2-restore", "g2-install", "g2-hprestore", "g2-osinstall"] {
+        let defaults = repo(&format!("{board}/{kit}/rootfs-overlay/etc/default/pr1sme-kit"));
+        let inittab = repo(&format!("{board}/{kit}/rootfs-overlay/etc/inittab"));
+        let files: Vec<(String, Vec<u8>)> = vec![
+            ("etc/default/pr1sme-kit".into(), defaults.into_bytes()),
+            ("usr/sbin/pr1sme-session".into(), session.clone().into_bytes()),
+            ("etc/inittab".into(), inittab.into_bytes()),
+        ];
+        let mut r = Report::default();
+        check_no_idle_poweroff(&mut r, kit, &files);
+        assert!(r.is_ok(), "{kit}: {r:#?}");
+    }
+    let ramboot = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(board).join("g2/rootfs-overlay/etc");
+    assert!(!ramboot.join("default/pr1sme-kit").exists(), "the RAM-boot kit keeps its idle power-off");
+    assert!(!repo(&format!("{board}/g2/rootfs-overlay/etc/inittab")).contains("pr1sme-idle-inhibit"));
+    assert!(!repo(&format!("{board}/g2/rootfs-overlay/etc/default/pr1sme")).contains("PRISME_IDLE"));
 }
