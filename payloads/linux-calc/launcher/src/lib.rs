@@ -7,7 +7,7 @@
 //! EXACT/APPROX to switch them, tap the time or battery for the status panel), apps get a
 //! **soft-key menu** of six touch buttons at the bottom, and global keys work everywhere:
 //! **On** turns the screen off (a key wakes it), **Shift+On** turns the calculator off (as on HP
-//! OS, after a question: [`OFF_QUESTION`]), **Apps** or **Home** go back to the home screen,
+//! OS, after a question: [`off_question`]), **Apps** or **Home** go back to the home screen,
 //! **Shift+Home** opens the status panel (date, time, battery; angle, CAS mode, entry, theme).
 //!
 //! The soft keys are touch buttons, as on HP OS; **Shift+Menu** reaches them from the keyboard
@@ -31,7 +31,7 @@ use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Alignment, Baseline, TextStyleBuilder};
-use prisme_hal::{Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
+use prisme_hal::{BootSource, Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::Alpha;
 use prisme_ui::panel::{Panel, PanelAction};
@@ -595,11 +595,26 @@ pub struct Host {
     bad_apps: Vec<alloc::string::String>,
 }
 
-/// The question Shift+On asks before turning the calculator off. Pr1sme runs from RAM: a real
-/// power-off loses it and its files, and the next power-on starts HP OS from the calculator's
-/// own storage (docs/GUIDE.md).
-pub const OFF_QUESTION: &str = "Turn the calculator off? Pr1sme runs from RAM: it and its files are lost, \
-     and the next On starts HP OS.";
+/// Shift+On's question after a RAM boot: Pr1sme and its files are lost, and the next power-on
+/// starts what the NAND holds: HP OS, unless Pr1sme was installed in its place (docs/GUIDE.md).
+pub const OFF_QUESTION_RAM: &str = "Turn the calculator off? Pr1sme runs from RAM: it and its files are lost; \
+     the next On starts the NAND's system (HP OS, if still there).";
+/// Shift+On's question after a NAND boot: the next power-on starts Pr1sme again, but its files
+/// live in the RAM file system only (no NAND storage yet), so they are lost.
+pub const OFF_QUESTION_NAND: &str =
+    "Turn the calculator off? Your files are in RAM only and are lost; the next On starts Pr1sme again.";
+/// Shift+On's question when the boot source is not known (QEMU): only what is sure.
+pub const OFF_QUESTION_UNKNOWN: &str = "Turn the calculator off? Your files are in RAM only and are lost.";
+
+/// The question Shift+On asks before turning the calculator off, for where Pr1sme was started
+/// from ([`System::boot`]).
+pub fn off_question(boot: BootSource) -> &'static str {
+    match boot {
+        BootSource::Ram => OFF_QUESTION_RAM,
+        BootSource::Nand => OFF_QUESTION_NAND,
+        BootSource::Unknown => OFF_QUESTION_UNKNOWN,
+    }
+}
 
 /// The matrices M0..M9 and lists L0..L9 set aside by an exam.
 type HiddenData = ([prisme_ui::data::Matrix; prisme_ui::data::COUNT], [Vec<f64>; prisme_ui::data::COUNT]);
@@ -940,7 +955,7 @@ impl Host {
         self.app.as_ref().map(|a| a.name())
     }
 
-    /// Shift+On's question ([`OFF_QUESTION`]) is on screen.
+    /// Shift+On's question ([`off_question`]) is on screen.
     pub fn off_asked(&self) -> bool {
         self.off_ask
     }
@@ -948,7 +963,7 @@ impl Host {
     /// An event while Shift+On's question is on screen: Enter, the OK soft key or Shift+On
     /// again turns the calculator off; Esc, On or the cancel soft key keeps it on; anything
     /// else waits. Allowed during an exam, as on HP OS: the power-off ends Pr1sme and the exam
-    /// with it (nothing of it survives: Pr1sme and its files are in RAM).
+    /// with it (nothing of it survives: exam mode and the files are in RAM, whatever the boot).
     fn off_event(&mut self, ev: Event) -> HostAction {
         let yes = match ev {
             Event::Key { key: Key::Enter, pressed: true } => true,
@@ -1178,7 +1193,7 @@ impl Host {
     /// Shift+On's question: a framed box over the screen, and the cancel and OK soft keys.
     fn draw_off_question(&self, fb: &mut Framebuffer) {
         let t = self.sys.theme;
-        let lines = prisme_ui::font::wrap(OFF_QUESTION, WIDTH as i32 - 36);
+        let lines = prisme_ui::font::wrap(off_question(self.sys.boot), WIDTH as i32 - 36);
         let row = prisme_ui::font::LROW;
         let h = lines.len() as i32 * row + 2 * row + 12;
         let y = (HEIGHT as i32 - prisme_ui::SOFT_H - h) / 2;
@@ -1226,6 +1241,12 @@ impl Host {
             // then; this guards against any other app asking.
             AppAction::RestartToHpOs if self.sys.exam => {
                 self.log.push("restart to HP OS refused: exam mode is on".into());
+                HostAction::Redraw
+            }
+            // Started from the NAND: HP's firmware was erased to install Pr1sme, there is no HP
+            // OS to restart into. Settings does not offer it then; this guards any other app.
+            AppAction::RestartToHpOs if self.sys.boot == BootSource::Nand => {
+                self.log.push("restart to HP OS refused: Pr1sme is installed in the NAND, HP OS is erased".into());
                 HostAction::Redraw
             }
             AppAction::RestartToHpOs => {
@@ -1508,7 +1529,7 @@ pub fn run_with_fs<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs
 
 /// [`run_with_fs`], giving `log` the host's log lines (exam mode and your files).
 pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs, log: &mut dyn FnMut(&str)) -> Ended {
-    let mut host = Host::with_fs(System { theme, ..System::default() }, fs);
+    let mut host = Host::with_fs(System { theme, boot: p.boot_source(), ..System::default() }, fs);
     host.set_terminal(p.terminal());
     let mut dirty = true;
     let mut shown_minute = None;

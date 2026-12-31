@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use prisme_hal::headless::{read_png_rgb, write_png, Headless};
-use prisme_hal::{Battery, Clock, Event, Framebuffer, Key, TouchPhase};
+use prisme_hal::{Battery, BootSource, Clock, Event, Framebuffer, Key, TouchPhase};
 use prisme_launcher::{run, Action, AppId, Ended, Host, HostAction, Launcher, Theme, DARK, LIGHT};
 use prisme_ui::{Angle, Entry, System};
 
@@ -305,6 +305,7 @@ fn run_loop_suspends_with_backlight_off_and_on() {
 #[test]
 fn shift_on_asks_before_turning_the_calculator_off() {
     let mut h = host(LIGHT);
+    h.sys.boot = BootSource::Ram;
     h.handle(key(Key::D2)); // Calc
     h.take_log();
     h.handle(key(Key::Shift));
@@ -342,6 +343,53 @@ fn shift_on_asks_before_turning_the_calculator_off() {
     assert!(h.take_log().iter().all(|l| l == "off: power-off requested"));
     // Plain On is still the screen off.
     assert_eq!(h.handle(key(Key::On)), HostAction::Suspend);
+}
+
+/// What Off loses and what the next On starts depend on the boot: after a NAND boot the next On
+/// starts Pr1sme again (HP OS is erased), after a RAM boot what the NAND holds. Every boot says
+/// the files are lost (no NAND storage yet). Each question fits its box, above the soft keys.
+#[test]
+fn the_off_question_follows_the_boot_source() {
+    use prisme_launcher::{off_question, OFF_QUESTION_NAND, OFF_QUESTION_RAM, OFF_QUESTION_UNKNOWN};
+    assert_eq!(off_question(BootSource::Ram), OFF_QUESTION_RAM);
+    assert_eq!(off_question(BootSource::Nand), OFF_QUESTION_NAND);
+    assert_eq!(off_question(BootSource::Unknown), OFF_QUESTION_UNKNOWN);
+    assert!(OFF_QUESTION_NAND.contains("lost") && OFF_QUESTION_NAND.contains("starts Pr1sme again"));
+    assert!(!OFF_QUESTION_NAND.contains("HP OS"), "HP OS is erased after a NAND install");
+    assert!(OFF_QUESTION_RAM.contains("lost") && OFF_QUESTION_RAM.contains("HP OS, if still there"));
+    assert!(OFF_QUESTION_UNKNOWN.contains("lost") && !OFF_QUESTION_UNKNOWN.contains("HP OS"));
+    for boot in [BootSource::Ram, BootSource::Nand, BootSource::Unknown] {
+        let lines = prisme_ui::font::wrap(off_question(boot), 320 - 36);
+        assert!(lines.len() <= 3, "{boot:?}: short, three lines at most: {lines:?}");
+        assert!(lines.iter().all(|l| prisme_ui::font::width(l) <= 320 - 36), "{boot:?}: {lines:?}");
+    }
+    let mut h = host(LIGHT);
+    h.sys.boot = BootSource::Nand;
+    h.handle(key(Key::D2)); // Calc
+    h.handle(key(Key::Shift));
+    assert_eq!(h.handle(key(Key::On)), HostAction::Redraw);
+    assert!(h.off_asked());
+    golden(&h, "off-question-nand.png");
+    assert_eq!(h.handle(key(Key::Enter)), HostAction::PowerOff, "Off works the same after a NAND boot");
+}
+
+/// The run loop takes the boot source from the platform: after a NAND boot, Settings > System
+/// has no Restart to HP OS, so the keys that chose it on a RAM boot reach USB loading mode.
+#[test]
+fn run_loop_takes_the_boot_source_from_the_platform() {
+    let keys = [Key::D8, Key::D3, Key::Down, Key::Down, Key::Enter, Key::Enter];
+    let mut p = Headless::new();
+    p.boot = BootSource::Ram;
+    for k in keys {
+        p.tap_key(k);
+    }
+    assert_eq!(run(&mut p, LIGHT), Ended::RestartToHpOs);
+    let mut p = Headless::new();
+    p.boot = BootSource::Nand;
+    for k in keys {
+        p.tap_key(k);
+    }
+    assert_eq!(run(&mut p, LIGHT), Ended::RestartToUsbLoading, "the HP OS row is information");
 }
 
 /// HP OS turns off during an exam; so does Pr1sme: the power-off ends Pr1sme and the exam with
@@ -1235,6 +1283,43 @@ fn the_host_refuses_a_restart_during_an_exam() {
     h.sys.exam = false;
     h.tick();
     assert_eq!(h.handle(key(Key::D1)), HostAction::RestartToHpOs, "allowed once the exam is over");
+}
+
+/// After a NAND boot there is no HP OS: Settings says so on the row, and the host refuses an
+/// app that asks anyway (logged); Restart Pr1sme still works.
+#[test]
+fn restart_to_hp_os_is_refused_after_a_nand_boot() {
+    struct Restarter;
+    impl prisme_ui::App for Restarter {
+        fn name(&self) -> &str {
+            "Restarter"
+        }
+        fn softkeys(&self, _: &System) -> [&str; 6] {
+            [""; 6]
+        }
+        fn handle(&mut self, _: Event, _: &mut System) -> prisme_ui::AppAction {
+            prisme_ui::AppAction::RestartToHpOs
+        }
+        fn softkey(&mut self, _: usize, _: &mut System) -> prisme_ui::AppAction {
+            prisme_ui::AppAction::None
+        }
+        fn draw(&self, _: &mut Framebuffer, _: &System) {}
+    }
+    let mut h = host(LIGHT);
+    h.sys.boot = BootSource::Nand;
+    prisme_row(&mut h);
+    golden(&h, "settings-restart-nand.png");
+    h.handle(key(Key::Down)); // past the HP OS row: USB loading mode
+    h.handle(key(Key::Enter));
+    assert_eq!(h.handle(key(Key::Esc)), HostAction::Redraw);
+    assert!(!h.restart_requested());
+    let mut h = host(LIGHT);
+    h.sys.boot = BootSource::Nand;
+    h.take_log();
+    h.open_app(Box::new(Restarter));
+    assert_eq!(h.handle(key(Key::D1)), HostAction::Redraw);
+    assert!(!h.restart_requested());
+    assert!(h.take_log().iter().any(|l| l.contains("restart to HP OS refused") && l.contains("NAND")), "logged");
 }
 
 #[test]

@@ -102,7 +102,13 @@ pr1sme --log-forward [--console DEV] [LOG]
   boot ROM comes back in Serial Download mode (USB `15a2:0080`) for the next RAM boot. The reboot goes
   through the i.MX watchdog's restart handler (`CONFIG_IMX2_WDT`, `wdog1`): the chip resets and
   its boot ROM starts HP OS from the NAND, unless the BOOT_MODE1 pad is still shorted (then the
-  ROM's USB loading mode). The launcher refuses all three restarts during exam mode.
+  ROM's USB loading mode). The launcher refuses all three restarts during exam mode, and the
+  restart to HP OS after a NAND boot (HP's firmware is erased then; Settings shows "HP OS erased").
+- Boot source (`Platform::boot_source`): U-Boot's kernel command line says where Pr1sme was
+  started from. `PRISME_BOOT=nand` (added by `pr1sme_nand`, the NAND boot after the loader's menu):
+  **NAND**; `PRISME_BOARD=g2` without it: **RAM** boot; neither (QEMU): unknown. The kernel passes
+  both to init as variables; `pr1sme` also reads `/proc/cmdline` when they are missing, and logs
+  `boot source: …` at start. Off's question and Settings > System follow it.
 - Python: the apps start `$PRISME_PYTHON`, else `micropython`, else `python3`, from `PATH`.
   With files on disk, scripts start in `$PRISME_ROOT/home/user` and see it as `/home/user`
   (`docs/PYTHON.md`), and nothing else: the interpreter runs under **Landlock** (granted: the
@@ -274,15 +280,17 @@ Also accepted from any keyboard: `KEY_KPENTER` (Enter), `KEY_HELP` (Help), `KEY_
 - Clock: local time from the system clock and `TZ`/`/etc/localtime`. `millis` (timers,
   animations): `CLOCK_MONOTONIC` since `pr1sme` started.
 - **On and Off**, as on HP OS: **On** turns the screen off (`PRISME_OFF`; any key or On wakes
-  it) or stops a running script; **Shift+On** asks *"Turn the calculator off? Pr1sme runs from
-  RAM: it and its files are lost, and the next On starts HP OS."* (Enter, OK or Shift+On again:
-  off; Esc, On or cancel: stay on). Off syncs the files and runs `PRISME_POWEROFF_CMD`,
+  it) or stops a running script; **Shift+On** asks, after a RAM boot, *"Turn the calculator off?
+  Pr1sme runs from RAM: it and its files are lost; the next On starts the NAND's system (HP OS, if
+  still there)."*, after a NAND boot *"Turn the calculator off? Your files are in RAM only and are
+  lost; the next On starts Pr1sme again."* (`off_question`; Enter, OK or Shift+On again: off;
+  Esc, On or cancel: stay on). Off syncs the files and runs `PRISME_POWEROFF_CMD`,
   `/usr/sbin/pr1sme-poweroff`:
 
   | Case | What happens |
   |---|---|
-  | a power-off driver is bound (`/sys/bus/platform/drivers/syscon-poweroff`: the G2's and QEMU's SNVS power-off) | `poweroff -f`: the kernel stops the devices and sets `SNVS_LPCR` DP_EN\|TOP, the SNVS drops PMIC_ON_REQ and the PMIC turns off. Pressing On later starts HP OS (Pr1sme was in RAM) |
-  | the power stayed on `PRISME_OFF_WAIT` s (5) later | logged (console, `dmesg`), then `reboot -h`: the kernel had already stopped the display and the USB port, so HP OS is started; it turns itself off when idle |
+  | a power-off driver is bound (`/sys/bus/platform/drivers/syscon-poweroff`: the G2's and QEMU's SNVS power-off) | `poweroff -f`: the kernel stops the devices and sets `SNVS_LPCR` DP_EN\|TOP, the SNVS drops PMIC_ON_REQ and the PMIC turns off. Pressing On later starts what the NAND holds: HP OS, or Pr1sme when installed there (its files are lost either way: they live in RAM) |
+  | the power stayed on `PRISME_OFF_WAIT` s (5) later | logged (console, `dmesg`), then `reboot -h`: the kernel had already stopped the display and the USB port, so the NAND's system is started (HP OS turns itself off when idle) |
   | no power-off driver | exit 3, nothing stopped: `pr1sme` logs `off: … still on` and turns the screen off as On does; a key wakes it |
 
   Off is allowed during an exam, as on HP OS: the power-off ends Pr1sme and the exam with it.
