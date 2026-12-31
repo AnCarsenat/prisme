@@ -83,6 +83,12 @@ about 30 seconds. Disk: 316 MB of sources, 3.3 GB of build output (`~/.cache/pri
 - Settings come from the environment; kernel command-line `NAME=value` words reach pr1sme
   through init (`run-qemu.sh` passes `PRISME_IDLE_OFF=0`). See
   [`payloads/linux-calc/README.md`](../../payloads/linux-calc/README.md).
+- The NAND kits (`g2-backup`, `g2-restore`, `g2-install`, `g2-hprestore`, `g2-osinstall`) never
+  power off on idle: their `/etc/default/pr1sme-kit` (read by `pr1sme-session` last) sets
+  `PRISME_IDLE_OFF=0`, and their `/etc/inittab` creates the idle inhibit file
+  `/run/pr1sme-idle-inhibit`. A long NAND job is driven from the computer and nobody presses a
+  key meanwhile; `tools/g2/check` refuses a NAND kit without both. The RAM-boot kit (`g2`) keeps
+  its 15-minute idle power-off.
 
 ### What works in QEMU
 

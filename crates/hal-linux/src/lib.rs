@@ -12,7 +12,7 @@
 //! | clock | `localtime_r` (`TZ`, else `/etc/localtime`) |
 //! | millis | `CLOCK_MONOTONIC` (through `std::time::Instant`), from the backend's creation |
 //! | off | blank and wait for a key, or suspend to RAM (`/sys/power/state`), opt-in |
-//! | idle | after N idle minutes, a command (`pr1sme-poweroff`): a RAM-booted G2 must not drain its cell |
+//! | idle | after N idle minutes, a command (`pr1sme-poweroff`): a RAM-booted G2 must not drain its cell; held while an inhibit file exists (a NAND kit's long job) |
 //! | power-off | Off (Shift+On): `sync`, then `pr1sme-poweroff` (the kernel's power-off); the screen off if it returns |
 //! | terminal | a login shell on a pseudo-terminal (`openpty`, [`pty`]), for the Shell app, once [`Device::enable_terminal`] |
 //!
@@ -72,6 +72,10 @@ pub fn write_line(w: &mut impl std::io::Write, line: &str) {
 /// without one, so the caller blanks the screen instead; never returns 0.
 pub const POWEROFF_CMD: &str = "pr1sme-poweroff";
 
+/// The default idle inhibit file ([`Config::idle_inhibit`]): in `/run` (a tmpfs), so a reboot
+/// clears it. The NAND kits' `/etc/inittab` creates it; `tools/g2/check` refuses a kit without.
+pub const IDLE_INHIBIT: &str = "/run/pr1sme-idle-inhibit";
+
 /// What "off" (the On key, ADR-0003) does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OffMode {
@@ -96,6 +100,10 @@ pub struct Config {
     /// Idle time before [`Config::idle_cmd`] runs; `None`: never.
     pub idle_off: Option<Duration>,
     pub idle_cmd: String,
+    /// While this file exists the idle command never runs: the timer starts over instead. The
+    /// NAND kits (install, restore, backup) create it at boot: their long jobs are driven from
+    /// the computer and nobody presses a key on the calculator meanwhile. `None`: no inhibit.
+    pub idle_inhibit: Option<PathBuf>,
     /// Off (Shift+On, confirmed): run with `/bin/sh -c` after a `sync`; it does not return when
     /// the power goes. If it does, the screen goes off instead ([`Platform::power_off`]).
     pub poweroff_cmd: String,
@@ -131,6 +139,7 @@ impl Config {
     /// | `PRISME_OFF` | `blank` | `blank` or `mem` (suspend to RAM) |
     /// | `PRISME_IDLE_OFF` | `15` | idle minutes before `PRISME_IDLE_OFF_CMD`; `0`: never |
     /// | `PRISME_IDLE_OFF_CMD` | `pr1sme-poweroff` | run with `/bin/sh -c` |
+    /// | `PRISME_IDLE_INHIBIT` | [`IDLE_INHIBIT`] | no idle power-off while this file exists; `none`: no inhibit |
     /// | `PRISME_POWEROFF_CMD` | `pr1sme-poweroff` | Off (Shift+On), run with `/bin/sh -c` |
     /// | `PRISME_TRACE` | — | `1`: log each frame's timings (also toggled by SIGUSR1) |
     pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Config {
@@ -154,8 +163,14 @@ impl Config {
                 curve: get("PRISME_BATTERY_CURVE").and_then(|s| Curve::parse(&s)),
             },
             off: if get("PRISME_OFF").as_deref() == Some("mem") { OffMode::Mem } else { OffMode::Blank },
-            idle_off: (minutes > 0.0).then(|| Duration::from_secs_f32(minutes * 60.0)),
+            // Not a positive, finite number of seconds (0, negative, NaN, inf): never.
+            idle_off: Duration::try_from_secs_f32(minutes * 60.0).ok().filter(|d| !d.is_zero()),
             idle_cmd: get("PRISME_IDLE_OFF_CMD").unwrap_or_else(|| POWEROFF_CMD.into()),
+            idle_inhibit: match get("PRISME_IDLE_INHIBIT").as_deref() {
+                Some("none") | Some("") => None,
+                Some(p) => Some(PathBuf::from(p)),
+                None => Some(PathBuf::from(IDLE_INHIBIT)),
+            },
             poweroff_cmd: get("PRISME_POWEROFF_CMD").unwrap_or_else(|| POWEROFF_CMD.into()),
             trace: get("PRISME_TRACE").is_some_and(|v| !matches!(v.trim(), "" | "0" | "off")),
         }
@@ -190,12 +205,37 @@ impl Idle {
         self.fired = true;
     }
 
+    /// [`Idle::due`], then [`Idle::fire`]; but when `inhibited()` (asked only when due) the
+    /// period starts over instead, as after input: a hold that ends gives a full idle period.
+    pub fn check(&mut self, now: Instant, inhibited: impl FnOnce() -> bool) -> IdleCheck {
+        if !self.due(now) {
+            return IdleCheck::Wait;
+        }
+        if inhibited() {
+            self.since = now;
+            return IdleCheck::Held;
+        }
+        self.fire();
+        IdleCheck::Fire
+    }
+
     /// Milliseconds until [`Idle::due`], to bound a wait; `None` when it will not fire.
     pub fn remaining_ms(&self, now: Instant) -> Option<u32> {
         let l = self.limit.filter(|_| !self.fired)?;
         let left = l.saturating_sub(now.duration_since(self.since));
         Some(left.as_millis().min(u32::MAX as u128) as u32)
     }
+}
+
+/// What [`Idle::check`] decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdleCheck {
+    /// Not idle long enough (or already fired this period, or no limit).
+    Wait,
+    /// Idle long enough, but the inhibit holds it: the period started over.
+    Held,
+    /// Run the idle command now.
+    Fire,
 }
 
 /// The earlier of two optional times.
@@ -479,10 +519,18 @@ mod device {
         }
 
         fn check_idle(&mut self) {
-            if !self.idle.due(Instant::now()) {
-                return;
+            let inhibit = self.cfg.idle_inhibit.as_deref();
+            match self.idle.check(Instant::now(), || inhibit.is_some_and(|p| p.exists())) {
+                IdleCheck::Wait => return,
+                IdleCheck::Held => {
+                    log!(
+                        "idle: power-off held ({} exists)",
+                        inhibit.map(|p| p.display().to_string()).unwrap_or_default()
+                    );
+                    return;
+                }
+                IdleCheck::Fire => {}
             }
-            self.idle.fire();
             log!("idle: running {:?}", self.cfg.idle_cmd);
             self.write_backlight(0);
             self.idle_blanked = true;
@@ -687,6 +735,7 @@ mod tests {
         assert_eq!(c.idle_off, Some(Duration::from_secs(15 * 60)));
         assert_eq!(c.idle_cmd, "pr1sme-poweroff", "the image's power-off: the kernel's, or the screen off");
         assert_eq!(c.poweroff_cmd, "pr1sme-poweroff");
+        assert_eq!(c.idle_inhibit, Some(PathBuf::from("/run/pr1sme-idle-inhibit")));
         assert!(!c.battery.off);
     }
 
@@ -717,6 +766,54 @@ mod tests {
         assert_eq!(c.poweroff_cmd, "echo off");
         let half = Config::from_vars(|k| (k == "PRISME_IDLE_OFF").then(|| "0.5".into()));
         assert_eq!(half.idle_off, Some(Duration::from_secs(30)));
+        assert_eq!(c.idle_inhibit, Some(PathBuf::from(IDLE_INHIBIT)));
+        for v in ["none", ""] {
+            let c = Config::from_vars(|k| (k == "PRISME_IDLE_INHIBIT").then(|| v.into()));
+            assert_eq!(c.idle_inhibit, None, "{v:?}");
+        }
+        let c = Config::from_vars(|k| (k == "PRISME_IDLE_INHIBIT").then(|| "/tmp/hold".into()));
+        assert_eq!(c.idle_inhibit, Some(PathBuf::from("/tmp/hold")));
+    }
+
+    /// 0 and anything that is not a positive, finite time: no idle power-off, and no panic
+    /// (`Duration::from_secs_f32` panics on infinity); unparsable: the default.
+    #[test]
+    fn idle_minutes_that_mean_never() {
+        let idle = |v: &str| Config::from_vars(|k| (k == "PRISME_IDLE_OFF").then(|| v.into())).idle_off;
+        for v in ["0", " 0 ", "0.0", "-5", "NaN", "inf", "-inf", "1e40"] {
+            assert_eq!(idle(v), None, "{v:?}");
+        }
+        assert_eq!(idle("junk"), Some(Duration::from_secs(15 * 60)));
+        assert_eq!(idle("1"), Some(Duration::from_secs(60)));
+    }
+
+    /// A NAND kit's long job: the inhibit holds the power-off for as long as it exists, and the
+    /// file is looked at only when the timer is due; once it goes, a full period, then off.
+    #[test]
+    fn idle_inhibit_holds_the_power_off() {
+        let s = Duration::from_secs;
+        let t0 = Instant::now();
+        let mut idle = Idle::new(Some(s(60)), t0);
+        let asked = std::cell::Cell::new(0);
+        let held = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+        assert_eq!(idle.check(t0 + s(59), held), IdleCheck::Wait);
+        assert_eq!(asked.get(), 0, "not due: the file is not looked at");
+        for k in 1..=100 {
+            // An hour and a half of writing, checked every minute: never off.
+            assert_eq!(idle.check(t0 + s(60 * k), held), IdleCheck::Held, "minute {k}");
+        }
+        assert_eq!(asked.get(), 100);
+        assert_eq!(idle.remaining_ms(t0 + s(6000)), Some(60_000), "held: a new period");
+        // The job is over (file gone): off after a full idle period, once.
+        assert_eq!(idle.check(t0 + s(6059), || false), IdleCheck::Wait);
+        assert_eq!(idle.check(t0 + s(6060), || false), IdleCheck::Fire);
+        assert_eq!(idle.check(t0 + s(6200), || false), IdleCheck::Wait, "once per period");
+        // No limit: never, whatever the inhibit.
+        let mut never = Idle::new(None, t0);
+        assert_eq!(never.check(t0 + s(1 << 20), || false), IdleCheck::Wait);
     }
 
     #[test]
