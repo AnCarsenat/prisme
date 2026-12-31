@@ -51,6 +51,21 @@ and **3** USB loading mode (the ROM's serial downloader, as 2 at RESET), **4** P
 (`SNVS_LPCR` DP_EN | TOP); Up/Down/Enter too. The 4a paths (no key, 1, 2, other keys) are
 unchanged. The golden picture: [`tests/golden/menu.png`](tests/golden/menu.png).
 
+**The menu's hand-over and speed** (2026-12-31, the first NAND boot of Pr1sme: a white screen,
+2 min 40 s to Linux). Every way out of the menu (U-Boot, "HP once", the USB loading mode, a CPU
+exception, a panic) hands the display back first (`display::handover`, `hw::display_release`):
+backlight off, the panel to standby with the kernel driver's disable sequence, the LCDIF stopped
+and in its soft reset, the pixel clock's dividers, VIDEO_DIV and PLL5, PWM7, the pads and the GPIO
+directions as `hw::display_save` found them at the menu's start: Linux then starts from the state
+a RAM boot leaves. The menu runs with the MMU (a flat map: DRAM write-back, the framebuffer's
+section non-cacheable, the on-chip RAM non-cacheable, the rest device memory, `firmware/src/mmu.rs`)
+and the caches on; the NAND reader's DMA buffers are cleaned/invalidated around each page
+(`gpmi::Regs::dma_reads`/`dma_writes`, `hw::CachedHw`); before U-Boot the MMU and the data
+cache go off and the whole cache is cleaned by set/way with no memory access in between. The
+first stage is unchanged (the same image bytes). The load's timing goes to the trail
+(`trail::time`: the ARM clock, the load and its SHA-256 in ms, the menu's run; `read-crumbs.sh
+--trail` names them).
+
 Tests: `cargo test -p prisme-g2-loader` (with the menu's golden images, `UPDATE_GOLDEN=1` to
 redraw); `tools/g2/install/tests/qemu-loader-test.sh` (the firmware
 on QEMU mcimx6ul-evk: HP's start across a bad block, every key, every fallback, the production

@@ -29,6 +29,7 @@ mod cpu;
 // half is the first stage's, and the test build replaces the KPP with a QEMU stand-in.
 #[allow(dead_code)]
 mod hw;
+mod mmu;
 #[cfg(feature = "qemu-test")]
 #[allow(dead_code)]
 mod qemu;
@@ -86,16 +87,25 @@ global_asm!(
 );
 
 // menu_jump(entry): U-Boot's entry in the ROM's CPU state, as the first stage's p1ld_jump: IRQ/FIQ
-// masked, SVC (the menu runs in it), MMU and data cache off (never turned on), instruction cache
-// and branch predictor invalidated (U-Boot was just written to DRAM), r0-r3 zero.
+// masked, SVC (the menu runs in it), the MMU and the data cache turned off, then the whole data
+// cache cleaned and invalidated by set/way (mmu.rs: registers only, no memory access once the
+// cache is off, so no stale line can be written back later), the instruction cache, branch
+// predictor and TLBs invalidated (U-Boot was just written to DRAM), r0-r3 zero.
 global_asm!(
     ".section .text.menu_jump",
     ".global menu_jump",
     "menu_jump:",
-    "    mov   r4, r0",
+    "    mov   r6, r0",
     "    cpsid if",
+    "    mrc   p15, 0, r0, c1, c0, 0",
+    "    bic   r0, r0, #(1 << 0)", // M
+    "    bic   r0, r0, #(1 << 2)", // C
+    "    mcr   p15, 0, r0, c1, c0, 0",
+    "    isb",
+    "    mov   r12, #1", // clean and invalidate
+    "    bl    menu_dcache_setway",
     "    mov   r0, #0",
-    "    dsb",
+    "    mcr   p15, 0, r0, c8, c7, 0", // TLBIALL
     "    mcr   p15, 0, r0, c7, c5, 0", // ICIALLU
     "    mcr   p15, 0, r0, c7, c5, 6", // BPIALL
     "    dsb",
@@ -103,8 +113,8 @@ global_asm!(
     "    mov   r1, #0",
     "    mov   r2, #0",
     "    mov   r3, #0",
-    "    bx    r4",
-    "    bx    r4",
+    "    bx    r6",
+    "    bx    r6",
 );
 
 extern "C" {
@@ -124,10 +134,12 @@ fn first_stage_config() -> Result<Config, config::ConfigError> {
     Config::decode(&own[config::OFFSET..config::OFFSET + config::LEN])
 }
 
-/// The loading screen's bar, redrawn when it moves by a pixel or more.
+/// The loading screen's bar, redrawn when it moves by a pixel or more; and the load's timing.
 struct Bar<'a> {
     fb: &'a mut [u32],
     last: u32,
+    /// The load's ticks in all and of SHA-256 (`osimage::Progress::timing`).
+    timing: (u32, u32),
 }
 
 impl osimage::Progress for Bar<'_> {
@@ -138,7 +150,65 @@ impl osimage::Progress for Bar<'_> {
             menu::render_progress(self.fb, done, total);
         }
     }
+    fn now(&mut self) -> u32 {
+        timer::ticks()
+    }
+    fn timing(&mut self, total: u32, hashing: u32) {
+        self.timing = (total, hashing);
+    }
 }
+
+/// The menu's clock: the CPU's cycle counter (PMCCNTR), counting every 64th cycle (a 32-bit count
+/// lasts over ten minutes at 396 MHz). Only CP15 registers: no peripheral.
+mod timer {
+    use prisme_g2_loader::regs;
+    use prisme_g2_loader::trail::{self, time};
+
+    /// Starts the counter from 0 (PMCR: E, C (reset), D (every 64 cycles); PMCNTENSET bit 31).
+    pub fn start() {
+        // SAFETY: the performance monitor's control and enable registers (PL1): no effect on
+        // memory or on any peripheral.
+        unsafe {
+            core::arch::asm!(
+                "mcr p15, 0, {e}, c9, c12, 1",
+                "mcr p15, 0, {c}, c9, c12, 0",
+                "isb",
+                e = in(reg) 1u32 << 31,
+                c = in(reg) 0b1101u32,
+                options(nostack)
+            )
+        };
+    }
+
+    /// The count (ticks of 64 cycles).
+    pub fn ticks() -> u32 {
+        let v: u32;
+        // SAFETY: reads the cycle counter.
+        unsafe { core::arch::asm!("mrc p15, 0, {}, c9, c13, 0", out(reg) v, options(nomem, nostack)) };
+        v
+    }
+
+    /// The ARM clock in MHz as the CCM says (reads only).
+    pub fn mhz() -> u32 {
+        use crate::hw::r32;
+        regs::arm_mhz(r32(regs::ANALOG_PLL_ARM), r32(regs::CCM_CCSR), r32(regs::CCM_CACRR))
+    }
+
+    /// The timing in the trail (`trail::time`): the clock, the load and its hashing, the menu's
+    /// whole run, in milliseconds.
+    pub fn record(load: (u32, u32)) {
+        let mhz = mhz();
+        crate::hw::mark(trail::time_event(time::ARM_MHZ, mhz));
+        crate::hw::mark(trail::time_event(time::LOAD_MS, trail::ms_of(load.0, mhz)));
+        crate::hw::mark(trail::time_event(time::HASH_MS, trail::ms_of(load.1, mhz)));
+        crate::hw::mark(trail::time_event(time::MENU_MS, trail::ms_of(ticks(), mhz)));
+    }
+}
+
+/// The NAND reader's page buffer on a cache line (64 bytes on the Cortex-A7): the DMA writes
+/// `Reader::raw` (its first field), which the menu then invalidates line by line.
+#[repr(C, align(64))]
+struct LineReader(Reader);
 
 /// Reads the region: the header, then every part into DRAM, each checked. U-Boot's entry, or the
 /// breadcrumb's error code (`osimage::OsError::code`; 0x90 no configuration from the first stage,
@@ -146,14 +216,16 @@ impl osimage::Progress for Bar<'_> {
 fn os_load(fb: &mut [u32]) -> Result<u32, u32> {
     let cfg = first_stage_config().map_err(|_| 0x90u32)?;
     let mut nand = platform::nand()?;
-    let Some(mut r) = Reader::new(&cfg) else {
+    let Some(r) = Reader::new(&cfg) else {
         platform::end(&mut nand);
         return Err(0x91);
     };
-    let mut bar = Bar { fb, last: u32::MAX };
-    let res = osimage::find_header(&mut r, &mut nand)
-        .and_then(|h| osimage::load(&h, &mut r, &mut nand, &mut hw::SocBus, &mut bar));
+    let mut r = LineReader(r);
+    let mut bar = Bar { fb, last: u32::MAX, timing: (0, 0) };
+    let res = osimage::find_header(&mut r.0, &mut nand)
+        .and_then(|h| osimage::load(&h, &mut r.0, &mut nand, &mut hw::SocBus, &mut bar));
     platform::end(&mut nand);
+    timer::record(bar.timing);
     res.map_err(osimage::OsError::code)
 }
 
@@ -199,7 +271,7 @@ fn os_boot(fb: &mut [u32]) -> ! {
             hw::crumb(hw::crumb::GPR10_AT_ENTRY, osimage::UBOOT_HANDOVER[0]);
             hw::crumb(hw::crumb::PREVIOUS, osimage::UBOOT_HANDOVER[1]);
             // U-Boot moves itself over the framebuffer: the screen off until Linux drives it.
-            hw::display_off();
+            hw::display_release();
             hw::mark(entry);
             // SAFETY: U-Boot's image just loaded and checked (its SHA-256), its entry inside it
             // (osimage::Header::check).
@@ -216,7 +288,7 @@ fn os_boot(fb: &mut [u32]) -> ! {
             menu::render_failed(fb, core::str::from_utf8(&why).unwrap_or("Pr1sme not loaded"));
             hw::ms(if cfg!(feature = "qemu-test") { 10 } else { 4000 });
             hw::crumb_step(step::USB);
-            hw::display_off();
+            hw::display_release();
             hw::usb_mode()
         }
     }
@@ -227,6 +299,7 @@ extern "C" fn menu_exception() -> ! {
     hw::crumb(hw::crumb::ERROR, 0xE1);
     hw::crumb_step(step::EXCEPTION);
     platform::log("P1LD: menu: CPU exception: USB loading mode\n");
+    hw::display_release();
     hw::usb_mode()
 }
 
@@ -244,10 +317,12 @@ fn wait_release() {
 extern "C" fn menu_main() -> ! {
     // SAFETY: the address of the vector table (32-byte aligned, .balign).
     cpu::set_vbar(unsafe { &menu_vectors as *const u8 as u32 });
-    // V = 0: vectors at VBAR; I = 1: the instruction cache on (invalidated first).
-    // SAFETY: ICIALLU, a cache maintenance operation without side effects on memory.
-    unsafe { core::arch::asm!("mcr p15, 0, {}, c7, c5, 0", "dsb", "isb", in(reg) 0u32, options(nostack)) };
-    cpu::set_sctlr((cpu::sctlr() & !(1 << 13)) | (1 << 12));
+    timer::start();
+    // V = 0: vectors at VBAR; then the flat map, the MMU and the caches on (mmu.rs).
+    cpu::set_sctlr(cpu::sctlr() & !(1 << 13));
+    mmu::on();
+    // The display's registers as found, put back before every way out (hw::display_release).
+    hw::display_save();
     // The first stage's flags (word 0 bits 8..15) kept in the menu's steps.
     hw::crumb_flags(hw::crumb_read(hw::crumb::STEP));
     hw::crumb_step(step::MENU_RUN);
@@ -288,14 +363,14 @@ extern "C" fn menu_main() -> ! {
                     Entry::Hp => {
                         platform::log("P1LD: menu: HP OS (HP once, warm reset)\n");
                         hw::crumb_step(step::HP_ONCE);
-                        hw::display_off();
+                        hw::display_release();
                         hw::hp_once_reset()
                     }
                     Entry::Pr1sme => os_boot(fb),
                     Entry::Usb => {
                         platform::log("P1LD: menu: USB loading mode\n");
                         hw::crumb_step(step::USB);
-                        hw::display_off();
+                        hw::display_release();
                         hw::usb_mode()
                     }
                     Entry::PowerOff => {
@@ -319,17 +394,17 @@ extern "C" fn menu_main() -> ! {
 mod platform {
     use prisme_g2_loader::keys::Matrix;
 
-    use crate::hw::{self, Gpmi};
+    use crate::hw::{self, CachedGpmi};
 
     pub fn log(_: &str) {}
     pub fn keys() -> Matrix {
         crate::hw::keys_now().0
     }
     /// The NAND reader, as the first stage left the controller (it ran after the ROM's NAND boot).
-    pub fn nand() -> Result<Gpmi, u32> {
-        hw::gpmi_begin()
+    pub fn nand() -> Result<CachedGpmi, u32> {
+        hw::gpmi_begin_with(hw::CachedHw)
     }
-    pub fn end(n: &mut Gpmi) {
+    pub fn end(n: &mut CachedGpmi) {
         n.end()
     }
 }
@@ -345,5 +420,6 @@ mod platform {
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     hw::crumb(hw::crumb::ERROR, 0xEF);
+    hw::display_release();
     hw::usb_mode()
 }

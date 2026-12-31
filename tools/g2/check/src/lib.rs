@@ -90,7 +90,8 @@
 //! backup and RAM-boot kits refuse both. Repository tests hold the install tool's MTD code
 //! ([`check_nandinstall_source`]) and the NAND chain-loader's hardware writes
 //! ([`check_loader_source`]; its boot menu's panel and SNVS writes, phase 4b:
-//! [`check_loader_display`]) to their rules.
+//! [`check_loader_display`]) to their rules; U-Boot's board code its one PMIC write, the panel's
+//! LDO1 to 3.3 V ([`check_uboot_pmic`], the owner's exception of 2026-12-31).
 //!
 //! **Every NAND kit** (backup, restore, install, HP restore, Pr1sme install) runs a long job
 //! driven from the computer while nobody touches the calculator, so its root filesystem must turn
@@ -4792,6 +4793,93 @@ pub fn check_loader_layout(link: &str, menu: &str, loader_rs: &str) -> Report {
             "{tag}: the first stage at most 9 NAND pages (one 18 KiB unit of the ROM's NAND load), its memory below \
              0x0090f760 (as 4a's); the boot menu in DRAM below the framebuffer; the RAM-test build refused by the installer"
         ));
+    }
+    r
+}
+
+/// The PF1550 definitions U-Boot's board code must carry: the chip (I2C1, 0x08, device ID 0x7c)
+/// and the only two registers it may write, LDO1_VOLT (0x4c, bits 4..0 = 0x1f: 3.3 V) and
+/// LDO1_CTRL (0x4d, bit 0: enable) (Linux `pf1550.h`, `pf1550-regulator.c`). The owner's exception
+/// (2026-12-31) to "no PMIC write": the panel's supply.
+pub const UBOOT_PMIC_DEFINES: [&str; 9] = [
+    "#define PF1550_I2C_BUS\t\t0",
+    "#define PF1550_ADDR\t\t0x08",
+    "#define PF1550_DEVICE_ID\t0x00",
+    "#define PF1550_ID\t\t0x7c",
+    "#define PF1550_LDO1_VOLT\t0x4c",
+    "#define PF1550_LDO1_CTRL\t0x4d",
+    "#define PF1550_LDO1_VSEL_MASK\t0x1f",
+    "#define PF1550_LDO1_VSEL_3V3\t0x1f",
+    "#define PF1550_LDO1_EN\t\t0x01",
+];
+
+/// Check the U-Boot board patch's I2C writes ([`UBOOT_PMIC_DEFINES`]): exactly one write call
+/// (`dm_i2c_reg_write`), inside `pr1sme_ldo1_set`, which is called only for LDO1_VOLT (to 3.3 V)
+/// and LDO1_CTRL (enable); the chip checked by its device ID first; one chip opened, the PF1550;
+/// no other I2C or PMIC write primitive.
+pub fn check_uboot_pmic(patch: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "U-Boot board code (PMIC)";
+    let raw: Vec<&str> = patch.lines().filter_map(|l| l.strip_prefix('+')).filter(|l| !l.starts_with("++")).collect();
+    for d in UBOOT_PMIC_DEFINES {
+        if !raw.contains(&d) {
+            r.fail(format!("{tag}: `{d}` not found (LDO1 of the PF1550 at 0x08 on I2C1 only)"));
+        }
+    }
+    let code = added_code(patch);
+    let mut current = String::new();
+    let mut writes = 0;
+    let mut calls = Vec::new();
+    for l in &code {
+        for p in ["static int ", "static void ", "int "] {
+            if let Some(name) = l.strip_prefix(p).filter(|n| n.contains('(') && !n.contains('=')) {
+                current = name.split('(').next().unwrap_or("").to_string();
+            }
+        }
+        for prim in [
+            "dm_i2c_write(",
+            "i2c_write(",
+            "dm_i2c_reg_clrset(",
+            "dm_i2c_xfer(",
+            "pmic_reg_write(",
+            "pmic_clrsetbits(",
+            "regulator_",
+        ] {
+            if l.contains(prim) {
+                r.fail(format!("{tag}: `{prim}` in {current}(): only dm_i2c_reg_write in pr1sme_ldo1_set"));
+            }
+        }
+        if l.contains("dm_i2c_reg_write(") {
+            writes += 1;
+            if current != "pr1sme_ldo1_set" {
+                r.fail(format!("{tag}: dm_i2c_reg_write in {current}(): only in pr1sme_ldo1_set"));
+            }
+        }
+        if l.contains("pr1sme_ldo1_set(dev,") {
+            if !l.contains("pr1sme_ldo1_set(dev, PF1550_LDO1_VOLT, PF1550_LDO1_VSEL_MASK,")
+                && !l.contains("pr1sme_ldo1_set(dev, PF1550_LDO1_CTRL, PF1550_LDO1_EN,")
+            {
+                r.fail(format!("{tag}: pr1sme_ldo1_set on another register or field: `{l}`"));
+            }
+            calls.push(*l);
+        }
+        if l.contains("i2c_get_chip") && !l.contains("i2c_get_chip_for_busnum(PF1550_I2C_BUS, PF1550_ADDR, 1, &dev)") {
+            r.fail(format!("{tag}: another I2C chip opened: `{l}`"));
+        }
+    }
+    if writes != 1 {
+        r.fail(format!("{tag}: {writes} dm_i2c_reg_write calls: exactly one, in pr1sme_ldo1_set"));
+    }
+    if calls.len() != 2 {
+        r.fail(format!("{tag}: pr1sme_ldo1_set called {} times: twice (LDO1_VOLT, LDO1_CTRL)", calls.len()));
+    }
+    let id_first = code.iter().position(|l| l.contains("if (id != PF1550_ID)"));
+    let first_set = code.iter().position(|l| l.contains("pr1sme_ldo1_set(dev,"));
+    if !matches!((id_first, first_set), (Some(a), Some(b)) if a < b) {
+        r.fail(format!("{tag}: the device ID (0x7c) is not checked before the first write"));
+    }
+    if r.is_ok() {
+        r.ok(format!("{tag}: one PMIC write path: the PF1550's LDO1 to 3.3 V and on, nothing else"));
     }
     r
 }

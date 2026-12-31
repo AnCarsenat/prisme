@@ -133,6 +133,14 @@ pub trait Regs {
     /// Memory written by the CPU reaches the bus before the DMA starts, and the DMA's writes are
     /// seen after it ends (the firmware: `dsb`).
     fn barrier(&mut self) {}
+    /// Memory the CPU wrote and the DMA is about to read (`len` bytes at `p`: the chain, the
+    /// command bytes) made visible to it: the boot menu, which runs with its data cache on,
+    /// cleans those lines; with the cache off (the first stage) nothing to do.
+    fn dma_reads(&mut self, _p: *const u8, _len: usize) {}
+    /// Memory the DMA writes (the page): before the DMA (`after` false) no dirty line left over
+    /// it that a later eviction would write over the DMA's bytes; after it (`after` true) no
+    /// stale line, so the CPU reads what the DMA wrote. Nothing to do with the cache off.
+    fn dma_writes(&mut self, _p: *const u8, _len: usize, _after: bool) {}
     /// The trail: `v` is what the reader is about to access ([`crate::trail`]).
     fn mark(&mut self, _v: u32) {}
     /// The trail: the last value a wait that gave up read.
@@ -309,6 +317,9 @@ impl<R: Regs> Gpmi<R> {
                 pio: [CTRL0_WORD8 | CTRL0_READ | RAW as u32, 0, 0],
             },
         ];
+        self.regs.dma_reads(self.chain.as_ptr() as *const u8, core::mem::size_of_val(&self.chain));
+        self.regs.dma_reads(self.cmd.as_ptr() as *const u8, core::mem::size_of_val(&self.cmd));
+        self.regs.dma_writes(raw.as_ptr(), RAW, false);
         self.regs.barrier();
         self.regs.wr(W::DmaIrqClr, CH0);
         self.regs.wr(W::DmaErrClr, CH0);
@@ -318,6 +329,7 @@ impl<R: Regs> Gpmi<R> {
         // Done (channel 0's completion) or failed (its error), or neither in time.
         let done = wait(&mut self.regs, regs::APBH_CTRL1, CH0, CH0);
         self.regs.barrier();
+        self.regs.dma_writes(raw.as_ptr(), RAW, true);
         let err = self.regs.rd(regs::APBH_CTRL2) & CH0 != 0;
         if done && !err {
             if !wait(&mut self.regs, regs::GPMI_CTRL0, CTRL0_RUN, 0) {
@@ -408,6 +420,8 @@ mod tests {
         ctrl1: u32,
         eccctrl: u32,
         gate_later: bool,
+        /// The cache maintenance asked for: (what, host address, bytes).
+        cache: Vec<(&'static str, usize, usize)>,
     }
 
     impl Sim {
@@ -430,6 +444,7 @@ mod tests {
                 ctrl1: CTRL1_DEV_RESET | 4,
                 eccctrl: ECCCTRL_ENABLE,
                 gate_later: false,
+                cache: Vec::new(),
             }
         }
 
@@ -577,6 +592,14 @@ mod tests {
             self.marks.push(v);
         }
 
+        fn dma_reads(&mut self, p: *const u8, len: usize) {
+            self.cache.push(("to", p as usize, len));
+        }
+
+        fn dma_writes(&mut self, p: *const u8, len: usize, after: bool) {
+            self.cache.push((if after { "after" } else { "before" }, p as usize, len));
+        }
+
         fn seen(&mut self, v: u32) {
             self.seen.push(v);
         }
@@ -603,6 +626,12 @@ mod tests {
         let p: Vec<u32> = g.regs.pio.iter().map(|w| w[0]).collect();
         assert_eq!(p, [0x0083_0006, 0x0082_0001, 0x0380_0000, 0x0180_0000 | RAW as u32]);
         assert!(g.regs.marks.contains(&(crate::trail::PAGE_TAG | 0x01_2345)));
+        // The cache maintenance around the DMA: the chain and the command bytes cleaned, the
+        // page's buffer before and after.
+        let raw_at = raw.as_ptr() as usize;
+        let kinds: Vec<(&str, usize)> = g.regs.cache.iter().map(|c| (c.0, c.2)).collect();
+        assert_eq!(kinds, [("to", 128), ("to", 8), ("before", RAW), ("after", RAW)]);
+        assert!(g.regs.cache[2..].iter().all(|c| c.1 == raw_at));
         assert!(g.read_raw(64, &mut raw), "a second page: the chain built again");
         g.end();
         assert_ne!(g.regs.ctrl1 & CTRL1_DEV_RESET, 0, "put back as found");
