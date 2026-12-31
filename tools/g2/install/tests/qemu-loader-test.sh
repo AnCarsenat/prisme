@@ -37,12 +37,14 @@ echo "== building the loader (test and production builds), the fake HP and the i
 FWT=${CARGO_TARGET_DIR:-$FW/target}
 FWT_FW=${PRISME_FW_TARGET_DIR:-$FWT-fw}
 (cd "$FW" && CARGO_TARGET_DIR=$FWT_FW cargo build -q --release --locked --features qemu-test) || exit 1
+(cd "$FW" && CARGO_TARGET_DIR=$FWT_FW cargo build -q --profile menu --locked --features qemu-test --bin p1ld-menu) || exit 1
 cp "$FWT_FW/armv7a-none-eabi/release/p1ld" "$D/p1ld-test.elf"
-cp "$FWT_FW/armv7a-none-eabi/release/p1ld-menu" "$D/menu-test.elf"
+cp "$FWT_FW/armv7a-none-eabi/menu/p1ld-menu" "$D/menu-test.elf"
 cp "$FWT_FW/armv7a-none-eabi/release/fake-hp" "$D/fake-hp.elf"
 (cd "$FW" && CARGO_TARGET_DIR=$FWT_FW cargo build -q --release --locked) || exit 1
+(cd "$FW" && CARGO_TARGET_DIR=$FWT_FW cargo build -q --profile menu --locked --bin p1ld-menu) || exit 1
 cp "$FWT_FW/armv7a-none-eabi/release/p1ld" "$D/p1ld-hw.elf"
-cp "$FWT_FW/armv7a-none-eabi/release/p1ld-menu" "$D/menu-hw.elf"
+cp "$FWT_FW/armv7a-none-eabi/menu/p1ld-menu" "$D/menu-hw.elf"
 # The RAM-test build (feature ramtest, what try-loader.sh sends), and the same with the QEMU
 # stand-ins (qemu-test, ramtest): their exception vectors record where (install-design §9.7).
 (cd "$FW" && CARGO_TARGET_DIR=$FWT_FW-rt cargo build -q --release --locked --features ramtest --bin p1ld) || exit 1

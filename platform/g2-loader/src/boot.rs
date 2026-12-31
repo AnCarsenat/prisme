@@ -32,6 +32,11 @@ pub trait Nand {
     fn fault(&self) -> u32 {
         outcome::BUSY
     }
+
+    /// A hint: `page` is the next one the caller will read (the boot menu's load,
+    /// `osimage::load_with`), so a reader may start reading it now ([`crate::gpmi::Ahead`]).
+    /// Nothing by default: every read is then made when asked.
+    fn prefetch(&mut self, _page: u32) {}
 }
 
 /// How far a read of the NAND reader's proof got (the self-test, or a RAM test's proof on HP's
@@ -156,6 +161,37 @@ impl Reader {
             return Err(BootError::Read(page));
         }
         let st = page::decode(&self.layout, &self.bch, &mut self.raw, &mut self.payload, &mut self.meta);
+        if st.usable() {
+            Ok(st)
+        } else {
+            Err(BootError::Uncorrectable(page))
+        }
+    }
+
+    /// [`Reader::read`] for the boot menu's load: the decode by `fast` if given
+    /// ([`page::Fast`]: the same result, faster for a clean page), and `next` passed to the
+    /// NAND's [`Nand::prefetch`] as soon as this page came (before the decode). (Apart from
+    /// `read`, which the first stage uses as RAM-tested.)
+    pub fn read_with<N: Nand>(
+        &mut self,
+        nand: &mut N,
+        page: u32,
+        fast: Option<&page::Fast>,
+        next: Option<u32>,
+    ) -> Result<Status, BootError> {
+        if page >= CHIP_PAGES {
+            return Err(BootError::Range);
+        }
+        if !nand.read_raw(page, &mut self.raw) {
+            return Err(BootError::Read(page));
+        }
+        if let Some(n) = next.filter(|n| *n < CHIP_PAGES) {
+            nand.prefetch(n);
+        }
+        let st = match fast {
+            Some(f) => f.decode(&self.layout, &self.bch, &mut self.raw, &mut self.payload, &mut self.meta),
+            None => page::decode(&self.layout, &self.bch, &mut self.raw, &mut self.payload, &mut self.meta),
+        };
         if st.usable() {
             Ok(st)
         } else {

@@ -155,6 +155,12 @@ pub mod panel {
     /// `g2_panel_disable`: display off, 10 ms, power off, 120 ms (before the loader resets the
     /// chip, so the panel is in standby when HP or the ROM takes over).
     pub const DISABLE: [Step; 4] = [Write(0x30, 0x09), WaitMs(10), Write(0x05, 0x00), WaitMs(120)];
+    /// After [`DISABLE`], at the hand-over: the panel's reset asserted and **left asserted**
+    /// (mainline `panel-ilitek-ili9322`'s power-off: the reset line held), at least the kernel
+    /// driver's 10 ms pulse before anything else runs. The panel then waits for Linux in its
+    /// hardware reset, not in a standby the menu programmed (the intermittent white screen,
+    /// [`super::handover`]).
+    pub const HOLD_RESET: [Step; 2] = [ResetAssert, WaitMs(10)];
 
     /// The three bus lines (GPIO4_IO21 SCK, GPIO4_IO22 CS active low, GPIO4_IO23 MOSI) and the
     /// bus's half period (100 kHz or slower).
@@ -386,9 +392,27 @@ pub mod gpio {
 ///    54 MHz, not the menu's 216 MHz);
 /// 5. the pads (the LCD, the panel's bus and reset, the backlight's), the LCD_HSYNC input select,
 ///    PWM7's period and sample, and the five GPIO lines' directions as found, the backlight's and
-///    the reset's levels too; the panel bus's levels stay at its idle (clock high, not selected,
-///    data low: only the bus's own functions drive GPIO4, `tools/g2/check`), harmless once the
-///    lines are inputs again.
+///    the backlight's level too; the panel bus's levels stay at its idle (clock high, not
+///    selected, data low: only the bus's own functions drive GPIO4, `tools/g2/check`), harmless
+///    once the lines are inputs again;
+/// 6. **except the panel's reset line**: after the disable the reset is asserted
+///    ([`panel::HOLD_RESET`]) and stays so: its pad stays GPIO3_IO04 (as the device tree's), the
+///    line an output, low. The kernel driver releases it when it probes and pulses it again in
+///    its prepare.
+///
+/// **Why the reset is held** (the intermittent white screen after #113: twice the loading bar,
+/// then white while Linux ran, its panel driver probed and its clocks right, and minutes later
+/// the picture on its own with no new panel set-up). The difference from a RAM boot, which never
+/// showed it: the menu had powered the panel's charge pumps up and then put it in standby
+/// (`g2_panel_disable`: power 0x00) seconds before Linux's prepare, and handed its reset line
+/// back floating (an input, as found). The ILI9322's standby keeps its analog state; a start
+/// from it (a reset pulse of 10 ms, then the power-on 0xef within ~250 ms) is not the start from
+/// a long reset that every working boot had, and a picture that came back minutes later with no
+/// register written fits an analog level that took that long to settle. Holding the controller
+/// in its hardware reset from the menu's exit to Linux (U-Boot and the kernel's start: several
+/// seconds), as mainline's ILI9322 driver does when it powers the panel off, gives Linux's
+/// prepare the same start as a power-on. Confidence: medium (the panel's data sheet is not
+/// available; no other hand-over state differs from a RAM boot's).
 ///
 /// Pure logic over [`Hw`]: the firmware maps [`W`] to its register list (`hw.rs`), the host tests
 /// run it against a simulated register file.
@@ -464,9 +488,9 @@ pub mod handover {
 
     /// The GPIO lines the display uses: (data register if its levels are put back, direction
     /// register, the bank's address, the bits).
-    const LINES: [(Option<W>, W, u32, u32); 3] = [
+    /// (The panel's reset line is not one of them: held asserted, the module's notes, 6.)
+    const LINES: [(Option<W>, W, u32, u32); 2] = [
         (Some(W::Gpio2Dr), W::Gpio2Gdir, gpio::GPIO2, 1 << gpio::BACKLIGHT_EN.1),
-        (Some(W::Gpio3Dr), W::Gpio3Gdir, gpio::GPIO3, 1 << gpio::PANEL_RESET.1),
         (None, W::Gpio4Gdir, gpio::GPIO4, (1 << gpio::SPI_SCK.1) | (1 << gpio::SPI_CS.1) | (1 << gpio::SPI_MOSI.1)),
     ];
 
@@ -489,7 +513,7 @@ pub mod handover {
         pub pwm_pad: (u32, u32),
         pub daisy: u32,
         /// (data, direction) of each GPIO bank's display lines (only those bits).
-        pub lines: [(u32, u32); 3],
+        pub lines: [(u32, u32); 2],
         /// PWM7's control, sample, period.
         pub pwm: [u32; 3],
     }
@@ -501,7 +525,7 @@ pub mod handover {
         for (i, p) in PADS.iter().enumerate() {
             pads[i] = (h.rd(regs::IOMUXC + p.0), h.rd(regs::IOMUXC + p.1));
         }
-        let mut lines = [(0, 0); 3];
+        let mut lines = [(0, 0); 2];
         for (k, &(_, _, base, bits)) in LINES.iter().enumerate() {
             lines[k] = (h.rd(base + gpio::DR) & bits, h.rd(base + gpio::GDIR) & bits);
         }
@@ -535,8 +559,10 @@ pub mod handover {
         let v = h.rd(gpio::GPIO2 + gpio::DR);
         h.wr(W::Gpio2Dr, v & !(1 << gpio::BACKLIGHT_EN.1));
         h.wr(W::Pwm7Cr, 0);
-        // 2. The panel to standby (display off, power off), its bus still set up.
+        // 2. The panel to standby (display off, power off), its bus still set up; then held in
+        //    its hardware reset (6.).
         h.panel(&panel::DISABLE);
+        h.panel(&panel::HOLD_RESET);
         // 3. The LCDIF stopped, then in its soft reset (its clock gated by it): the reset state.
         h.wr(W::Lcdif(lcdif::CTRL + lcdif::CLR), lcdif::CTRL_RUN);
         let _ = (0..TIMEOUT).any(|_| h.rd(lcdif::BASE + lcdif::CTRL) & lcdif::CTRL_RUN == 0);
@@ -561,6 +587,10 @@ pub mod handover {
         h.wr(W::PwmPadMux, s.pwm_pad.0);
         h.wr(W::PwmPadCtl, s.pwm_pad.1);
         for (i, p) in s.pads.iter().enumerate() {
+            // 6. The reset's pad stays the menu's (GPIO3_IO04, as the device tree).
+            if i == RESET_PAD {
+                continue;
+            }
             h.wr(W::PadMux(i), p.0);
             h.wr(W::PadCtl(i), p.1);
         }
@@ -574,6 +604,10 @@ pub mod handover {
             h.wr(gdir, (v & !bits) | s.lines[k].1);
         }
     }
+
+    /// The index of the panel's reset pad (LCD_RESET) in [`PADS`].
+    pub const RESET_PAD: usize = 12;
+    const _: () = assert!(PADS[RESET_PAD].0 == 0x0114 && PADS[RESET_PAD].2 == 5);
 }
 
 #[cfg(test)]
@@ -639,10 +673,17 @@ mod tests {
     /// The sequences write only allowed registers, with the kernel driver's defaults.
     #[test]
     fn the_sequences() {
-        for s in [&panel::PREPARE[..], &panel::ENABLE[..], &panel::DISABLE[..]] {
+        for s in [&panel::PREPARE[..], &panel::ENABLE[..], &panel::DISABLE[..], &panel::HOLD_RESET[..]] {
             assert!(panel::sequence_allowed(s));
         }
         let p = patch("linux/patches");
+        // The reset the hand-over holds (HOLD_RESET) is the driver's to release: it takes the line
+        // at probe (released) and pulses it again at every prepare, before any register write.
+        assert!(p.contains("g2->reset = devm_gpiod_get(dev, \"reset\", GPIOD_OUT_LOW);"));
+        let prep = &p[p.find("static int g2_panel_prepare(").unwrap()..];
+        let pulse = prep.find("gpiod_set_value_cansleep(g2->reset, 1);").unwrap();
+        assert!(pulse < prep.find("gpiod_set_value_cansleep(g2->reset, 0);").unwrap());
+        assert!(pulse < prep.find("g2_panel_setup(g2)").unwrap());
         // The driver's default gamma, VCOM, contrast and brightness, and the on/off values.
         assert!(p.contains("static int gamma[8] = { 0xa7, 0x55, 0x71, 0x71, 0x73, 0x55, 0x18, 0x62 };"));
         assert!(p.contains("static int vcom_amp = 0x14;") && p.contains("static int vcom_high = 0x3a;"));
@@ -837,6 +878,19 @@ mod tests {
             fn panel(&mut self, seq: &[panel::Step]) {
                 self.log.push("panel".into());
                 self.panel.push(seq.to_vec());
+                // The reset line, as the firmware's panel_run drives it (GPIO3_DR bit 4).
+                for st in seq {
+                    let v = self.rd(crate::regs::GPIO3_DR);
+                    match st {
+                        panel::Step::ResetAssert => {
+                            self.r.insert(crate::regs::GPIO3_DR, v & !(1 << gpio::PANEL_RESET.1));
+                        }
+                        panel::Step::ResetRelease => {
+                            self.r.insert(crate::regs::GPIO3_DR, v | (1 << gpio::PANEL_RESET.1));
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
 
@@ -930,11 +984,27 @@ mod tests {
                 let b4 = before.iter().find(|r| r.0 == GPIO4_DR).unwrap().1;
                 let now = s.rd(GPIO4_DR);
                 s.r.insert(GPIO4_DR, (now & !bus) | (b4 & bus));
-                assert_eq!(regs_of(&s), before, "seed {seed}: every register as found");
-                // The order: backlight off, the panel's disable, the LCDIF stopped and reset,
-                // then the clocks, then the pads.
+                // The panel held in its reset: the line an output, low; its pad GPIO3_IO04 with
+                // the device tree's pad control (handover's notes, 6.).
+                let rst = 1 << gpio::PANEL_RESET.1;
+                assert_eq!(s.rd(GPIO3_DR) & rst, 0, "seed {seed}: the panel's reset asserted");
+                assert_eq!(s.rd(GPIO3_GDIR) & rst, rst, "seed {seed}: the reset line an output");
+                let p = PADS[handover::RESET_PAD];
+                assert_eq!((s.rd(IOMUXC + p.0), s.rd(IOMUXC + p.1)), (5, 0x17059), "seed {seed}");
+                for a in [GPIO3_DR, GPIO3_GDIR] {
+                    let b = before.iter().find(|r| r.0 == a).unwrap().1;
+                    let now = s.rd(a);
+                    s.r.insert(a, (now & !rst) | (b & rst));
+                }
+                for a in [IOMUXC + p.0, IOMUXC + p.1] {
+                    s.r.insert(a, before.iter().find(|r| r.0 == a).unwrap().1);
+                }
+                assert_eq!(regs_of(&s), before, "seed {seed}: every other register as found");
+                // The order: backlight off, the panel's disable, its reset held, the LCDIF
+                // stopped and reset, then the clocks, then the pads.
                 let at = |n: &str| s.log.iter().position(|l| l == n).unwrap();
-                assert_eq!(s.panel, vec![panel::DISABLE.to_vec()]);
+                assert_eq!(s.panel, vec![panel::DISABLE.to_vec(), panel::HOLD_RESET.to_vec()]);
+                assert_eq!(panel::HOLD_RESET, [panel::Step::ResetAssert, panel::Step::WaitMs(10)]);
                 assert!(at("Gpio2Dr") < at("panel") && at("Pwm7Cr") < at("panel"));
                 assert!(at("panel") < at(&format!("{:?}", W::Lcdif(lcdif::CTRL + lcdif::CLR))));
                 assert!(

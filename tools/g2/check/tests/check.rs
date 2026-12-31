@@ -1729,6 +1729,11 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
         &swap("pub struct Hw;", "pub struct Hw;\nenum NandCmd {\n    Program = 0x80,\n}"),
         "hw.rs defines NAND commands",
     );
+    // The USB port's registers only in the menu's detach (UsbPort).
+    refused(
+        &swap("pub fn usb_mode() -> ! {\n", "pub fn usb_mode() -> ! {\n    w32(Reg::Usbphy1CtrlSet, 0);\n"),
+        "written outside the menu's USB detach",
+    );
     refused(
         &swap(
             "if !dcd::allowed(addr, width) {\n        return;\n    }\n    mark(addr);\n    // SAFETY: an allowed DCD address, aligned",
@@ -1928,6 +1933,14 @@ fn the_loaders_nand_reader_never_stalls_the_bus_and_the_trail_stays_in_its_memor
         assert!(reader.contains(from), "{from}");
         check_loader_reader(&reader.replacen(from, to, 1), &trail)
     };
+    // The read-ahead's copy of the chain is held to the same lines (its own ECCCTRL 0).
+    let at = reader.find("pub fn start(").unwrap();
+    let (a, b) = reader.split_at(at);
+    let bad = format!(
+        "{a}{}",
+        b.replacen("CTRL0_ADDRESS_INCREMENT | 6, 0, 0],", "CTRL0_ADDRESS_INCREMENT | 6, 0, ECCCTRL_ENABLE],", 1)
+    );
+    refused(&check_loader_reader(&bad, &trail), "start(): the chain's");
     refused(
         &swap(
             "    Read0 = regs::NAND_READ0 as isize,\n",

@@ -10,7 +10,8 @@
 //!       ├─ Pr1sme ─────────> Pr1sme from the NAND region (install-design §10): the header, every
 //!       │                    part loaded into DRAM and its SHA-256 checked, then U-Boot (as after a
 //!       │                    RAM boot); no Pr1sme there or any failure: USB loading mode
-//!       ├─ USB ────────────> USB loading mode (GPR9/GPR10, warm reset)
+//!       ├─ USB ────────────> USB loading mode (the USB port detached and reset if the ROM left it
+//!       │                    running, `usb_detach`; GPR9/GPR10, warm reset)
 //!       └─ Power off ──────> SNVS_LPCR DP_EN | TOP (still on, on USB power: says so, stays)
 //! ```
 //!
@@ -42,7 +43,7 @@ use prisme_g2_loader::config::{self, Config};
 use prisme_g2_loader::keys;
 use prisme_g2_loader::menu::{self, Entry, Event, Menu};
 use prisme_g2_loader::osimage;
-use prisme_g2_loader::page::DATA;
+use prisme_g2_loader::page::{self, DATA};
 
 global_asm!(
     ".section .text._start",
@@ -210,6 +211,21 @@ mod timer {
 #[repr(C, align(64))]
 struct LineReader(Reader);
 
+/// The fast decoder's tables (`page::Fast`, 8 KiB in `.bss`), filled once for the code.
+struct FastCell(core::cell::UnsafeCell<page::Fast>);
+// SAFETY: one core, no interrupts (IRQ/FIQ masked): filled once by `fast_decoder`, read after.
+unsafe impl Sync for FastCell {}
+static FAST: FastCell = FastCell(core::cell::UnsafeCell::new(page::Fast::EMPTY));
+
+/// The fast decoder for `bch`'s code (the menu loads Pr1sme once: filled once).
+fn fast_decoder(bch: &prisme_g2_loader::bch::Bch) -> &'static page::Fast {
+    // SAFETY: see `FastCell`: the only writer, before any reader (one load per run).
+    unsafe {
+        (*FAST.0.get()).fill(bch);
+        &*FAST.0.get()
+    }
+}
+
 /// Reads the region: the header, then every part into DRAM, each checked. U-Boot's entry, or the
 /// breadcrumb's error code (`osimage::OsError::code`; 0x90 no configuration from the first stage,
 /// 0x91 its layout unusable, 0x2x the NAND controller).
@@ -222,8 +238,9 @@ fn os_load(fb: &mut [u32]) -> Result<u32, u32> {
     };
     let mut r = LineReader(r);
     let mut bar = Bar { fb, last: u32::MAX, timing: (0, 0) };
+    let fast = fast_decoder(&r.0.bch);
     let res = osimage::find_header(&mut r.0, &mut nand)
-        .and_then(|h| osimage::load(&h, &mut r.0, &mut nand, &mut hw::SocBus, &mut bar));
+        .and_then(|h| osimage::load_with(&h, &mut r.0, Some(fast), &mut nand, &mut hw::SocBus, &mut bar));
     platform::end(&mut nand);
     timer::record(bar.timing);
     res.map_err(osimage::OsError::code)
@@ -289,6 +306,7 @@ fn os_boot(fb: &mut [u32]) -> ! {
             hw::ms(if cfg!(feature = "qemu-test") { 10 } else { 4000 });
             hw::crumb_step(step::USB);
             hw::display_release();
+            hw::usb_detach();
             hw::usb_mode()
         }
     }
@@ -300,6 +318,7 @@ extern "C" fn menu_exception() -> ! {
     hw::crumb_step(step::EXCEPTION);
     platform::log("P1LD: menu: CPU exception: USB loading mode\n");
     hw::display_release();
+    hw::usb_detach();
     hw::usb_mode()
 }
 
@@ -371,6 +390,7 @@ extern "C" fn menu_main() -> ! {
                         platform::log("P1LD: menu: USB loading mode\n");
                         hw::crumb_step(step::USB);
                         hw::display_release();
+                        hw::usb_detach();
                         hw::usb_mode()
                     }
                     Entry::PowerOff => {
@@ -394,17 +414,22 @@ extern "C" fn menu_main() -> ! {
 mod platform {
     use prisme_g2_loader::keys::Matrix;
 
-    use crate::hw::{self, CachedGpmi};
+    use prisme_g2_loader::gpmi::Ahead;
+
+    use crate::hw::{self, CachedHw};
 
     pub fn log(_: &str) {}
     pub fn keys() -> Matrix {
         crate::hw::keys_now().0
     }
-    /// The NAND reader, as the first stage left the controller (it ran after the ROM's NAND boot).
-    pub fn nand() -> Result<CachedGpmi, u32> {
-        hw::gpmi_begin_with(hw::CachedHw)
+    /// The NAND reader, as the first stage left the controller (it ran after the ROM's NAND boot),
+    /// with one page read ahead (`gpmi::Ahead`: the load's next page on the bus while the CPU
+    /// works on this one).
+    pub fn nand() -> Result<Ahead<CachedHw>, u32> {
+        hw::gpmi_begin_with(hw::CachedHw).map(Ahead::new)
     }
-    pub fn end(n: &mut CachedGpmi) {
+    /// No chain left running, then the controller put back.
+    pub fn end(n: &mut Ahead<CachedHw>) {
         n.end()
     }
 }
@@ -421,5 +446,6 @@ mod platform {
 fn panic(_: &core::panic::PanicInfo) -> ! {
     hw::crumb(hw::crumb::ERROR, 0xEF);
     hw::display_release();
+    hw::usb_detach();
     hw::usb_mode()
 }

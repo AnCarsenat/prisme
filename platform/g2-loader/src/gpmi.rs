@@ -356,6 +356,115 @@ impl<R: Regs> Gpmi<R> {
             _ => outcome::BUSY,
         }
     }
+
+    /// [`Gpmi::read_page`]'s first half, for the boot menu's read-ahead ([`Ahead`]): the chain
+    /// for `page` into `raw` built and started, and its bus address; or why not (then nothing was
+    /// started). [`Gpmi::finish`] ends it; nothing may touch `raw` in between (the DMA writes it).
+    /// The same code as `read_page` up to the start (kept apart so that the first stage's
+    /// `read_page` stays as RAM-tested; a test compares the two, access by access).
+    pub fn start(&mut self, page: u32, raw: &mut [u8; RAW]) -> Result<u32, u32> {
+        use crate::boot::outcome;
+        self.got = 0;
+        self.regs.mark(crate::trail::PAGE_TAG | page);
+        self.regs.progress(0);
+        // The clocks again (HP's DCD, run between two pages, writes the CCM), then the controller
+        // idle.
+        if !clocked(&mut self.regs) || !wait(&mut self.regs, regs::GPMI_CTRL0, CTRL0_RUN, 0) {
+            return Err(outcome::BUSY);
+        }
+        // READ0, column 0 (2 bytes), row (3 bytes), READSTART: bytes in memory order.
+        self.cmd = [
+            NandCmd::Read0 as u32 | (page & 0xff) << 24,
+            ((page >> 8) & 0xff) | ((page >> 16) & 0xff) << 8 | (NandCmd::ReadStart as u32) << 16,
+        ];
+        let c = self.regs.bus(self.cmd.as_ptr());
+        let d = self.regs.bus(self.chain.as_ptr() as *const u32);
+        let buf = self.regs.bus(raw.as_ptr() as *const u32);
+        if buf & 3 != 0 {
+            // (Never: `boot::Reader` aligns it. The DMA writes words.)
+            return Err(outcome::BUSY);
+        }
+        let size = core::mem::size_of::<Desc>() as u32;
+        let pio = |n: u32| n << desc::PIO_WORDS;
+        let cmd = desc::DMA_READ | desc::CHAIN | desc::WAIT4END;
+        self.chain = [
+            Desc {
+                next: d + size,
+                cmd: cmd | pio(3) | 6 << desc::BYTES,
+                buf: c,
+                pio: [CTRL0_WORD8 | CTRL0_WRITE | CTRL0_CLE | CTRL0_ADDRESS_INCREMENT | 6, 0, 0],
+            },
+            Desc {
+                next: d + 2 * size,
+                cmd: cmd | pio(1) | 1 << desc::BYTES,
+                buf: c + 6,
+                pio: [CTRL0_WORD8 | CTRL0_WRITE | CTRL0_CLE | 1, 0, 0],
+            },
+            Desc {
+                next: d + 3 * size,
+                cmd: desc::NO_DMAXFER | desc::CHAIN | desc::NAND_WAIT_4_READY | desc::WAIT4END | pio(1),
+                buf: 0,
+                pio: [CTRL0_WORD8 | CTRL0_WAIT_READY, 0, 0],
+            },
+            Desc {
+                next: 0,
+                cmd: desc::DMA_WRITE
+                    | desc::IRQ
+                    | desc::DEC_SEM
+                    | desc::WAIT4END
+                    | pio(1)
+                    | (RAW as u32) << desc::BYTES,
+                buf,
+                pio: [CTRL0_WORD8 | CTRL0_READ | RAW as u32, 0, 0],
+            },
+        ];
+        self.regs.dma_reads(self.chain.as_ptr() as *const u8, core::mem::size_of_val(&self.chain));
+        self.regs.dma_reads(self.cmd.as_ptr() as *const u8, core::mem::size_of_val(&self.cmd));
+        self.regs.dma_writes(raw.as_ptr(), RAW, false);
+        self.regs.barrier();
+        self.regs.wr(W::DmaIrqClr, CH0);
+        self.regs.wr(W::DmaErrClr, CH0);
+        self.regs.wr(W::DmaNext, d);
+        self.regs.wr(W::DmaGateClr, CH0);
+        self.regs.wr(W::DmaSema, 1);
+        Ok(d)
+    }
+
+    /// [`Gpmi::read_page`]'s second half: the chain [`Gpmi::start`] started on `raw` (at bus
+    /// address `d`) waited for and ended; 0, or why not (`boot::outcome`; `got` and the trail as
+    /// `read_page` leaves them).
+    pub fn finish(&mut self, d: u32, raw: &[u8; RAW]) -> u32 {
+        use crate::boot::outcome;
+        // Done (channel 0's completion) or failed (its error), or neither in time.
+        let done = wait(&mut self.regs, regs::APBH_CTRL1, CH0, CH0);
+        self.regs.barrier();
+        self.regs.dma_writes(raw.as_ptr(), RAW, true);
+        let err = self.regs.rd(regs::APBH_CTRL2) & CH0 != 0;
+        if done && !err {
+            if !wait(&mut self.regs, regs::GPMI_CTRL0, CTRL0_RUN, 0) {
+                return outcome::BUSY_AFTER;
+            }
+            self.regs.wr(W::DmaIrqClr, CH0);
+            self.got = RAW as u32;
+            self.regs.progress(RAW as u32);
+            return 0;
+        }
+        // Which descriptor it stopped on (CURCMDAR) to the trail; then the channel reset.
+        let at = self.regs.rd(regs::APBH_CH0_CURCMDAR);
+        self.regs.seen(at);
+        let cur = at.wrapping_sub(d) >> 5;
+        self.got = cur.min(4);
+        self.dma_reset();
+        if err {
+            return outcome::DMA_ERROR;
+        }
+        // (Outside the chain: it never started.)
+        match cur {
+            2 => outcome::NOT_READY,
+            3 => outcome::NO_DATA,
+            _ => outcome::BUSY,
+        }
+    }
 }
 
 impl<R: Regs> crate::boot::Nand for Gpmi<R> {
@@ -370,6 +479,73 @@ impl<R: Regs> crate::boot::Nand for Gpmi<R> {
 
     fn fault(&self) -> u32 {
         self.fault
+    }
+}
+
+/// A page buffer on cache lines of its own (64 bytes on the Cortex-A7; 2112 = 33 of them): the
+/// DMA writes it while the CPU works on other memory.
+#[repr(C, align(64))]
+pub struct LineBuf(pub [u8; RAW]);
+
+/// The boot menu's NAND reader with one page read ahead (2026-12-31: the menu's load of Pr1sme,
+/// ~14 000 pages, waited for each page's ~0.2 ms on the bus and then worked on it, one after the
+/// other): [`crate::boot::Nand::prefetch`] starts the next page's chain into a buffer of its own
+/// ([`Gpmi::start`]) right after a page came, the CPU decodes, hashes and copies meanwhile, and
+/// the next [`crate::boot::Nand::read_raw`] of that page waits for it ([`Gpmi::finish`]) and
+/// copies it. A read of any other page first ends the one in flight, then reads as [`Gpmi`] does.
+/// At most one chain is ever running, and [`Ahead::end`] waits for it before the controller is
+/// put back: nothing of the DMA's is left running when the menu starts U-Boot. The first stage
+/// keeps [`Gpmi`] alone.
+pub struct Ahead<R: Regs> {
+    pub g: Gpmi<R>,
+    buf: LineBuf,
+    /// The page being read into `buf`, and its chain's bus address.
+    pending: Option<(u32, u32)>,
+}
+
+impl<R: Regs> Ahead<R> {
+    pub fn new(g: Gpmi<R>) -> Ahead<R> {
+        Ahead { g, buf: LineBuf([0; RAW]), pending: None }
+    }
+
+    /// The read in flight, if any, waited for: its page and its result (0, or why not).
+    fn settle(&mut self) -> Option<(u32, u32)> {
+        let (page, d) = self.pending.take()?;
+        Some((page, self.g.finish(d, &self.buf.0)))
+    }
+
+    /// The read in flight ended, then the controller put back ([`Gpmi::end`]).
+    pub fn end(&mut self) {
+        let _ = self.settle();
+        self.g.end();
+    }
+}
+
+impl<R: Regs> crate::boot::Nand for Ahead<R> {
+    fn read_raw(&mut self, page: u32, raw: &mut [u8; RAW]) -> bool {
+        if let Some((p, r)) = self.settle() {
+            if p == page {
+                self.g.fault = r;
+                if r == 0 {
+                    raw.copy_from_slice(&self.buf.0);
+                    return true;
+                }
+                self.g.stat = if clocked(&mut self.g.regs) { self.g.regs.rd(regs::GPMI_STAT) } else { 0 };
+                return false;
+            }
+        }
+        self.g.read_raw(page, raw)
+    }
+
+    fn prefetch(&mut self, page: u32) {
+        let _ = self.settle();
+        if let Ok(d) = self.g.start(page, &mut self.buf.0) {
+            self.pending = Some((page, d));
+        }
+    }
+
+    fn fault(&self) -> u32 {
+        self.g.fault
     }
 }
 
@@ -636,6 +812,60 @@ mod tests {
         g.end();
         assert_ne!(g.regs.ctrl1 & CTRL1_DEV_RESET, 0, "put back as found");
         assert_ne!(g.regs.eccctrl & ECCCTRL_ENABLE, 0);
+    }
+
+    /// The read-ahead's halves do what `read_page` does, access by access, for every fault; a
+    /// page read ahead is the page; any other page is read as before; `end` leaves no chain.
+    #[test]
+    fn the_read_ahead_is_read_page_in_two_halves() {
+        let trace = |g: &Gpmi<Sim>| {
+            (g.regs.sent.clone(), g.regs.pio.clone(), g.regs.marks.clone(), g.regs.seen.clone(), g.got, g.fault)
+        };
+        for f in [Fault::None, Fault::Dead, Fault::NeverReady, Fault::NoData, Fault::Error, Fault::GatedAfterFirst] {
+            let mut a = open(f).unwrap();
+            let mut b = open(f).unwrap();
+            for page in [64u32, 65] {
+                let mut ra = [0u8; RAW];
+                let ok = a.read_raw(page, &mut ra);
+                let mut rb = LineBuf([0; RAW]);
+                let r = match b.start(page, &mut rb.0) {
+                    Ok(d) => b.finish(d, &rb.0),
+                    Err(e) => e,
+                };
+                b.fault = r;
+                assert_eq!(ok, r == 0, "{f:?}");
+                assert_eq!(trace(&a), trace(&b), "{f:?} page {page}");
+                if ok {
+                    assert_eq!(ra, rb.0);
+                }
+            }
+            let kinds = |g: &Gpmi<Sim>| g.regs.cache.iter().map(|c| (c.0, c.2)).collect::<Vec<_>>();
+            assert_eq!(kinds(&a), kinds(&b), "{f:?}: the same cache maintenance");
+        }
+        // The wrapper: read ahead, then that page (no new chain), then another page, then end.
+        let mut n = Ahead::new(open(Fault::None).unwrap());
+        let mut raw = [0u8; RAW];
+        assert!(n.read_raw(10, &mut raw));
+        n.prefetch(11);
+        let chains = n.g.regs.pio.len();
+        n.g.regs.page[0] = 0x5a; // (the page already came: this change is not in it)
+        assert!(n.read_raw(11, &mut raw));
+        assert_eq!(n.g.regs.pio.len(), chains, "the page read ahead: no new chain");
+        assert_eq!(raw[0], 3, "the bytes the chain brought");
+        n.prefetch(12);
+        assert!(n.read_raw(40, &mut raw), "another page than the one ahead: read anyway");
+        assert_eq!(raw[0], 0x5a);
+        assert!(n.g.regs.marks.contains(&(crate::trail::PAGE_TAG | 12)) && n.pending.is_none());
+        n.prefetch(41);
+        n.end();
+        assert!(n.pending.is_none(), "end waits for the chain in flight");
+        assert_ne!(n.g.regs.ctrl1 & CTRL1_DEV_RESET, 0, "then puts the controller back");
+        // A page read ahead that fails is a failed read, with its outcome.
+        let mut n = Ahead::new(open(Fault::NoData).unwrap());
+        n.prefetch(5);
+        assert!(!n.read_raw(5, &mut raw));
+        assert_eq!(n.fault(), outcome::NO_DATA);
+        n.end();
     }
 
     #[test]

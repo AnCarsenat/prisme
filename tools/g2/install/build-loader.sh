@@ -31,9 +31,13 @@ done
 TD=${PRISME_FW_TARGET_DIR:-$FW/target}
 (cd "$FW" && CARGO_TARGET_DIR=$TD CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} cargo build -q --release --locked) ||
     { echo "build-loader: the loader did not build" >&2; exit 1; }
+# The menu with its own profile (firmware/Cargo.toml `[profile.menu]`: opt-level 3, its load is
+# CPU-bound); the first stage stays the release profile's ("z", its 9 pages).
+(cd "$FW" && CARGO_TARGET_DIR=$TD CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3} cargo build -q --profile menu --locked --bin p1ld-menu) ||
+    { echo "build-loader: the boot menu did not build" >&2; exit 1; }
 MOUT=${MOUT:-$(dirname "$OUT")/p1ld-menu.elf}
 ELF=$TD/armv7a-none-eabi/release/p1ld
-MELF=$TD/armv7a-none-eabi/release/p1ld-menu
+MELF=$TD/armv7a-none-eabi/menu/p1ld-menu
 for e in "$ELF" "$MELF"; do
     if grep -q 'P1LD-QEMU-TEST!!\|P1LD-RAMTEST!!!!' "$e"; then
         echo "build-loader: $e is a QEMU test or RAM-test build: refusing" >&2

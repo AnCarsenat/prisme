@@ -29,6 +29,7 @@ use prisme_g2_loader::image::{DRAM_END, DRAM_START};
 use prisme_g2_loader::keys::{Matrix, COLS, ROWS};
 use prisme_g2_loader::regs;
 use prisme_g2_loader::trail;
+use prisme_g2_loader::usb;
 
 /// The registers the loader writes (addresses: `prisme_g2_loader::regs`).
 #[derive(Clone, Copy)]
@@ -101,6 +102,9 @@ pub enum Reg {
     /// An LCDIF register (offsets: `display::lcdif`).
     Lcdif(u32),
     SnvsLpcr,
+    /// The menu's USB detach (`prisme_g2_loader::usb`).
+    UsbOtg1Usbcmd,
+    Usbphy1CtrlSet,
 }
 
 impl Reg {
@@ -168,6 +172,8 @@ impl Reg {
             Reg::Pwm7Pr => regs::PWM7_PWMPR,
             Reg::Lcdif(off) => regs::LCDIF + (off & 0x3fc),
             Reg::SnvsLpcr => regs::SNVS_LPCR,
+            Reg::UsbOtg1Usbcmd => regs::USB_OTG1_USBCMD,
+            Reg::Usbphy1CtrlSet => regs::USBPHY1_CTRL_SET,
         }) as usize
     }
 }
@@ -878,6 +884,32 @@ pub fn usb_mode() -> ! {
     wdog_reset()
 }
 
+/// The menu's USB port (`prisme_g2_loader::usb`): its two registers, written only here.
+struct UsbPort;
+
+impl usb::Hw for UsbPort {
+    fn rd(&mut self, addr: u32) -> u32 {
+        r32(addr)
+    }
+    fn wr(&mut self, w: usb::W, v: u32) {
+        match w {
+            usb::W::Usbcmd => w32(Reg::UsbOtg1Usbcmd, v),
+            usb::W::PhyCtrlSet => w32(Reg::Usbphy1CtrlSet, v),
+        }
+    }
+    fn ms(&mut self, n: u32) {
+        ms(n);
+    }
+}
+
+/// The menu's USB port before its USB loading mode (`prisme_g2_loader::usb::detach`): if the
+/// ROM's serial downloader left it running (the menu came over USB), the device detached from the
+/// computer for a while, then the controller and its PHY in their reset state. Nothing if the
+/// port never ran.
+pub fn usb_detach() {
+    let _ = usb::detach(&mut UsbPort);
+}
+
 /// The ROM's own secondary boot after a warm reset: `SRC_GPR10 |= bit 30` (U-Boot `bmode
 /// secondary`), `SRC_GPR9` cleared; the ROM boots Firmware 2 of the FCB, HP's firmware 1, with its
 /// own NAND driver. (Never with the DRAM controller still set up: `start_hp` does a cold reset
@@ -1078,8 +1110,10 @@ pub fn display_save() {
 }
 
 /// The display handed back before every way out of the menu (`display::handover`): backlight
-/// off, the panel to standby (the kernel driver's disable), the LCDIF stopped and in its reset,
-/// the clocks, PLL5, the pads, PWM7 and the GPIO lines as [`display_save`] found them. Nothing if
+/// off, the panel to standby (the kernel driver's disable) and then held in its hardware reset
+/// (its reset line left an output, low, until Linux's driver takes it), the LCDIF stopped and in
+/// its reset, the clocks, PLL5, the other pads, PWM7 and the other GPIO lines as
+/// [`display_save`] found them. Nothing if
 /// the display was never turned on; at most once.
 pub fn display_release() {
     if !DISPLAY_ON.swap(false, core::sync::atomic::Ordering::Relaxed) {
@@ -1093,6 +1127,7 @@ pub fn display_release() {
             gpio_out(Reg::Gpio2Dr, regs::GPIO2_DR, display::gpio::BACKLIGHT_EN.1, false);
             w32(Reg::Pwm7Cr, 0);
             panel_run(&display::panel::DISABLE);
+            panel_run(&display::panel::HOLD_RESET);
             w32(Reg::Lcdif(lcdif::CTRL + lcdif::CLR), lcdif::CTRL_RUN);
             w32(Reg::Lcdif(lcdif::CTRL + lcdif::SET), lcdif::CTRL_SFTRST);
         }

@@ -42,3 +42,4 @@ pub mod page;
 pub mod regs;
 pub mod sha256;
 pub mod trail;
+pub mod usb;

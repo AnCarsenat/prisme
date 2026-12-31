@@ -222,6 +222,12 @@ impl Bch {
         self.deg as usize
     }
 
+    /// g(x) without its x^deg term, left-aligned (the coefficient of x^(deg-1) in bit 63): for
+    /// [`crate::page::Fast`]'s tables.
+    pub fn generator_aligned(&self) -> u64 {
+        self.gen_al
+    }
+
     /// `data(x) · x^deg mod g(x)` for the data bits `start .. start + len` (`len` a multiple of
     /// 8; `start` any bit), as a polynomial (bit k = coefficient of x^k).
     pub fn remainder(&self, buf: &[u8], start: usize, len: usize) -> u64 {
