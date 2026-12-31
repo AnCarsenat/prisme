@@ -1377,6 +1377,7 @@ dependencies = [
  "prisme-program",
  "prisme-python",
  "prisme-python-app",
+ "prisme-sheet",
  "prisme-shell",
  "prisme-solve",
  "prisme-stats",
@@ -1446,6 +1447,14 @@ dependencies = [
  "prisme-hal",
  "prisme-math",
  "prisme-ui",
+]
+
+[[package]]
+name = "prisme-sheet"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "prisme-sdk",
 ]
 
 [[package]]
