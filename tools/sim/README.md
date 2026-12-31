@@ -28,7 +28,7 @@ home screen, Alpha + letter jumps to the app starting with it.
 | Home | Home view (Tab+Home: Settings) | | F3 / F4 / F5 / F6 | Symb / Plot / Num / View |
 | **Tab** | **Shift** | | F7 | CAS |
 | Alt | Alpha | | F8 / F9 / F10 / F11 | Menu / Vars / Toolbox / Template |
-| letters, digits, `. , space` | same | | F12 or Pause | **On** (suspend; any key wakes) |
+| letters, digits, `. , space` | same | | F12 or Pause | **On** (screen off; any key wakes; Shift+On: Off, the same here) |
 | `+ - * / ^` `=` `<` `>` | operators, relations | | `(` / `[` / `)` `]` | ( ) / [ ] (Shift+bracket) / step over |
 | left mouse / wheel | finger (a click on an entry line puts the cursor there) / pinch (zoom) | | Ctrl+S C T L G | SIN COS TAN LN LOG |
 | | | | Ctrl+P Q N E X A | x^y, x², +/−, EEX, x t θ n, a b/c |
