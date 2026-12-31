@@ -360,9 +360,11 @@ fn off_keeps_the_exam_on() {
 }
 
 /// Settings > System > Power off: the real power-off, last of the System rows (Up from the
-/// first row reaches it on every boot), after a question that says what is lost.
+/// first row reaches it on every boot), after a question that says what is lost. The build is
+/// pinned so the images do not change with every commit.
 fn settings_power_off(h: &mut Host) {
-    for k in [Key::D8, Key::D3, Key::Up, Key::Enter] {
+    pinned_settings(h);
+    for k in [Key::D3, Key::Up, Key::Enter] {
         h.handle(key(k));
     }
 }
