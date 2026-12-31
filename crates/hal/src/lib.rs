@@ -117,13 +117,21 @@ pub trait Platform {
     /// Backlight level, 0 (off) ..= 255.
     fn set_backlight(&mut self, level: u8);
 
-    /// Suspend to RAM; returns after resume. This is the calculator's "off" (ADR-0003).
+    /// Off (Shift+On, the idle timer): suspend to RAM, everything kept (apps, files, exam mode);
+    /// returns after the wake-up. This is the calculator's "off" (ADR-0003). A platform that
+    /// cannot suspend turns the screen off instead and returns at the next key.
     fn suspend(&mut self);
+
+    /// Screen off (the On key): the backlight off until a key or a touch, the machine running.
+    /// The default: [`Platform::suspend`].
+    fn screen_off(&mut self) {
+        self.suspend()
+    }
 
     /// Turn the machine off for real (Off: Shift+On, after the user confirmed). On a device that
     /// can, this does not return: the power goes. It returns `false` when the machine is still
     /// on (no power-off on this platform, or the request did not cut the power and nothing else
-    /// happened); the caller then turns the screen off instead ([`Platform::suspend`]). The
+    /// happened); the caller then suspends instead ([`Platform::suspend`]). The
     /// default: no power-off.
     fn power_off(&mut self) -> bool {
         false

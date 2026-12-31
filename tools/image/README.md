@@ -87,8 +87,9 @@ about 30 seconds. Disk: 316 MB of sources, 3.3 GB of build output (`~/.cache/pri
   power off on idle: their `/etc/default/pr1sme-kit` (read by `pr1sme-session` last) sets
   `PRISME_IDLE_OFF=0`, and their `/etc/inittab` creates the idle inhibit file
   `/run/pr1sme-idle-inhibit`. A long NAND job is driven from the computer and nobody presses a
-  key meanwhile; `tools/g2/check` refuses a NAND kit without both. The RAM-boot kit (`g2`) keeps
-  its 15-minute idle power-off.
+  key meanwhile; `tools/g2/check` refuses a NAND kit without both. The inhibit file also keeps
+  Shift+On from suspending (the screen only goes off). The RAM-boot kit (`g2`) keeps its
+  15-minute idle Off (a suspend, `PRISME_OFF=mem`; the battery guard powers it off).
 
 ### What works in QEMU
 
@@ -99,7 +100,7 @@ about 30 seconds. Disk: 316 MB of sources, 3.3 GB of build output (`~/.cache/pri
 | Keyboard, touch | yes, as a USB keyboard and a USB tablet (`-device usb-kbd`, `usb-tablet`) |
 | CAS (Giac), MicroPython | yes |
 | G2 keypad, Goodix touch, PF1550 PMIC, battery, NAND | not modelled by QEMU |
-| Suspend to RAM | not tested |
+| Suspend to RAM | the code path: the smoke test's Off runs with `/sys/power/pm_test` = `core` (every driver suspended and resumed; QEMU cannot wake a suspended board, so the platform's last step is skipped) |
 
 `run-qemu.sh --smoke` checks: pr1sme starts (its `started` log line), the screen shows the
 launcher and changes after a key press (screenshots through the QEMU monitor), MicroPython runs,

@@ -16,8 +16,10 @@ pub struct Headless {
     script: VecDeque<Event>,
     /// Number of [`Platform::present`] calls.
     pub presents: usize,
-    /// Number of [`Platform::suspend`] calls.
+    /// Number of [`Platform::suspend`] calls (Off).
     pub suspends: usize,
+    /// Number of [`Platform::screen_off`] calls (the On key).
+    pub screen_offs: usize,
     /// Number of [`Platform::power_off`] calls (each returns `false`: the machine stays on).
     pub power_offs: usize,
     /// Last backlight level set.
@@ -108,6 +110,10 @@ impl Platform for Headless {
 
     fn suspend(&mut self) {
         self.suspends += 1;
+    }
+
+    fn screen_off(&mut self) {
+        self.screen_offs += 1;
     }
 
     fn power_off(&mut self) -> bool {

@@ -85,9 +85,11 @@ The launcher talks to a `prisme_hal::Platform`. On Linux that is `prisme-hal-lin
 (power_supply, or the G2's ADC voltage through IIO), `poll(2)` for waiting. It is a separate
 crate so `prisme-hal` stays `no_std` without `libc`. The `pr1sme` binary (`/usr/bin/pr1sme` in
 the image) opens it, keeps the apps' files on disk with `prisme_fs::DiskFs`, and runs the
-launcher until SIGTERM. Until suspend is proven on the G2, "off" blanks the panel, and an idle
-timer runs `pr1sme-poweroff` so a RAM-booted calculator does not drain its cell; Shift+On runs it
-too (on the G2: the SNVS power-off request, no PMIC driver). Keymap, settings and
+launcher until SIGTERM. Off (Shift+On, and an idle timer) suspends to RAM on the G2
+(`PRISME_OFF=mem`, to be proven on a unit: `docs/HARDWARE.md` §1.5); while asleep the RTC wakes
+it hourly to check the battery, and it runs `pr1sme-poweroff` at a low battery or after 72 h so a
+forgotten calculator does not drain its cell (the SNVS power-off request, no PMIC driver);
+Settings > System > Power off runs it too. Keymap, settings and
 file layout: [`payloads/linux-calc/README.md`](../payloads/linux-calc/README.md).
 
 ## Optional payload: bare-metal (`payloads/baremetal/`)

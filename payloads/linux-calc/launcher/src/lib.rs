@@ -6,8 +6,9 @@
 //! The launcher hosts apps the HP Prime way: the **top bar** stays on every screen (tap RAD/DEG or
 //! EXACT/APPROX to switch them, tap the time or battery for the status panel), apps get a
 //! **soft-key menu** of six touch buttons at the bottom, and global keys work everywhere:
-//! **On** turns the screen off (a key wakes it), **Shift+On** turns the calculator off (as on HP
-//! OS, after a question: [`off_question`]), **Apps** or **Home** go back to the home screen,
+//! **On** turns the screen off (a key wakes it), **Shift+On** is Off, as on HP OS: at once, a
+//! suspend to RAM that keeps everything (apps, files, exam mode; the On key wakes it), **Apps**
+//! or **Home** go back to the home screen,
 //! **Shift+Home** opens the status panel (date, time, battery; angle, CAS mode, entry, theme).
 //!
 //! The soft keys are touch buttons, as on HP OS; **Shift+Menu** reaches them from the keyboard
@@ -43,6 +44,7 @@ use prisme_ui::input::Alpha;
 use prisme_ui::panel::{Panel, PanelAction};
 use prisme_ui::procs::{Proc, SharedProcs, LAUNCHER_PID};
 use prisme_ui::system::ExamData;
+pub use prisme_ui::system::{off_question, OFF_QUESTION_NAND, OFF_QUESTION_RAM, OFF_QUESTION_UNKNOWN};
 
 pub mod exam_files;
 pub use exam_files::{EXAM_STORE, EXAM_STORES, EXAM_TRASH, HOME};
@@ -115,7 +117,8 @@ pub enum Action {
     Launch(AppId),
     /// Back to its first-use state: the host drops what the app kept (HP OS: Reset).
     Reset(AppId),
-    Suspend,
+    /// The On key: the screen off.
+    ScreenOff,
 }
 
 /// Order of the Application Library (HP OS: Sort).
@@ -361,7 +364,7 @@ impl Launcher {
                 .find(|&j| j < n)
                 .unwrap_or(i),
             Key::Enter => return self.launch(i),
-            Key::On => return Action::Suspend,
+            Key::On => return Action::ScreenOff,
             // 1-9, 0, then the letters A-E, as the Toolbox numbers its lines.
             k => {
                 return match self.keys.key(k) {
@@ -598,31 +601,8 @@ pub struct Host {
     restart: Option<Ended>,
     /// The platform can start a real shell: the Shell app is then a terminal, outside exams.
     terminal: Option<prisme_hal::PtySpawn>,
-    /// Shift+On asked "Turn the calculator off?" and waits for the answer.
-    off_ask: bool,
     /// Custom app folders already logged as not valid (each is logged once).
     bad_apps: Vec<alloc::string::String>,
-}
-
-/// Shift+On's question after a RAM boot: Pr1sme and its files are lost, and the next power-on
-/// starts what the NAND holds: HP OS, unless Pr1sme was installed in its place (docs/GUIDE.md).
-pub const OFF_QUESTION_RAM: &str = "Turn the calculator off? Pr1sme runs from RAM: it and its files are lost; \
-     the next On starts the NAND's system (HP OS, if still there).";
-/// Shift+On's question after a NAND boot: the next power-on starts Pr1sme again, but its files
-/// live in the RAM file system only (no NAND storage yet), so they are lost.
-pub const OFF_QUESTION_NAND: &str =
-    "Turn the calculator off? Your files are in RAM only and are lost; the next On starts Pr1sme again.";
-/// Shift+On's question when the boot source is not known (QEMU): only what is sure.
-pub const OFF_QUESTION_UNKNOWN: &str = "Turn the calculator off? Your files are in RAM only and are lost.";
-
-/// The question Shift+On asks before turning the calculator off, for where Pr1sme was started
-/// from ([`System::boot`]).
-pub fn off_question(boot: BootSource) -> &'static str {
-    match boot {
-        BootSource::Ram => OFF_QUESTION_RAM,
-        BootSource::Nand => OFF_QUESTION_NAND,
-        BootSource::Unknown => OFF_QUESTION_UNKNOWN,
-    }
 }
 
 /// The matrices M0..M9 and lists L0..L9 set aside by an exam.
@@ -639,6 +619,9 @@ struct Kept {
 pub enum HostAction {
     None,
     Redraw,
+    /// The On key: the screen off until a key ([`Platform::screen_off`]).
+    ScreenOff,
+    /// Off (Shift+On): suspend to RAM, everything kept ([`Platform::suspend`]).
     Suspend,
     /// Close Pr1sme and start it again (the calculator stays on): the run loop returns
     /// [`Ended::RestartPr1sme`].
@@ -649,8 +632,8 @@ pub enum HostAction {
     /// Close Pr1sme and restart the chip into the boot ROM's USB loading mode: the run loop
     /// returns [`Ended::RestartToUsbLoading`].
     RestartToUsbLoading,
-    /// Turn the calculator off for real (Shift+On, confirmed): [`Platform::power_off`]; if the
-    /// machine is still on afterwards, the screen goes off instead, as for On.
+    /// Turn the calculator off for real (Settings > System > Power off, confirmed there):
+    /// [`Platform::power_off`]; if the machine is still on afterwards, Off (suspend) instead.
     PowerOff,
 }
 
@@ -702,7 +685,6 @@ impl Host {
             log: Vec::new(),
             restart: None,
             terminal: None,
-            off_ask: false,
             bad_apps: Vec::new(),
         };
         if !h.sys.exam {
@@ -967,44 +949,6 @@ impl Host {
         self.app.as_ref().map(|a| a.name())
     }
 
-    /// Shift+On's question ([`off_question`]) is on screen.
-    pub fn off_asked(&self) -> bool {
-        self.off_ask
-    }
-
-    /// An event while Shift+On's question is on screen: Enter, the OK soft key or Shift+On
-    /// again turns the calculator off; Esc, On or the cancel soft key keeps it on; anything
-    /// else waits. Allowed during an exam, as on HP OS: the power-off ends Pr1sme and the exam
-    /// with it (nothing of it survives: exam mode and the files are in RAM, whatever the boot).
-    fn off_event(&mut self, ev: Event) -> HostAction {
-        let yes = match ev {
-            Event::Key { key: Key::Enter, pressed: true } => true,
-            Event::Key { key: Key::On, pressed: true } if self.shift => true,
-            Event::Key { key: Key::Shift, pressed: true } => {
-                self.shift = !self.shift;
-                return HostAction::None;
-            }
-            Event::Key { key: Key::Esc | Key::On, pressed: true } => false,
-            Event::Touch { x, y, phase: TouchPhase::Up } => match softkeys::hit(x, y) {
-                Some(5) => true,
-                Some(4) => false,
-                _ => return HostAction::None,
-            },
-            _ => return HostAction::None,
-        };
-        self.off_ask = false;
-        self.shift = false;
-        if !yes {
-            return HostAction::Redraw;
-        }
-        self.log.push(if self.sys.exam {
-            "off: power-off requested during an exam (it ends with Pr1sme)".into()
-        } else {
-            "off: power-off requested".into()
-        });
-        HostAction::PowerOff
-    }
-
     pub fn panel_open(&self) -> bool {
         self.panel.is_some()
     }
@@ -1208,30 +1152,6 @@ impl Host {
         if let Some(p) = &self.panel {
             p.draw(fb, &self.sys);
         }
-        if self.off_ask {
-            self.draw_off_question(fb);
-        }
-    }
-
-    /// Shift+On's question: a framed box over the screen, and the cancel and OK soft keys.
-    fn draw_off_question(&self, fb: &mut Framebuffer) {
-        let t = self.sys.theme;
-        let lines = prisme_ui::font::wrap(off_question(self.sys.boot), WIDTH as i32 - 36);
-        let row = prisme_ui::font::LROW;
-        let h = lines.len() as i32 * row + 2 * row + 12;
-        let y = (HEIGHT as i32 - prisme_ui::SOFT_H - h) / 2;
-        let r = Rectangle::new(Point::new(10, y), Size::new(WIDTH - 20, h as u32));
-        let _ = r.into_styled(PrimitiveStyle::with_fill(t.paper)).draw(fb);
-        let _ = r.into_styled(PrimitiveStyle::with_stroke(t.ink, 1)).draw(fb);
-        let title = MonoTextStyle::new(LABEL, t.accent);
-        prisme_ui::text(fb, "Off", Point::new(18, y + 6), title);
-        let st = MonoTextStyle::new(LABEL, t.ink);
-        for (k, l) in lines.iter().enumerate() {
-            prisme_ui::text(fb, l, Point::new(18, y + 6 + (k as i32 + 1) * row), st);
-        }
-        let hint = MonoTextStyle::new(LABEL, t.muted);
-        prisme_ui::text(fb, "Enter: off    Esc: cancel", Point::new(18, y + 6 + (lines.len() as i32 + 1) * row), hint);
-        softkeys::draw(fb, &t, &["", "", "", "", "cancel", "OK"], None);
     }
 
     fn app_action(&mut self, a: AppAction) -> HostAction {
@@ -1287,6 +1207,16 @@ impl Host {
                 self.log.push("restart into USB loading mode requested".into());
                 HostAction::RestartToUsbLoading
             }
+            // Allowed during an exam, as on HP OS: the power-off ends Pr1sme and the exam with
+            // it (nothing of it survives: exam mode and the files are in RAM, whatever the boot).
+            AppAction::PowerOff => {
+                self.log.push(if self.sys.exam {
+                    "off: power-off requested during an exam (it ends with Pr1sme)".into()
+                } else {
+                    "off: power-off requested".into()
+                });
+                HostAction::PowerOff
+            }
         }
     }
 
@@ -1337,7 +1267,7 @@ impl Host {
     /// the text entry the keys go to, so an Alpha lock stays on (the app's state when an app
     /// gets the keys, nothing pending otherwise).
     fn type_char(&mut self, c: char) -> HostAction {
-        let to_app = self.toolbox.is_none() && self.panel.is_none() && !self.off_ask && self.armed.is_none();
+        let to_app = self.toolbox.is_none() && self.panel.is_none() && self.armed.is_none();
         let alpha = match &self.app {
             Some(app) if to_app => app.alpha(),
             _ => Alpha::Off,
@@ -1356,9 +1286,6 @@ impl Host {
     }
 
     fn handle_event(&mut self, ev: Event) -> HostAction {
-        if self.off_ask {
-            return self.off_event(ev);
-        }
         if let Some(a) = self.armed_event(ev) {
             return a;
         }
@@ -1393,7 +1320,7 @@ impl Host {
                     }
                     return self.arm_softkeys();
                 }
-                // Shift+On: Off, as on HP OS, after a question (Pr1sme and its files are in RAM).
+                // Shift+On: Off, as on HP OS: at once, a suspend to RAM that keeps everything.
                 Key::On if self.shift => {
                     self.shift = false;
                     if self.toolbox.is_none() {
@@ -1403,8 +1330,12 @@ impl Host {
                     }
                     self.armed = None;
                     self.pressed_softkey = None;
-                    self.off_ask = true;
-                    return HostAction::Redraw;
+                    self.log.push(if self.sys.exam {
+                        "off: suspend (Shift+On) during an exam: it is still on after the wake".into()
+                    } else {
+                        "off: suspend (Shift+On)".into()
+                    });
+                    return HostAction::Suspend;
                 }
                 // On stops a running script, as on HP's Python; otherwise it turns the screen off.
                 Key::On => {
@@ -1412,7 +1343,7 @@ impl Host {
                         Some(app) if app.busy() => app.interrupt(&mut self.sys),
                         _ => false,
                     };
-                    return if stopped { HostAction::Redraw } else { HostAction::Suspend };
+                    return if stopped { HostAction::Redraw } else { HostAction::ScreenOff };
                 }
                 // As on HP OS: Shift+Home = settings, Home = the Home view (the calculator),
                 // CAS = the CAS, Apps = the Application Library, Shift+Esc = Clear.
@@ -1559,7 +1490,7 @@ impl Host {
                     self.background.retain(|k| k.id != id);
                     HostAction::Redraw
                 }
-                Action::Suspend => HostAction::Suspend,
+                Action::ScreenOff => HostAction::ScreenOff,
             },
         }
     }
@@ -1637,6 +1568,13 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
             match action {
                 HostAction::None => {}
                 HostAction::Redraw => dirty = true,
+                HostAction::ScreenOff => {
+                    p.set_backlight(0);
+                    p.screen_off();
+                    p.set_backlight(host.sys.backlight());
+                    dirty = true;
+                    break;
+                }
                 HostAction::Suspend => {
                     p.set_backlight(0);
                     p.suspend();
@@ -1646,9 +1584,9 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
                 }
                 HostAction::PowerOff => {
                     p.set_backlight(0);
-                    // Returns only if the machine is still on: then the screen goes off, as for On.
+                    // Returns only if the machine is still on: then Off (a suspend), as Shift+On.
                     if !p.power_off() {
-                        log("off: the calculator is still on; screen off instead (a key wakes it)");
+                        log("off: the calculator is still on; Off (suspend) instead (On wakes it)");
                         p.suspend();
                     }
                     p.set_backlight(host.sys.backlight());

@@ -88,10 +88,10 @@ pr1sme --log-forward [--console DEV] [LOG]
   | **11** | **restart into USB loading mode**: Settings > System > USB loading mode, confirmed; the same, files synced | `reboot -s` |
   | **12** | **restart Pr1sme**: Settings > System > Restart Pr1sme, confirmed; the same, files synced | starts it again at once (no pause, no reboot) |
 
-  There is no exit code for **Off** (Shift+On): `pr1sme` runs the power-off itself
-  (`PRISME_POWEROFF_CMD`, below), so that if the power stays on, the same process goes on with
-  the screen off, an exam still running (an exit and a restart would end it and bring hidden
-  files back). See *Power*.
+  There is no exit code for **Off** (Shift+On, a suspend) nor for **Power off** (Settings):
+  `pr1sme` suspends or runs the power-off itself (`PRISME_POWEROFF_CMD`, below), so that if the
+  power stays on, the same process goes on, an exam still running (an exit and a restart would
+  end it and bring hidden files back). See *Power*.
 
   `pr1sme` never reboots by itself (nor do its tests); only the session script acts on 10, 11
   and 12 (`EXIT_RESTART_HP_OS`, `EXIT_RESTART_USB_LOADING`, `EXIT_RESTART_PRISME` in
@@ -146,17 +146,22 @@ pr1sme --log-forward [--console DEV] [LOG]
 | `PRISME_BATTERY_ADC` | first `/sys/bus/iio/devices/iio:device*/in_voltage1_raw` | IIO raw voltage file of the battery |
 | `PRISME_BATTERY_RATIO` | `2` | cell voltage ÷ ADC voltage (the board's divider): **provisional**; the G2 image sets `1.378` (`/etc/default/pr1sme`, calibrated on one unit: `docs/HARDWARE.md` §0) |
 | `PRISME_BATTERY_CURVE` | `3300:0,3500:5,3600:10,3700:30,3750:45,3800:55,3850:65,3900:72,4000:84,4100:94,4200:100` | cell `mV:%` points, linear between: **provisional**, generic Li-ion |
-| `PRISME_OFF` | `blank` | what the On key's "off" does: `blank` (backlight off, wait for a key or touch) or `mem` (suspend to RAM via `/sys/power/state`, blanking if refused) |
-| `PRISME_IDLE_OFF` | `15` | minutes without input (on or blanked) before `PRISME_IDLE_OFF_CMD` runs; `0`: never |
-| `PRISME_IDLE_OFF_CMD` | `pr1sme-poweroff` | run with `/bin/sh -c`; the panel is blanked first |
-| `PRISME_IDLE_INHIBIT` | `/run/pr1sme-idle-inhibit` | while this file exists the idle power-off waits (the timer starts over); the NAND kits create it at boot and also set `PRISME_IDLE_OFF=0` (`/etc/default/pr1sme-kit`); `none`: no inhibit |
-| `PRISME_POWEROFF_CMD` | `pr1sme-poweroff` | Off (Shift+On, confirmed): run with `/bin/sh -c` after a `sync`; if it returns, the screen goes off instead |
+| `PRISME_OFF` | `blank` (the G2 image: `mem`) | what **Off** (Shift+On, the idle timer) does: `mem` (suspend to RAM via `/sys/power/state`), `standby` (lighter: the core stopped but powered, no PMIC standby), `freeze` (suspend-to-idle), or `blank` (backlight off, wait for a key or touch, as the On key). The screen off if the kernel refuses |
+| `PRISME_OFF_MAX` | `72` | hours asleep in one Off before a real power-off (at the next battery check); `0`: never |
+| `PRISME_OFF_CHECK` | `60` | minutes between battery checks while asleep (an RTC alarm, the screen stays dark); at least 1 |
+| `PRISME_LOW_BATTERY` | `5` | a check at this charge or less, not charging, powers off; `0`: never |
+| `PRISME_WAKE` | `on` | what wakes an Off: `on` (the On key only, as HP OS) or `keys` (the keypad too: `power/wakeup` of the `imx-keypad` device) |
+| `PRISME_IDLE_OFF` | `15` | minutes without input (on or with the screen off) before Off; without a suspend (`blank`, or refused) `PRISME_IDLE_OFF_CMD` runs instead; `0`: never |
+| `PRISME_IDLE_OFF_CMD` | `pr1sme-poweroff` | the idle power-off when there is no suspend: run with `/bin/sh -c`; the panel is blanked first |
+| `PRISME_IDLE_INHIBIT` | `/run/pr1sme-idle-inhibit` | while this file exists the idle Off waits (the timer starts over) and Shift+On only turns the screen off (no suspend under a long job); the NAND kits create it at boot and also set `PRISME_IDLE_OFF=0` (`/etc/default/pr1sme-kit`); `none`: no inhibit |
+| `PRISME_POWEROFF_CMD` | `pr1sme-poweroff` | Power off (Settings > System, confirmed; the battery guard of a sleeping Off): run with `/bin/sh -c` after a `sync`; if it returns, Off (a suspend) instead |
 | `PRISME_OFF_WAIT` | `5` | `pr1sme-poweroff`: seconds to wait after the power-off request before deciding the power stayed on |
 | `PRISME_TRACE` | — | `1`: one timing line per frame on stderr (below); `killall -USR1 pr1sme` switches it on or off at any time |
 
-Suspend stays opt-in until suspend and wake-up are proven on a G2 (nobody has done it yet): a
-calculator that suspends but cannot wake loses its RAM-booted system. Without suspend, the idle
-power-off is what keeps a forgotten calculator from draining its cell.
+Suspend is opt-in in the code (`blank` by default, safe on any board) and on in the G2 image
+(`/etc/default/pr1sme`: `PRISME_OFF=mem`). It is not proven on a G2 yet (the steps are in
+`docs/HARDWARE.md` §1.5): a calculator that suspends but cannot wake needs RESET and loses its
+RAM. If `mem` misbehaves on a unit, `PRISME_OFF=standby` or `blank` on the kernel command line.
 
 ### Display
 
@@ -280,26 +285,47 @@ Also accepted from any keyboard: `KEY_KPENTER` (Enter), `KEY_HELP` (Help), `KEY_
   until the OS enables it. Read at most every 10 s.
 - Clock: local time from the system clock and `TZ`/`/etc/localtime`. `millis` (timers,
   animations): `CLOCK_MONOTONIC` since `pr1sme` started.
-- **On and Off**, as on HP OS: **On** turns the screen off (`PRISME_OFF`; any key or On wakes
-  it) or stops a running script; **Shift+On** asks, after a RAM boot, *"Turn the calculator off?
-  Pr1sme runs from RAM: it and its files are lost; the next On starts the NAND's system (HP OS, if
-  still there)."*, after a NAND boot *"Turn the calculator off? Your files are in RAM only and are
-  lost; the next On starts Pr1sme again."* (`off_question`; Enter, OK or Shift+On again: off;
-  Esc, On or cancel: stay on). Off syncs the files and runs `PRISME_POWEROFF_CMD`,
-  `/usr/sbin/pr1sme-poweroff`:
+- **On and Off**, as on HP OS: **On** turns the screen off (any key or On wakes it, a touch
+  too) or stops a running script. **Shift+On** is **Off**, at once and with no question: a
+  suspend to RAM (`PRISME_OFF=mem`) that keeps everything: the open apps, the files, the
+  settings, exam mode and its time limit. The On key wakes it (the keypad too with
+  `PRISME_WAKE=keys`) in about a second, as it was; the key that wakes it does nothing else.
+  The idle timer (`PRISME_IDLE_OFF`, 15 minutes) does the same Off. Off syncs the files first,
+  in case the battery runs out while asleep. In detail (`crates/hal-linux/src/sleep.rs`):
+
+  | Step | What happens |
+  |---|---|
+  | Off | backlight off, `sync`, the SNVS RTC alarm (`/sys/class/rtc/rtc0/wakealarm`) set for the next battery check, `mem` into `/sys/power/state`: the kernel freezes the processes, suspends the drivers (the display: the panel to standby and its supply released, LCDIF stopped; touch, keypad, USB), puts the DDR in self-refresh and powers the ARM core down |
+  | the On key | the kernel resumes the drivers (the panel is reset and set up again), `pr1sme` drops the waking key, clears the alarm and redraws; the backlight comes back |
+  | the alarm (every `PRISME_OFF_CHECK`, 60 min) | the screen stays dark: `pr1sme` reads the battery and suspends again, or powers off for real (below) at `PRISME_LOW_BATTERY` (5 %) or less, not charging, or after `PRISME_OFF_MAX` (72 h) asleep in all. The alarm is always cleared before a power-off: the SNVS alarm can turn a powered-off i.MX6 back on |
+  | the kernel refuses the suspend | `off: suspend refused` in the log; the screen off instead (a key wakes it); the idle timer then runs `PRISME_IDLE_OFF_CMD` (a power-off) |
+  | a long job (`PRISME_IDLE_INHIBIT` exists: a NAND kit) | no suspend: the screen off |
+
+  **Power off**, the real one, is in Settings > System (last row): it asks, after a RAM boot,
+  *"Power off? Pr1sme runs from RAM: it and its files are lost; the next On starts the NAND's
+  system (HP OS, if still there)."*, after a NAND boot *"Power off? Your files are in RAM only
+  and are lost; the next On starts Pr1sme again (about 20 s)."* (`off_question`; Enter or OK:
+  off; Esc or cancel: stay on). It syncs the files and runs `PRISME_POWEROFF_CMD`,
+  `/usr/sbin/pr1sme-poweroff`, as does the battery guard of a sleeping Off:
 
   | Case | What happens |
   |---|---|
   | a power-off driver is bound (`/sys/bus/platform/drivers/syscon-poweroff`: the G2's and QEMU's SNVS power-off) | `poweroff -f`: the kernel stops the devices and sets `SNVS_LPCR` DP_EN\|TOP, the SNVS drops PMIC_ON_REQ and the PMIC turns off. Pressing On later starts what the NAND holds: HP OS, or Pr1sme when installed there (its files are lost either way: they live in RAM) |
   | the power stayed on `PRISME_OFF_WAIT` s (5) later | logged (console, `dmesg`), then `reboot -h`: the kernel had already stopped the display and the USB port, so the NAND's system is started (HP OS turns itself off when idle) |
-  | no power-off driver | exit 3, nothing stopped: `pr1sme` logs `off: … still on` and turns the screen off as On does; a key wakes it |
+  | no power-off driver | exit 3, nothing stopped: `pr1sme` logs `off: … still on` and does Off (a suspend) instead |
 
-  Off is allowed during an exam, as on HP OS: the power-off ends Pr1sme and the exam with it.
-  If the power stays on without a restart (no driver), the exam goes on. The idle power-off
-  (`PRISME_IDLE_OFF_CMD`) is the same script.
+  Exam mode: Off keeps it (the exam is in RAM, and nothing restarts: after the wake the same
+  exam runs, its blocked apps and hidden files as they were, its time limit counted in wall
+  time, asleep included). Power off is allowed during an exam, as on HP OS: it ends Pr1sme and
+  the exam with it. If the power stays on without a restart (no driver), the exam goes on.
+
+  The suspend current cannot be measured here (no meter on the cell, and the PF1550's standby
+  rails are its OTP's): the battery checks are what protect the cell, and a measurement on a
+  unit is one of the device tests (`docs/HARDWARE.md` §1.5).
 - Nothing here writes NAND, fuses or PMIC registers. The only writes are the backlight
-  `brightness`, `/sys/power/state` (with `PRISME_OFF=mem`) and the idle and power-off command
-  (the kernel's power-off writes one SNVS register, `SNVS_LPCR`, not the PMIC).
+  `brightness`, `/sys/power/state` (with `PRISME_OFF=mem`), the RTC's `wakealarm`, the keypad's
+  `power/wakeup`, and the idle and power-off command (the kernel's power-off writes one SNVS
+  register, `SNVS_LPCR`, not the PMIC; its suspend asserts the PMIC_STBY_REQ line, no register).
 
 ### Testing
 
