@@ -378,6 +378,14 @@ def event(v):
             v, srsr, why, "; GPR10 bit 28 (boot-mode override) at entry" if v >> 16 & 1 else "",
             "; GPR10 bit 30 (persistent secondary boot) at entry" if v >> 17 & 1 else "",
             "; the DRAM controller already SET UP (a warm reset after Linux/HP)" if v >> 18 & 1 else ""))
+    if v >> 28 == 0xC:
+        # The boot menu's timing of a Pr1sme start (trail.rs: TIME_TAG, trail::time).
+        kind, val = v >> 24 & 0xf, v & 0xFFFFFF
+        what = {0: "the ARM clock: %d MHz" % val,
+                1: "Pr1sme's load (every page read, decoded, copied, hashed): %d ms" % val,
+                2: "  of which SHA-256: %d ms" % val,
+                3: "the menu's start to the jump: %d ms" % val}.get(kind, "timing kind %d: %d" % (kind, val))
+        return "0x%08x TIME %s" % (v, what)
     if v >> 28 == PAGE_TAG >> 28:
         p = v & 0x0FFFFFFF
         return "0x%08x reading NAND page %d (block %d, page %d of it)" % (v, p, p >> 6, p & 63)
@@ -585,6 +593,11 @@ def self_test():
     for w in TRAIL_EXAMPLE[1]:
         if w not in text:
             print("crumbs.py self-test: %r not in:\n%s" % (w, text))
+            ok = False
+    for v, want in [(0xC100_09C4, "load (every page read, decoded, copied, hashed): 2500 ms"),
+                    (0xC000_018C, "the ARM clock: 396 MHz"), (0xC200_0064, "of which SHA-256: 100 ms")]:
+        if want not in event(v):
+            print("crumbs.py self-test: event(0x%08x) = %r" % (v, event(v)))
             ok = False
     for n, want in DEMANGLED:
         if demangle(n) != want:

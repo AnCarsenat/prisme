@@ -535,6 +535,14 @@ pub fn installed<N: Nand>(r: &mut Reader, nand: &mut N) -> Option<bool> {
 pub trait Progress {
     /// `done` of `total` pages read.
     fn step(&mut self, done: u32, total: u32);
+    /// A free-running tick count (the menu: the CPU's cycle counter; 0: no clock), for the
+    /// timing of [`load`].
+    fn now(&mut self) -> u32 {
+        0
+    }
+    /// At the end of [`load`] (success or not): the ticks it took in all, and those of them spent
+    /// in SHA-256.
+    fn timing(&mut self, _total: u32, _hashing: u32) {}
 }
 
 impl Progress for () {
@@ -551,6 +559,22 @@ pub fn load<N: Nand>(
     mem: &mut dyn Memory,
     progress: &mut dyn Progress,
 ) -> Result<u32, OsError> {
+    let start = progress.now();
+    let mut hashing = 0u32;
+    let res = load_parts(h, r, nand, mem, progress, &mut hashing);
+    let total = progress.now().wrapping_sub(start);
+    progress.timing(total, hashing);
+    res
+}
+
+fn load_parts<N: Nand>(
+    h: &Header,
+    r: &mut Reader,
+    nand: &mut N,
+    mem: &mut dyn Memory,
+    progress: &mut dyn Progress,
+    hashing: &mut u32,
+) -> Result<u32, OsError> {
     h.check()?;
     let map = h.map();
     let total = h.total_pages();
@@ -564,14 +588,19 @@ pub fn load<N: Nand>(
             let page = pages.next().ok_or(OsError::Header)?;
             read_ours(r, nand, page)?;
             let n = left.min(DATA);
+            let t = progress.now();
             sha.update(&r.payload[..n]);
+            *hashing = hashing.wrapping_add(progress.now().wrapping_sub(t));
             mem.copy_to(addr, &r.payload[..n]);
             left -= n;
             addr = addr.wrapping_add(n as u32);
             done += 1;
             progress.step(done, total);
         }
-        if sha.finish() != p.sha256 {
+        let t = progress.now();
+        let ok = sha.finish() == p.sha256;
+        *hashing = hashing.wrapping_add(progress.now().wrapping_sub(t));
+        if !ok {
             return Err(OsError::Hash(p.kind));
         }
     }
@@ -799,6 +828,39 @@ pub(crate) mod tests {
                 assert!(in_region(b) && !bad.contains(&b), "read page {page}");
             }
         }
+    }
+
+    /// The timing: the clock read around every hash, the whole load timed, the hashing a part of it.
+    #[test]
+    fn the_load_is_timed_and_its_hashing_counted_apart() {
+        let mut chip = Chip::default();
+        let _ = put_os(&mut chip, &[]);
+        let mut r = reader();
+        let h = find_header(&mut r, &mut chip).unwrap();
+        // A clock that advances by one at every reading.
+        struct Clock(u32, Option<(u32, u32)>);
+        impl Progress for Clock {
+            fn step(&mut self, _: u32, _: u32) {}
+            fn now(&mut self) -> u32 {
+                self.0 += 1;
+                self.0
+            }
+            fn timing(&mut self, total: u32, hashing: u32) {
+                self.1 = Some((total, hashing));
+            }
+        }
+        let mut c = Clock(0, None);
+        assert!(load(&h, &mut r, &mut chip, &mut Dram::default(), &mut c).is_ok());
+        let pages = h.stream_pages;
+        // Two readings per page and per part's finish, each pair 1 tick apart; the whole load
+        // spans every reading.
+        assert_eq!(c.1, Some((2 * (pages + 4) + 1, pages + 4)));
+        // A failed load is timed too.
+        let mut c = Clock(0, None);
+        let mut bad = h.clone();
+        bad.parts[1].sha256[0] ^= 1;
+        assert_eq!(load(&bad, &mut r, &mut chip, &mut Dram::default(), &mut c), Err(OsError::Hash(Kind::Kernel)));
+        assert!(c.1.is_some());
     }
 
     #[test]
