@@ -1,6 +1,6 @@
 //! Settings, in four tabs: **Calc** (angle, CAS results, entry), **Display** (theme,
 //! brightness), **System** (date, time, battery, engine, build; reset settings, restart
-//! Pr1sme, restart to HP OS, restart into USB loading mode) and **Exam**
+//! Pr1sme, restart to HP OS, restart into USB loading mode, power off) and **Exam**
 //! (exam mode: which apps it blocks, what happens to your files, a password to leave early, a
 //! time limit; and whether this build is an official release). The exam settings are locked
 //! while exam mode runs.
@@ -22,6 +22,11 @@
 //! **USB loading mode** (Restart into USB loading mode, for a new kit) closes Pr1sme and resets
 //! the chip into the boot ROM's Serial Download mode ([`AppAction::RestartToUsbLoading`]), so
 //! the next RAM boot needs no short on BOOT_MODE1. The same exam rule as the restart to HP OS.
+//!
+//! **Power off** turns the calculator off for real ([`AppAction::PowerOff`]), after a question
+//! that says what is lost ([`off_question`]). Off (Shift+On) is a suspend that keeps everything;
+//! this is for storing the calculator for a long time. Allowed during an exam, as on HP OS's
+//! Off: the power-off ends Pr1sme and the exam with it.
 
 use alloc::format;
 use alloc::string::String;
@@ -34,7 +39,7 @@ use prisme_hal::{BootSource, Event, Framebuffer, Key, TouchPhase};
 use prisme_math::NumFormat;
 use prisme_ui::build::Build;
 use prisme_ui::font::LABEL;
-use prisme_ui::system::{duration, long_date, time, ExamData, EXAM_APPS, EXAM_LIMITS};
+use prisme_ui::system::{duration, long_date, off_question, time, ExamData, EXAM_APPS, EXAM_LIMITS};
 use prisme_ui::{fill_rect, text, text_width, Angle, App, AppAction, CasMode, Entry, System, CONTENT, WIDTH_I};
 
 const TOP: i32 = CONTENT.top_left.y;
@@ -58,6 +63,7 @@ const RESTART_QUESTION: &str = "Restart into HP OS? Pr1sme closes; unsaved work 
 const NO_HP_OS: &str = "HP OS erased";
 const NO_HP_OS_MESSAGE: &str = "No HP OS: Pr1sme is installed in its place.";
 const USB_LABEL: &str = "USB loading mode";
+const POWER_OFF_LABEL: &str = "Power off";
 /// The question before restarting into the boot ROM's USB loading mode (Serial Download).
 const USB_QUESTION: &str = "Restart into USB loading mode? Pr1sme closes; the calculator waits for a computer \
      (screen dark) until you run the RAM boot again or press RESET.";
@@ -76,6 +82,7 @@ enum Action {
     RestartPrisme,
     RestartHpOs,
     RestartUsb,
+    PowerOff,
     Exam,
     ExamData,
     ExamPin,
@@ -90,6 +97,7 @@ enum Ask {
     RestartPrisme,
     RestartHpOs,
     RestartUsb,
+    PowerOff,
     EnterExam,
     LeaveExam,
     /// Typing a new password (digits).
@@ -184,6 +192,8 @@ impl Settings {
                 } else {
                     Row::Act(Action::RestartUsb, USB_LABEL, "Restart".into())
                 },
+                // Last, so the restarts keep their places.
+                Row::Act(Action::PowerOff, POWER_OFF_LABEL, "Power off".into()),
             ],
             _ => {
                 let verdict = if self.build.is_official() {
@@ -376,6 +386,7 @@ impl Settings {
             Action::RestartHpOs => {}
             Action::RestartUsb if !sys.exam => self.ask = Some(Ask::RestartUsb),
             Action::RestartUsb => {}
+            Action::PowerOff => self.ask = Some(Ask::PowerOff),
             Action::Exam => {
                 self.pin.clear();
                 self.ask = Some(match (sys.exam, sys.exam_cfg.has_pin()) {
@@ -407,6 +418,7 @@ impl Settings {
             Some(Ask::RestartHpOs) => return AppAction::RestartToHpOs,
             Some(Ask::RestartUsb) if sys.exam => self.message = Some("Leave exam mode first."),
             Some(Ask::RestartUsb) => return AppAction::RestartToUsbLoading,
+            Some(Ask::PowerOff) => return AppAction::PowerOff,
             Some(Ask::EnterExam) => sys.exam = true,
             Some(Ask::LeaveExam) => sys.exam = false,
             Some(Ask::SetPin) => {
@@ -507,6 +519,7 @@ impl App for Settings {
             Action::RestartPrisme => "Close Pr1sme and start it again; files kept",
             Action::RestartHpOs => "Close Pr1sme and start HP's own system",
             Action::RestartUsb => "Restart into USB loading mode (for a new kit)",
+            Action::PowerOff => "Off for real (Shift+On is a quick Off)",
             Action::Exam if sys.exam => "Leave exam mode (password if set)",
             Action::Exam => "Start exam mode with the settings below",
             Action::ExamData => "What happens to /home/user during the exam",
@@ -694,6 +707,7 @@ impl App for Settings {
             Some(Ask::RestartPrisme) => Some(String::from(PRISME_QUESTION)),
             Some(Ask::RestartHpOs) => Some(String::from(RESTART_QUESTION)),
             Some(Ask::RestartUsb) => Some(String::from(USB_QUESTION)),
+            Some(Ask::PowerOff) => Some(String::from(off_question(sys.boot))),
             Some(Ask::EnterExam) => Some(String::from(match sys.exam_cfg.data {
                 ExamData::Erase => "Enter exam mode? Your files will be ERASED.",
                 ExamData::Hide => "Enter exam mode? Your files are hidden until it ends.",

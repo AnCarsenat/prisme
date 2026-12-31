@@ -84,6 +84,10 @@ pub enum AppAction {
     /// [`AppAction::RestartToHpOs`]; the same path: `pr1sme` exits with its own code and the
     /// session script runs `reboot -s`.
     RestartToUsbLoading,
+    /// Turn the calculator off for real (Settings > System > Power off): the host asks first
+    /// (`prisme_launcher::off_question`: what a real power-off loses), then powers off. Allowed
+    /// during an exam, as on HP OS: the power-off ends Pr1sme and the exam with it.
+    PowerOff,
 }
 
 /// A full-screen app hosted by the launcher. The host draws the top bar and the soft-key menu and
@@ -149,7 +153,7 @@ pub trait App {
         false
     }
 
-    /// The On key while busy: stop what runs. False: it was not stopped, On suspends as usual.
+    /// The On key while busy: stop what runs. False: it was not stopped, On turns the screen off as usual.
     fn interrupt(&mut self, _sys: &mut System) -> bool {
         false
     }
