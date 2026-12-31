@@ -105,7 +105,7 @@ fn left_right_step_through_all_apps_and_wrap() {
     assert_eq!(l.selected(), AppId::Calc);
     l.handle(key(Key::Left));
     l.handle(key(Key::Left));
-    assert_eq!(l.selected(), AppId::Stats, "left from the first app wraps to the last");
+    assert_eq!(l.selected(), AppId::Sheet, "left from the first app wraps to the last");
     l.handle(key(Key::Right));
     assert_eq!(l.selected(), AppId::Cas, "and right from the last back to the first");
 }
@@ -168,11 +168,12 @@ fn letters_open_the_apps_after_the_tenth_as_the_toolbox_picks_its_lines() {
     assert_eq!(l.handle(key(Key::for_alpha('a').unwrap())), Action::Launch(AppId::Matrix), "A: the 11th");
     assert_eq!(l.handle(key(Key::Toolbox)), Action::Launch(AppId::Solve), "B: the Toolbox key");
     assert_eq!(l.handle(key(Key::Template)), Action::Launch(AppId::Stats), "C");
-    assert_eq!(l.selected(), AppId::Stats);
-    // No 14th app: D does nothing, nor does a letter further on.
-    assert_eq!(l.handle(key(Key::Xttn)), Action::None);
+    assert_eq!(l.handle(key(Key::Xttn)), Action::Launch(AppId::Sheet), "D: the x t θ n key");
+    assert_eq!(l.selected(), AppId::Sheet);
+    // No 15th app: E does nothing, nor does a letter further on.
+    assert_eq!(l.handle(key(Key::AbC)), Action::None);
     assert_eq!(l.handle(key(Key::Sin)), Action::None, "G");
-    assert_eq!(l.selected(), AppId::Stats);
+    assert_eq!(l.selected(), AppId::Sheet);
     // The same numbers as the menus use for their lines.
     for (i, c) in [(0, '1'), (9, '0'), (10, 'A'), (12, 'C')] {
         assert_eq!(prisme_ui::menu::label(i), Some(c));
@@ -184,11 +185,12 @@ fn letters_follow_the_sort_order_like_digits() {
     let mut l = Launcher::new();
     l.handle(tap(53 + 10, 232)); // Sort: A to Z
     assert_eq!(l.sort(), prisme_launcher::Sort::Alphabetical);
-    // About CAS Calc Editor Files Graph Matrices Program Python Settings | Shell Solve Stats
+    // About CAS Calc Editor Files Graph Matrices Program Python Settings | Sheet Shell Solve Stats
     assert_eq!(l.handle(key(Key::D1)), Action::Launch(AppId::About));
     assert_eq!(l.handle(key(Key::D0)), Action::Launch(AppId::Settings));
-    assert_eq!(l.handle(key(Key::Vars)), Action::Launch(AppId::Shell), "A");
-    assert_eq!(l.handle(key(Key::Template)), Action::Launch(AppId::Stats), "C");
+    assert_eq!(l.handle(key(Key::Vars)), Action::Launch(AppId::Sheet), "A");
+    assert_eq!(l.handle(key(Key::Template)), Action::Launch(AppId::Solve), "C");
+    assert_eq!(l.handle(key(Key::Xttn)), Action::Launch(AppId::Stats), "D");
 }
 
 #[test]
@@ -213,7 +215,8 @@ fn tap_opens_the_cell_under_the_finger() {
     assert_eq!(Launcher::new().hit(10, 150), Some(10), "Matrices");
     assert_eq!(Launcher::new().hit(100, 150), Some(11), "Solve");
     assert_eq!(Launcher::new().hit(150, 150), Some(12), "Stats");
-    assert_eq!(Launcher::new().hit(200, 150), None, "empty cell");
+    assert_eq!(Launcher::new().hit(200, 150), Some(13), "Sheet");
+    assert_eq!(Launcher::new().hit(270, 150), None, "empty cell");
     assert_eq!(Launcher::new().hit(10, 220), None, "bottom line");
 }
 
@@ -2463,4 +2466,37 @@ fn keys_amid_a_flood_of_moves_are_all_handled() {
     let mut blank = Framebuffer::new();
     empty.draw(&mut blank);
     assert_ne!(fb.pixels(), blank.pixels(), "the keys typed something");
+}
+
+// ---- Sheet ----
+
+/// Numbers typed in the Sheet go to a list that Calc and Stats read, and the sheet is there
+/// as it was when you come back to it.
+#[test]
+fn golden_sheet_shares_a_column_with_calc_and_stats() {
+    let mut h = host(LIGHT);
+    press(&mut h, &[Key::Xttn]); // D: the 14th cell
+    assert_eq!(h.app_name(), Some("Sheet"));
+    for v in ["3", "4", "5"] {
+        type_line(&mut h, v);
+    }
+    // One cell chosen: its column's numbers. data, to a list, L1.
+    press(&mut h, &[Key::Up]);
+    softkey(&mut h, 3);
+    press(&mut h, &[Key::D1, Key::D2]);
+    assert_eq!(h.sys.lists[1], vec![3.0, 4.0, 5.0]);
+    // Calc reads it.
+    h.handle(key(Key::Home));
+    type_line(&mut h, "sum(L1)/size(L1)");
+    golden(&h, "sheet-list-in-calc.png");
+    // The sheet waited in the background, cursor and all.
+    assert!(h.kept() >= 1);
+    press(&mut h, &[Key::Apps, Key::Xttn]);
+    assert_eq!(h.app_name(), Some("Sheet"));
+    golden(&h, "sheet-kept.png");
+    // Stats: >Data, the first list after the five commands.
+    h.open(AppId::Stats);
+    softkey(&mut h, 4);
+    press(&mut h, &[Key::D6]);
+    golden(&h, "sheet-list-in-stats.png");
 }

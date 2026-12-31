@@ -5,7 +5,7 @@
 //!   angle mode and the Home variables) and Enter stores it and moves down; Enter on a cell edits
 //!   it; arrows move; Backspace deletes the cell. Soft keys: **ins**/**del** a row (every column),
 //!   **stats** (the results), **>Data** (sort, clear, save to or load from a CSV file in
-//!   /home/user), and the other mode.
+//!   /home/user, load a shared list L0..L9 into the column), and the other mode.
 //! - **Symb**: five analyses, H1..H5 (a data column, an optional frequency column, histogram or
 //!   box plot) or S1..S5 (an x column, a y column and a fit: linear, logarithmic, exponential,
 //!   power, exponent, inverse, quadratic, cubic), each with its fitted equation once there is
@@ -540,7 +540,7 @@ impl Stats {
         format!("stats-{}.csv", self.mode.name().to_lowercase())
     }
 
-    fn open_data_menu(&mut self) {
+    fn open_data_menu(&mut self, sys: &System) {
         let col = self.col_name(self.col);
         let mut items: Vec<(String, String)> = vec![
             (format!("Sort {col} ascending"), "sort+".into()),
@@ -552,6 +552,11 @@ impl Stats {
         let files = self.fs.borrow().list(HOME).unwrap_or_default();
         for f in files.iter().filter(|f| !f.dir && f.name.ends_with(".csv")) {
             items.push((format!("Load {}", f.name), format!("load:{}", f.name)));
+        }
+        // The shared lists (the Matrices and Sheet apps fill them).
+        for (i, l) in sys.lists.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+            let size = prisme_sdk::ui::data::list_size(l.len());
+            items.push((format!("Load L{i} into {col} ({size})"), format!("list:{i}")));
         }
         self.data_menu = Some(Picker::new("Data", items, ""));
     }
@@ -598,6 +603,16 @@ impl Stats {
                 });
             }
         }
+        self.keep_visible();
+    }
+
+    /// The chosen column becomes a copy of the shared list L`k` (`sys.lists`).
+    pub fn load_list(&mut self, k: usize, sys: &System) {
+        let Some(l) = sys.lists.get(k) else { return };
+        let c = self.col;
+        let name = self.col_name(c);
+        self.cols_mut()[c] = l.clone();
+        self.note = Some((format!("L{k} loaded into {name}"), false));
         self.keep_visible();
     }
 
@@ -1021,7 +1036,7 @@ impl Stats {
 
     // ---- keys ----
 
-    fn picked(&mut self, p: Picked) -> AppAction {
+    fn picked(&mut self, p: Picked, sys: &System) -> AppAction {
         match p {
             Picked::None => AppAction::None,
             Picked::Redraw => AppAction::Redraw,
@@ -1031,7 +1046,10 @@ impl Stats {
             }
             Picked::Insert(cmd) => {
                 self.data_menu = None;
-                self.data_command(&cmd);
+                match cmd.strip_prefix("list:").and_then(|k| k.parse::<usize>().ok()) {
+                    Some(k) => self.load_list(k, sys),
+                    None => self.data_command(&cmd),
+                }
                 AppAction::Redraw
             }
         }
@@ -1040,7 +1058,7 @@ impl Stats {
     fn key(&mut self, key: Key, sys: &System) -> AppAction {
         if let Some(p) = &mut self.data_menu {
             let p = p.handle(Event::Key { key, pressed: true });
-            return self.picked(p);
+            return self.picked(p, sys);
         }
         let typing = self.edit.is_some() || self.form.as_ref().is_some_and(|(_, f)| f.editing());
         if typing {
@@ -1543,7 +1561,7 @@ impl App for Stats {
             Event::Touch { .. } if self.data_menu.is_some() => {
                 let Some(p) = &mut self.data_menu else { return AppAction::None };
                 let p = p.handle(ev);
-                self.picked(p)
+                self.picked(p, sys)
             }
             Event::Touch { .. } if self.form.is_some() => {
                 let Some((_, f)) = &mut self.form else { return AppAction::None };
@@ -1591,7 +1609,7 @@ impl App for Stats {
             (View::Num, 1) => self.insert_row(),
             (View::Num, 2) => self.delete_row(),
             (View::Num, 3) => self.results = Some(0),
-            (View::Num, 4) => self.open_data_menu(),
+            (View::Num, 4) => self.open_data_menu(sys),
             (View::Num, 5) | (View::Symb, 2) => self.set_mode(self.mode.other()),
             (View::Symb, 0) => return self.handle_symb(Key::Enter),
             (View::Symb, 1) => self.toggle_symb(self.symb_sel),

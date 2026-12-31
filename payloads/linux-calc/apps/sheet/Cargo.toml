@@ -1,0 +1,18 @@
+[package]
+name = "prisme-sheet"
+description = "Pr1sme Sheet app: a spreadsheet with formulas, recalculation, charts, and lists and matrices shared with the other apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# Not on crates.io yet; lets workspace path dependencies pass the wildcard check.
+publish = false
+
+[dependencies]
+libm = "0.2"
+prisme-sdk = { workspace = true }
+
+[dev-dependencies]
+# The test harness.
+prisme-sdk = { workspace = true, features = ["std"] }
