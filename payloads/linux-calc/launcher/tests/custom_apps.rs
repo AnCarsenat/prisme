@@ -63,7 +63,7 @@ fn an_installed_app_is_on_the_home_screen_and_opens() {
     let d = disk();
     let mut h = host(&d, ExamData::Keep);
     assert_eq!(listed(&h), ["Doom"]);
-    assert_eq!(h.home.count(), 14);
+    assert_eq!(h.home.count(), 15);
     open_doom(&mut h);
     assert_eq!(h.app_name(), Some("Doom"));
     // Files in memory: it cannot run, and says so (back with Esc, or the soft key).
@@ -74,15 +74,18 @@ fn an_installed_app_is_on_the_home_screen_and_opens() {
     d.borrow_mut().remove("/home/user/apps/doom", true).unwrap();
     h.tick();
     assert!(listed(&h).is_empty());
-    assert_eq!(h.home.count(), 13);
+    assert_eq!(h.home.count(), 14);
 }
 
 #[test]
 fn a_custom_app_opens_with_its_cells_letter_not_in_an_exam() {
     let d = disk();
     let mut h = host(&d, ExamData::Hide);
-    // The 14th cell is D (the x t θ n key).
+    // The 15th cell is E (the a b/c key); D is Sheet.
     key(&mut h, Key::Xttn);
+    assert_eq!(h.app_name(), Some("Sheet"));
+    key(&mut h, Key::Apps);
+    key(&mut h, Key::AbC);
     assert_eq!(h.app_name(), Some("Doom"));
     h.tick();
     key(&mut h, Key::Esc);
@@ -91,8 +94,8 @@ fn a_custom_app_opens_with_its_cells_letter_not_in_an_exam() {
     h.sys.exam = true;
     h.tick();
     assert!(h.sys.exam, "{:?}", h.sys.exam_note);
-    key(&mut h, Key::Xttn);
-    assert_eq!(h.app_name(), None, "D: no 14th app in an exam");
+    key(&mut h, Key::AbC);
+    assert_eq!(h.app_name(), None, "E: no 15th app in an exam");
     assert_ne!(h.home.selected(), doom());
 }
 

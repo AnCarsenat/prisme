@@ -62,6 +62,7 @@ pub enum AppId {
     Matrix,
     Solve,
     Stats,
+    Sheet,
     /// A custom app installed in `/home/user/apps` ([`prisme_external`]): its folder's
     /// [`prisme_external::id_of`].
     Custom(u32),
@@ -74,7 +75,7 @@ struct AppInfo {
     icon: icons::Bitmap,
 }
 
-const APPS: [AppInfo; 13] = [
+const APPS: [AppInfo; 14] = [
     AppInfo { id: AppId::Cas, name: "CAS", about: "symbolic algebra", icon: icons::CAS },
     AppInfo { id: AppId::Calc, name: "Calc", about: "textbook, algebraic or RPN", icon: icons::CALC },
     AppInfo { id: AppId::Graph, name: "Graph", about: "functions and plots", icon: icons::GRAPH },
@@ -88,6 +89,7 @@ const APPS: [AppInfo; 13] = [
     AppInfo { id: AppId::Matrix, name: "Matrices", about: "matrices M0-M9, lists L0-L9", icon: icons::MATRIX },
     AppInfo { id: AppId::Solve, name: "Solve", about: "equations and linear systems", icon: icons::SOLVE },
     AppInfo { id: AppId::Stats, name: "Stats", about: "1Var and 2Var statistics", icon: icons::STATS },
+    AppInfo { id: AppId::Sheet, name: "Sheet", about: "spreadsheet and charts", icon: icons::SHEET },
 ];
 
 // Layout. The grid fills the width exactly: 5 × 64 = 320.
@@ -545,6 +547,7 @@ pub fn open(id: AppId, fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> Box<dyn
         AppId::Matrix => Box::new(prisme_matrix::Matrices::new()),
         AppId::Solve => Box::new(prisme_solve::Solve::new()),
         AppId::Stats => Box::new(prisme_stats::Stats::new(fs.clone())),
+        AppId::Sheet => Box::new(prisme_sheet::SheetApp::new(fs.clone())),
         // Opened by the host, which has the list of custom apps ([`Host::open`]).
         AppId::Custom(_) => Box::new(Placeholder(info(AppId::About), "custom apps open from the home screen")),
     }
