@@ -200,7 +200,8 @@ with a simulated calculator. The steps below are what it does, by hand.
    app) the same restart is **`reboot -h`** (plain `reboot` is `reboot -s`, step 9). **Remove any short on the BOOT_MODE1 pad first**, or the calculator
    restarts into USB loading mode (`15a2:0080`, dark screen) instead of HP OS; press RESET
    without the short to leave it. Not offered during Pr1sme's exam mode: leave the exam first
-   (Settings > Exam, with its password). Untested on hardware: whether a watchdog reset after a
+   (Settings > Exam, with its password). Not offered when Pr1sme was started from the NAND either
+   (HP OS is erased then: [Using Pr1sme from the NAND](#using-pr1sme-from-the-nand)). Untested on hardware: whether a watchdog reset after a
    USB boot really starts HP OS, or the ROM keeps the USB mode it was started in, is an open
    question (`docs/HARDWARE.md`, open questions). Optional: try `reboot -h` in the console and
    report what happened (HP OS, or `15a2:0080` in `lsusb`).
@@ -270,17 +271,26 @@ the power chip (PMIC), which stays untouched. As on HP OS:
 
 - **On**: turns the screen off (Pr1sme keeps running); On or any key turns it back on. While a
   Python script runs, On stops it.
-- **Shift+On**: **Off**. Pr1sme asks first: *"Turn the calculator off? Pr1sme runs from RAM: it
-  and its files are lost, and the next On starts HP OS."* Enter (or OK, or Shift+On again) turns
-  it off; Esc or On cancels. Allowed during an exam, as on HP OS (the exam ends with Pr1sme).
+- **Shift+On**: **Off**. Pr1sme asks first; the question depends on how Pr1sme was started:
+  - RAM boot: *"Turn the calculator off? Pr1sme runs from RAM: it and its files are lost; the
+    next On starts the NAND's system (HP OS, if still there)."*
+  - Pr1sme installed in the NAND ([below](#pr1sme-alone-in-the-nand-install-and-boot)): *"Turn the
+    calculator off? Your files are in RAM only and are lost; the next On starts Pr1sme again."*
+    Pr1sme has no NAND storage yet: `/home/user` lives in RAM, so **copy anything you want to
+    keep to the computer first** (the USB console). Powering off is safe: HP OS being gone does
+    not matter, the loader starts Pr1sme from the NAND.
+
+  Enter (or OK, or Shift+On again) turns it off; Esc or On cancels. Allowed during an exam, as on
+  HP OS (the exam ends with the power).
 - Off syncs the files, then asks the chip to switch the power off (one register of the SNVS,
   `SNVS_LPCR` DP_EN|TOP: the chip drops its PMIC_ON_REQ line and the PMIC turns off; no PMIC
-  register is written). **Pressing On afterwards should start HP OS**: Pr1sme was only in RAM.
+  register is written). **Pressing On afterwards** goes through the boot ROM and the NAND, as
+  RESET does: HP OS, or Pr1sme if it is installed there.
 - If the power is **still on 5 seconds later**, the request did not reach the PMIC: Pr1sme says
-  so in the console and **restarts to HP OS** (which turns itself off when idle). The idle
-  power-off (15 minutes without input) does the same.
+  so in the console and **restarts the calculator** (`reboot -h`: HP OS, or Pr1sme from the NAND;
+  HP OS turns itself off when idle). The idle power-off (15 minutes without input) does the same.
 - Holding On for about 5 s may cut the power by itself (the SNVS's long-press, now that it
-  drives PMIC_ON_REQ): the next On starts HP OS.
+  drives PMIC_ON_REQ): the next On starts the NAND's system again.
 
 **If On does not bring the calculator back** after Off: press On for a second or two, then
 plug in the USB cable, then press RESET (the hole on the back). Report which one worked. Only
@@ -1019,6 +1029,16 @@ the DBBT) are not touched.
    restore it from the computer). 2 + RESET: the USB loading mode, as always.
 4. **Changing the default**: run step 2 again with the other `--default` (only the two header blocks
    are rewritten).
+
+### Using Pr1sme from the NAND
+
+- **Off** (Shift+On, Enter) is safe: the next On starts Pr1sme again (or the menu, with
+  `--default menu`). Your files (`/home/user`) are still kept in RAM only: Off, RESET and every
+  restart of the calculator lose them. Restart Pr1sme (Settings > System) keeps them.
+- **Settings > System**: *Restart to HP OS* reads "HP OS erased" and is not a choice (HP's firmware
+  is gone; Pr1sme refuses any app that asks). *Restart Pr1sme* and *USB loading mode* work as after
+  a RAM boot. Pr1sme knows it was started from the NAND because U-Boot adds `PRISME_BOOT=nand` to
+  the kernel command line (`cat /proc/cmdline` in the console; the log says `boot source: Nand`).
 
 ### Back to HP OS
 
