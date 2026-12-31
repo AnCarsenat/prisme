@@ -270,3 +270,52 @@ fn pointing_and_the_function_menu_in_the_dark() {
     assert!(h.app.editing());
     assert_eq!(h.app.entry(), "=A3^2");
 }
+
+/// The shared clipboard (prisme_sdk::ui::clipboard), as the launcher drives it: Shift+View
+/// copies the values as text, Shift+Menu pastes the cells themselves back, or another app's
+/// text typed in from the cursor; while a cell is typed, its line.
+#[test]
+fn the_shared_clipboard() {
+    let mut h = app();
+    // Nothing anywhere: Shift+Menu does nothing.
+    h.keys(&[Key::Shift, Key::Menu]);
+    assert_eq!(h.app.sheet().src(p("A1")), "");
+    // Text from Calc: a calculation becomes a formula; a tab and a line break spread it.
+    h.sys.clipboard = "1+2".into();
+    h.keys(&[Key::Shift, Key::Menu]);
+    assert_eq!(value(&h, "A1"), Value::Num(3.0));
+    h.press(Key::Down);
+    h.sys.clipboard = "4\t5\n6\t7\n".into();
+    h.keys(&[Key::Shift, Key::Menu]);
+    assert_eq!((value(&h, "B2"), value(&h, "B3")), (Value::Num(5.0), Value::Num(7.0)));
+    // The pasted cells are selected: Shift+View gives their values to the other apps.
+    h.keys(&[Key::Shift, Key::View]);
+    assert_eq!(h.sys.clipboard, "4\t5\n6\t7\n");
+    // A formula copied and pasted here moves its references.
+    h.keys(&[Key::Esc, Key::Up, Key::Right]); // B1
+    h.app.paste_text("=A1*2", &h.sys);
+    h.keys(&[Key::Shift, Key::View, Key::Right, Key::Shift, Key::Menu]);
+    assert_eq!(h.app.sheet().src(p("C1")), "=B1*2");
+    // Cut: the clipboard has the values, the cells are empty.
+    h.keys(&[Key::Left, Key::Shift, Key::Help]);
+    assert_eq!((h.sys.clipboard.as_str(), h.app.sheet().src(p("B1"))), ("6\n", ""));
+    // Typing a cell: the clipboard works on its line.
+    h.sys.clipboard = "40".into();
+    type_in(&mut h, "=2+");
+    h.keys(&[Key::Shift, Key::Menu]);
+    assert_eq!(h.app.entry(), "=2+40");
+    h.keys(&[Key::Shift, Key::Left, Key::Left, Key::Shift, Key::Help]);
+    assert_eq!((h.app.entry(), h.sys.clipboard.as_str()), ("=2+", "40"));
+}
+
+/// Exam mode drops the cells copied before it, as the launcher empties the shared clipboard.
+#[test]
+fn exam_mode_drops_the_cells_copied() {
+    let mut h = app();
+    h.app.paste_text("8", &h.sys);
+    h.keys(&[Key::Shift, Key::View]);
+    h.sys.clipboard.clear(); // the launcher, as the exam starts
+    h.sys.exam = true;
+    h.keys(&[Key::Right, Key::Shift, Key::Menu]);
+    assert_eq!(h.app.sheet().src(p("B1")), "", "nothing from before the exam");
+}

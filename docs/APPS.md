@@ -69,6 +69,11 @@ for every second function:
   the Program app and the Editor (several lines, line breaks and all; each cut or paste is one
   undo step), the built-in Shell's command line, Files' names, Matrices' cells, Solve, Stats,
   the input forms (a number or text field chosen: copy takes its value, paste starts typing it).
+- **Sheet**: Shift+arrows select a range of cells (as before). Copy and cut give the other apps
+  the values, a tab between cells and a line per row; pasted back in the sheet they are the
+  cells themselves (formulas move their references). Text from elsewhere is typed in from the
+  cursor cell, a cell per tab or comma and a row per line (Calc's `6*7` becomes a formula). A
+  sheet range pasted in the Editor keeps its lines; in a one-line entry it is one line.
 - **Shell**: Shift+↑ ↓ keep scrolling back (they do not select there); Shift+← → select on the
   command line. The real shell (terminal) only pastes, on one line (a pasted line break would
   run a command): its command line is ash's own, where Shift+← → stay its start and end.
@@ -439,8 +444,10 @@ typed, with a formula's value on the right.
   follow them when another app changes them; all of it follows the angle mode.
 - **Selection**: **Shift+arrows** grow it from where they started; **Esc** shrinks it back to
   the cursor. The help line sums it up: `n 5  sum 55  mean 11`. **Shift+View** copies it,
-  **Shift+Help** cuts it; **cells** > Paste puts it at the cursor (copied formulas move their
-  references, `$` parts stay; cut ones keep them).
+  **Shift+Help** cuts it; **Shift+Menu** (or **cells** > Paste) puts it at the cursor (copied
+  formulas move their references, `$` parts stay; cut ones keep them). The clipboard is the
+  system one ([above](#cut-copy-and-paste-shifthelp-shiftview-shiftmenu)): other apps get the
+  values as text (tab-separated rows), and text copied elsewhere is typed in from the cursor.
 - **cells**: fill down (the first row of the selection into the rows under it; one cell: the
   one above into it), fill right, copy, cut, paste, clear, insert rows above or columns left of
   the selection (as many as selected), delete them, select the column or the row. Inserting and

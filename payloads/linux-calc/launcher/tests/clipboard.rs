@@ -108,3 +108,39 @@ fn a_pc_keyboard_cuts_copies_and_pastes_through_the_same_keys() {
     press(&mut h, &[Key::Shift, Key::View]); // Ctrl+C: the whole line
     assert_eq!(h.sys.clipboard, "122");
 }
+
+#[test]
+fn copy_in_calc_paste_in_a_sheet_cell() {
+    let mut h = host();
+    press(&mut h, &[Key::Home]);
+    press(&mut h, &[Key::D6, Key::Multiply, Key::D7, Key::Shift, Key::View]);
+    assert_eq!(h.sys.clipboard, "6*7");
+    h.open(prisme_launcher::AppId::Sheet);
+    assert_eq!(h.app_name(), Some("Sheet"));
+    press(&mut h, &[Key::Shift, Key::Menu]);
+    assert_eq!(h.softkeys_armed(), None, "pasted, not the soft keys");
+    // A1 holds the calculation, worked out: its value is what Shift+View copies.
+    press(&mut h, &[Key::Shift, Key::View]);
+    assert_eq!(h.sys.clipboard, "42\n");
+    // And back into Calc, as text.
+    press(&mut h, &[Key::Home, Key::Esc, Key::Shift, Key::Menu, Key::Enter]);
+    press(&mut h, &[Key::Up, Key::Shift, Key::View]); // the result, chosen
+    assert_eq!(h.sys.clipboard, "42");
+}
+
+#[test]
+fn a_sheet_range_pastes_into_the_editor_as_lines() {
+    let mut h = host();
+    h.open(prisme_launcher::AppId::Sheet);
+    // A1 1, A2 3, B1 2, B2 4; then A1:B2 selected.
+    press(&mut h, &[Key::D1, Key::Enter, Key::D3, Key::Enter, Key::Up, Key::Up, Key::Right]);
+    press(&mut h, &[Key::D2, Key::Enter, Key::D4, Key::Enter, Key::Up, Key::Up, Key::Left]);
+    press(&mut h, &[Key::Shift, Key::Down, Key::Shift, Key::Right, Key::Shift, Key::View]);
+    assert_eq!(h.sys.clipboard, "1\t2\n3\t4\n");
+    h.open(prisme_launcher::AppId::Editor);
+    press(&mut h, &[Key::Shift, Key::Menu]);
+    // Select back to the start (Shift+↑, then Shift+↑ a page and Shift+← the line start) and
+    // copy: the same lines, tabs and all.
+    press(&mut h, &[Key::Shift, Key::Up, Key::Shift, Key::Up, Key::Shift, Key::Left, Key::Shift, Key::View]);
+    assert_eq!(h.sys.clipboard, "1\t2\n3\t4\n");
+}
