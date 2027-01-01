@@ -1250,10 +1250,6 @@ impl Host {
         if i >= 6 {
             return HostAction::None;
         }
-        if self.off_ask {
-            let x = (i as i32 * softkeys::KEY_W + softkeys::KEY_W / 2) as u16;
-            return self.off_event(Event::Touch { x, y: HEIGHT as u16 - 2, phase: TouchPhase::Up });
-        }
         if !self.softkey_labels().is_some_and(|l| !l[i].is_empty()) {
             return HostAction::None;
         }
