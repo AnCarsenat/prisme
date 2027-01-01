@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pr1sme <noreply@pr1sme.invalid>
+Date: Thu, 31 Dec 2026 15:00:00 +0100
+Subject: [PATCH] mtd: PR1SME_NAND_WRITE_WINDOW: blocks 512..4095, UBI storage
+ (Pr1sme G2 kit only)
+
+Pr1sme's files survive power-off: after a NAND boot, the G2 kit's Linux
+keeps /var/lib/pr1sme on UBIFS, in a UBI partition of blocks 512..4095
+(after Pr1sme's image, which starts at block 77 and is refused by the
+installer when it would reach block 512). Applied on top of
+0001-mtd-add-PR1SME_NAND_WRITE_WINDOW (platform/nand/g2-write-window/linux/
+patches), in the G2 kit and its QEMU storage test image only; the NAND
+kits do not take it.
+
+It changes the window's bounds and what may be written there, so that
+UBI can work in the window and nowhere else:
+
+- Kconfig range 512..4095 for PR1SME_NAND_WINDOW_FIRST (default 512) and
+  PR1SME_NAND_WINDOW_LAST (default 4095); the static_assert pinned to
+  exactly 512 and 4095. Every layer of 0001 (MTD core, the raw NAND
+  core's command filter on the row address, the GPMI write-protect pin)
+  takes the window from these two values, unchanged.
+- Writes: instead of 0001's raw writes, ECC page writes of data only
+  (MTD_OPS_PLACE_OOB, a data buffer, no OOB bytes from the caller) in
+  the window, in mtd_write_oob, nand_do_write_ops and
+  gpmi_ecc_write_page; a raw write is refused everywhere (UBI never
+  writes raw), an OOB-only write through MTD too.
+- Bad blocks: a block of the window may be marked bad (UBI marks a block
+  that fails its torture test): mtd_block_markbad, nand_block_markbad,
+  nand_block_markbad_lowlevel, nand_markbad_bbm, nand_do_write_oob (the
+  marker of drivers without their own) and gpmi_block_markbad accept a
+  block of the window and refuse every other; no bad-block table is
+  ever written (0001, unchanged). nand_erase_nand honours Linux's
+  in-RAM bad-block table again (a window from block 4 on holds no FCB
+  block): a bad block is never erased.
+
+Everything else of 0001 stays: OTP, lock and panic writes refused, the
+command filter, timing mode 0, the write-protect pin released only for
+an erase or program of the window. The G2 kit's RAM-boot device tree
+keeps the NAND controller disabled; only the NAND boot's tree
+(imx6ull-hp-prime-g2-nand.dts) enables it, with one partition, blocks
+512..4095.
+
+Pr1sme (HP Prime G2): platform/nand/g2-write-window/linux/storage/,
+checked by tools/g2/check (check_nand_storage_patch). Say N elsewhere.
+
+Signed-off-by: Pr1sme <noreply@pr1sme.invalid>
+---
+diff --git a/drivers/mtd/Kconfig b/drivers/mtd/Kconfig
+--- a/drivers/mtd/Kconfig
++++ b/drivers/mtd/Kconfig
+@@ -227,14 +227,14 @@ config PR1SME_NAND_WRITE_WINDOW
+ config PR1SME_NAND_WINDOW_FIRST
+ 	int "First block of the Pr1sme write window"
+ 	depends on PR1SME_NAND_WRITE_WINDOW
+-	range 3 3
+-	default 3
++	range 512 4095
++	default 512
+ 
+ config PR1SME_NAND_WINDOW_LAST
+ 	int "Last block of the Pr1sme write window"
+ 	depends on PR1SME_NAND_WRITE_WINDOW
+-	range 3 3
+-	default 3
++	range 512 4095
++	default 4095
+ 
+ source "drivers/mtd/chips/Kconfig"
+ 
+diff --git a/drivers/mtd/mtdcore.c b/drivers/mtd/mtdcore.c
+--- a/drivers/mtd/mtdcore.c
++++ b/drivers/mtd/mtdcore.c
+@@ -1831,9 +1831,10 @@ int mtd_write_oob(struct mtd_info *mtd, loff_t to,
+ 	if (ret)
+ 		return ret;
+ 	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&
+-	    (ops->mode != MTD_OPS_RAW || !ops->datbuf ||
++	    (ops->mode != MTD_OPS_PLACE_OOB || !ops->datbuf || ops->oobbuf ||
++	     ops->ooblen ||
+ 	     !pr1sme_nand_window_ok(master, mtd_get_master_ofs(mtd, to), ops->len)))
+-		return -EROFS;	/* Pr1sme restore kit: raw, data, the window */
++		return -EROFS;	/* Pr1sme storage: ECC, data only, the window */
+ 
+ 	ledtrig_mtd_activity();
+ 
+@@ -2427,8 +2428,10 @@ int mtd_block_markbad(struct mtd_info *mtd, loff_t ofs)
+ 	loff_t moffs;
+ 	int ret;
+ 
+-	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))
+-		return -EROFS;	/* Pr1sme restore kit: never */
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&
++	    (ofs < 0 || ofs >= mtd->size ||
++	     !pr1sme_nand_window_ok(master, mtd_get_master_ofs(mtd, ofs), 1)))
++		return -EROFS;	/* Pr1sme storage: a block of the window only */
+ 	if (!master->_block_markbad)
+ 		return -EOPNOTSUPP;
+ 	if (ofs < 0 || ofs >= mtd->size)
+diff --git a/drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c b/drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c
+--- a/drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c
++++ b/drivers/mtd/nand/raw/gpmi-nand/gpmi-nand.c
+@@ -1694,8 +1694,9 @@ static int gpmi_ecc_write_page(struct nand_chip *chip, const uint8_t *buf,
+ 	struct gpmi_nand_data *this = nand_get_controller_data(chip);
+ 	struct bch_geometry *nfc_geo = &this->bch_geometry;
+ 
+-	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))
+-		return -EROFS;	/* Pr1sme restore kit: never */
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&
++	    !pr1sme_nand_window_ok(mtd, (u64)page * mtd->writesize, mtd->writesize))
++		return -EROFS;	/* Pr1sme storage: a page of the window only */
+ 	dev_dbg(this->dev, "ecc write page.\n");
+ 
+ 	gpmi_bch_layout_std(this);
+@@ -2035,8 +2036,9 @@ static int gpmi_block_markbad(struct nand_chip *chip, loff_t ofs)
+ 	uint8_t *block_mark;
+ 	int column, page, chipnr;
+ 
+-	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))
+-		return -EROFS;	/* Pr1sme restore kit: never */
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&
++	    !pr1sme_nand_window_ok(mtd, ofs, 1))
++		return -EROFS;	/* Pr1sme storage: a block of the window only */
+ 
+ 	chipnr = (int)(ofs >> chip->chip_shift);
+ 	nand_select_target(chip, chipnr);
+@@ -2800,7 +2802,7 @@ static int gpmi_nand_init(struct gpmi_nand_data *this)
+ 		sret = nand_status_op(chip, &status);
+ 		nand_deselect_target(chip);
+ 		dev_info(this->dev,
+-			 "pr1sme: write window blocks %d..%d only (raw; every other write, erase and bad-block mark refused); status %d 0x%02x, write-protect pin %s\n",
++			 "pr1sme: storage window blocks %d..%d only (ECC pages, erases, bad-block marks; everything else refused); status %d 0x%02x, write-protect pin %s\n",
+ 			 PR1SME_NAND_WINDOW_FIRST, PR1SME_NAND_WINDOW_LAST,
+ 			 sret, status, (status & NAND_STATUS_WP) ? "NOT asserted" : "asserted");
+ 	}
+diff --git a/drivers/mtd/nand/raw/nand_base.c b/drivers/mtd/nand/raw/nand_base.c
+--- a/drivers/mtd/nand/raw/nand_base.c
++++ b/drivers/mtd/nand/raw/nand_base.c
+@@ -430,8 +430,9 @@ static int nand_do_write_oob(struct nand_chip *chip, loff_t to,
+ 	struct mtd_info *mtd = nand_to_mtd(chip);
+ 	int chipnr, page, status, len, ret;
+ 
+-	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))
+-		return -EROFS;	/* Pr1sme restore kit: never */
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&
++	    !pr1sme_nand_window_ok(mtd, to, 1))
++		return -EROFS;	/* Pr1sme storage: the window only (bad-block marks) */
+ 	pr_debug("%s: to = 0x%08x, len = %i\n",
+ 			 __func__, (unsigned int)to, (int)ops->ooblen);
+ 
+@@ -542,8 +543,9 @@ static int nand_default_block_markbad(struct nand_chip *chip, loff_t ofs)
+  */
+ int nand_markbad_bbm(struct nand_chip *chip, loff_t ofs)
+ {
+-	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))
+-		return -EROFS;	/* Pr1sme restore kit: never */
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&
++	    !pr1sme_nand_window_ok(nand_to_mtd(chip), ofs, 1))
++		return -EROFS;	/* Pr1sme storage: a block of the window only */
+ 	if (chip->legacy.block_markbad)
+ 		return chip->legacy.block_markbad(chip, ofs);
+ 
+@@ -574,8 +576,9 @@ static int nand_block_markbad_lowlevel(struct nand_chip *chip, loff_t ofs)
+ 	struct mtd_info *mtd = nand_to_mtd(chip);
+ 	int res, ret = 0;
+ 
+-	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))
+-		return -EROFS;	/* Pr1sme restore kit: never */
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&
++	    !pr1sme_nand_window_ok(mtd, ofs, 1))
++		return -EROFS;	/* Pr1sme storage: a block of the window only */
+ 	if (!(chip->bbt_options & NAND_BBT_NO_OOB_BBM)) {
+ 		struct erase_info einfo;
+ 
+@@ -4330,8 +4333,9 @@ static int nand_do_write_ops(struct nand_chip *chip, loff_t to,
+ 
+ 	ops->retlen = 0;
+ 	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&
+-	    (ops->mode != MTD_OPS_RAW || !pr1sme_nand_window_ok(mtd, to, ops->len)))
+-		return -EROFS;	/* Pr1sme restore kit: raw, the window */
++	    (ops->mode != MTD_OPS_PLACE_OOB || ops->oobbuf ||
++	     !pr1sme_nand_window_ok(mtd, to, ops->len)))
++		return -EROFS;	/* Pr1sme storage: ECC, data only, the window */
+ 	if (!writelen)
+ 		return 0;
+ 
+@@ -4587,8 +4591,11 @@ int nand_erase_nand(struct nand_chip *chip, struct erase_info *instr,
+ 		 * (checked above), and Linux calls the HP Prime G2's FCB blocks
+ 		 * bad because HP's writer stored 0x00 at the marker byte; the
+ 		 * window is erased whatever the in-RAM table says.
++		 * A window from block 4 on (Pr1sme's storage) holds no FCB
++		 * block: the in-RAM table is honoured, a bad block never erased.
+ 		 */
+-		if (!IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&
++		if ((!IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) ||
++		     PR1SME_NAND_WINDOW_FIRST >= 4) &&
+ 		    nand_block_checkbad(chip, ((loff_t) page) <<
+ 					chip->page_shift, allowbbt)) {
+ 			pr_warn("%s: attempt to erase a bad block at 0x%08llx\n",
+@@ -4688,8 +4695,9 @@ static int nand_block_markbad(struct mtd_info *mtd, loff_t ofs)
+ {
+ 	int ret;
+ 
+-	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW))
+-		return -EROFS;	/* Pr1sme restore kit: never */
++	if (IS_ENABLED(CONFIG_PR1SME_NAND_WRITE_WINDOW) &&
++	    !pr1sme_nand_window_ok(mtd, ofs, 1))
++		return -EROFS;	/* Pr1sme storage: a block of the window only */
+ 	ret = nand_block_isbad(mtd, ofs);
+ 	if (ret) {
+ 		/* If it was bad already, return success and do nothing */
+diff --git a/include/linux/mtd/mtd.h b/include/linux/mtd/mtd.h
+--- a/include/linux/mtd/mtd.h
++++ b/include/linux/mtd/mtd.h
+@@ -723,13 +723,13 @@ static inline bool mtd_check_expert_analysis_mode(void) { return false; }
+ 
+ #ifdef CONFIG_PR1SME_NAND_WRITE_WINDOW
+ /*
+- * Pr1sme restore kit (CONFIG_PR1SME_NAND_WRITE_WINDOW): the only blocks of the
+- * chip that may be erased or programmed. Phase 3: block 3 alone, the fourth
+- * FCB copy of the HP Prime G2 (tools/g2/check holds the kit to it).
++ * Pr1sme storage (CONFIG_PR1SME_NAND_WRITE_WINDOW in the G2 kit): the only
++ * blocks of the chip that may be erased or programmed: blocks 512..4095,
++ * Pr1sme's UBI storage, after its image (tools/g2/check holds the kit to it).
+  */
+-static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 3 &&
+-	      CONFIG_PR1SME_NAND_WINDOW_LAST == 3,
+-	      "Pr1sme phase 3: the write window is block 3 alone");
++static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 512 &&
++	      CONFIG_PR1SME_NAND_WINDOW_LAST == 4095,
++	      "Pr1sme storage: the write window is blocks 512..4095");
+ #define PR1SME_NAND_WINDOW_FIRST	CONFIG_PR1SME_NAND_WINDOW_FIRST
+ #define PR1SME_NAND_WINDOW_LAST		CONFIG_PR1SME_NAND_WINDOW_LAST
+ 
+-- 
+2.47.0

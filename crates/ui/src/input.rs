@@ -7,7 +7,12 @@
 //! - **Shift**: next key types its second function (`asin(`, `sqrt(`, `pi`, `=`, `<`, `>`...).
 //!   Shift again: cancelled.
 //! - Otherwise keys type what is printed on them: digits, operators, `sin(`, `^2`...
-//! - Backspace deletes before the cursor (Shift+Backspace: after). ←→ move (Shift: line ends).
+//! - Backspace deletes before the cursor (Shift+Backspace: after). ←→ move.
+//! - **Selection** ([`crate::clipboard`]): Shift+←→ select a character, Shift+↑↓ to the start
+//!   or end of the line; then the arrows alone go on selecting until the selection is used
+//!   (typing replaces it, Backspace deletes it, [`TextInput::clip`] cuts or copies it) or Esc
+//!   ends it, the cursor staying where it is (Shift+↑, Esc: the start of the line).
+//! - The bracket key types `()`, or `)` when a bracket is left open ([`crate::brackets`]).
 //! - Enter submits. Other keys (↑↓, Esc, Menu...) are left to the app.
 
 use alloc::string::String;
@@ -51,6 +56,10 @@ pub struct TextInput {
     cursor: usize,
     pub alpha: Alpha,
     pub shift: bool,
+    /// Where the selection started (a byte offset), while selecting; it runs to the cursor.
+    anchor: Option<usize>,
+    /// How the bracket key tells strings and comments from code ([`crate::brackets`]).
+    syntax: crate::brackets::Syntax,
 }
 
 /// What a key types in number mode.
@@ -114,6 +123,11 @@ impl TextInput {
         Self::default()
     }
 
+    /// An entry for Python code: the bracket key skips its strings and `#` comments.
+    pub fn for_python() -> Self {
+        Self { syntax: crate::brackets::Syntax::Python, ..Self::default() }
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -122,8 +136,10 @@ impl TextInput {
         self.cursor
     }
 
-    /// Put the cursor at byte `at` (clamped to the line, on a character boundary).
+    /// Put the cursor at byte `at` (clamped to the line, on a character boundary). Ends a
+    /// selection.
     pub fn set_cursor(&mut self, at: usize) {
+        self.anchor = None;
         let mut at = at.min(self.text.len());
         while !self.text.is_char_boundary(at) {
             at -= 1;
@@ -133,12 +149,15 @@ impl TextInput {
 
     /// Replace the line (history recall), cursor at the end.
     pub fn set(&mut self, s: &str) {
+        self.anchor = None;
         self.text = s.into();
         self.cursor = self.text.len();
     }
 
-    /// Type `s` at the cursor, as if keyed in (ends Shift and one-shot Alpha).
+    /// Type `s` at the cursor, as if keyed in (ends Shift and one-shot Alpha). It takes the
+    /// place of the selection.
     pub fn type_text(&mut self, s: &str) {
+        self.delete_selection();
         self.insert(s);
         self.shift = false;
         if matches!(self.alpha, Alpha::Upper | Alpha::Lower) {
@@ -149,6 +168,7 @@ impl TextInput {
     /// Type `s`, then put the cursor `back` characters before its end (templates such as
     /// `for i in range():` with the cursor inside the brackets).
     pub fn type_template(&mut self, s: &str, back: usize) {
+        self.delete_selection();
         let start = self.cursor;
         self.type_text(s);
         self.cursor = start + s.len().saturating_sub(back);
@@ -186,6 +206,119 @@ impl TextInput {
         }
     }
 
+    /// Selecting (Shift and an arrow started it; it may still be empty).
+    pub fn selecting(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    /// The selection, as a byte range of [`TextInput::text`] (empty while it is just started).
+    pub fn selection(&self) -> Option<core::ops::Range<usize>> {
+        let a = self.anchor?;
+        Some(a.min(self.cursor)..a.max(self.cursor))
+    }
+
+    /// The text selected ("" without a selection).
+    pub fn selected(&self) -> &str {
+        self.selection().map_or("", |r| &self.text[r])
+    }
+
+    /// Select `range` (byte offsets), the cursor at its end.
+    pub fn select(&mut self, range: core::ops::Range<usize>) {
+        self.set_cursor(range.start);
+        self.anchor = Some(self.cursor);
+        let mut end = range.end.min(self.text.len());
+        while !self.text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.cursor = end.max(self.cursor);
+    }
+
+    /// End the selection, keeping the text and the cursor.
+    pub fn deselect(&mut self) {
+        self.anchor = None;
+    }
+
+    /// Delete what is selected, the cursor where it was. False: nothing was selected.
+    pub fn delete_selection(&mut self) -> bool {
+        let Some(r) = self.selection() else { return false };
+        self.anchor = None;
+        if r.is_empty() {
+            return false;
+        }
+        self.text.replace_range(r.clone(), "");
+        self.cursor = r.start;
+        true
+    }
+
+    /// Copy: the selection (or the whole line when nothing is selected), which stays; `None`
+    /// for an empty line.
+    pub fn copy(&mut self) -> Option<String> {
+        let s = match self.selected() {
+            "" => self.text.clone(),
+            s => s.into(),
+        };
+        self.anchor = None;
+        (!s.is_empty()).then_some(s)
+    }
+
+    /// Cut: [`TextInput::copy`], and what it took is deleted.
+    pub fn cut(&mut self) -> Option<String> {
+        if self.selected().is_empty() {
+            self.anchor = None;
+            let s = core::mem::take(&mut self.text);
+            self.cursor = 0;
+            return (!s.is_empty()).then_some(s);
+        }
+        let s = String::from(self.selected());
+        self.delete_selection();
+        Some(s)
+    }
+
+    /// Paste `s` at the cursor, in place of the selection, on one line
+    /// ([`crate::clipboard::one_line`]); the cursor goes after it. Shift and Alpha stay as they
+    /// are (the host cancels the Shift of Shift+Menu itself).
+    pub fn paste(&mut self, s: &str) {
+        self.delete_selection();
+        let s = crate::clipboard::one_line(s);
+        self.text.insert_str(self.cursor, &s);
+        self.cursor += s.len();
+    }
+
+    /// A clipboard command on this line ([`crate::App::clip`]): cut or copy into
+    /// `sys.clipboard`, or paste from it. False when there was nothing to do.
+    pub fn clip(&mut self, op: crate::clipboard::Clip, sys: &mut System) -> bool {
+        use crate::clipboard::Clip;
+        match op {
+            Clip::Copy | Clip::Cut => {
+                let got = if op == Clip::Cut { self.cut() } else { self.copy() };
+                match got {
+                    Some(s) => {
+                        sys.clipboard = s;
+                        true
+                    }
+                    None => false,
+                }
+            }
+            Clip::Paste if sys.clipboard.is_empty() => false,
+            Clip::Paste => {
+                let s = sys.clipboard.clone();
+                self.paste(&s);
+                true
+            }
+        }
+    }
+
+    /// The cursor one character left or right.
+    fn step(&mut self, right: bool) {
+        if right {
+            if let Some(c) = self.text[self.cursor..].chars().next() {
+                self.cursor += c.len_utf8();
+            }
+        } else if let Some(c) = self.text[..self.cursor].chars().next_back() {
+            self.cursor -= c.len_utf8();
+        }
+    }
+
     /// Insert `s`; a trailing "()" leaves the cursor between the brackets.
     fn insert(&mut self, s: &str) {
         self.text.insert_str(self.cursor, s);
@@ -202,7 +335,28 @@ impl TextInput {
                 let line = core::mem::take(&mut self.text);
                 self.cursor = 0;
                 self.shift = false;
+                self.anchor = None;
                 return Input::Submit(line);
+            }
+            // Selecting: Shift and an arrow start it, the arrows alone go on.
+            Key::Left | Key::Right | Key::Up | Key::Down if self.shift || self.anchor.is_some() => {
+                self.shift = false;
+                self.anchor.get_or_insert(self.cursor);
+                match key {
+                    Key::Left => self.step(false),
+                    Key::Right => self.step(true),
+                    Key::Up => self.cursor = 0,
+                    _ => self.cursor = self.text.len(),
+                }
+                return Input::Changed;
+            }
+            Key::Esc if self.anchor.is_some() => {
+                self.anchor = None;
+                return Input::Changed;
+            }
+            Key::Backspace if self.delete_selection() => {
+                self.shift = false;
+                return Input::Changed;
             }
             Key::Backspace => {
                 if self.shift {
@@ -217,22 +371,41 @@ impl TextInput {
                 return Input::Changed;
             }
             Key::Left => {
-                self.cursor = if self.shift { 0 } else { self.cursor.saturating_sub(1) };
-                self.shift = false;
+                self.step(false);
                 return Input::Changed;
             }
             Key::Right => {
-                self.cursor = if self.shift { self.text.len() } else { (self.cursor + 1).min(self.text.len()) };
-                self.shift = false;
+                self.step(true);
                 return Input::Changed;
             }
             _ => {}
         }
 
-        if key == Key::Paren && !self.shift && self.alpha == Alpha::Off && self.closes_paren() {
-            // A bracket is left open: the bracket key closes it.
-            self.insert(")");
-            return Input::Changed;
+        if self.anchor.is_some() {
+            // Something typed takes the place of the selection (the brackets key opens a pair).
+            return match typed_text(key, &mut self.alpha, &mut self.shift) {
+                Some(s) => {
+                    self.delete_selection();
+                    self.insert(&s);
+                    Input::Changed
+                }
+                None => Input::Unhandled(key),
+            };
+        }
+        if key == Key::Paren && !self.shift && self.alpha == Alpha::Off {
+            // A bracket is left open: the bracket key closes it, or steps over its ")".
+            use crate::brackets::BracketKey;
+            match crate::brackets::on_line(&self.text, self.cursor, self.syntax) {
+                BracketKey::Close => {
+                    self.insert(")");
+                    return Input::Changed;
+                }
+                BracketKey::StepOver => {
+                    self.step(true);
+                    return Input::Changed;
+                }
+                BracketKey::Pair => {}
+            }
         }
         match typed_text(key, &mut self.alpha, &mut self.shift) {
             Some(s) => {
@@ -241,21 +414,6 @@ impl TextInput {
             }
             None => Input::Unhandled(key),
         }
-    }
-
-    /// True when the line has a "(" without its ")", open before the cursor, and the key can't
-    /// be starting a call or a group (after a name, an operator, a comma or another "(", it
-    /// opens a pair as usual).
-    fn closes_paren(&self) -> bool {
-        let depth = |s: &str| {
-            s.chars().fold(0i32, |d, c| match c {
-                '(' => d + 1,
-                ')' => d - 1,
-                _ => d,
-            })
-        };
-        let before = &self.text[..self.cursor];
-        depth(&self.text) > 0 && depth(before) > 0 && ends_with_value(before.chars().rev())
     }
 }
 
@@ -422,6 +580,18 @@ pub fn draw_code_line(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, y: i3
     let cursor = inp.text.get(..inp.cursor).unwrap_or("").chars().count();
     let shown: String = inp.text.chars().skip(first).take(cols).collect();
     text(fb, &shown, Point::new(x, y), code);
+    if let Some(r) = inp.selection().filter(|r| !r.is_empty()) {
+        // The selected cells on the selection colour.
+        let col = |b: usize| inp.text[..b].chars().count();
+        let (a, b) = (col(r.start).max(first), col(r.end).min(first + cols));
+        if a < b {
+            let sx = x + (a - first) as i32 * cw;
+            let w = (b - a) as i32 * cw;
+            fill(fb, Rectangle::new(Point::new(sx, y - 1), Size::new(w as u32, crate::font::CH as u32 + 1)), t.sel);
+            let sel: String = inp.text.chars().skip(a).take(b - a).collect();
+            text(fb, &sel, Point::new(sx, y), MonoTextStyle::new(crate::font::CODE, t.sel_ink));
+        }
+    }
     let cx = x + (cursor - first) as i32 * cw;
     fill(fb, Rectangle::new(Point::new(cx, y - 1), Size::new(1, crate::font::CH as u32 + 1)), t.accent);
     if !mode.is_empty() {
@@ -465,6 +635,17 @@ pub fn draw_line_in(fb: &mut Framebuffer, inp: &TextInput, prefix: &str, left: i
     let rest = &inp.text[first..];
     let shown: String = rest.chars().take(crate::font::fit(rest, room)).collect();
     text(fb, &shown, Point::new(x, y), ink);
+    if let Some(r) = inp.selection().filter(|r| !r.is_empty()) {
+        // The selected characters on the selection colour, as far as they are shown.
+        let end = first + shown.len();
+        let (a, b) = (r.start.clamp(first, end), r.end.clamp(first, end));
+        if a < b {
+            let sx = x + crate::font::advance(&inp.text[first..a]);
+            let w = crate::font::advance(&inp.text[a..b]);
+            fill(fb, Rectangle::new(Point::new(sx, y - 1), Size::new(w as u32, crate::font::CH as u32 + 1)), t.sel);
+            text(fb, &inp.text[a..b], Point::new(sx, y), MonoTextStyle::new(BODY, t.sel_ink));
+        }
+    }
     let cx = x + crate::font::advance(&before[first..]);
     fill(fb, Rectangle::new(Point::new(cx, y - 1), Size::new(1, crate::font::CH as u32 + 1)), t.accent);
     if !mode.is_empty() {
@@ -499,6 +680,7 @@ pub fn tap_line_in(inp: &mut TextInput, prefix: &str, left: i32, right: i32, px:
             best = (first + i + c.len_utf8(), d);
         }
     }
+    inp.anchor = None;
     inp.cursor = best.0;
 }
 
@@ -510,6 +692,7 @@ pub fn tap_code_line(inp: &mut TextInput, prefix: &str, px: i32) {
     let total = inp.text.chars().count();
     let col = ((px - x + cw / 2).max(0) / cw) as usize;
     let at = (first + col.min(cols)).min(total);
+    inp.anchor = None;
     inp.cursor = inp.text.char_indices().nth(at).map_or(inp.text.len(), |(i, _)| i);
 }
 
@@ -621,8 +804,9 @@ mod tests {
         t.key(Key::Backspace);
         assert_eq!(t.text(), "13");
         t.key(Key::Shift);
-        t.key(Key::Left);
-        assert_eq!(t.cursor(), 0);
+        t.key(Key::Up);
+        t.key(Key::Esc);
+        assert_eq!((t.cursor(), t.selecting()), (0, false), "Shift+Up, Esc: the start of the line");
         t.key(Key::Shift);
         t.key(Key::Backspace);
         assert_eq!(t.text(), "3", "shift+backspace deletes after the cursor");
@@ -632,11 +816,116 @@ mod tests {
     }
 
     #[test]
+    fn shift_and_the_arrows_select() {
+        let mut t = typed(&[Key::D1, Key::Plus, Key::D2, Key::D3]);
+        t.key(Key::Shift);
+        assert_eq!(t.key(Key::Left), Input::Changed);
+        assert_eq!(t.selected(), "3");
+        assert!(!t.shift, "Shift is used");
+        t.key(Key::Left);
+        assert_eq!(t.selected(), "23", "the arrows alone go on selecting");
+        t.key(Key::Right);
+        assert_eq!(t.selected(), "3");
+        t.key(Key::Up);
+        assert_eq!(t.selected(), "1+23", "↑: to the start of the line");
+        assert_eq!(t.key(Key::Esc), Input::Changed, "Esc ends the selection");
+        assert_eq!((t.selected(), t.cursor(), t.text()), ("", 0, "1+23"));
+        assert_eq!(t.key(Key::Esc), Input::Unhandled(Key::Esc), "then Esc is the app's again");
+        // Shift+Down: to the end; typing replaces the selection.
+        t.key(Key::Right);
+        t.key(Key::Shift);
+        t.key(Key::Down);
+        assert_eq!(t.selected(), "+23");
+        t.key(Key::D9);
+        assert_eq!((t.text(), t.selecting()), ("19", false));
+        // Backspace deletes the selection; Shift+Backspace too.
+        let mut t = typed(&[Key::D1, Key::D2, Key::D3]);
+        for k in [Key::Shift, Key::Left, Key::Left, Key::Backspace] {
+            t.key(k);
+        }
+        assert_eq!(t.text(), "1");
+        // A function key over a selection: the function in its place, the cursor inside.
+        let mut t = typed(&[Key::D1, Key::D2]);
+        for k in [Key::Shift, Key::Left, Key::Sin] {
+            t.key(k);
+        }
+        assert_eq!((t.text(), t.cursor()), ("1sin()", 5));
+        // Enter submits the whole line and ends the selection.
+        let mut t = typed(&[Key::D1, Key::D2]);
+        t.key(Key::Shift);
+        t.key(Key::Left);
+        assert_eq!(t.key(Key::Enter), Input::Submit("12".into()));
+        assert!(!t.selecting());
+    }
+
+    #[test]
+    fn cut_copy_paste() {
+        use crate::clipboard::Clip;
+        let mut sys = System::default();
+        let mut t = typed(&[Key::D1, Key::Plus, Key::D2]);
+        assert!(!t.clip(Clip::Paste, &mut sys), "nothing to paste");
+        assert!(t.clip(Clip::Copy, &mut sys), "nothing selected: the whole line");
+        assert_eq!((sys.clipboard.as_str(), t.text()), ("1+2", "1+2"));
+        for k in [Key::Shift, Key::Left, Key::Left] {
+            t.key(k);
+        }
+        assert!(t.clip(Clip::Cut, &mut sys));
+        assert_eq!((sys.clipboard.as_str(), t.text(), t.cursor()), ("+2", "1", 1));
+        assert!(t.clip(Clip::Paste, &mut sys));
+        assert!(t.clip(Clip::Paste, &mut sys));
+        assert_eq!((t.text(), t.cursor()), ("1+2+2", 5), "pasted at the cursor, which goes after it");
+        // Paste replaces the selection, on one line.
+        sys.clipboard = "x\ny".into();
+        for k in [Key::Shift, Key::Up] {
+            t.key(k);
+        }
+        t.clip(Clip::Paste, &mut sys);
+        assert_eq!(t.text(), "x y");
+        // Shift and Alpha stay as they are (the host cancels its own Shift).
+        t.shift = true;
+        t.clip(Clip::Paste, &mut sys);
+        assert!(t.shift);
+        // An empty line has nothing to cut or copy.
+        let mut e = TextInput::new();
+        assert!(!e.clip(Clip::Copy, &mut sys) && !e.clip(Clip::Cut, &mut sys));
+        assert_eq!(sys.clipboard, "x\ny", "left as it was");
+    }
+
+    #[test]
+    fn the_selection_is_drawn_highlighted() {
+        let sys = System::default();
+        let mut t = TextInput::new();
+        t.set("12345");
+        let lit = |t: &TextInput, code: bool| {
+            let mut fb = Framebuffer::new();
+            if code {
+                draw_code_line(&mut fb, t, "", 100, &sys);
+            } else {
+                draw_line(&mut fb, t, "", 100, &sys);
+            }
+            (0..crate::WIDTH_I as u32).filter(|&x| fb.pixel(x, 100) == Some(sys.theme.sel)).count()
+        };
+        // (The light theme's selection colour is its ink: count, and compare.)
+        let none = (lit(&t, false), lit(&t, true));
+        t.key(Key::Shift);
+        t.key(Key::Left);
+        let one = (lit(&t, false), lit(&t, true));
+        assert!(one.0 > none.0 && one.1 > none.1, "a highlight");
+        t.key(Key::Left);
+        assert!(lit(&t, false) > one.0 && lit(&t, true) > one.1, "it grows with the selection");
+    }
+
+    #[test]
     fn the_bracket_key_closes_an_open_bracket() {
         let t = typed(&[Key::Paren, Key::D1, Key::Plus, Key::D2]);
         assert_eq!((t.text(), t.cursor()), ("(1+2)", 4), "a pair, cursor inside");
         let t = typed(&[Key::Paren, Key::D1, Key::Paren]);
-        assert_eq!(t.text(), "(1())", "balanced line: a new pair (Right steps over the ))");
+        assert_eq!((t.text(), t.cursor()), ("(1)", 3), "it steps over the ) typed with the (");
+        let t = typed(&[Key::Paren, Key::Paren]);
+        assert_eq!((t.text(), t.cursor()), ("(())", 2), "an empty pair: another inside");
+        // The owner's sequence: (), then after it, Backspace, then the bracket key again.
+        let t = typed(&[Key::Paren, Key::Right, Key::Backspace, Key::Paren]);
+        assert_eq!((t.text(), t.cursor()), ("()", 2), "an open ( left alone is closed");
         let mut t = TextInput::new();
         t.set("diff(sin");
         t.key(Key::Paren);

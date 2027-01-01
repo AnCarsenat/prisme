@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Pr1sme">
+  <path d="M16 3 L30 28 H2 Z" fill="none" stroke="#1b1d20" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M16 12 L22.5 24 H9.5 Z" fill="#e8483c"/>
+  <style>@media (prefers-color-scheme: dark){path:first-child{stroke:#ece9e2}}</style>
+</svg>

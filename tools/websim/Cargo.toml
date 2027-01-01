@@ -1,0 +1,19 @@
+[package]
+name = "prisme-websim"
+description = "Pr1sme browser simulator: the launcher and apps built for WebAssembly, drawn on a page's canvas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+# cdylib: the .wasm for the page (wasm-bindgen); rlib: the host-side unit tests.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+prisme-fs = { workspace = true }
+prisme-hal = { workspace = true }
+prisme-launcher = { workspace = true }
+wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }

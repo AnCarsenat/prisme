@@ -74,6 +74,24 @@ fn typing_values_and_formulas() {
 }
 
 #[test]
+fn the_bracket_key_closes_an_open_bracket() {
+    let mut h = app();
+    // =(1), the bracket key steps over the ) (→ would point at a cell), Backspace deletes it,
+    // then the key again: the open ( is closed, not a new pair.
+    type_in(&mut h, "=(1");
+    h.press(Key::Paren);
+    assert_eq!(h.app.entry(), "=(1)");
+    h.keys(&[Key::Backspace, Key::Paren]);
+    assert_eq!(h.app.entry(), "=(1)", "closed, not =(1()");
+    h.keys(&[Key::Backspace, Key::Backspace, Key::Backspace]);
+    type_in(&mut h, "(1+2");
+    h.press(Key::Paren);
+    type_in(&mut h, "*3\n");
+    assert_eq!(h.app.sheet().src(p("A1")), "=(1+2)*3");
+    assert_eq!(value(&h, "A1"), Value::Num(9.0));
+}
+
+#[test]
 fn errors_cycles_and_a_bad_formula() {
     let mut h = app();
     type_in(&mut h, "=A1+1\n");
@@ -269,4 +287,153 @@ fn pointing_and_the_function_menu_in_the_dark() {
     h.tap(x, y);
     assert!(h.app.editing());
     assert_eq!(h.app.entry(), "=A3^2");
+}
+
+/// The shared clipboard (prisme_sdk::ui::clipboard), as the launcher drives it: Shift+View
+/// copies the values as text, Shift+Menu pastes the cells themselves back, or another app's
+/// text typed in from the cursor; while a cell is typed, its line.
+#[test]
+fn the_shared_clipboard() {
+    let mut h = app();
+    // Nothing anywhere: Shift+Menu does nothing.
+    h.keys(&[Key::Shift, Key::Menu]);
+    assert_eq!(h.app.sheet().src(p("A1")), "");
+    // Text from Calc: a calculation becomes a formula; a tab and a line break spread it.
+    h.sys.clipboard = "1+2".into();
+    h.keys(&[Key::Shift, Key::Menu]);
+    assert_eq!(value(&h, "A1"), Value::Num(3.0));
+    h.press(Key::Down);
+    h.sys.clipboard = "4\t5\n6\t7\n".into();
+    h.keys(&[Key::Shift, Key::Menu]);
+    assert_eq!((value(&h, "B2"), value(&h, "B3")), (Value::Num(5.0), Value::Num(7.0)));
+    // The pasted cells are selected: Shift+View gives their values to the other apps.
+    h.keys(&[Key::Shift, Key::View]);
+    assert_eq!(h.sys.clipboard, "4\t5\n6\t7\n");
+    // A formula copied and pasted here moves its references.
+    h.keys(&[Key::Esc, Key::Up, Key::Right]); // B1
+    h.app.paste_text("=A1*2", &h.sys);
+    h.keys(&[Key::Shift, Key::View, Key::Right, Key::Shift, Key::Menu]);
+    assert_eq!(h.app.sheet().src(p("C1")), "=B1*2");
+    // Cut: the clipboard has the values, the cells are empty.
+    h.keys(&[Key::Left, Key::Shift, Key::Help]);
+    assert_eq!((h.sys.clipboard.as_str(), h.app.sheet().src(p("B1"))), ("6\n", ""));
+    // Typing a cell: the clipboard works on its line.
+    h.sys.clipboard = "40".into();
+    type_in(&mut h, "=2+");
+    h.keys(&[Key::Shift, Key::Menu]);
+    assert_eq!(h.app.entry(), "=2+40");
+    h.keys(&[Key::Shift, Key::Left, Key::Left, Key::Shift, Key::Help]);
+    assert_eq!((h.app.entry(), h.sys.clipboard.as_str()), ("=2+", "40"));
+}
+
+/// Exam mode drops the cells copied before it, as the launcher empties the shared clipboard.
+#[test]
+fn exam_mode_drops_the_cells_copied() {
+    let mut h = app();
+    h.app.paste_text("8", &h.sys);
+    h.keys(&[Key::Shift, Key::View]);
+    h.sys.clipboard.clear(); // the launcher, as the exam starts
+    h.sys.exam = true;
+    h.keys(&[Key::Right, Key::Shift, Key::Menu]);
+    assert_eq!(h.app.sheet().src(p("B1")), "", "nothing from before the exam");
+}
+
+/// Shift lasts one key: Shift+arrow starts a range and plain arrows go on growing it, as in
+/// every text entry, until Esc (back to one cell), Enter (the range stays) or a command on it.
+#[test]
+fn shift_arrow_then_arrows_grow_the_range() {
+    let mut h = app();
+    h.keys(&[Key::Shift, Key::Right, Key::Right, Key::Right]);
+    assert!(h.app.selecting());
+    assert_eq!(h.app.selection().range(), Range::parse("A1:D1").unwrap());
+    h.keys(&[Key::Down, Key::Left]);
+    assert_eq!(h.app.selection().range(), Range::parse("A1:C2").unwrap());
+    // Esc ends it: one cell, where the arrows went; the arrows move again.
+    h.press(Key::Esc);
+    assert!(!h.app.selecting());
+    assert_eq!(h.app.selection().range(), Range::parse("C2").unwrap());
+    h.press(Key::Right);
+    assert_eq!(h.app.selection().range(), Range::parse("D2").unwrap());
+    // Enter ends it and keeps the range; the next arrow moves.
+    h.keys(&[Key::Shift, Key::Down, Key::Down, Key::Enter]);
+    assert!(!h.app.selecting() && !h.app.editing());
+    assert_eq!(h.app.selection().range(), Range::parse("D2:D4").unwrap());
+    h.press(Key::Up);
+    assert_eq!(h.app.selection().range(), Range::parse("D3").unwrap());
+    // A command on it (Backspace, the menus, the clipboard) ends it too.
+    h.app.paste_text("1\n2\n3\n", &h.sys);
+    h.keys(&[Key::Esc, Key::Shift, Key::Down, Key::Down, Key::Shift, Key::View]);
+    assert_eq!(h.sys.clipboard, "1\n2\n3\n");
+    assert!(!h.app.selecting());
+    // Typing in a range being grown types in the cursor cell, one cell again.
+    h.keys(&[Key::Shift, Key::Right]);
+    type_in(&mut h, "9");
+    assert!(h.app.editing() && !h.app.selecting());
+    assert_eq!(h.app.selection().range(), Range::parse("E5").unwrap());
+}
+
+/// While typing a formula, Shift+arrow makes the pointed cell a range and plain arrows grow it;
+/// Esc stops growing it (a second Esc cancels).
+#[test]
+fn pointing_a_range_with_the_arrows_alone() {
+    let mut h = app();
+    h.press(Key::Right); // B1
+    type_in(&mut h, "=SUM(");
+    h.keys(&[Key::Shift, Key::Left, Key::Down, Key::Down]);
+    assert_eq!(h.app.entry(), "=SUM(A1:A3)");
+    assert!(h.app.help(&h.sys).unwrap().starts_with("Arrows grow the range"));
+    h.press(Key::Esc);
+    assert!(h.app.editing());
+    h.press(Key::Down);
+    assert_eq!(h.app.entry(), "=SUM(A4)", "one cell pointed again");
+    h.press(Key::Esc);
+    assert!(!h.app.editing());
+}
+
+/// Shift+Menu over a range: one cell copied fills every cell (relative references move for
+/// each, `$` parts stay); one value from another app goes in every cell as it is; a block
+/// tiles a range that is a multiple of it, else goes once at the top-left.
+#[test]
+fn pasting_over_a_range_fills_it() {
+    let mut h = app();
+    h.app.paste_text("1\n2\n3\n4\n5\n", &h.sys);
+    h.press(Key::Esc);
+    // A value, copied, into B1:B3.
+    h.keys(&[Key::Right]);
+    type_in(&mut h, "7\n");
+    h.keys(&[Key::Up, Key::Shift, Key::View]);
+    h.keys(&[Key::Shift, Key::Down, Key::Down, Key::Shift, Key::Menu]);
+    for c in ["B1", "B2", "B3"] {
+        assert_eq!(value(&h, c), Value::Num(7.0), "{c}");
+    }
+    assert_eq!(h.app.selection().range(), Range::parse("B1:B3").unwrap(), "still selected");
+    // A relative formula: its references move for each cell.
+    h.keys(&[Key::Esc, Key::Right, Key::Up, Key::Up]); // C1
+    type_in(&mut h, "=A1*10\n");
+    h.keys(&[Key::Up, Key::Shift, Key::View, Key::Down]);
+    h.keys(&[Key::Shift, Key::Down, Key::Down, Key::Down, Key::Shift, Key::Menu]);
+    assert_eq!(h.app.sheet().src(p("C5")), "=A5*10");
+    assert_eq!(value(&h, "C4"), Value::Num(40.0));
+    // An absolute reference stays.
+    h.keys(&[Key::Esc, Key::Right, Key::Up, Key::Up, Key::Up, Key::Up]); // D1
+    h.app.paste_text("=$A$2+A1", &h.sys);
+    h.keys(&[Key::Shift, Key::View, Key::Down]);
+    h.keys(&[Key::Shift, Key::Down, Key::Shift, Key::Menu]);
+    assert_eq!(h.app.sheet().src(p("D3")), "=$A$2+A3");
+    assert_eq!(value(&h, "D3"), Value::Num(5.0));
+    // Text from another app: the same in every cell.
+    h.sys.clipboard = "6*7".into();
+    h.keys(&[Key::Esc, Key::Right, Key::Shift, Key::Down, Key::Shift, Key::Menu]); // E3:E4
+    assert_eq!(h.app.sheet().src(p("E4")), h.app.sheet().src(p("E3")));
+    assert_eq!(value(&h, "E4"), Value::Num(42.0));
+    // A block tiles F1:I1 (a multiple of it), and goes once into G2:I2 (not one).
+    h.sys.clipboard = "1\t2\n".into();
+    h.keys(&[Key::Esc, Key::Up, Key::Up, Key::Up, Key::Right]); // F1
+    h.keys(&[Key::Shift, Key::Right, Key::Right, Key::Right, Key::Shift, Key::Menu]);
+    let row: Vec<Value> = ["F1", "G1", "H1", "I1"].iter().map(|c| value(&h, c)).collect();
+    assert_eq!(row, [1.0, 2.0, 1.0, 2.0].map(Value::Num));
+    h.sys.clipboard = "5\t6\n".into();
+    h.keys(&[Key::Esc, Key::Down, Key::Shift, Key::Left, Key::Left, Key::Shift, Key::Menu]); // G2:I2
+    assert_eq!((value(&h, "G2"), value(&h, "H2"), value(&h, "I2")), (Value::Num(5.0), Value::Num(6.0), Value::Empty));
+    assert_eq!(h.app.selection().range(), Range::parse("G2:H2").unwrap(), "the cells pasted");
 }

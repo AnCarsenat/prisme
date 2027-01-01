@@ -16,6 +16,7 @@ extern crate std;
 
 mod framebuffer;
 mod key;
+pub mod power;
 pub mod pty;
 
 #[cfg(feature = "std")]
@@ -23,6 +24,7 @@ pub mod headless;
 
 pub use framebuffer::{rgb565_to_rgb888, Framebuffer};
 pub use key::Key;
+pub use power::{PowerReadout, ProcCpu};
 pub use pty::{Pty, PtyRead, PtySpawn};
 
 /// Panel width in pixels.
@@ -48,6 +50,10 @@ pub enum Event {
     /// text entry's current Shift and Alpha state, so an Alpha lock stays on
     /// (`prisme_ui::input::keys_for_char`); apps only ever see the keys.
     Char(char),
+    /// Soft key `0..=5` pressed from a PC keyboard (Ctrl+1..6), as Shift+Menu then its number
+    /// does on the G2. A keyboard of its own, because Shift+Menu pastes in a text entry when the
+    /// clipboard holds something (`prisme_ui::clipboard`). The host presses it; apps never see it.
+    Softkey(u8),
     /// A touch contact, in panel pixels.
     Touch { x: u16, y: u16, phase: TouchPhase },
     /// Two-finger pinch around (x, y): `scale_milli` is the change in finger distance, 1000 = none,
@@ -138,8 +144,21 @@ pub trait Platform {
         BootSource::Unknown
     }
 
+    /// The apps' files survive a power-off: they are on Pr1sme's storage in the NAND (after a NAND
+    /// boot, when it could be mounted), not in RAM. The default: no.
+    fn files_kept(&self) -> bool {
+        false
+    }
+
     /// Battery state, if known.
     fn battery(&self) -> Option<Battery> {
+        None
+    }
+
+    /// Everything power-related the backend can read now ([`power`]): battery voltage, CPU and
+    /// process times, interrupts, time asleep. Cumulative counters, read every few seconds by
+    /// the launcher for Settings > Power. `None` (the default): nothing to read.
+    fn power(&self) -> Option<PowerReadout> {
         None
     }
 

@@ -245,10 +245,16 @@ pub struct System {
     /// launcher, shown in Settings > Exam): the exam refused to start, or files are kept aside.
     pub exam_note: Option<alloc::string::String>,
     pub battery: Option<Battery>,
+    /// Power use ([`crate::power`]): fed by the launcher's readings, shown in Settings > Power
+    /// and as the top bar's high-power mark.
+    pub power: crate::power::Monitor,
     pub clock: Option<Clock>,
     /// Where Pr1sme was started from ([`prisme_hal::Platform::boot_source`], set by the
     /// launcher): what Off's question says, and whether Settings offers Restart to HP OS.
     pub boot: BootSource,
+    /// The apps' files survive a power-off ([`prisme_hal::Platform::files_kept`], set by the
+    /// launcher): Pr1sme's storage on the NAND is mounted. What Off's question says.
+    pub files_kept: bool,
     /// Milliseconds on the machine's steady clock (from an arbitrary start; never goes back),
     /// set by the launcher before every `handle`, `tick` and `draw`. `None` without one. For
     /// animations and timers; `clock` is the time of day, to the minute.
@@ -259,6 +265,9 @@ pub struct System {
     pub matrices: [crate::data::Matrix; crate::data::COUNT],
     /// The lists L0..L9.
     pub lists: [alloc::vec::Vec<f64>; crate::data::COUNT],
+    /// What was cut or copied last, in every app ([`crate::clipboard`]); empty: nothing. In RAM
+    /// only; the launcher empties it when exam mode starts and when it ends.
+    pub clipboard: alloc::string::String,
 }
 
 impl Default for System {
@@ -276,12 +285,15 @@ impl Default for System {
             exam_since: None,
             exam_note: None,
             battery: None,
+            power: crate::power::Monitor::default(),
             clock: None,
             boot: BootSource::Unknown,
+            files_kept: false,
             millis: None,
             vars: [None; 26],
             matrices: Default::default(),
             lists: Default::default(),
+            clipboard: alloc::string::String::new(),
         }
     }
 }
@@ -297,8 +309,9 @@ impl System {
     }
 
     /// Back to the default settings (angle, CAS, entry, theme, brightness, number format,
-    /// display). Exam mode (and its note), the clock, the steady clock, the battery, the boot
-    /// source, the Home variables, the matrices and the lists are not settings and stay.
+    /// display). Exam mode (and its note), the clock, the steady clock, the battery and its power
+    /// readings, the boot source, the Home variables, the matrices, the lists and the clipboard are not settings
+    /// and stay.
     pub fn reset_settings(&mut self) {
         let d = System::default();
         *self = System {
@@ -307,12 +320,14 @@ impl System {
             exam_since: self.exam_since,
             exam_note: self.exam_note.take(),
             battery: self.battery,
+            power: core::mem::take(&mut self.power),
             clock: self.clock,
             boot: self.boot,
             millis: self.millis,
             vars: self.vars,
             matrices: core::mem::take(&mut self.matrices),
             lists: core::mem::take(&mut self.lists),
+            clipboard: core::mem::take(&mut self.clipboard),
             ..d
         };
     }
@@ -390,18 +405,25 @@ pub fn time(c: &Clock) -> alloc::string::String {
 /// place (docs/GUIDE.md). Off (Shift+On) is a suspend that keeps everything: no question.
 pub const OFF_QUESTION_RAM: &str = "Power off? Pr1sme runs from RAM: it and its files are lost; \
      the next On starts the NAND's system (HP OS, if still there).";
-/// Power off's question after a NAND boot: the next power-on starts Pr1sme again, but its files
-/// live in the RAM file system only (no NAND storage yet), so they are lost.
+/// Power off's question after a NAND boot whose storage could not be mounted (an install that did
+/// not keep it, or a refused region: `/etc/init.d/S10pr1sme-storage`): the next power-on starts
+/// Pr1sme again, but the files live in the RAM file system only, so they are lost.
 pub const OFF_QUESTION_NAND: &str =
     "Power off? Your files are in RAM only and are lost; the next On starts Pr1sme again (about 20 s).";
+/// Power off's question after a NAND boot with Pr1sme's storage mounted ([`System::files_kept`]):
+/// the files stay on the NAND, the next power-on starts Pr1sme again with them.
+pub const OFF_QUESTION_NAND_KEPT: &str =
+    "Power off? Your files are kept; the next On starts Pr1sme again (about 20 s).";
 /// Power off's question when the boot source is not known (QEMU): only what is sure.
 pub const OFF_QUESTION_UNKNOWN: &str = "Power off? Your files are in RAM only and are lost.";
 
 /// The question Settings > System > Power off asks before a real power-off, for where Pr1sme
-/// was started from ([`System::boot`]).
-pub fn off_question(boot: BootSource) -> &'static str {
+/// was started from ([`System::boot`]) and whether its files are kept ([`System::files_kept`]:
+/// only after a NAND boot, Pr1sme's storage mounted).
+pub fn off_question(boot: BootSource, files_kept: bool) -> &'static str {
     match boot {
         BootSource::Ram => OFF_QUESTION_RAM,
+        BootSource::Nand if files_kept => OFF_QUESTION_NAND_KEPT,
         BootSource::Nand => OFF_QUESTION_NAND,
         BootSource::Unknown => OFF_QUESTION_UNKNOWN,
     }

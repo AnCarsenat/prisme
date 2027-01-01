@@ -11,6 +11,11 @@
 //! chooses an entry. Shift+Backspace empties the line, or, when it is empty or an entry is
 //! chosen, clears the history.
 //!
+//! **Clipboard** ([`prisme_ui::clipboard`]): Shift+arrows select on the entry line (Shift+↑↓:
+//! to its start or end, instead of browsing), Shift+Help cuts, Shift+View copies, Shift+Menu
+//! pastes; with a history entry chosen, Shift+View (or Shift+Help) copies its entry or its
+//! answer, as chosen.
+//!
 //! The angle mode and the Exact/Approx setting (top bar, status panel) go to the engine. What
 //! the engine warns about (`Warning : using implicit multiplication for (x+1)(x-1)`) is shown
 //! in small grey text under the answer, one line; it never goes to the console.
@@ -754,6 +759,8 @@ impl CasApp {
             Key::Up | Key::Down if self.two_d && matches!(self.math.key(key), Input::Changed) => {
                 return AppAction::Redraw;
             }
+            // Shift+↑↓ (and ↑↓ while selecting) select on the line rather than browse.
+            Key::Up | Key::Down if !self.two_d && (self.input.shift || self.input.selecting()) => {}
             Key::Up if !self.history.is_empty() => {
                 let last = self.history.len() - 1;
                 self.browse = Some((last, copyable(&self.history[last])));
@@ -767,7 +774,9 @@ impl CasApp {
         if !matches!(key, Key::Shift | Key::Alpha) {
             self.scroll = 0;
         }
+        let selecting = if self.two_d { self.math.selecting() } else { self.input.selecting() };
         match key {
+            Key::Esc if selecting => {} // ends the selection
             Key::Esc if self.line_is_empty() => return AppAction::Exit,
             Key::Esc => {
                 self.clear_line();
@@ -804,6 +813,28 @@ impl App for CasApp {
         self.clear_history();
         self.clear_line();
         true
+    }
+
+    fn clip(&mut self, op: prisme_ui::clipboard::Clip, sys: &mut System) -> bool {
+        use prisme_ui::clipboard::Clip;
+        self.sync(sys);
+        // A history entry chosen: cut and copy take it (the history stays as it is).
+        if let (Some((i, answer)), false) = (self.browse, op == Clip::Paste) {
+            let r = &self.history[i];
+            sys.clipboard = match (answer, &r.result) {
+                (true, Ok(s)) if r.plot.is_none() => s.clone(),
+                (true, _) => return false,
+                (false, _) => r.input.clone(),
+            };
+            return true;
+        }
+        let done = if self.two_d { self.math.clip(op, sys) } else { self.input.clip(op, sys) };
+        if done && op == Clip::Paste {
+            self.browse = None;
+            self.scroll = 0;
+        }
+        self.update_completion();
+        done
     }
 
     fn alpha(&self) -> Alpha {

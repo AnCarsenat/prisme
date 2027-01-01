@@ -15,6 +15,12 @@
 //! on every screen (an app, the Toolbox, a form, a full-screen plot, a running script): the
 //! labels get numbers, then **1–6** (or ←→ and Enter) presses one and Esc cancels.
 //!
+//! The clipboard ([`prisme_ui::clipboard`]): **Shift+Help** cuts, **Shift+View** copies,
+//! **Shift+Menu** pastes in the app's text entry ([`App::clip`]); Shift+Menu arms the soft
+//! keys only when there is nothing to paste or nowhere to paste it. A PC keyboard's Ctrl+1..6
+//! ([`Event::Softkey`]) press a soft key either way. Exam mode empties the clipboard as it
+//! starts and as it ends.
+//!
 //! Keyboard-first: arrows move, Enter opens the selected one, and the cells are numbered as the
 //! Toolbox numbers its lines ([`prisme_ui::menu`]): **1–9, 0, then A–E**; the key with that
 //! label opens the app (A–E are the Vars, Toolbox, Template, x t θ n and a b/c keys, no Alpha
@@ -38,7 +44,9 @@ use prisme_ui::input::Alpha;
 use prisme_ui::panel::{Panel, PanelAction};
 use prisme_ui::procs::{Proc, SharedProcs, LAUNCHER_PID};
 use prisme_ui::system::ExamData;
-pub use prisme_ui::system::{off_question, OFF_QUESTION_NAND, OFF_QUESTION_RAM, OFF_QUESTION_UNKNOWN};
+pub use prisme_ui::system::{
+    off_question, OFF_QUESTION_NAND, OFF_QUESTION_NAND_KEPT, OFF_QUESTION_RAM, OFF_QUESTION_UNKNOWN,
+};
 
 pub mod exam_files;
 pub use exam_files::{EXAM_STORE, EXAM_STORES, EXAM_TRASH, HOME};
@@ -527,11 +535,19 @@ fn builtin_shell(fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> prisme_shell:
     prisme_shell::Shell::with_fs(fs.clone()).with_procs(procs.clone())
 }
 
+/// What the browser simulator shows in place of the apps it cannot run.
+pub const IN_BROWSER: &str = "not available in the browser yet";
+
 /// Create the app for an id, on the session's filesystem and process list. The Shell is the
 /// built-in one here; [`Host::open`] makes it a real shell where the platform has one.
 pub fn open(id: AppId, fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> Box<dyn App> {
     let cas = prisme_cas::engine();
     let engine = cas.name();
+    // The browser simulator has neither Giac (C++) nor an interpreter to start
+    // (tools/websim/README.md).
+    if cfg!(target_arch = "wasm32") && matches!(id, AppId::Cas | AppId::Python) {
+        return Box::new(Placeholder(info(id), IN_BROWSER));
+    }
     match id {
         // Calc and the CAS call the programs' functions by name.
         AppId::Cas => Box::new(prisme_cas_app::CasApp::new(cas).with_programs(programs(fs, None))),
@@ -686,8 +702,30 @@ impl Host {
             let note = exam_files::recover(&mut *h.fs.borrow_mut());
             h.note(note);
         }
+        // The Offs measured before this start (Settings > Power's Off drain).
+        if let Ok(text) = h.fs.borrow().read(prisme_ui::power::FILE) {
+            h.sys.power.load(&text);
+        }
         h.sync();
         h
+    }
+
+    /// A power reading from the platform ([`prisme_ui::power`]), at [`System::millis`]; the
+    /// Offs are saved when one was added. True: redraw (the top bar's high-power mark came or
+    /// went).
+    pub fn power_reading(&mut self, r: prisme_hal::PowerReadout) -> bool {
+        let was = self.sys.power.warning().is_some();
+        self.sys.power.sample(r, self.sys.millis.unwrap_or(0));
+        if self.sys.power.unsaved {
+            self.sys.power.unsaved = false;
+            let text = self.sys.power.save();
+            let mut fs = self.fs.borrow_mut();
+            let _ = fs.mkdir("/var");
+            if let Err(e) = fs.write(prisme_ui::power::FILE, &text, false) {
+                self.log.push(format!("power: cannot save {}: {e:?}", prisme_ui::power::FILE));
+            }
+        }
+        was != self.sys.power.warning().is_some()
     }
 
     /// Show a note about exam mode and your files in Settings, and log it.
@@ -761,6 +799,9 @@ impl Host {
             return;
         }
         self.was_exam = self.sys.exam;
+        // The clipboard is emptied as the exam starts (nothing copied before comes into it) and
+        // as it ends (nothing goes out of it).
+        self.sys.clipboard.clear();
         let data = self.sys.exam_cfg.data;
         if self.sys.exam {
             // Before anything else, a real shell goes (ADR-0016): it could read what the exam is
@@ -966,6 +1007,17 @@ impl Host {
         } else {
             Some(own(self.home.softkeys()))
         }
+    }
+
+    /// Shift+Menu: number the soft keys for the keyboard (the app has forgotten its Shift).
+    fn arm_softkeys(&mut self) -> HostAction {
+        let Some(labels) = self.softkey_labels().filter(|l| l.iter().any(|s| !s.is_empty())) else {
+            return HostAction::Redraw;
+        };
+        // Start on the Toolbox's current tab, else on the first key there is.
+        let current = self.toolbox.as_ref().map(|tb| tb.tab()).filter(|&t| !labels[t].is_empty());
+        self.armed = Some(current.unwrap_or_else(|| labels.iter().position(|s| !s.is_empty()).unwrap_or(0)));
+        HostAction::Redraw
     }
 
     /// Press soft key `i` from the keyboard, as a tap on it would.
@@ -1204,6 +1256,13 @@ impl Host {
         if let Event::Char(c) = ev {
             return self.type_char(c);
         }
+        if let Event::Softkey(i) = ev {
+            return self.softkey_from_keyboard(i as usize);
+        }
+        if matches!(ev, Event::Key { pressed: true, .. } | Event::Touch { phase: TouchPhase::Down, .. }) {
+            // Someone is there: a busy CPU is then no cause for the high-power mark.
+            self.sys.power.input(self.sys.millis.unwrap_or(0));
+        }
         let armed = self.armed.is_some();
         // A pinch: the finger that came first ended without an Up (the device backend sends
         // none, so it taps nothing); a soft key it held is let go.
@@ -1218,6 +1277,21 @@ impl Host {
         if a == HostAction::None && (armed != self.armed.is_some() || released) {
             return HostAction::Redraw; // the numbers on the soft keys come or go, or one is let go
         }
+        a
+    }
+
+    /// A PC keyboard's Ctrl+1..6 ([`Event::Softkey`]): soft key `i`, as Shift+Menu then its
+    /// number presses it, on every screen that has it.
+    fn softkey_from_keyboard(&mut self, i: usize) -> HostAction {
+        if i >= 6 {
+            return HostAction::None;
+        }
+        if !self.softkey_labels().is_some_and(|l| !l[i].is_empty()) {
+            return HostAction::None;
+        }
+        self.armed = None;
+        let a = self.press_softkey(i);
+        self.sync();
         a
     }
 
@@ -1251,6 +1325,21 @@ impl Host {
         // Global keys first.
         if let Event::Key { key, pressed: true } = ev {
             match key {
+                // Shift+Help, Shift+View, Shift+Menu: cut, copy, paste in the app's text entry
+                // (prisme_ui::clipboard). Shift+Menu with nothing to paste, or nowhere to paste
+                // it, presses the soft keys (below).
+                Key::Help | Key::View | Key::Menu if self.shift && self.toolbox.is_none() && self.panel.is_none() => {
+                    let op = prisme_ui::clipboard::Clip::after_shift(key).unwrap_or(prisme_ui::clipboard::Clip::Copy);
+                    self.shift = false;
+                    if let Some(app) = &mut self.app {
+                        // The app saw Shift too: it forgets it first, then cuts, copies or pastes.
+                        app.cancel_shift(&mut self.sys);
+                        if app.clip(op, &mut self.sys) {
+                            return HostAction::Redraw;
+                        }
+                    }
+                    return if key == Key::Menu { self.arm_softkeys() } else { HostAction::Redraw };
+                }
                 // Shift+Menu: the soft keys from the keyboard, on every screen that has some.
                 Key::Menu if self.shift && self.softkey_labels().is_some_and(|l| l.iter().any(|s| !s.is_empty())) => {
                     self.shift = false;
@@ -1261,12 +1350,7 @@ impl Host {
                             app.cancel_shift(&mut self.sys);
                         }
                     }
-                    let labels = self.softkey_labels().unwrap_or_default();
-                    // Start on the Toolbox's current tab, else on the first key there is.
-                    let current = self.toolbox.as_ref().map(|tb| tb.tab()).filter(|&t| !labels[t].is_empty());
-                    self.armed =
-                        Some(current.unwrap_or_else(|| labels.iter().position(|s| !s.is_empty()).unwrap_or(0)));
-                    return HostAction::Redraw;
+                    return self.arm_softkeys();
                 }
                 // Shift+On: Off, as on HP OS: at once, a suspend to RAM that keeps everything.
                 Key::On if self.shift => {
@@ -1463,49 +1547,102 @@ pub fn run_with_fs<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs
 
 /// [`run_with_fs`], giving `log` the host's log lines (exam mode and your files).
 pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs, log: &mut dyn FnMut(&str)) -> Ended {
-    let mut host = Host::with_fs(System { theme, boot: p.boot_source(), ..System::default() }, fs);
-    host.set_terminal(p.terminal());
-    let mut dirty = true;
-    let mut shown_minute = None;
-    let mut backlight = None;
-    // An event read while draining moves (below) that is not one: handled after the frame.
-    let mut pending: Option<Event> = None;
-    while p.is_open() || pending.is_some() {
+    let mut s = Session::new(p, theme, fs);
+    while p.is_open() || s.pending.is_some() {
+        if let Some(ended) = s.frame(p, log) {
+            return ended;
+        }
+        // Wake up at least every second to keep the clock current; often while a script runs,
+        // or when the app asked for an earlier tick.
+        let Some(ev) = s.pending.take().or_else(|| p.next_event(Some(s.wait_ms()))) else { continue };
+        if let Some(ended) = s.handle(p, ev, log) {
+            return ended;
+        }
+    }
+    Ended::Closed
+}
+
+/// The main loop one turn at a time: [`run_logged`] is a loop around it that waits in
+/// [`Platform::next_event`]. A backend that cannot wait there (the browser simulator, whose
+/// code must return to the page's event loop) drives it itself: [`Session::frame`], then
+/// [`Session::handle`] for each event it has, then again after [`Session::wait_ms`] or at the
+/// next event.
+pub struct Session {
+    pub host: Host,
+    dirty: bool,
+    shown_minute: Option<(u8, u8)>,
+    backlight: Option<u8>,
+    /// An event read while draining moves ([`Session::handle`]) that is not one: handled after
+    /// the frame.
+    pending: Option<Event>,
+}
+
+impl Session {
+    /// A fresh session on `fs`, with `p`'s boot source, storage and terminal.
+    pub fn new<P: Platform>(p: &P, theme: Theme, fs: prisme_fs::SharedFs) -> Self {
+        let mut host =
+            Host::with_fs(System { theme, boot: p.boot_source(), files_kept: p.files_kept(), ..System::default() }, fs);
+        host.set_terminal(p.terminal());
+        Self { host, dirty: true, shown_minute: None, backlight: None, pending: None }
+    }
+
+    /// Time passed: the backlight, the clock, the timers; the screen drawn and shown if it
+    /// changed. `Some` when a timer asked to restart.
+    pub fn frame<P: Platform>(&mut self, p: &mut P, log: &mut dyn FnMut(&str)) -> Option<Ended> {
+        let host = &mut self.host;
         // Brightness setting -> backlight, whenever it changes.
         let want = host.sys.backlight();
-        if backlight != Some(want) {
+        if self.backlight != Some(want) {
             p.set_backlight(want);
-            backlight = Some(want);
+            self.backlight = Some(want);
         }
         host.sys.clock = p.clock();
         host.sys.millis = p.millis();
         host.sys.battery = p.battery();
+        if host.sys.power.due(host.sys.millis.unwrap_or(0)) {
+            if let Some(r) = p.power() {
+                self.dirty |= host.power_reading(r);
+            }
+        }
         if host.tick() {
-            dirty = true;
+            self.dirty = true;
         }
         for line in host.take_log() {
             log(&line);
         }
         if let Some(ended) = host.restart() {
-            return ended; // asked from a tick (a timer)
+            return Some(ended); // asked from a tick (a timer)
         }
         // Redraw when the minute changes so the clock stays right.
         let minute = host.sys.clock.map(|c| (c.hour, c.minute));
-        if minute != shown_minute {
-            dirty = true;
+        if minute != self.shown_minute {
+            self.dirty = true;
         }
-        if dirty {
+        if self.dirty {
             host.draw(p.framebuffer());
             p.present();
-            shown_minute = minute;
-            dirty = false;
+            self.shown_minute = minute;
+            self.dirty = false;
         }
-        // Wake up at least every second to keep the clock current; often while a script runs,
-        // or when the app asked for an earlier tick.
-        let Some(mut ev) = pending.take().or_else(|| p.next_event(Some(host.tick_wait()))) else { continue };
-        // A move (or a pinch step) takes the ones already waiting with it before the next
-        // frame: a finger sends about a hundred a second, and one frame each would fall
-        // further and further behind the finger, and delay every key pressed after it.
+        None
+    }
+
+    /// How long to wait for the next event before the next [`Session::frame`] (milliseconds).
+    pub fn wait_ms(&self) -> u32 {
+        self.host.tick_wait()
+    }
+
+    /// The event [`Session::handle`] read and left for after the next frame, if any.
+    pub fn take_pending(&mut self) -> Option<Event> {
+        self.pending.take()
+    }
+
+    /// Handle `ev`. A move (or a pinch step) takes the ones already waiting with it
+    /// (`p.next_event(Some(0))`) before the next frame: a finger sends about a hundred a second,
+    /// and one frame each would fall further and further behind the finger, and delay every key
+    /// pressed after it. `Some` when the user asked to restart.
+    pub fn handle<P: Platform>(&mut self, p: &mut P, mut ev: Event, log: &mut dyn FnMut(&str)) -> Option<Ended> {
+        let host = &mut self.host;
         let mut handled = 0;
         loop {
             host.sys.millis = p.millis();
@@ -1515,19 +1652,26 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
             }
             match action {
                 HostAction::None => {}
-                HostAction::Redraw => dirty = true,
+                HostAction::Redraw => self.dirty = true,
                 HostAction::ScreenOff => {
                     p.set_backlight(0);
+                    let t0 = p.millis();
                     p.screen_off();
+                    if let (Some(a), Some(b)) = (t0, p.millis()) {
+                        host.sys.power.screen_off(b.saturating_sub(a));
+                    }
                     p.set_backlight(host.sys.backlight());
-                    dirty = true;
+                    self.dirty = true;
                     break;
                 }
                 HostAction::Suspend => {
                     p.set_backlight(0);
+                    power_around_off(host, p);
                     p.suspend();
+                    host.sys.millis = p.millis();
+                    power_around_off(host, p);
                     p.set_backlight(host.sys.backlight());
-                    dirty = true;
+                    self.dirty = true;
                     break;
                 }
                 HostAction::PowerOff => {
@@ -1535,15 +1679,18 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
                     // Returns only if the machine is still on: then Off (a suspend), as Shift+On.
                     if !p.power_off() {
                         log("off: the calculator is still on; Off (suspend) instead (On wakes it)");
+                        power_around_off(host, p);
                         p.suspend();
+                        host.sys.millis = p.millis();
+                        power_around_off(host, p);
                     }
                     p.set_backlight(host.sys.backlight());
-                    dirty = true;
+                    self.dirty = true;
                     break;
                 }
-                HostAction::RestartPr1sme => return Ended::RestartPr1sme,
-                HostAction::RestartToHpOs => return Ended::RestartToHpOs,
-                HostAction::RestartToUsbLoading => return Ended::RestartToUsbLoading,
+                HostAction::RestartPr1sme => return Some(Ended::RestartPr1sme),
+                HostAction::RestartToHpOs => return Some(Ended::RestartToHpOs),
+                HostAction::RestartToUsbLoading => return Some(Ended::RestartToUsbLoading),
             }
             handled += 1;
             if !coalesces(&ev) || handled == MAX_EVENTS_PER_FRAME {
@@ -1552,14 +1699,22 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
             match p.next_event(Some(0)) {
                 Some(next) if coalesces(&next) => ev = next,
                 Some(next) => {
-                    pending = Some(next);
+                    self.pending = Some(next);
                     break;
                 }
                 None => break,
             }
         }
+        None
     }
-    Ended::Closed
+}
+
+/// A power reading just before and just after an Off: the charge it took, over the time asleep,
+/// is the Off drain ([`prisme_ui::power`]).
+fn power_around_off<P: Platform>(host: &mut Host, p: &mut P) {
+    if let Some(r) = p.power() {
+        host.power_reading(r);
+    }
 }
 
 /// How often the home screen looks for custom apps installed meanwhile (milliseconds).

@@ -1,5 +1,6 @@
 //! The top bar, like the HP Prime's title bar: tap the angle mode to switch RAD/DEG, the CAS mode
-//! to switch EXACT/APPROX, and the time, date or battery to open the status panel.
+//! to switch EXACT/APPROX, and the time, date or battery to open the status panel. A lightning
+//! mark beside the battery says power use is high (Settings > Power says why).
 
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
@@ -27,6 +28,8 @@ struct Layout {
     cas: Rectangle,
     pct: Option<Rectangle>,
     battery: Option<Rectangle>,
+    /// The high-power mark, while [`crate::power::Monitor::warning`] has something.
+    high: Option<Rectangle>,
     /// "EXAM" badge, in exam mode.
     exam: Option<Rectangle>,
 }
@@ -46,6 +49,11 @@ fn layout(sys: &System) -> Layout {
         pct = Some(Rectangle::new(Point::new(x - w, 0), Size::new(w as u32, BAR_H as u32)));
         x -= w + 10;
     }
+    let high = sys.power.warning().map(|_| {
+        let r = Rectangle::new(Point::new(x - 5, 0), Size::new(5, BAR_H as u32));
+        x -= 5 + 6;
+        r
+    });
     // Each mode gets the width of its widest value, so tapping it again hits the same place
     // (Prisme Sans is proportional: RAD and DEG differ).
     let widest = |a: &str, b: &str| text_width(a, st).max(text_width(b, st));
@@ -59,7 +67,7 @@ fn layout(sys: &System) -> Layout {
         let w = text_width("EXAM", st) + 6;
         Rectangle::new(Point::new(x - w, 1), Size::new(w as u32, BAR_H as u32 - 3))
     });
-    Layout { angle, cas, pct, battery, exam }
+    Layout { angle, cas, pct, battery, high, exam }
 }
 
 fn percent(b: prisme_hal::Battery) -> alloc::string::String {
@@ -110,6 +118,9 @@ pub fn draw(fb: &mut Framebuffer, sys: &System, title: &str) {
         let level = if b.percent <= 15 && !b.charging { t.accent } else { t.ink };
         fill(fb, Rectangle::new(body.top_left + Point::new(2, 6), Size::new(w, 3)), level);
         text(fb, &percent(b), pct.top_left + Point::new(0, TEXT_Y), ink);
+    }
+    if let Some(r) = l.high {
+        icons::draw(fb, icons::HIGH_POWER, r.top_left + Point::new(0, (BAR_H - 8) / 2), t.accent, t.accent);
     }
     text(fb, sys.cas.short(), l.cas.top_left + Point::new(0, TEXT_Y), muted);
     text(fb, sys.angle.short(), l.angle.top_left + Point::new(0, TEXT_Y), muted);

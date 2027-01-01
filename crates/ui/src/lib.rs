@@ -11,8 +11,10 @@
 
 extern crate alloc;
 
+pub mod brackets;
 pub mod build;
 pub mod catalog;
+pub mod clipboard;
 pub mod complete;
 pub mod data;
 pub mod drag;
@@ -24,6 +26,7 @@ pub mod mathinput;
 pub mod menu;
 pub mod panel;
 pub mod picker;
+pub mod power;
 mod prisme_sans;
 pub mod procs;
 pub mod pycomplete;
@@ -155,6 +158,15 @@ pub trait App {
 
     /// The On key while busy: stop what runs. False: it was not stopped, On turns the screen off as usual.
     fn interrupt(&mut self, _sys: &mut System) -> bool {
+        false
+    }
+
+    /// Shift+Help (cut), Shift+View (copy) or Shift+Menu (paste), caught by the host: do it on
+    /// the text entry the keys go to (or the history item chosen), with [`System::clipboard`]
+    /// ([`clipboard`]). False when there is nothing to do it on: no text entry, nothing to cut
+    /// or copy, an empty clipboard; Shift+Menu then presses the soft keys from the keyboard.
+    /// [`input::TextInput::clip`] and [`mathinput::MathInput::clip`] do it for an entry.
+    fn clip(&mut self, _op: clipboard::Clip, _sys: &mut System) -> bool {
         false
     }
 

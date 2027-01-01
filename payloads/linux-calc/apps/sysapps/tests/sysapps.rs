@@ -24,7 +24,7 @@ fn settings_pages_and_choice_lists() {
     assert_eq!(s.entry, Entry::Algebraic);
     press(&mut app, &mut s, &[Key::Enter, Key::Esc]); // Esc closes the list, changes nothing
     assert_eq!(s.entry, Entry::Algebraic);
-    app.softkey(2, &mut s); // Page 2/4: Display
+    app.softkey(2, &mut s); // Page 2/5: Display
     press(&mut app, &mut s, &[Key::Enter, Key::Down, Key::Enter]);
     assert!(s.is_dark());
     assert_eq!(app.handle(Event::Key { key: Key::Esc, pressed: true }, &mut s), AppAction::Exit);
@@ -235,7 +235,7 @@ fn files_new_folder_rename_delete() {
         press(&mut f, &mut s, &[Key::Down]);
     }
     f.softkey(3, &mut s);
-    press(&mut f, &mut s, &[Key::Shift, Key::Left, Key::Shift, Key::Backspace]);
+    press(&mut f, &mut s, &[Key::Shift, Key::Up, Key::Backspace]); // select the name, delete it
     for _ in 0..12 {
         press(&mut f, &mut s, &[Key::Shift, Key::Backspace]);
     }
@@ -269,6 +269,38 @@ fn editor_types_lines_and_saves_to_the_shared_files() {
     assert_eq!(fs.borrow().read("/home/user/m").unwrap(), "1+23\n");
     assert!(!e.is_dirty());
     assert_eq!(e.path(), Some("/home/user/m"));
+}
+
+/// Selection and the clipboard in the Editor (prisme_ui::clipboard): Shift+arrows, across
+/// lines; cut, copy, paste with line breaks; Esc ends a selection without leaving.
+#[test]
+fn editor_selects_across_lines_cuts_and_pastes() {
+    use prisme_ui::clipboard::Clip;
+    let fs = prisme_fs::shared();
+    let (mut e, mut s) = (Editor::new(fs), System::default());
+    press(&mut e, &mut s, &[Key::D1, Key::D2, Key::Enter, Key::D3, Key::D4, Key::Enter, Key::D5]);
+    assert_eq!(e.text(), "12\n34\n5");
+    // From the end, Shift+↑ a line up, ← one more: "4\n5".
+    press(&mut e, &mut s, &[Key::Shift, Key::Up, Key::Left]);
+    assert_eq!(e.cursor(), (1, 0));
+    assert!(e.clip(Clip::Cut, &mut s));
+    assert_eq!((s.clipboard.as_str(), e.text().as_str()), ("34\n5", "12\n"));
+    // Paste: the lines come back, the cursor after them.
+    assert!(e.clip(Clip::Paste, &mut s));
+    assert_eq!((e.text().as_str(), e.cursor()), ("12\n34\n5", (2, 1)));
+    // Shift+← then Shift+←: to the line's start; Esc ends it and stays in the Editor.
+    press(&mut e, &mut s, &[Key::Up, Key::Shift, Key::Left, Key::Shift, Key::Left]);
+    assert_eq!(e.cursor(), (1, 0));
+    assert_eq!(e.handle(Event::Key { key: Key::Esc, pressed: true }, &mut s), AppAction::Redraw);
+    assert_eq!(e.text(), "12\n34\n5", "Esc: nothing deleted, no question");
+    // Typing replaces a selection, one undo step.
+    press(&mut e, &mut s, &[Key::Shift, Key::Right, Key::D9]);
+    assert_eq!(e.text(), "12\n94\n5");
+    // Nothing selected: copy takes the line; cut takes it away.
+    assert!(e.clip(Clip::Copy, &mut s));
+    assert_eq!(s.clipboard, "94");
+    assert!(e.clip(Clip::Cut, &mut s));
+    assert_eq!(e.text(), "12\n5");
 }
 
 #[test]
@@ -337,4 +369,30 @@ fn a_tap_on_a_prompt_line_puts_the_cursor_there() {
     assert_eq!(e.handle(up(x, y), &mut s), AppAction::Redraw);
     press(&mut e, &mut s, &[Key::D5, Key::Enter]);
     assert_eq!(fs.borrow().read("/home/user/456").unwrap(), "7\n");
+}
+
+#[test]
+fn power_tab_is_information_and_follows_the_readings() {
+    let (mut app, mut s) = (settings(), System::default());
+    press(&mut app, &mut s, &[Key::D4, Key::Right]); // Exam, then the next tab
+    assert_eq!(app.title(&s), "Power Settings");
+    assert_eq!(app.softkeys(&s), ["", "", ">Page 5/5", "", "", "back"], "nothing to edit");
+    let before = s.clone();
+    press(&mut app, &mut s, &[Key::Down, Key::Enter, Key::Up, Key::Enter, Key::Plus]);
+    assert_eq!(app.softkey(0, &mut s), AppAction::None);
+    assert_eq!(s, before, "the keys change nothing here");
+    // A new reading: the tab redraws once.
+    assert_eq!(app.tick(&mut s), AppAction::None);
+    s.power.sample(prisme_hal::power::Fake::default().read(60_000, 0), 0);
+    assert_eq!(app.tick(&mut s), AppAction::Redraw);
+    assert_eq!(app.tick(&mut s), AppAction::None);
+    // Not on the other tabs.
+    press(&mut app, &mut s, &[Key::D1]);
+    s.power.sample(prisme_hal::power::Fake::default().read(70_000, 0), 10_000);
+    assert_eq!(app.tick(&mut s), AppAction::None);
+    press(&mut app, &mut s, &[Key::Right, Key::Right, Key::Right, Key::Right]);
+    assert_eq!(app.title(&s), "Power Settings");
+    press(&mut app, &mut s, &[Key::Right]);
+    assert_eq!(app.title(&s), "Calc Settings", "wraps round");
+    assert_eq!(app.handle(Event::Key { key: Key::Esc, pressed: true }, &mut s), AppAction::Exit);
 }

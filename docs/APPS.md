@@ -39,6 +39,62 @@ the home screen, the Toolbox's lines). A PC keyboard (simulator, QEMU, USB) type
 as they are, whatever Shift and Alpha are, and leaves a lock on: from nothing pending `a` is
 Alpha, Vars and `A` is Shift, Alpha, Vars.
 
+**The bracket key**, the same in every text entry (Calc, CAS, Sheet, Graph, forms, the Python
+line, the Editor and the Program app): it types `()` with the cursor between, but when a `(`
+before the cursor is left open on the line it types `)` to close it (`(x+1` → `(x+1)`, and
+`(` → `()`), and right after a value it steps over the `)` already there (`(1|)` → `(1)|`).
+After a name (`sin`: a call), an operator or a comma it still opens a pair, and `()` then the
+key again nests `(())`. Brackets in strings, and in Python comments, don't count; in code a
+bracket left open on a line above (the statement goes on) counts. Shift+bracket types `[]`.
+
+## Cut, copy and paste (Shift+Help, Shift+View, Shift+Menu)
+
+One clipboard for every app, as text, in RAM (`crates/ui/src/clipboard.rs`). Shift first, as
+for every second function:
+
+| Keys | Does |
+|---|---|
+| **Shift+← →** | select a character at a time |
+| **Shift+↑ ↓** | select to the start / end of the line (the Editor: a line up / down) |
+| **Shift+Help** | cut |
+| **Shift+View** | copy |
+| **Shift+Menu** | paste, at the cursor, in place of the selection |
+
+- **A selection grows with the arrows alone** once Shift and an arrow started it (Shift lasts
+  one key on the Prime): Shift+←, ←, ← selects three characters. It ends when it is used:
+  typing or pasting replaces it, Backspace deletes it, cut and copy take it. **Esc** ends it and
+  leaves the cursor where the arrows put it (so Shift+↑, Esc is the start of the line; in the
+  Editor, Shift+→, Shift+→, Esc the end of the line: while selecting there, Shift+← → go to the
+  line's start or end and Shift+↑ ↓ a page). The selected text is shown on the selection colour.
+- **Nothing selected**: cut and copy take the whole line (the Editor: the current line).
+- **The history** (Calc, CAS): with an entry chosen (↑), Shift+View copies it, its input or its
+  result as chosen (Shift+Help too; the history stays).
+- **Textbook entry** selects in the row the cursor is in (the line, a numerator, an exponent),
+  a fraction or a root counting as one; it copies the one-line form (`(1)/(3)`), and a paste
+  builds the 2D form again, in Calc, the CAS or wherever, and types as is in a one-line entry.
+- **Everywhere**: Calc and the CAS (every entry mode, RPN too), Graph (a Symb line: edited, or
+  chosen: copy takes it, paste edits it with the clipboard), the Python shell and `input()`,
+  the Program app and the Editor (several lines, line breaks and all; each cut or paste is one
+  undo step), the built-in Shell's command line, Files' names, Matrices' cells, Solve, Stats,
+  the input forms (a number or text field chosen: copy takes its value, paste starts typing it).
+- **Sheet**: Shift+arrow starts a range of cells and the arrows alone grow it, as in a text
+  entry. Copy and cut give the other apps
+  the values, a tab between cells and a line per row; pasted back in the sheet they are the
+  cells themselves (formulas move their references). Text from elsewhere is typed in from the
+  cursor cell, a cell per tab or comma and a row per line (Calc's `6*7` becomes a formula).
+  Pasted over a range, one cell or one value fills all of it. A sheet range pasted in the
+  Editor keeps its lines; in a one-line entry it is one line.
+- **Shell**: Shift+↑ ↓ keep scrolling back (they do not select there); Shift+← → select on the
+  command line. The real shell (terminal) only pastes, on one line (a pasted line break would
+  run a command): its command line is ash's own, where Shift+← → stay its start and end.
+- **Shift+Menu** pastes when there is something to paste and a text entry to paste into;
+  otherwise (an empty clipboard, the home screen, a plot, a running script) it presses the soft
+  keys from the keyboard, as below. A PC keyboard's Ctrl+1…6 always press a soft key.
+- **Exam mode** empties the clipboard when it starts (nothing copied before the exam comes in)
+  and when it ends (nothing copied during it goes out). It works as usual during the exam.
+- **A PC keyboard** (simulator, QEMU, USB): **Ctrl+X**, **Ctrl+C**, **Ctrl+V**, and
+  **Shift+arrows**. Cos moved to Ctrl+O and x t θ n to Ctrl+K.
+
 ## Soft keys from the keyboard (Shift+Menu)
 
 The six buttons along the bottom of the screen are touch buttons, as on HP OS. **Shift+Menu**
@@ -47,6 +103,9 @@ Library, the Toolbox (its tabs and OK), forms (cancel / OK), a full-screen plot 
 show while armed, as Menu shows them) and a running script (**stop**).
 
 - Shift+Menu arms them: each label gets its number, 1 to 6, and the help line says what to do.
+  In a text entry with something in the clipboard, Shift+Menu pastes instead
+  ([above](#cut-copy-and-paste-shifthelp-shiftview-shiftmenu)): tap the soft keys, or paste
+  nothing first (an empty clipboard: Shift+Menu numbers them).
 - **1**–**6** presses that key. Or **←** **→** choose one (empty slots are skipped) and
   **Enter** presses it.
 - **Esc** or **Menu** cancels. Any other key, or a touch, cancels and then does what it always
@@ -160,7 +219,7 @@ shell (`/etc/profile`) in the apps' home folder, which on disk is `/var/lib/pr1s
 - **Typing**: the keys type as in every text entry ([Shift and Alpha](#typing-shift-and-alpha):
   Alpha for small letters, Shift+Alpha for capitals; a key that types `()` leaves the cursor between them, → steps over `)`). Enter,
   Backspace (Shift: Delete), the arrows (history, line editing; Shift+← →: start and end of the
-  line). **Esc is Ctrl-C.**
+  line). **Esc is Ctrl-C.** Shift+Menu types the clipboard, on one line.
 - **Scrolling back**: the terminal keeps the last 1000 rows that went off the top of the
   screen. **Drag** the screen (down: older lines; a finger that moves less than 6 px still
   taps) or press **Shift+↑** / **Shift+↓** (a line). While scrolled back, **↑ ↓** alone go on a
@@ -255,11 +314,42 @@ The values are shared by every app, like the Home variables A..Z:
 
 ## Settings
 
-Shift+Home, as on HP OS. Four pages (←→ or 1–4, or the **Page** soft key): **Calc** (angle,
+Shift+Home, as on HP OS. Five pages (←→ or 1–5, or the **Page** soft key): **Calc** (angle,
 CAS results, entry, number format, textbook display), **Display** (theme, brightness),
 **System** (date, time, battery, CAS engine, build; reset settings, restart Pr1sme, restart to
-HP OS, USB loading mode) and
-**Exam** (exam mode and its settings). ↑↓ choose a field, Enter (or **Edit**) changes it.
+HP OS, USB loading mode),
+**Exam** (exam mode and its settings) and **Power** (below). ↑↓ choose a field, Enter (or
+**Edit**) changes it.
+
+**Power** says whether the calculator uses a lot of power, and what uses it. Information only
+(no fields), refreshed with every reading (every 10 s):
+
+| Row | What |
+|---|---|
+| Battery | cell voltage (8 ADC readings averaged) and the charge from the voltage curve, to 0.1 % |
+| Power from | `battery`, `USB`, or `USB, charging` (a USB/Mains `power_supply`'s `online`, else the USB gadget's state: `not attached` is no cable); `battery (USB not sensed)` when neither is there |
+| Drain, awake | %/h and the hours left at that rate; *not enough data yet (3 min of 10 min)* until 10 min of awake readings; `-` on USB power |
+| Drain, Off | %/day asleep, from the charge before and after each Off of 10 min or more (the last 32, kept in `/var/power` across restarts); needs 3 h asleep in all |
+| CPU | busy share of the last 10 s (`/proc/stat`) and the core clock |
+| Busiest | the three processes that used the most CPU in the last 10 s (`/proc/<pid>/stat`), with their pid; a Python interpreter is named by its script (`spin.py`) |
+| Backlight, Interrupts | the brightness setting; interrupts a second (`/proc/interrupts`: each wakes the core) |
+| Since boot, Screen on | time awake and asleep (Off) since boot; awake time less the On key's screen-offs |
+
+The drain is a least-squares slope through the charge readings of the last 2 h awake: the
+ADC is noisy, a line through a few hundred readings is not. An Off or a time on USB power starts
+a new segment (the jump across it is not drain). The charge comes from a provisional voltage
+curve, so the numbers are estimates.
+
+**High power use**: a lightning mark in the top bar, left of the battery, and a red line at the
+top of the Power tab naming the cause, when
+
+- the CPU is 50 % busy or more for 2 minutes with no key pressed meanwhile (a script or an app in
+  a busy loop; the line names the busiest process). While someone types (a long computation they
+  wait for) it is not raised; once raised it stays until the load drops;
+- or the awake drain is 20 %/h or more (empty in under 5 h).
+
+The thresholds are provisional, to check on a G2 (`crates/ui/src/power.rs`). Nothing is
+stopped: `kill` in the Shell (or leaving the app) ends a runaway script.
 
 **Restart Pr1sme** (System; help line *Close Pr1sme and start it again; files kept*) closes
 Pr1sme and starts it again; the calculator stays on. It asks first: *Restart Pr1sme? Your files
@@ -382,8 +472,9 @@ typed, with a formula's value on the right.
   Ranges skip texts and empty cells; an empty cell alone is 0. Items of the shared lists and
   matrices: `L1(2)`, `M1(1,2)` (a bare `L1` or `M1` is the cell).
 - **Pointing**: while typing a formula, an arrow after an operator, a bracket or a comma points
-  at a cell and writes its name (outlined on the grid); more arrows move it, **Shift+arrows**
-  make it a range (`A1:A5`); the bracket key steps over the `)`, typing goes on. While typing,
+  at a cell and writes its name (outlined on the grid); more arrows move it, **Shift+arrow**
+  makes it a range (`A1:A5`) that the arrows alone then grow (**Esc** stops; a second Esc
+  cancels the typing); the bracket key steps over the `)`, typing goes on. While typing,
   the soft keys are **fn** (the functions, and `$` `"`), **:**, **$**, **cancel** and **ok**.
 - **Recalculation**: a change works out again only what depends on it, in order (each formula
   knows the cells it reads). A cell that depends on itself, directly or through others, shows
@@ -393,10 +484,23 @@ typed, with a formula's value on the right.
   item); the help line says what the cursor's error means. A formula that cannot be read stays
   open, the cursor where it goes wrong. Formulas that read Home variables, lists or matrices
   follow them when another app changes them; all of it follows the angle mode.
-- **Selection**: **Shift+arrows** grow it from where they started; **Esc** shrinks it back to
-  the cursor. The help line sums it up: `n 5  sum 55  mean 11`. **Shift+View** copies it,
-  **Shift+Help** cuts it; **cells** > Paste puts it at the cursor (copied formulas move their
-  references, `$` parts stay; cut ones keep them).
+- **Selection**: **Shift+arrow** starts it from the cursor cell; then, Shift lasting one key,
+  **the arrows alone grow it** (Shift+→, →, → selects four cells; `sel` shows on the line
+  under the grid). **Esc** ends it back to one cell, **Enter** ends it and keeps the range;
+  typing in a cell, or a command on the range (copy, cut, paste, Backspace, the menus, a
+  chart), ends it too, the range staying selected for the next command. The help line sums it
+  up: `n 5  sum 55  mean 11`. **Shift+View** copies it, **Shift+Help** cuts it; **Shift+Menu**
+  (or **cells** > Paste) puts it at the cursor (copied formulas move their references, `$`
+  parts stay; cut ones keep them). The clipboard is the system one
+  ([above](#cut-copy-and-paste-shifthelp-shiftview-shiftmenu)): other apps get the values as
+  text (tab-separated rows), and text copied elsewhere is typed in from the cursor.
+- **Pasting over a range**: with several cells selected, one cell copied (or one value from
+  another app, Calc's `6*7`) goes into **every** selected cell, worked out once. A copied
+  formula moves its references for each cell as fill does (`=A1*$B$1` into C2:C4 gives
+  `=A2*$B$1`, `=A3*$B$1`...); text from elsewhere is the same in each. A copied block (or
+  tab-separated text) tiles a range that is a whole number of blocks (two cells into four:
+  1 2 1 2), else goes once at the range's top-left. A cut is pasted once at the top-left (it
+  moves).
 - **cells**: fill down (the first row of the selection into the rows under it; one cell: the
   one above into it), fill right, copy, cut, paste, clear, insert rows above or columns left of
   the selection (as many as selected), delete them, select the column or the row. Inserting and

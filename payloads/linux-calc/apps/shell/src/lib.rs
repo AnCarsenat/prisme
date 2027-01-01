@@ -19,6 +19,11 @@
 //! Both shells keep what went off the screen (the built-in one its last [`MAX_LINES`] lines, the
 //! terminal its last 1000 rows) and scroll back through it with a drag or Shift+↑↓: see
 //! [`scroll`].
+//!
+//! **Clipboard** in the built-in shell ([`prisme_ui::clipboard`]): on the command line only.
+//! Shift+↑↓ keep scrolling back (they do not select here); Shift+←→ select on the command line
+//! (when the view is at the bottom), then ←→ and ↑↓ go on selecting (↑↓: to the line's start or
+//! end) until Esc, typing, or Shift+Help (cut), Shift+View (copy). Shift+Menu pastes.
 
 #![no_std]
 
@@ -191,6 +196,11 @@ impl Shell {
     /// Everything on screen and above it, oldest first.
     pub fn lines(&self) -> &Scrollback<(Kind, String)> {
         &self.lines
+    }
+
+    /// The command line as typed.
+    pub fn line(&self) -> &str {
+        self.input.text()
     }
 
     /// Lines the view is scrolled back (0: at the bottom).
@@ -695,6 +705,14 @@ impl App for Shell {
         self.input.alpha
     }
 
+    fn clip(&mut self, op: prisme_ui::clipboard::Clip, sys: &mut System) -> bool {
+        let done = self.input.clip(op, sys);
+        if done {
+            self.view.bottom();
+        }
+        done
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         ["help", "ls", "cd ..", "hist", "clear", "exit"]
     }
@@ -721,7 +739,7 @@ impl App for Shell {
         }
         let Event::Key { key, pressed: true } = ev else { return AppAction::None };
         // Scrolling back: Shift+↑↓, then ↑↓ ←→ while scrolled; Esc goes back to the bottom.
-        if !matches!(key, Key::Shift | Key::Alpha) {
+        if !matches!(key, Key::Shift | Key::Alpha) && !self.input.selecting() {
             let page = Self::rows().saturating_sub(1);
             if let Some(n) = scroll::key_step(key, self.input.shift, self.view.scrolled(), page) {
                 self.input.shift = false;
@@ -732,6 +750,8 @@ impl App for Shell {
             }
         }
         match key {
+            // While selecting, the arrows and Esc are the selection's.
+            Key::Up | Key::Down | Key::Esc if self.input.selecting() => {}
             Key::Up | Key::Down => return self.recall(key),
             // Esc at an empty >>> prompt leaves Python, back to the shell.
             Key::Esc if self.py.is_some() && self.input.text().trim().is_empty() => {

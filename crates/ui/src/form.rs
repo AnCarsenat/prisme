@@ -4,7 +4,9 @@
 //! letters on. ↑↓ choose a field, Esc closes a list or
 //! the form, Shift+Esc (the app's Clear) puts every field back to its default. Touch: tap a field
 //! to select it, tap it again to change it. Each field has a help line, shown by the host above
-//! the soft keys.
+//! the soft keys. The clipboard ([`Form::clip`]): in a field being typed, as in every text
+//! entry; on a number or text field chosen, copy takes its value and paste starts typing it
+//! with what is pasted.
 
 use alloc::borrow::Cow;
 use alloc::string::{String, ToString};
@@ -172,6 +174,43 @@ impl Form {
         self.edit.is_some() || self.list.is_some()
     }
 
+    /// A clipboard command ([`crate::App::clip`]): in the field being typed, as any text entry;
+    /// on a number or text field chosen, cut and copy take its value (it stays), and paste
+    /// starts typing in it with what is pasted (Enter stores it). False: nothing to do.
+    pub fn clip(&mut self, op: crate::clipboard::Clip, sys: &mut System) -> bool {
+        use crate::clipboard::Clip;
+        if let Some(inp) = &mut self.edit {
+            return inp.clip(op, sys);
+        }
+        if self.list.is_some() {
+            return false;
+        }
+        let Some(f) = self.fields.get(self.sel) else { return false };
+        let value = match &f.value {
+            Value::Number(v) => number(*v),
+            Value::Text(s) => s.clone(),
+            Value::Choice(_) | Value::Toggle(_) => return false,
+        };
+        match op {
+            Clip::Cut | Clip::Copy if value.is_empty() => false,
+            Clip::Cut | Clip::Copy => {
+                sys.clipboard = value;
+                true
+            }
+            Clip::Paste if sys.clipboard.is_empty() => false,
+            Clip::Paste => {
+                let mut inp = TextInput::new();
+                inp.paste(&sys.clipboard);
+                if matches!(f.value, Value::Text(_)) {
+                    inp.alpha = Alpha::LowerLock;
+                }
+                self.edit = Some(inp);
+                self.error = None;
+                true
+            }
+        }
+    }
+
     /// The selected field's help, or what is wrong with what was typed.
     pub fn help(&self) -> &str {
         self.error.unwrap_or_else(|| self.fields.get(self.sel).map_or("", |f| &*f.help))
@@ -289,7 +328,7 @@ impl Form {
     fn key_with(&mut self, key: Key, sys: &System) -> FormAction {
         if let Some(inp) = &mut self.edit {
             return match key {
-                Key::Esc => self.cancel(),
+                Key::Esc if !inp.selecting() => self.cancel(),
                 _ => match inp.key(key) {
                     Input::Submit(s) if matches!(self.fields[self.sel].value, Value::Text(_)) => {
                         self.fields[self.sel].value = Value::Text(s);
@@ -442,5 +481,56 @@ impl Form {
                 text(fb, o, Point::new(field_x + 16, y + 1), MonoTextStyle::new(BODY, ink));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clipboard::Clip;
+
+    fn form() -> Form {
+        Form::new(alloc::vec![
+            Field::number("X", "a number", 2.5),
+            Field::text("Name", "a name", "abc"),
+            Field::toggle("On", "", true)
+        ])
+    }
+
+    #[test]
+    fn copy_and_paste_on_fields() {
+        let mut sys = System::default();
+        let mut f = form();
+        assert!(f.clip(Clip::Copy, &mut sys), "the number chosen");
+        assert_eq!(sys.clipboard, "2.5");
+        f.handle(Event::Key { key: Key::Down, pressed: true }, &sys);
+        assert!(f.clip(Clip::Paste, &mut sys), "paste starts typing the text field");
+        assert!(f.editing());
+        assert_eq!(f.handle(Event::Key { key: Key::Enter, pressed: true }, &sys), FormAction::Changed);
+        assert_eq!(f.value("Name"), Some(&Value::Text("2.5".into())));
+        f.handle(Event::Key { key: Key::Down, pressed: true }, &sys);
+        assert!(!f.clip(Clip::Copy, &mut sys) && !f.clip(Clip::Paste, &mut sys), "nothing on a toggle");
+    }
+
+    #[test]
+    fn selecting_in_a_field_being_typed() {
+        let mut sys = System::default();
+        let mut f = form();
+        let key = |f: &mut Form, k| f.handle(Event::Key { key: k, pressed: true }, &System::default());
+        key(&mut f, Key::Enter); // edit 2.5
+        for k in [Key::Shift, Key::Left, Key::Left] {
+            key(&mut f, k);
+        }
+        assert_eq!(key(&mut f, Key::Esc), FormAction::Redraw, "Esc ends the selection");
+        assert!(f.editing(), "still typing");
+        for k in [Key::Shift, Key::Up] {
+            key(&mut f, k);
+        }
+        assert!(f.clip(Clip::Cut, &mut sys));
+        assert_eq!(sys.clipboard, "2");
+        assert!(f.clip(Clip::Paste, &mut sys));
+        key(&mut f, Key::D0);
+        assert_eq!(key(&mut f, Key::Enter), FormAction::Changed);
+        assert_eq!(f.number("X"), 20.5);
     }
 }

@@ -1,17 +1,22 @@
 # Installing Pr1sme — guide
 
-> **Status: not installable yet. Do not try to install Pr1sme on a calculator today.**
-> This guide describes how installing *will* work and the safety rules it follows
-> (ADR-0013). Steps marked **(planned)** do not exist yet. The guide is completed only with
-> steps that have been validated on the project's own calculators. Meanwhile, everything can be
-> tried in the simulator: see [Try it without a calculator](#try-it-without-a-calculator).
-> The one thing prepared for a real G2 is a **RAM-only first test** that writes nothing:
-> [First test on a G2](#first-test-on-a-g2-ram-boot-nothing-written) (works on one unit), and
-> after it a **read-only backup of the calculator's storage**, the first step towards installing:
-> [Backing up the calculator's storage](#backing-up-the-calculators-storage-phase-1-read-only)
-> (untested on hardware).
+> **Status: pre-alpha, for volunteers comfortable with opening electronics.** Everything can be
+> tried in the simulator first: [Try it without a calculator](#try-it-without-a-calculator).
+> On a real G2, in order: the **RAM-only first test**, which writes nothing
+> ([First test on a G2](#first-test-on-a-g2-ram-boot-nothing-written), works on one unit); the
+> **read-only backup** of the calculator's storage
+> ([Backing up](#backing-up-the-calculators-storage-phase-1-read-only)); the
+> [restore proof](#back-to-hp-os-fast-restore-from-the-backup); then
+> [Pr1sme alone in the NAND](#pr1sme-alone-in-the-nand-install-and-boot), which **erases HP's
+> firmware and HP OS's storage** until the restore puts them back. Each section says what has been
+> tested on hardware.
+>
+> Sections 1 to 5 below describe the PrimeLink installer planned at first (ADR-0012, ADR-0013),
+> with Pr1sme *next to* HP OS. That coexistence was found unsafe (HP's flash layer uses nearly
+> the whole NAND, [install design §10](pr1sme/install-design.md)); steps marked **(planned)** do
+> not exist.
 
-## What installing does — and doesn't
+## What installing does — and doesn't (the first plan)
 
 - **Your HP Prime stays an HP Prime.** Pr1sme is added *next to* HP OS. At power-on a menu lets
   you choose HP OS or Pr1sme. HP OS, its apps and your data are never modified.
@@ -241,6 +246,11 @@ console stays usable. In the console:
 does not stop. From the screen, **Settings > System > Restart Pr1sme** does the same (it asks
 first; not during an exam).
 
+**Cut, copy and paste** work in every text entry and between apps: Shift+← → select (then the
+arrows alone go on, Esc ends it), **Shift+Help** cuts, **Shift+View** copies, **Shift+Menu**
+pastes (with nothing to paste, Shift+Menu numbers the soft keys as before). Exam mode empties
+the clipboard. Details: [APPS.md](APPS.md#cut-copy-and-paste-shifthelp-shiftview-shiftmenu).
+
 **The first test on a G2 (2026-12-27, with the kit of PR #74)** showed the launcher, sharp, but
 shifted about one column to the left (the left column and the clock missing, a dark then a light
 band on the right), with the colours wrong (the cream paper lavender, the red marks blue) and a
@@ -264,7 +274,10 @@ What to report about the screen: a photo, and which of these you see:
 | Completely dark, backlight off | the backlight did not start: `dmesg`, `ls /sys/class/backlight` |
 | No `fb0` (`pr1sme-session: no /dev/fb0` in the console) | the display driver did not probe: `dmesg` |
 
-### On and Off (to be confirmed)
+### On and Off
+
+**Confirmed on the owner's G2 (2027-01-01):** Off (Shift+On, suspend to RAM) and the quick wake
+with On work.
 
 The kit reads the **On** key through the chip's own ON/OFF button input (the SNVS), not through
 the power chip (PMIC), which stays untouched. As on HP OS:
@@ -393,7 +406,7 @@ folder (`g2-ramboot-*.log`: the whole console), and in particular:
   the touch controller) and the PF1550 registers;
 - the Linux part: `dmesg`, whether the keypad (`imx-keypad`) and touch (`Goodix`) appeared;
 - the screen (the table above), with a photo, and the output of `pr1sme-display --save`;
-- On and Off: the questions of [On and Off](#on-and-off-to-be-confirmed);
+- On and Off: the questions of [On and Off](#on-and-off);
 - the unit: serial number's first characters and date code from the back label, HP OS version.
 - if you tried `reboot -h` in the console (step 8): did HP OS start, or did `15a2:0080` come back?
 - if you tried `reboot` / `reboot -s` (step 9): did `15a2:0080` come back without the short (and
@@ -723,6 +736,22 @@ then 2 + RESET, they read zero: RESET is a power-on reset, hardware fact H1). So
 (nothing on USB), the breadcrumb of that start is lost; the dry run (5 + RESET) is the way to see how
 far HP's start gets, with the breadcrumb readable at once.
 
+### The NAND read, register by register from the PC (the probe)
+
+To find out why the loader's NAND reader gets no data (error 0x33), `tools/g2/probe/probe.py`
+drives the NAND controller from the PC while the calculator is in the USB loading mode, and
+prints every register value (`tools/g2/probe/README.md`). Its writes are limited to an
+allow-list (clock gates, the NAND pads, the GPMI/BCH/APBH-DMA controls); the only NAND commands
+are READ0, READSTART, READID, READ STATUS and RESET; the write-protect pin stays asserted.
+Nothing is ever programmed or erased. If the calculator stops answering, press RESET.
+
+1. The USB loading mode (2 + RESET; `lsusb` shows `15a2:0080`).
+2. `python3 -I tools/g2/probe/probe.py regs` (reads only), then
+   `python3 -I tools/g2/probe/probe.py readid`: `PASS: READID AD DC …` means the PC can read the
+   NAND chip's ID by programmed I/O.
+3. `python3 -I tools/g2/probe/probe.py read-page 1`, then `--variant all` (a few minutes).
+4. Send the outputs (`… 2>&1 | tee probe-readid.txt`).
+
 ### The #92 white screen: back to a known-good loader, then the next tests
 
 **What happened** (2026-12-29): the #92 loader, installed, gave a **white screen with no key**
@@ -1010,10 +1039,13 @@ not this calculator's backup: stop. A block that went bad since the backup is sk
 
 ## Pr1sme alone in the NAND: install and boot
 
-**Untested on hardware.** Pr1sme written into the NAND, started without a computer. **HP's firmware
+**Works on the owner's G2 (2027-01-01):** installed, it starts from RESET with no key (the loading
+bar, then Pr1sme in about 20 s). Files kept on the NAND (below, #120) are still being tested on
+hardware. Pr1sme written into the NAND, started without a computer. **HP's firmware
 images and HP OS's storage are erased** (your HP files, apps, settings): nothing can start HP until
 `tools/g2/restore/restore-hp.sh` (above, proven on your G2) puts them back. Blocks 0..11 (the loader,
-the DBBT) are not touched.
+the DBBT) are not touched. Blocks 512..4095 are Pr1sme's own storage: after a NAND boot your files
+live there and survive Off, RESET and power cuts (`install-design.md` §10.5).
 
 ### Before you start
 
@@ -1034,7 +1066,11 @@ the DBBT) are not touched.
 2. **The install**: 2 + RESET (USB loading mode), then
    `tools/g2/osinstall/install-pr1sme.sh --backup DIR --os-kit OSKIT --kit KIT` (add `--default menu`
    for the menu instead of Pr1sme at once). It prints the plan (blocks to write, to erase: HP's
-   firmware and storage, already as wanted, bad) and writes every block's action and hashes into
+   firmware and storage, already as wanted, kept: Pr1sme's storage, bad) and what happens to blocks
+   512..4095: with `--storage auto` (the default) they are **kept** when they already hold Pr1sme's
+   files (a reinstall or an update keeps your files), **erased** when they hold something else (HP
+   OS's data after a restore); `--storage keep` keeps them whatever they hold, `--storage wipe`
+   erases them (Pr1sme starts with no files). It writes every block's action and hashes into
    `…-install-pr1sme-….log.plan` next to the backup. Read it, then type `INSTALL PR1SME`. A few
    minutes: about a second per block written or erased.
 3. **Boot**: press RESET with no key: the loading screen fills while every part is read and checked;
@@ -1045,11 +1081,17 @@ the DBBT) are not touched.
 
 ### Using Pr1sme from the NAND
 
+- **Your files are kept**: after a NAND boot `/var/lib/pr1sme` (the home folder `/home/user`, the
+  exam store, custom apps) is a UBIFS volume on blocks 512..4095, formatted by itself on the first
+  boot (`dmesg | grep pr1sme-storage` says `first start on this NAND: creating the volume pr1sme`,
+  then `files kept on the NAND`). Power off's question says "Your files are kept". Power off, the
+  restarts and RESET sync first; a power cut loses at most the last seconds of writes (UBIFS's
+  journal). If the storage could not be mounted (`cat /run/pr1sme-storage`: `refused` when blocks
+  512.. hold something else, `error` otherwise; the reason in `dmesg`), the files stay in RAM as
+  before and Power off says they are lost: run the install again with `--storage wipe`.
 - **Off** (Shift+On) is a sleep: everything is kept, On wakes it. **Power off** (Settings >
   System) is safe: the next On starts Pr1sme again (or the menu, with `--default menu`), in
-  about 20 s. Your files (`/home/user`) are still kept in RAM only: Power off, RESET and every
-  restart of the calculator lose them (a sleep keeps them). Restart Pr1sme (Settings > System)
-  keeps them.
+  about 20 s. A RAM boot (`tools/g2/ramboot`) never touches the NAND: its files stay in RAM.
 - **Settings > System**: *Restart to HP OS* reads "HP OS erased" and is not a choice (HP's firmware
   is gone; Pr1sme refuses any app that asks). *Restart Pr1sme* and *USB loading mode* work as after
   a RAM boot. Pr1sme knows it was started from the NAND because U-Boot adds `PRISME_BOOT=nand` to
@@ -1058,10 +1100,15 @@ the DBBT) are not touched.
 ### Back to HP OS
 
 2 + RESET, then `tools/g2/restore/restore-hp.sh --backup DIR` (type `RESTORE HP OS`): HP's firmware and
-storage come back. Then RESET (with the rule, the menu; 1 starts HP). For RESET to start HP directly
+storage come back, over Pr1sme's storage: **Pr1sme's files are gone** (copy them first over the USB
+console, e.g. `tar c -C /var/lib/pr1sme home | base64`). The next Pr1sme install erases HP's data in
+blocks 512.. (`--storage auto`). Then RESET (with the rule, the menu; 1 starts HP). For RESET to start HP directly
 again, reinstall the loader without `--menu-on-reset`.
 
 ## Try it without a calculator
+
+The quickest: [the simulator in your browser](https://ancarsenat.github.io/prisme/sim/), nothing
+to install (the CAS and Python are not in it yet; how it is built: [`tools/websim/README.md`](../tools/websim/README.md)).
 
 Everything in Pr1sme today runs in the desktop simulator (Rust needed):
 

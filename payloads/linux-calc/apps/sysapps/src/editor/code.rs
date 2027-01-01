@@ -68,7 +68,7 @@ impl Popup {
         alloc::format!("{}.{}", self.module.as_deref().unwrap_or(""), self.word)
     }
 
-    fn hide(&mut self) {
+    pub(super) fn hide(&mut self) {
         self.items.clear();
         self.sel = 0;
     }
@@ -103,6 +103,7 @@ impl Editor {
     }
 
     fn restore(&mut self, s: Snap) {
+        self.anchor = None;
         self.lines = s.lines;
         self.row = s.row.min(self.lines.len() - 1);
         self.col = s.col.min(self.line_len());
@@ -330,9 +331,10 @@ impl Editor {
         Some((alloc::format!("{name}({args})"), *arg))
     }
 
-    /// Esc is for the editor (to hide the list, or leave a prompt), not to close it.
+    /// Esc is for the editor (to hide the list, leave a prompt, end a selection), not to close
+    /// it.
     pub fn wants_esc(&self) -> bool {
-        self.popup.visible() || self.prompting()
+        self.popup.visible() || self.prompting() || self.anchor.is_some()
     }
 
     /// Asking what to find or which line to go to.
@@ -343,6 +345,7 @@ impl Editor {
     // ---- line actions ----
 
     fn changed(&mut self) {
+        self.anchor = None;
         self.dirty = true;
         self.col = self.col.min(self.line_len());
         self.keep_visible();
@@ -639,8 +642,11 @@ mod tests {
         press(e, s, &[Key::Alpha]); // lock off
     }
 
+    /// To the end of the line: Shift+→ selects, Shift+→ again goes to the end, Esc ends it.
     fn end(e: &mut Editor, s: &mut System) {
-        press(e, s, &[Key::Shift, Key::Right]);
+        if e.col < e.line_len() {
+            press(e, s, &[Key::Shift, Key::Right, Key::Shift, Key::Right, Key::Esc]);
+        }
     }
 
     #[test]
@@ -669,6 +675,38 @@ mod tests {
         let (mut e, _) = code("");
         e.insert("(");
         assert_eq!(e.text(), "()", "from the Toolbox too");
+    }
+
+    #[test]
+    fn the_bracket_key_closes_an_open_bracket() {
+        // The owner's sequence: (), after it, Backspace, the bracket key.
+        let (mut e, mut s) = code("");
+        press(&mut e, &mut s, &[Key::Paren, Key::Right, Key::Backspace, Key::Paren]);
+        assert_eq!((e.text().as_str(), e.cursor()), ("()", (0, 2)));
+        // Nested pairs still nest; after a value the ) typed with the ( is stepped over.
+        let (mut e, mut s) = code("");
+        press(&mut e, &mut s, &[Key::Paren, Key::Paren, Key::D1, Key::Paren, Key::Paren]);
+        assert_eq!((e.text().as_str(), e.cursor()), ("((1))", (0, 5)));
+        // A bracket open on the line above (the statement goes on) is closed.
+        let (mut e, mut s) = code("x = f(1,\n      2");
+        press(&mut e, &mut s, &[Key::Down]);
+        end(&mut e, &mut s);
+        press(&mut e, &mut s, &[Key::Paren]);
+        assert_eq!(e.text(), "x = f(1,\n      2)");
+        // Brackets in strings and comments don't count.
+        let (mut e, mut s) = code("print(')' # )");
+        end(&mut e, &mut s);
+        press(&mut e, &mut s, &[Key::Paren]);
+        assert_eq!(e.text(), "print(')' # )()", "in a comment: a pair");
+        let (mut e, mut s) = code("print(')'");
+        end(&mut e, &mut s);
+        press(&mut e, &mut s, &[Key::Paren]);
+        assert_eq!(e.text(), "print(')')");
+        // Shift+bracket is still [].
+        let (mut e, mut s) = code("(");
+        end(&mut e, &mut s);
+        press(&mut e, &mut s, &[Key::Shift, Key::Paren]);
+        assert_eq!(e.text(), "([]");
     }
 
     #[test]

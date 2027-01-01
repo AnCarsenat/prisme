@@ -1,11 +1,13 @@
-//! Settings, in four tabs: **Calc** (angle, CAS results, entry), **Display** (theme,
+//! Settings, in five tabs: **Calc** (angle, CAS results, entry), **Display** (theme,
 //! brightness), **System** (date, time, battery, engine, build; reset settings, restart
-//! Pr1sme, restart to HP OS, restart into USB loading mode, power off) and **Exam**
+//! Pr1sme, restart to HP OS, restart into USB loading mode, power off), **Exam**
 //! (exam mode: which apps it blocks, what happens to your files, a password to leave early, a
-//! time limit; and whether this build is an official release). The exam settings are locked
-//! while exam mode runs.
+//! time limit; and whether this build is an official release) and **Power** (battery voltage
+//! and charge, USB power, the drain awake and Off, CPU load and the busiest processes,
+//! backlight, interrupts, time awake and asleep: [`prisme_ui::power`]; information only). The
+//! exam settings are locked while exam mode runs.
 //!
-//! Keys: ←→ or 1–4 change tab, ↑↓ choose a setting, Enter changes it, + and − set brightness,
+//! Keys: ←→ or 1–5 change tab, ↑↓ choose a setting, Enter changes it, + and − set brightness,
 //! Esc leaves. Touch: tap a tab, tap a setting (brightness: left half darker, right half
 //! brighter). Reset, restart and exam mode ask first.
 //!
@@ -45,9 +47,10 @@ use prisme_ui::{fill_rect, text, text_width, Angle, App, AppAction, CasMode, Ent
 const TOP: i32 = CONTENT.top_left.y;
 const ROW_H: i32 = prisme_ui::font::ROW + 3;
 const ROWS_TOP: i32 = TOP + 6;
-const TABS: [&str; 4] = ["Calc", "Display", "System", "Exam"];
+const TABS: [&str; 5] = ["Calc", "Display", "System", "Exam", "Power"];
 /// The page soft key (it opens the next page), as HP OS's "Page 1/3".
-const PAGES: [&str; 4] = [">Page 1/4", ">Page 2/4", ">Page 3/4", ">Page 4/4"];
+const PAGES: [&str; 5] = [">Page 1/5", ">Page 2/5", ">Page 3/5", ">Page 4/5", ">Page 5/5"];
+const POWER_TAB: usize = 4;
 /// Right edge of the labels; fields start after it.
 const LABEL_RIGHT: i32 = 128;
 const PRISME_LABEL: &str = "Restart Pr1sme";
@@ -118,6 +121,9 @@ pub struct Settings {
     message: Option<&'static str>,
     /// A choice list open under a field (HP OS input forms), with its highlighted option.
     pick: Option<(Action, usize)>,
+    /// The power readings drawn last ([`prisme_ui::power::Monitor::samples`]): the Power tab
+    /// redraws when a new one comes.
+    power_seen: u32,
 }
 
 /// One line of a tab: a setting you can change, or information.
@@ -141,7 +147,84 @@ impl Settings {
             pin: String::new(),
             message: None,
             pick: None,
+            power_seen: 0,
         }
+    }
+
+    /// The Power tab: what the battery does, what uses it ([`prisme_ui::power`]).
+    fn power_rows(sys: &System) -> Vec<Row> {
+        use prisme_ui::power::{per_day, per_hour, span, Rate, Warning};
+        let m = &sys.power;
+        let mut rows = Vec::new();
+        match m.warning() {
+            Some(Warning::Cpu { pct, by: Some(by) }) => {
+                rows.push(Row::Warn(format!("High power use: {by} keeps the CPU busy ({pct}%).")))
+            }
+            Some(Warning::Cpu { pct, by: None }) => rows.push(Row::Warn(format!("High power use: CPU {pct}% busy."))),
+            Some(Warning::Drain { milli_per_h }) => {
+                rows.push(Row::Warn(format!("High power use: the battery drains {}.", per_hour(milli_per_h))))
+            }
+            None => {}
+        }
+        let dash = || String::from("-");
+        let battery = match (m.millivolts, m.charge_milli, sys.battery) {
+            (Some(mv), Some(c), _) => {
+                format!("{}.{:02} V, {}.{}%", mv / 1000, mv % 1000 / 10, c / 1000, c % 1000 / 100)
+            }
+            (None, Some(c), _) => format!("{}.{}%", c / 1000, c % 1000 / 100),
+            (_, None, Some(b)) => format!("{}%", b.percent),
+            _ => dash(),
+        };
+        rows.push(Row::Info("Battery", battery));
+        let source = match (m.charging, m.usb) {
+            (true, _) => "USB, charging",
+            (false, Some(true)) => "USB",
+            (false, Some(false)) => "battery",
+            (false, None) if m.samples == 0 => "-",
+            (false, None) => "battery (USB not sensed)",
+        };
+        rows.push(Row::Info("Power from", source.into()));
+        let gathering = |have: u64, need: u64| match have {
+            0 => String::from("not enough data yet"),
+            _ => format!("not enough data yet ({} of {})", span(have), span(need)),
+        };
+        let awake = match m.awake() {
+            _ if m.samples == 0 => dash(),
+            Rate::External => "- (on USB power)".into(),
+            Rate::Gathering { have_ms, need_ms } => gathering(have_ms, need_ms),
+            Rate::Drain { milli_per_h } => match m.hours_left() {
+                Some(h) => format!("{}, ~{h} h left", per_hour(milli_per_h)),
+                None => per_hour(milli_per_h),
+            },
+        };
+        rows.push(Row::Info("Drain, awake", awake));
+        let off = match m.off() {
+            Rate::Gathering { have_ms, need_ms } => gathering(have_ms, need_ms),
+            Rate::Drain { milli_per_h } => per_day(milli_per_h),
+            Rate::External => dash(),
+        };
+        rows.push(Row::Info("Drain, Off", off));
+        let cpu = match (m.cpu_pct, m.cpu_mhz) {
+            (Some(p), Some(f)) => format!("{p}% busy, {f} MHz"),
+            (Some(p), None) => format!("{p}% busy"),
+            (None, Some(f)) => format!("{f} MHz"),
+            (None, None) => dash(),
+        };
+        rows.push(Row::Info("CPU", cpu));
+        if m.top.is_empty() {
+            rows.push(Row::Info("Busiest", dash()));
+        }
+        for (i, b) in m.top.iter().enumerate() {
+            rows.push(Row::Info(if i == 0 { "Busiest" } else { "" }, format!("{} {}% (pid {})", b.name, b.pct, b.pid)));
+        }
+        rows.push(Row::Info("Backlight", format!("{}%", sys.brightness)));
+        rows.push(Row::Info("Interrupts", m.irq_per_s.map_or_else(dash, |n| format!("{n}/s"))));
+        let since =
+            if m.samples == 0 { dash() } else { format!("awake {}, Off {}", span(m.awake_ms), span(m.asleep_ms)) };
+        rows.push(Row::Info("Since boot", since));
+        let screen = if m.samples == 0 { dash() } else { span(m.awake_ms.saturating_sub(m.screen_off_ms)) };
+        rows.push(Row::Info("Screen on", screen));
+        rows
     }
 
     fn rows(&self, sys: &System) -> Vec<Row> {
@@ -195,6 +278,7 @@ impl Settings {
                 // Last, so the restarts keep their places.
                 Row::Act(Action::PowerOff, POWER_OFF_LABEL, "Power off".into()),
             ],
+            POWER_TAB => Self::power_rows(sys),
             _ => {
                 let verdict = if self.build.is_official() {
                     Row::Note("This build is the latest official release.".into())
@@ -492,6 +576,8 @@ impl App for Settings {
     fn softkeys(&self, _: &System) -> [&str; 6] {
         if self.ask.is_some() || self.pick.is_some() {
             ["", "", "", "", "cancel", "OK"]
+        } else if self.tab == POWER_TAB {
+            ["", "", PAGES[self.tab], "", "", "back"] // information only
         } else {
             ["Edit", "", PAGES[self.tab], "", "", "back"]
         }
@@ -504,6 +590,9 @@ impl App for Settings {
     fn help(&self, sys: &System) -> Option<String> {
         if self.ask.is_some() || self.message.is_some() {
             return None; // the question or the message has the line
+        }
+        if self.tab == POWER_TAB {
+            return Some("Every 10 s. A lightning mark in the top bar: high use".into());
         }
         let a = self.actions(sys).get(self.sel).copied()?;
         Some(String::from(match a {
@@ -527,6 +616,14 @@ impl App for Settings {
             Action::ExamLimit => "Exam mode ends by itself after this time",
             Action::ExamApp(_) => "Enter: block or allow this app in exams",
         }))
+    }
+
+    fn tick(&mut self, sys: &mut System) -> AppAction {
+        if self.tab == POWER_TAB && self.power_seen != sys.power.samples {
+            self.power_seen = sys.power.samples;
+            return AppAction::Redraw;
+        }
+        AppAction::None
     }
 
     fn handle(&mut self, ev: Event, sys: &mut System) -> AppAction {
@@ -583,7 +680,7 @@ impl App for Settings {
                 Key::Minus if current == Some(Action::Brightness) => self.act(Action::Brightness, sys, false),
                 Key::Esc => return AppAction::Exit,
                 k => match k.digit() {
-                    Some(d @ 1..=4) => self.set_tab(d as usize - 1),
+                    Some(d @ 1..=5) => self.set_tab(d as usize - 1),
                     _ => return AppAction::None,
                 },
             },
@@ -609,7 +706,7 @@ impl App for Settings {
         match (self.ask.is_some(), index) {
             (true, 4) => self.ask = None,
             (true, 5) => return self.confirm(sys),
-            (false, 0) => {
+            (false, 0) if self.tab != POWER_TAB => {
                 if let Some(a) = self.actions(sys).get(self.sel).copied() {
                     self.act(a, sys, true);
                 }
@@ -662,7 +759,7 @@ impl App for Settings {
                     text(fb, value, Point::new(field_x + 4, y + 1), st);
                 }
                 Row::Info(label, value) => {
-                    let l = format!("{label}:");
+                    let l = if label.is_empty() { String::new() } else { format!("{label}:") };
                     text(fb, &l, Point::new(LABEL_RIGHT - text_width(&l, label_st), y + 1), label_st);
                     text(fb, value, Point::new(field_x + 4, y + 1), MonoTextStyle::new(LABEL, t.ink));
                 }
@@ -707,7 +804,7 @@ impl App for Settings {
             Some(Ask::RestartPrisme) => Some(String::from(PRISME_QUESTION)),
             Some(Ask::RestartHpOs) => Some(String::from(RESTART_QUESTION)),
             Some(Ask::RestartUsb) => Some(String::from(USB_QUESTION)),
-            Some(Ask::PowerOff) => Some(String::from(off_question(sys.boot))),
+            Some(Ask::PowerOff) => Some(String::from(off_question(sys.boot, sys.files_kept))),
             Some(Ask::EnterExam) => Some(String::from(match sys.exam_cfg.data {
                 ExamData::Erase => "Enter exam mode? Your files will be ERASED.",
                 ExamData::Hide => "Enter exam mode? Your files are hidden until it ends.",

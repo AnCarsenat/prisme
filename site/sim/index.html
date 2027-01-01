@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Nothing leaves this site: no CDN, no tracker, no font service. 'wasm-unsafe-eval' lets
+       the page compile the simulator's WebAssembly, and nothing else. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Pr1sme simulator in your browser</title>
+  <meta name="description" content="Run Pr1sme, open firmware for the HP Prime G2, in your browser: the launcher and its apps built for WebAssembly, with an on-screen keypad.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f4f2ec" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#121315" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="sim.css">
+  <link rel="modulepreload" href="pkg/prisme_websim.js">
+  <script type="module" src="sim.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap top-in">
+    <a class="brand" href="../" aria-label="Pr1sme home">
+      <img src="../assets/logo.svg" width="26" height="26" alt="">
+      <span>Pr1sme</span>
+    </a>
+    <nav aria-label="Main">
+      <a href="../">Home</a>
+      <a href="#help">Keys</a>
+      <a href="../docs/">Docs</a>
+      <a class="gh" href="https://github.com/AnCarsenat/prisme">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="sim-page">
+  <div class="wrap">
+    <div class="sim-head">
+      <h1>The simulator, in your browser</h1>
+      <p class="sub">The real launcher and apps, compiled to WebAssembly. Click the calculator to
+        type on your keyboard, or use the keypad. Your files stay in this browser.</p>
+    </div>
+
+    <div class="sim-layout">
+      <section class="calc" id="calc" tabindex="0" aria-label="Pr1sme simulator: click here, then type">
+        <div class="calc-screen">
+          <canvas id="screen" width="320" height="240" aria-label="The calculator's screen, 320 by 240 pixels; touch it as on the G2"></canvas>
+          <div class="overlay" id="overlay" role="status" aria-live="polite">
+            <div class="overlay-in">
+              <p id="overlay-text">Loading the simulator&hellip;</p>
+              <div class="bar" id="bar" hidden><span id="bar-fill"></span></div>
+              <button type="button" class="btn small-btn" id="overlay-btn" hidden>Start again</button>
+            </div>
+          </div>
+          <noscript><div class="overlay"><div class="overlay-in"><p>The simulator needs JavaScript and WebAssembly.</p></div></div></noscript>
+        </div>
+        <p class="focus-hint" id="focus-hint">Click here to use your keyboard</p>
+        <div class="keypad" id="keypad" aria-label="Keypad"></div>
+      </section>
+
+      <aside class="sim-side" id="help">
+        <h2>Keys</h2>
+        <p class="small">Keys are read as the characters your layout types (AZERTY, QWERTZ work). A small letter is typed as <b>Alpha, key</b>, a capital as <b>Shift, Alpha, key</b>, as on the calculator.</p>
+        <table class="keys">
+          <thead><tr><th>Keyboard</th><th>G2</th></tr></thead>
+          <tbody>
+            <tr><td>arrows, Enter, Esc</td><td>same</td></tr>
+            <tr><td>Backspace / Delete</td><td>Backspace / delete after</td></tr>
+            <tr><td><kbd>Tab</kbd></td><td>Shift</td></tr>
+            <tr><td><kbd>Alt</kbd></td><td>Alpha</td></tr>
+            <tr><td><kbd>Home</kbd></td><td>Home view (Calc)</td></tr>
+            <tr><td><kbd>F1</kbd> <kbd>F2</kbd></td><td>Help, Apps</td></tr>
+            <tr><td><kbd>F3</kbd>&ndash;<kbd>F6</kbd></td><td>Symb, Plot, Num, View</td></tr>
+            <tr><td><kbd>F7</kbd></td><td>CAS</td></tr>
+            <tr><td><kbd>F8</kbd>&ndash;<kbd>F11</kbd></td><td>Menu, Vars, Toolbox, Template</td></tr>
+            <tr><td><kbd>F12</kbd></td><td>On (screen off; any key wakes)</td></tr>
+            <tr><td>letters, digits, <code>+ - * / ^ = &lt; &gt; ( ) . ,</code></td><td>same</td></tr>
+            <tr><td>Shift+arrows</td><td>select</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>X</kbd> <kbd>C</kbd> <kbd>V</kbd></td><td>cut, copy, paste</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd> <kbd>O</kbd> <kbd>T</kbd> <kbd>L</kbd> <kbd>G</kbd></td><td>SIN COS TAN LN LOG</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>P</kbd> <kbd>Q</kbd> <kbd>N</kbd> <kbd>E</kbd> <kbd>K</kbd> <kbd>A</kbd></td><td>x<sup>y</sup>, x&sup2;, +/&minus;, EEX, x t &theta; n, a b/c</td></tr>
+            <tr><td><kbd>Ctrl</kbd>+<kbd>1</kbd>&hellip;<kbd>6</kbd></td><td>soft key 1&hellip;6</td></tr>
+            <tr><td>mouse, finger</td><td>touch; the wheel or two fingers pinch</td></tr>
+          </tbody>
+        </table>
+
+        <h2>In the browser</h2>
+        <ul class="notes">
+          <li><b>Not here yet:</b> the CAS (Giac, in C++) and Python (an interpreter the calculator
+            starts as its own program), so programs can be written but not run. Calc, Graph,
+            Stats, Matrices, Solve, Sheet, Editor, Files, the built-in Shell and Settings all
+            run.</li>
+          <li><b>Your files</b> are kept in this browser's storage, for this site only. Nothing is
+            sent anywhere.</li>
+          <li>It is a simulator: timing, colours and touch are not the G2's. See the
+            <a href="../docs/GUIDE.html">guide</a> for the real thing, and
+            <a href="https://github.com/AnCarsenat/prisme/blob/main/tools/sim/README.md">the desktop simulator</a>.</li>
+        </ul>
+        <p class="store-note small" id="store-note" hidden></p>
+        <p><button type="button" class="btn" id="reset">Erase saved files and restart</button></p>
+      </aside>
+    </div>
+  </div>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p>Free software under the <a href="https://github.com/AnCarsenat/prisme/blob/main/LICENSE">GPL-3.0-or-later</a>.
+      Pr1sme is an independent project, not affiliated with, endorsed by or supported by HP Inc.</p>
+  </div>
+</footer>
+</body>
+</html>

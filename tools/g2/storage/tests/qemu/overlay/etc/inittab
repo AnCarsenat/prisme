@@ -1,0 +1,6 @@
+# QEMU test image of the G2 kit's storage (tools/g2/storage/tests/qemu-storage-test.sh).
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -t sysfs sysfs /sys
+::sysinit:/bin/mount -t tmpfs -o mode=0755 tmpfs /run
+::sysinit:/usr/sbin/nandstorage-init
+ttymxc0::respawn:/bin/sh

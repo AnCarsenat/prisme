@@ -34,6 +34,7 @@ members = [
     "tools/recovery/g2-osinstall",
     "tools/recovery/g2-restore",
     "tools/sim",
+    "tools/websim",
 ]
 
 [workspace.package]

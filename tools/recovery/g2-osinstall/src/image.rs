@@ -2,7 +2,7 @@
 //! `prisme_g2_loader::osimage`), built from the G2 kit and checked by reading it back with the
 //! loader's own code before anything is sent.
 //!
-//! - [`Kit::read`]: `u-boot-dtb.imx`, `zImage`, `imx6ull-hp-prime-g2.dtb`, `rootfs.cpio.uboot` of
+//! - [`Kit::read`]: `u-boot-dtb.imx`, `zImage`, `imx6ull-hp-prime-g2-nand.dtb` (the NAND boot tree), `rootfs.cpio.uboot` of
 //!   the RAM-boot kit (`tools/image/build.sh g2`, checked by `tools/g2/check.sh` first). U-Boot must
 //!   be the one that boots at once after the menu's hand-over (its `pr1sme_nand` command), load at
 //!   `osimage::UBOOT_ADDR`, and carry exactly Pr1sme's DRAM set-up as its DCD (the menu image's
@@ -23,7 +23,8 @@ use prisme_g2_loader::osimage::{self, Header, Kind, Map, Part, KINDS, PPB, SKIP_
 use prisme_g2_loader::page::{self, DATA, RAW};
 
 /// The kit's files, in the order of the parts.
-pub const KIT_FILES: [&str; 4] = ["u-boot-dtb.imx", "zImage", "imx6ull-hp-prime-g2.dtb", "rootfs.cpio.uboot"];
+/// The device tree is the NAND boot's (Pr1sme's storage, blocks 512..4095), not the RAM boot's.
+pub const KIT_FILES: [&str; 4] = ["u-boot-dtb.imx", "zImage", "imx6ull-hp-prime-g2-nand.dtb", "rootfs.cpio.uboot"];
 
 /// U-Boot's command that the hand-over runs (board/g2/uboot, `board_late_init`).
 pub const UBOOT_NAND_COMMAND: &[u8] = b"pr1sme_nand=";

@@ -93,7 +93,11 @@ pub struct Unavailable;
 
 impl Cas for Unavailable {
     fn eval(&mut self, _: &str, _: Settings) -> Result<String, String> {
-        Err("no CAS engine in this build (build with the giac feature)".into())
+        Err(if cfg!(target_arch = "wasm32") {
+            "the CAS is not available in the browser yet".into()
+        } else {
+            "no CAS engine in this build (build with the giac feature)".into()
+        })
     }
 
     fn name(&self) -> String {

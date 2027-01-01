@@ -23,9 +23,14 @@ confirmed), and `pr1sme-display` tunes it live.
 ## Safety rules (enforced on the built files by `tools/g2/check.sh`, not by these comments)
 
 1. **RAM boot only.** The root filesystem is an initramfs; the U-Boot environment lives in RAM.
-2. **No NAND access.** `&gpmi` disabled in both device trees; the kernel has no MTD at all
-   (zephray's non-`nobbt` tree has `nand-on-flash-bbt`: Linux would *write* a bad-block table
-   into HP's NAND); U-Boot has no NAND, MTD, UBI, MMC or SPI-flash code or command.
+2. **No NAND access on a RAM boot.** `&gpmi` disabled in the RAM boot's tree and U-Boot's; U-Boot
+   has no NAND, MTD, UBI, MMC or SPI-flash code or command; no `nand-on-flash-bbt` anywhere
+   (zephray's non-`nobbt` tree has it: Linux would *write* a bad-block table). The NAND boot's tree
+   (`imx6ull-hp-prime-g2-nand.dtb`, only in the NAND image) has one partition, blocks 512..4095,
+   Pr1sme's storage; the kernel's `CONFIG_PR1SME_NAND_WRITE_WINDOW` (512..4095,
+   `linux/storage.fragment`, `platform/nand/g2-write-window/linux/storage`) refuses every write
+   elsewhere; UBI/UBIFS are attached by `rootfs-overlay/etc/init.d/S10pr1sme-storage` after a NAND
+   boot only (install-design §10.5).
 3. **No fuse writes.** U-Boot: no `fuse` command (`hab_status` and `md` of the OCOTP shadow
    registers only read). Linux: no OCOTP nvmem driver, OCOTP node disabled, no `/dev/mem`.
 4. **No PMIC voltage writes.** No PF1550 regulator or charger driver; the PF1550 node is

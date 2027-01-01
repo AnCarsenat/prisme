@@ -40,6 +40,7 @@ so **run it before pushing** — green locally means green in CI.
 | `clippy` | `clippy --all-targets -D warnings` |
 | `test` | unit, integration and golden-image tests on the host |
 | `arm` | the same tests built for the device (`armv7-unknown-linux-musleabihf`) and run under `qemu-arm` |
+| `wasm` | the browser simulator (`tools/websim`) linted for `wasm32-unknown-unknown` |
 | `deny` | `cargo deny`: RUSTSEC vulnerabilities, **unmaintained** and yanked crates, licence policy (GPL-3.0-compatible only), sources |
 | `secrets` | private keys and common tokens |
 

@@ -1521,6 +1521,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "prisme-websim"
+version = "0.1.0"
+dependencies = [
+ "prisme-fs",
+ "prisme-hal",
+ "prisme-launcher",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -392,19 +392,28 @@ fn power_off_is_in_settings_and_asks_first() {
 
 /// What a power-off loses and what the next On starts depend on the boot: after a NAND boot
 /// the next On starts Pr1sme again (HP OS is erased), after a RAM boot what the NAND holds.
-/// Every boot says the files are lost (no NAND storage yet). Each question fits the screen.
+/// The files are kept only after a NAND boot with Pr1sme's storage mounted; every other case says
+/// they are lost. Each question fits the screen.
 #[test]
 fn the_power_off_question_follows_the_boot_source() {
-    use prisme_launcher::{off_question, OFF_QUESTION_NAND, OFF_QUESTION_RAM, OFF_QUESTION_UNKNOWN};
-    assert_eq!(off_question(BootSource::Ram), OFF_QUESTION_RAM);
-    assert_eq!(off_question(BootSource::Nand), OFF_QUESTION_NAND);
-    assert_eq!(off_question(BootSource::Unknown), OFF_QUESTION_UNKNOWN);
+    use prisme_launcher::{
+        off_question, OFF_QUESTION_NAND, OFF_QUESTION_NAND_KEPT, OFF_QUESTION_RAM, OFF_QUESTION_UNKNOWN,
+    };
+    assert_eq!(off_question(BootSource::Ram, false), OFF_QUESTION_RAM);
+    assert_eq!(off_question(BootSource::Nand, false), OFF_QUESTION_NAND);
+    assert_eq!(off_question(BootSource::Nand, true), OFF_QUESTION_NAND_KEPT);
+    assert_eq!(off_question(BootSource::Unknown, false), OFF_QUESTION_UNKNOWN);
+    assert_eq!(off_question(BootSource::Ram, true), OFF_QUESTION_RAM, "kept only on a NAND boot's storage");
+    assert!(OFF_QUESTION_NAND_KEPT.contains("kept") && !OFF_QUESTION_NAND_KEPT.contains("lost"));
+    assert!(OFF_QUESTION_NAND_KEPT.contains("starts Pr1sme again") && !OFF_QUESTION_NAND_KEPT.contains("HP OS"));
     assert!(OFF_QUESTION_NAND.contains("lost") && OFF_QUESTION_NAND.contains("starts Pr1sme again"));
     assert!(!OFF_QUESTION_NAND.contains("HP OS"), "HP OS is erased after a NAND install");
     assert!(OFF_QUESTION_RAM.contains("lost") && OFF_QUESTION_RAM.contains("HP OS, if still there"));
     assert!(OFF_QUESTION_UNKNOWN.contains("lost") && !OFF_QUESTION_UNKNOWN.contains("HP OS"));
-    for boot in [BootSource::Ram, BootSource::Nand, BootSource::Unknown] {
-        let lines = prisme_ui::font::wrap(off_question(boot), 320 - 20);
+    for (boot, kept) in
+        [(BootSource::Ram, false), (BootSource::Nand, false), (BootSource::Nand, true), (BootSource::Unknown, false)]
+    {
+        let lines = prisme_ui::font::wrap(off_question(boot, kept), 320 - 20);
         assert!(lines.len() <= 3, "{boot:?}: short, three lines at most: {lines:?}");
     }
     let mut h = host(LIGHT);
@@ -714,7 +723,7 @@ fn graph_lines(h: &mut Host, lines: &[&str]) {
             h.handle(key(Key::Down));
         }
         // Enter edits; clear the old line, type the new one.
-        press(h, &[Key::Enter, Key::Shift, Key::Left, Key::Shift, Key::Backspace]);
+        press(h, &[Key::Enter, Key::Shift, Key::Up, Key::Backspace]); // select it all, delete
         for _ in 0..40 {
             h.handle(key(Key::Shift));
             h.handle(key(Key::Backspace));
@@ -862,7 +871,8 @@ fn golden_editor() {
     h.handle(key(Key::D6)); // Editor
     h.handle(tap(10, 230)); // open
     h.handle(key(Key::Enter)); // notes.txt
-    press(&mut h, &[Key::Down, Key::Shift, Key::Right, Key::Enter]);
+                               // The end of the line: Shift+→ selects, Shift+→ goes to the end, Esc keeps the cursor there.
+    press(&mut h, &[Key::Down, Key::Shift, Key::Right, Key::Shift, Key::Right, Key::Esc, Key::Enter]);
     type_line(&mut h, "f(x) = x^2 - 2");
     press(&mut h, &keys_for("roots near 1.41"));
     golden(&h, "editor.png");
@@ -2138,7 +2148,11 @@ fn program_on_demo(theme: Theme) -> Host {
     let runner = prisme_python_app::PythonApp::new(Box::new(PyLike), fs.clone());
     h.open_app(Box::new(prisme_program::Program::new(fs, runner)));
     h.handle(key(Key::Enter)); // ball.py
-    press(&mut h, &[Key::Shift, Key::Down, Key::Shift, Key::Down, Key::Shift, Key::Right]);
+                               // Down a line and two pages, to the line's end (Shift+arrows while selecting), Esc.
+    press(
+        &mut h,
+        &[Key::Shift, Key::Down, Key::Shift, Key::Down, Key::Shift, Key::Down, Key::Shift, Key::Right, Key::Esc],
+    );
     h
 }
 
@@ -2180,8 +2194,9 @@ fn program_check_goes_to_the_syntax_error() {
     assert!(m.starts_with("SyntaxError: ") && m.ends_with("(line 2)"), "{m}");
     assert!(p.runner().console().iter().all(|l| !l.1.contains("start")), "nothing ran");
     // Fixed: no error.
-    p.handle(key(Key::Shift), &mut sys);
-    p.handle(key(Key::Right), &mut sys);
+    for k in [Key::Shift, Key::Right, Key::Shift, Key::Right, Key::Esc] {
+        p.handle(key(k), &mut sys); // the end of the line
+    }
     p.insert(":");
     p.softkey(1, &mut sys);
     assert_eq!(p.editor().message(), Some("No syntax errors."));
