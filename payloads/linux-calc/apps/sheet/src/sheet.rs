@@ -527,6 +527,30 @@ impl Sheet {
         target
     }
 
+    /// Paste `clip` over the selection `sel`: tiled over it when its size is a multiple of the
+    /// clip's (one cell copied fills every cell; formulas move their references for each cell,
+    /// `$` parts stay), else once at its top-left cell as [`Sheet::paste`]. A cut is always
+    /// pasted once (it moves). Worked out once. Returns the cells pasted over.
+    pub fn paste_over(&mut self, clip: &Clip, sel: Range, sys: &System) -> Range {
+        if clip.cut || !tiles(sel, clip.rows, clip.cols) {
+            return self.paste(clip, sel.start, sys);
+        }
+        let mut items = Vec::new();
+        for to in sel.cells() {
+            let (dr, dc) = ((to.row - sel.start.row) % clip.rows, (to.col - sel.start.col) % clip.cols);
+            let from = Pos::new(clip.origin.row + dr, clip.origin.col + dc);
+            let item = clip.items.iter().find(|(r, c, _, _)| (*r, *c) == (dr, dc));
+            let src = item.map_or(String::new(), |(_, _, src, _)| self.src_at(src, from, to));
+            match item.map(|i| i.3).filter(|f| *f != Format::Auto) {
+                Some(f) => self.formats.insert(to, f),
+                None => self.formats.remove(&to),
+            };
+            items.push((to, src));
+        }
+        self.set_many(&items, sys);
+        sel
+    }
+
     /// Fill down: the first row of `r` copied into the rows under it (one row selected: the
     /// row above it copied into it).
     pub fn fill_down(&mut self, r: Range, sys: &System) {
@@ -621,23 +645,42 @@ impl Sheet {
     /// Text typed in from `at`: a cell per tab (or comma when there is no tab), a row per
     /// line, each worked out as if typed. Returns the cells filled.
     pub fn paste_text(&mut self, text: &str, at: Pos, sys: &System) -> Range {
-        let sep = if text.contains('\t') { '\t' } else { ',' };
+        let grid = text_grid(text);
         let mut items = Vec::new();
-        let (mut rows, mut cols) = (0, 0);
-        for (i, line) in text.lines().enumerate() {
-            let line = line.trim_end_matches('\r');
-            for (j, field) in split_fields(line, sep).iter().enumerate() {
+        let (rows, mut cols) = (grid.len(), 0);
+        for (i, line) in grid.iter().enumerate() {
+            for (j, field) in line.iter().enumerate() {
                 let p = Pos::new(at.row + i, at.col + j);
                 if p.row < MAX_ROWS && p.col < MAX_COLS {
                     items.push((p, field.clone()));
                     cols = cols.max(j + 1);
                 }
             }
-            rows = i + 1;
         }
         self.set_many(&items, sys);
         let end = Pos::new((at.row + rows.max(1) - 1).min(MAX_ROWS - 1), (at.col + cols.max(1) - 1).min(MAX_COLS - 1));
         Range::new(at, end)
+    }
+
+    /// Text typed over the selection `sel`: tiled over it when it is a multiple of the text's
+    /// rows and cells (one value fills every cell, the same in each), else typed in once from
+    /// its top-left cell as [`Sheet::paste_text`]. Worked out once. Returns the cells filled.
+    pub fn paste_text_over(&mut self, text: &str, sel: Range, sys: &System) -> Range {
+        let grid = text_grid(text);
+        let rows = grid.len();
+        let cols = grid.iter().map(Vec::len).max().unwrap_or(0);
+        if rows == 0 || cols == 0 || !tiles(sel, rows, cols) {
+            return self.paste_text(text, sel.start, sys);
+        }
+        let items: Vec<(Pos, String)> = sel
+            .cells()
+            .map(|p| {
+                let (i, j) = ((p.row - sel.start.row) % rows, (p.col - sel.start.col) % cols);
+                (p, grid[i].get(j).cloned().unwrap_or_default())
+            })
+            .collect();
+        self.set_many(&items, sys);
+        sel
     }
 
     /// The sheet's values as CSV, from A1 to its last filled cell.
@@ -734,6 +777,19 @@ impl Sheet {
         s.recalc_all(sys);
         s
     }
+}
+
+/// `sel` is a whole number of `rows` x `cols` blocks, more than one cell (pasting over it
+/// tiles the block).
+fn tiles(sel: Range, rows: usize, cols: usize) -> bool {
+    rows > 0 && cols > 0 && !sel.is_cell() && sel.rows() % rows == 0 && sel.cols() % cols == 0
+}
+
+/// Clipboard text as rows of fields: a field per tab (or comma when there is no tab), a row
+/// per line.
+fn text_grid(text: &str) -> Vec<Vec<String>> {
+    let sep = if text.contains('\t') { '\t' } else { ',' };
+    text.lines().map(|line| split_fields(line.trim_end_matches('\r'), sep)).collect()
 }
 
 /// Fields of a CSV or TSV line; `"a,b"` keeps its comma, `""` is a quote.
@@ -899,6 +955,49 @@ mod tests {
         s.paste(&cut, p("F1"), &sys);
         assert_eq!(s.src(p("F1")), "=A1+1", "a cut formula keeps its references");
         assert_eq!(s.value(p("A3")), Value::Num(1.0), "A3 reads the empty A2");
+    }
+
+    #[test]
+    fn pasting_over_a_selection_fills_or_tiles_it() {
+        let sys = System::default();
+        let mut s = Sheet::new();
+        for (i, v) in ["1", "2", "3", "4"].iter().enumerate() {
+            s.set(Pos::new(i, 0), v, &sys);
+        }
+        // One value into every cell.
+        s.set(p("C1"), "7", &sys);
+        s.set_format(r("C1"), Format::Fixed(1));
+        let one = s.copy(r("C1"), false);
+        assert_eq!(s.paste_over(&one, r("D1:E2"), &sys), r("D1:E2"));
+        assert!(r("D1:E2").cells().all(|q| num(&s, &q.name()) == 7.0));
+        assert_eq!(s.format(p("E2")), Format::Fixed(1), "the format too");
+        // A relative formula moves its references for each cell; `$` parts stay.
+        s.set(p("B1"), "=A1*$A$4", &sys);
+        let f = s.copy(r("B1"), false);
+        s.paste_over(&f, r("B2:B4"), &sys);
+        assert_eq!(s.src(p("B3")), "=A3*$A$4");
+        assert_eq!(num(&s, "B4"), 16.0);
+        // A block tiles a selection that is a multiple of it...
+        let block = s.copy(r("A1:A2"), false);
+        s.paste_over(&block, r("F1:G4"), &sys);
+        let col: Vec<f64> = ["F1", "F2", "F3", "F4", "G3"].iter().map(|c| num(&s, c)).collect();
+        assert_eq!(col, [1.0, 2.0, 1.0, 2.0, 1.0]);
+        // ...else it goes once at the top-left.
+        assert_eq!(s.paste_over(&block, r("H1:H3"), &sys), r("H1:H2"));
+        assert_eq!(s.src(p("H3")), "");
+        // A cut moves, once.
+        let cut = s.copy(r("C1"), true);
+        s.clear(r("C1"), &sys);
+        assert_eq!(s.paste_over(&cut, r("I1:I3"), &sys), r("I1"));
+        assert_eq!(s.src(p("I2")), "");
+        // Text: the same in every cell (no references moved), or tiled.
+        s.paste_text_over("=A1+1", r("J1:J3"), &sys);
+        assert_eq!(s.src(p("J3")), "=A1+1");
+        s.paste_text_over("6*7\n", r("K1:K2"), &sys);
+        assert_eq!(num(&s, "K2"), 42.0);
+        s.paste_text_over("1\t2\n", r("L1:O1"), &sys);
+        assert_eq!((num(&s, "N1"), num(&s, "O1")), (1.0, 2.0));
+        assert_eq!(s.paste_text_over("1\t2\t3", r("L2:M2"), &sys), r("L2:N2"), "not a multiple");
     }
 
     #[test]
