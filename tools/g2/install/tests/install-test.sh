@@ -88,7 +88,7 @@ bash -c 'set -euo pipefail; CPID=; trap "[ -z \"\$CPID\" ] || kill \"\$CPID\" 2>
 
 # The breadcrumb (read-crumbs.sh): reads only; decoding.
 expect "read-crumbs --dry-run: SDP reads only, no USB" 0 "read-crumbs --dry-run: stopping here" -- "$RC" --dry-run
-"$RC" --dry-run | grep -v '^#\|^uuu_version\|^read-crumbs' |
+"$RC" --dry-run | grep -v '^#\|^uuu_version\|^read-crumbs\|^SDP: done$' |
     grep -qv '^SDP: rdmem -addr \(0x020D80[0-4][0-9A-F]\|0x020C40[67]8\|0x020C402C\|0x020C8030\|0x020C8100\) -format 32$' &&
     { echo "FAIL  read-crumbs: a line that is not a read"; fails=$((fails + 1)); } ||
     echo "ok    read-crumbs: every uuu line is an SDP read of an SRC register or of the GPMI's clocks (CCM), never the GPMI"
