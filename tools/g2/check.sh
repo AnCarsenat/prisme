@@ -27,6 +27,12 @@
 #    patch: its bounds, and a bad block never erased), pr1sme-hprestore the only NAND writing tool.
 #    The Pr1sme install kit (imx6ull-hp-prime-g2-osinstall.dtb): the same with blocks 12..4095 and
 #    pr1sme-osinstall.
+#    The G2 kit with Pr1sme's storage (imx6ull-hp-prime-g2-nand.dtb beside the RAM boot's tree):
+#    the RAM-boot kit's rules for the RAM boot (its tree's NAND disabled, ramboot.uu loading it
+#    alone), and for the NAND boot one partition, blocks 512..4095, the kernel's window 512..4095
+#    (the window patch plus the storage patch: ECC writes, erases and bad-block marks there only),
+#    UBI and UBIFS without fastmap, BusyBox's ubiattach and ubimkvol the only UBI tools, the
+#    storage script attaching after a NAND boot only (root filesystem unpacked here).
 # 3. The keypad scan patch in the kernel: its three device-tree property names in the decompressed
 #    zImage (the values: prisme-g2-check, on the tree).
 # 4. A second opinion on the Linux device tree with dtc, if installed: decompiled, the NAND
@@ -52,7 +58,8 @@ echo "  ok    every file matches SHA256SUMS"
 DTB=imx6ull-hp-prime-g2.dtb
 ARGS=()
 if [ -f "$KIT/imx6ull-hp-prime-g2-osinstall.dtb" ] || [ -f "$KIT/imx6ull-hp-prime-g2-hprestore.dtb" ] || [ -f "$KIT/imx6ull-hp-prime-g2-install.dtb" ] ||
-   [ -f "$KIT/imx6ull-hp-prime-g2-restore.dtb" ] || [ -f "$KIT/imx6ull-hp-prime-g2-backup.dtb" ]; then
+   [ -f "$KIT/imx6ull-hp-prime-g2-restore.dtb" ] || [ -f "$KIT/imx6ull-hp-prime-g2-backup.dtb" ] ||
+   [ -f "$KIT/imx6ull-hp-prime-g2-nand.dtb" ]; then
     if [ -f "$KIT/imx6ull-hp-prime-g2-osinstall.dtb" ]; then
         DTB=imx6ull-hp-prime-g2-osinstall.dtb
         echo "== the Pr1sme install kit (writes blocks 12..4095 only): unpacking its root filesystem for the check"
@@ -65,9 +72,11 @@ if [ -f "$KIT/imx6ull-hp-prime-g2-osinstall.dtb" ] || [ -f "$KIT/imx6ull-hp-prim
     elif [ -f "$KIT/imx6ull-hp-prime-g2-restore.dtb" ]; then
         DTB=imx6ull-hp-prime-g2-restore.dtb
         echo "== the NAND restore kit (writes block 3 only): unpacking its root filesystem for the check"
-    else
+    elif [ -f "$KIT/imx6ull-hp-prime-g2-backup.dtb" ]; then
         DTB=imx6ull-hp-prime-g2-backup.dtb
         echo "== the NAND backup kit (read-only): unpacking its root filesystem for the check"
+    else
+        echo "== the G2 kit (RAM boot without NAND; NAND boot with Pr1sme's storage, blocks 512..4095): unpacking its root filesystem for the check"
     fi
     T=$(mktemp -d)
     trap 'rm -rf "$T"' EXIT
@@ -102,6 +111,17 @@ if command -v dtc >/dev/null; then
     if [ "$DTB" = imx6ull-hp-prime-g2.dtb ]; then
         grep -q 'status = "disabled";' <<<"$gpmi" || fail "dtc: the NAND controller is not disabled"
         echo "  ok    dtc: nand-controller@1806000 status = \"disabled\", no nand-on-flash-bbt"
+        if [ -f "$KIT/imx6ull-hp-prime-g2-nand.dtb" ]; then
+            nts=$(dtc -q -I dtb -O dts "$KIT/imx6ull-hp-prime-g2-nand.dtb") || fail "dtc cannot read the NAND boot's DTB"
+            ngpmi=$(awk '/nand-controller@1806000 \{/{f=1;d=0} f{d+=gsub(/\{/,"{");d-=gsub(/\}/,"}"); print; if(d==0 && /\}/)exit}' <<<"$nts")
+            ! grep -q 'nand-on-flash-bbt' <<<"$nts" || fail "dtc: nand-on-flash-bbt in the NAND boot's tree"
+            grep -q 'status = "okay";' <<<"$ngpmi" || fail "dtc: the NAND boot's NAND controller is not enabled"
+            [ "$(grep -c 'reg = <' <<<"$ngpmi")" = 2 ] || fail "dtc: the NAND boot's controller does not have exactly one partition"
+            grep -q 'reg = <0x4000000 0x1c000000>;' <<<"$ngpmi" || fail "dtc: no blocks 512..4095 partition (0x4000000, 0x1c000000)"
+            grep -q 'label = "pr1sme-data";' <<<"$ngpmi" || fail "dtc: the storage partition is not labelled pr1sme-data"
+            ! grep -q 'read-only;' <<<"$ngpmi" || fail "dtc: the storage partition is read-only"
+            echo "  ok    dtc: the NAND boot's nand-controller@1806000 \"okay\", one partition, blocks 512..4095, no nand-on-flash-bbt"
+        fi
     elif [ "$DTB" = imx6ull-hp-prime-g2-backup.dtb ]; then
         grep -q 'status = "okay";' <<<"$gpmi" || fail "dtc: the backup kit's NAND controller is not enabled"
         [ "$(grep -c 'read-only;' <<<"$gpmi")" = 1 ] || fail "dtc: the NAND partition is not read-only"

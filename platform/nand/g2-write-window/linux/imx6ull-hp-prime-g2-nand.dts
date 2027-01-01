@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * HP Prime G2: the device tree of Pr1sme started FROM THE NAND (install-design section 10.5:
+ * Pr1sme's files on the NAND). It goes into the NAND image (tools/g2/osinstall/install-pr1sme.sh
+ * takes it from the G2 kit); the RAM boot never loads it (ramboot.uu loads imx6ull-hp-prime-g2.dtb,
+ * whose NAND controller is disabled: tools/g2/check refuses a uuu script naming this tree).
+ *
+ * It is the read-only backup kit's tree (imx6ull-hp-prime-g2-backup.dts: the NAND controller with
+ * zephray's pins, no nand-on-flash-bbt) with its one partition, the whole chip read-only, replaced
+ * by Pr1sme's storage: blocks 512..4095 (bytes 0x4000000..0x1fffffff), writeable, labelled
+ * "pr1sme-data", the only MTD device (/dev/mtd0). Nothing else of the chip is registered: the
+ * loader (blocks 0..3), the DBBT (4..7), blocks 8..76 and Pr1sme's image (77.., refused by the
+ * installer from block 512 on) have no device at all.
+ *
+ * Under it, the G2 kit's kernel has CONFIG_PR1SME_NAND_WRITE_WINDOW with the window at blocks
+ * 512..4095 (platform/nand/g2-write-window/linux/storage): every erase, program and bad-block mark
+ * outside them is refused at the MTD core, the raw NAND core (row addresses) and the GPMI driver,
+ * which keeps the chip's write-protect pin asserted except during an erase or program of the
+ * window; a bad block is never erased; no bad-block table is ever written. UBI and UBIFS
+ * (/etc/init.d/S10pr1sme-storage, PRISME_BOOT=nand only) are the only writers.
+ * tools/g2/check.sh refuses the kit unless all of this holds.
+ */
+
+#include "imx6ull-hp-prime-g2-backup.dts"
+
+/ {
+	model = "HP Prime G2 (Pr1sme from the NAND, storage in blocks 512..4095)";
+};
+
+&gpmi {
+	partitions {
+		/delete-node/ partition@0;
+
+		/* Blocks 512..4095: Pr1sme's UBI storage, the only partition. */
+		partition-data@4000000 {
+			label = "pr1sme-data";
+			reg = <0x4000000 0x1c000000>;
+		};
+	};
+};

@@ -28,7 +28,7 @@
 //! |---|---|---|
 //! | U-Boot | its boot data start ([`UBOOT_ADDR`]), entry from its IVT | `u-boot-dtb.imx` of the G2 kit, whole (its DCD is Pr1sme's DRAM set-up, already run by the menu's own DCD) |
 //! | kernel | [`KERNEL_ADDR`] | `zImage` |
-//! | device tree | [`DTB_ADDR`] | `imx6ull-hp-prime-g2.dtb` |
+//! | device tree | [`DTB_ADDR`] | `imx6ull-hp-prime-g2-nand.dtb` (the NAND boot tree: Pr1sme's storage) |
 //! | root filesystem | [`INITRD_ADDR`] | `rootfs.cpio.uboot` (U-Boot's `bootz` checks its CRC32 again) |
 //!
 //! The addresses are U-Boot's `kernel_addr_r`, `fdt_addr_r`, `ramdisk_addr_r` and the RAM boot's

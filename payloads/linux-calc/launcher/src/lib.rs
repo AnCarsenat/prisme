@@ -44,7 +44,9 @@ use prisme_ui::input::Alpha;
 use prisme_ui::panel::{Panel, PanelAction};
 use prisme_ui::procs::{Proc, SharedProcs, LAUNCHER_PID};
 use prisme_ui::system::ExamData;
-pub use prisme_ui::system::{off_question, OFF_QUESTION_NAND, OFF_QUESTION_RAM, OFF_QUESTION_UNKNOWN};
+pub use prisme_ui::system::{
+    off_question, OFF_QUESTION_NAND, OFF_QUESTION_NAND_KEPT, OFF_QUESTION_RAM, OFF_QUESTION_UNKNOWN,
+};
 
 pub mod exam_files;
 pub use exam_files::{EXAM_STORE, EXAM_STORES, EXAM_TRASH, HOME};
@@ -1511,7 +1513,8 @@ pub fn run_with_fs<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs
 
 /// [`run_with_fs`], giving `log` the host's log lines (exam mode and your files).
 pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs, log: &mut dyn FnMut(&str)) -> Ended {
-    let mut host = Host::with_fs(System { theme, boot: p.boot_source(), ..System::default() }, fs);
+    let mut host =
+        Host::with_fs(System { theme, boot: p.boot_source(), files_kept: p.files_kept(), ..System::default() }, fs);
     host.set_terminal(p.terminal());
     let mut dirty = true;
     let mut shown_minute = None;

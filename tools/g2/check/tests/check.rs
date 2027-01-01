@@ -2704,3 +2704,323 @@ fn the_shipped_nand_kits_have_no_idle_power_off() {
     assert!(!repo(&format!("{board}/g2/rootfs-overlay/etc/inittab")).contains("pr1sme-idle-inhibit"));
     assert!(!repo(&format!("{board}/g2/rootfs-overlay/etc/default/pr1sme")).contains("PRISME_IDLE"));
 }
+
+// --- The G2 kit with Pr1sme's storage (blocks 512..4095, install-design section 10.5) --------------
+
+const STORAGE_PATCH: &str =
+    "platform/nand/g2-write-window/linux/storage/0001-mtd-PR1SME_NAND_WRITE_WINDOW-blocks-512-4095-Pr1sme-storage.patch";
+
+#[test]
+fn the_storage_tree_has_one_partition_blocks_512_to_4095_and_the_ram_boot_none() {
+    let good = check_dtb(&read("dtb-storage-good.dtb"), Dtb::LinuxStorage);
+    assert!(good.is_ok(), "{good:#?}");
+    assert!(good.passed.iter().any(|p| p.contains("blocks 512..4095 (0x4000000..0x1fffffff)")), "{good:#?}");
+    // The RAM boot's rules refuse it: no NAND on a RAM boot, ever.
+    refused(&check_dtb(&read("dtb-storage-good.dtb"), Dtb::Linux), "is enabled");
+    refused(&check_dtb(&read("dtb-storage-good.dtb"), Dtb::UBoot), "is enabled");
+    // The NAND kits' rules refuse it, and it refuses theirs.
+    refused(&check_dtb(&read("dtb-storage-good.dtb"), Dtb::LinuxOsInstall), "has 1 partitions");
+    refused(&check_dtb(&read("dtb-storage-good.dtb"), Dtb::LinuxBackup), "is not read-only");
+    for (f, needle) in [
+        ("dtb-good.dtb", "is disabled"),
+        ("dtb-storage-ro.dtb", "the storage is read-only"),
+        ("dtb-storage-wide.dtb", "(blocks 512..4095)"),
+        ("dtb-storage-label.dtb", "must be labelled \"pr1sme-data\""),
+        ("dtb-storage-whole.dtb", "has 2 partitions"),
+        ("dtb-osinstall-good.dtb", "has 2 partitions"),
+        ("dtb-hprestore-good.dtb", "has 2 partitions"),
+        ("dtb-backup-good.dtb", "(blocks 512..4095)"),
+        ("dtb-backup-bbt.dtb", "nand-on-flash-bbt"),
+        ("dtb-pmic-okay.dtb", "PMIC node"),
+        ("dtb-ocotp-okay.dtb", "fuse controller (OCOTP)"),
+    ] {
+        refused(&check_dtb(&read(f), Dtb::LinuxStorage), needle);
+    }
+}
+
+#[test]
+fn the_storage_kernel_has_the_window_of_blocks_512_to_4095_ubi_and_nothing_else() {
+    let good = text("kernel-storage-good.config");
+    let r = check_kernel_config_of(&good, Kind::Storage);
+    assert!(r.is_ok(), "{r:#?}");
+    // The RAM-boot kit's rules (no storage tree) still refuse any MTD; the NAND kits refuse UBI.
+    refused(&check_kernel_config(&good), "CONFIG_MTD=y is forbidden");
+    refused(&check_kernel_config_of(&good, Kind::OsInstall), "CONFIG_PR1SME_NAND_WINDOW_FIRST=512 must be 12");
+    refused(&check_kernel_config_of(&good, Kind::OsInstall), "CONFIG_MTD_UBI=y is forbidden");
+    refused(&check_kernel_config_of(&good, Kind::HpRestore), "CONFIG_UBIFS_FS=y is forbidden");
+    refused(&check_kernel_config_of(&good, Kind::Backup), "CONFIG_MTD_UBI=y is forbidden");
+    // The NAND kits' kernels are not the G2 kit's.
+    refused(
+        &check_kernel_config_of(&text("kernel-osinstall-good.config"), Kind::Storage),
+        "CONFIG_PR1SME_NAND_WINDOW_FIRST=12 must be 512",
+    );
+    refused(&check_kernel_config_of(&text("kernel-good.config"), Kind::Storage), "CONFIG_MTD=y is required");
+    let with = |extra: &str| check_kernel_config_of(&format!("{good}{extra}\n"), Kind::Storage);
+    let swap = |from: &str, to: &str| {
+        assert!(good.contains(from), "{from}");
+        check_kernel_config_of(&good.replace(from, to), Kind::Storage)
+    };
+    refused(&swap("WINDOW_FIRST=512", "WINDOW_FIRST=77"), "CONFIG_PR1SME_NAND_WINDOW_FIRST=77 must be 512");
+    refused(&swap("WINDOW_FIRST=512", "WINDOW_FIRST=0"), "must be 512");
+    refused(&swap("CONFIG_PR1SME_NAND_WRITE_WINDOW=y", "# none"), "CONFIG_PR1SME_NAND_WRITE_WINDOW=y is required");
+    refused(&swap("CONFIG_UBIFS_FS=y", "# none"), "CONFIG_UBIFS_FS=y is required");
+    for (extra, needle) in [
+        ("CONFIG_PR1SME_NAND_READONLY=y", "READONLY"),
+        ("CONFIG_MTD_UBI_FASTMAP=y", "MTD_UBI_FASTMAP"),
+        ("CONFIG_MTD_UBI_BLOCK=y", "MTD_UBI_BLOCK"),
+        ("CONFIG_MTD_UBI_GLUEBI=y", "MTD_UBI_GLUEBI"),
+        ("CONFIG_MTD_BLOCK=y", "CONFIG_MTD_BLOCK=y"),
+        ("CONFIG_MTD_CMDLINE_PARTS=y", "MTD_CMDLINE_PARTS"),
+        ("CONFIG_MTD_PARTITIONED_MASTER=y", "MTD_PARTITIONED_MASTER"),
+        ("CONFIG_MTD_NAND_NANDSIM=y", "MTD_NAND_NANDSIM"),
+        ("CONFIG_MTD_TESTS=y", "MTD_TESTS"),
+        ("CONFIG_JFFS2_FS=y", "JFFS2_FS"),
+        ("CONFIG_OF_OVERLAY=y", "OF_OVERLAY"),
+        ("CONFIG_MTD_SPI_NOR=y", "MTD_SPI_NOR"),
+        ("CONFIG_NVMEM_IMX_OCOTP=y", "NVMEM_IMX_OCOTP"),
+        ("CONFIG_MODULES=y", "CONFIG_MODULES=y"),
+    ] {
+        refused(&with(extra), needle);
+    }
+}
+
+#[test]
+fn the_storage_patch_changes_the_bounds_and_allows_ubis_writes_in_the_window_only() {
+    let p = repo(STORAGE_PATCH);
+    let r = check_nand_storage_patch(&p);
+    assert!(r.is_ok(), "{r:#?}");
+    // On top of the window patch, whose own rules still hold.
+    assert!(check_nand_window_patch(&repo(WINDOW_PATCH)).is_ok());
+    let swap = |from: &str, to: &str| {
+        assert!(p.contains(from), "{from}");
+        check_nand_storage_patch(&p.replacen(from, to, 1))
+    };
+    refused(&swap("+\trange 512 4095\n+\tdefault 512\n", "+\trange 77 4095\n+\tdefault 77\n"), "adds");
+    refused(&swap("+static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 512 &&", "+static_assert(1 ||"), "adds");
+    // A raw write allowed again, a window test dropped, a bad block erased: refused.
+    refused(&swap("(ops->mode != MTD_OPS_PLACE_OOB || !ops->datbuf || ops->oobbuf ||", "(!ops->datbuf ||"), "adds");
+    refused(&swap("+\t    !pr1sme_nand_window_ok(mtd, ofs, 1))\n", "+\t    0)\n"), "adds");
+    refused(
+        &swap("+\t\t     PR1SME_NAND_WINDOW_FIRST >= 4) &&", "+\t\t     PR1SME_NAND_WINDOW_FIRST >= 0) &&"),
+        "adds",
+    );
+    refused(
+        &check_nand_storage_patch(&format!(
+            "{p}diff --git a/drivers/mtd/nand/raw/internals.h b/drivers/mtd/nand/raw/internals.h\n--- a/drivers/mtd/nand/raw/internals.h\n+++ b/drivers/mtd/nand/raw/internals.h\n@@ -1 +1 @@\n-x\n+y\n"
+        )),
+        "only [",
+    );
+    refused(&check_nand_storage_patch(&repo(OSINSTALL_PATCH)), "nand-storage-window.patch");
+    refused(&check_nand_osinstall_patch(&p), "nand-osinstall-window.patch");
+    refused(&check_nand_hprestore_patch(&p), "nand-hprestore-window.patch");
+}
+
+#[test]
+fn the_storage_busybox_has_ubiattach_and_ubimkvol_and_no_writer() {
+    let good = text("busybox-storage-good.config");
+    let r = check_storage_busybox_config(&good);
+    assert!(r.is_ok(), "{r:#?}");
+    // The NAND kits' rule refuses the two applets.
+    refused(&check_busybox_config(&good), "CONFIG_UBIATTACH=y is forbidden");
+    for extra in [
+        "CONFIG_NANDWRITE=y",
+        "CONFIG_FLASH_ERASEALL=y",
+        "CONFIG_UBIRMVOL=y",
+        "CONFIG_UBIUPDATEVOL=y",
+        "CONFIG_UBIDETACH=y",
+    ] {
+        refused(&check_storage_busybox_config(&format!("{good}{extra}\n")), extra);
+    }
+    refused(&check_storage_busybox_config(&good.replace("CONFIG_UBIMKVOL=y", "")), "CONFIG_UBIMKVOL=y is required");
+}
+
+const STORAGE_BUSYBOX: &[u8] = b"\x7fELF...\0[\0[[\0cat\0dd\0getty\0ls\0sh\0ubiattach\0ubimkvol\0";
+const STORAGE_SESSION: &[u8] =
+    b"#!/bin/sh\ngrep -q ' /var/lib/pr1sme ubifs ' /proc/mounts && export PRISME_FILES=nand\n/usr/bin/pr1sme\n";
+
+fn storage_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let script = repo("tools/image/external/board/g2/rootfs-overlay/etc/init.d/S10pr1sme-storage");
+    let mut files: Vec<(&str, &[u8])> = vec![
+        ("bin/busybox", STORAGE_BUSYBOX),
+        ("usr/sbin/ubiattach", b"../../bin/busybox"),
+        ("usr/sbin/ubimkvol", b"../../bin/busybox"),
+        ("usr/sbin/pr1sme-session", STORAGE_SESSION),
+    ];
+    let script: &'static [u8] = Box::leak(script.into_bytes().into_boxed_slice());
+    files.push((STORAGE_SCRIPT, script));
+    files.extend_from_slice(extra);
+    cpio(&files)
+}
+
+#[test]
+fn the_storage_root_filesystem_attaches_after_a_nand_boot_only_and_never_erases() {
+    let r = check_storage_rootfs(&storage_rootfs(&[]));
+    assert!(r.is_ok(), "{r:#?}");
+    for name in ["usr/sbin/nandwrite", "usr/sbin/flash_erase", "usr/sbin/ubiformat", "usr/sbin/mtd-storagetest"] {
+        refused(&check_storage_rootfs(&storage_rootfs(&[(name, b"x")])), "a NAND, MTD or UBI writing tool");
+    }
+    // ubiattach as a program of its own (not BusyBox's link), another UBI applet linked: refused.
+    refused(
+        &check_storage_rootfs(&storage_rootfs(&[("usr/bin/ubiattach", b"\x7fELF mtd-utils")])),
+        "a NAND, MTD or UBI writing tool",
+    );
+    refused(
+        &check_storage_rootfs(&storage_rootfs(&[("usr/sbin/ubirmvol", b"../../bin/busybox")])),
+        "a NAND, MTD or UBI writing tool",
+    );
+    for name in ["usr/sbin/pr1sme-osinstall", "usr/sbin/pr1sme-hprestore"] {
+        refused(&check_storage_rootfs(&storage_rootfs(&[(name, b"\x7fELF")])), "a NAND kit's program");
+    }
+    let bb = b"\x7fELF...\0[\0cat\0getty\0ubiattach\0ubimkvol\0ubiformat\0".as_slice();
+    let script_text = repo("tools/image/external/board/g2/rootfs-overlay/etc/init.d/S10pr1sme-storage");
+    let c = cpio(&[
+        ("bin/busybox", bb),
+        ("usr/sbin/pr1sme-session", STORAGE_SESSION),
+        (STORAGE_SCRIPT, script_text.as_bytes()),
+    ]);
+    refused(&check_storage_rootfs(&c), "BusyBox has the applet ubiformat");
+    // The script: each rule's line, in its order; never an erase or a write of its own.
+    let script = repo("tools/image/external/board/g2/rootfs-overlay/etc/init.d/S10pr1sme-storage");
+    let with_script = |s: String| {
+        let s: &'static [u8] = Box::leak(s.into_bytes().into_boxed_slice());
+        let files: Vec<(&str, &[u8])> =
+            vec![("bin/busybox", STORAGE_BUSYBOX), ("usr/sbin/pr1sme-session", STORAGE_SESSION), (STORAGE_SCRIPT, s)];
+        check_storage_rootfs(&cpio(&files))
+    };
+    assert!(with_script(script.clone()).is_ok());
+    let gate = "[ \"$(boot_source)\" = nand ] || { state ram \"not a NAND boot: the files stay in RAM\"; return 0; }";
+    assert!(script.contains(gate));
+    refused(&with_script(script.replace(gate, "true")), "lacks, in its order, the line `[ \"$(boot_source)\" = nand ]");
+    refused(&with_script(script.replace("region_is_ubi_or_erased \"$mtd\" ||", "true ||")), "region_is_ubi_or_erased");
+    refused(&with_script(script.replace("ROOT=/var/lib/pr1sme", "ROOT=/")), "ROOT=/var/lib/pr1sme");
+    refused(&with_script(format!("{script}\nubiformat /dev/mtd0\n")), "uses ubiformat");
+    refused(&with_script(format!("{script}\ndd if=/dev/zero of=/dev/mtd0\n")), "uses of=/dev");
+    refused(&with_script(format!("{script}\nubiattach -m 1 /dev/ubi_ctrl\n")), "attach once");
+    let c = cpio(&[("bin/busybox", STORAGE_BUSYBOX), ("usr/sbin/pr1sme-session", STORAGE_SESSION)]);
+    refused(&check_storage_rootfs(&c), "Pr1sme's files would never be kept");
+    let c = cpio(&[("bin/busybox", STORAGE_BUSYBOX), (STORAGE_SCRIPT, b"x")]);
+    refused(&check_storage_rootfs(&c), "PRISME_FILES");
+}
+
+/// A fake G2 kit with Pr1sme's storage: the RAM-boot fake kit plus the NAND boot tree, the kernel,
+/// BusyBox's configuration and both NAND patches.
+fn storage_kit(name: &str) -> PathBuf {
+    let dir = kit(name, 0x021B_0000, &real_script());
+    fs::write(dir.join(STORAGE_DTB), read("dtb-storage-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-storage-good.config")).unwrap();
+    fs::write(dir.join("busybox.config"), read("busybox-storage-good.config")).unwrap();
+    fs::write(dir.join("nand-write-window.patch"), repo(WINDOW_PATCH)).unwrap();
+    fs::write(dir.join("nand-storage-window.patch"), repo(STORAGE_PATCH)).unwrap();
+    dir
+}
+
+#[test]
+fn a_good_storage_kit_passes_and_its_parts_are_each_required() {
+    let dir = storage_kit("storage-good");
+    assert_eq!(kit_kind(&dir), Kind::Storage);
+    let r = check_kit_with(&dir, Some(&storage_rootfs(&[])));
+    assert!(r.is_ok(), "{r:#?}");
+    assert!(r.passed.iter().any(|p| p.contains("the RAM boot loads imx6ull-hp-prime-g2.dtb (NAND disabled)")));
+    refused(&check_kit_with(&dir, None), "must be checked");
+    // The RAM boot's tree with the NAND on: refused, whatever the storage tree.
+    fs::write(dir.join(LINUX_DTB), read("dtb-storage-good.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&storage_rootfs(&[]))), "is enabled (must be status = \"disabled\")");
+    fs::write(dir.join(LINUX_DTB), read("dtb-good.dtb")).unwrap();
+    // The RAM boot loading the NAND boot's tree: refused.
+    fs::write(dir.join("ramboot.uu"), real_script().replace(LINUX_DTB, STORAGE_DTB)).unwrap();
+    refused(&check_kit_with(&dir, Some(&storage_rootfs(&[]))), "never imx6ull-hp-prime-g2-nand.dtb");
+    fs::write(dir.join("ramboot.uu"), real_script()).unwrap();
+    fs::write(dir.join(STORAGE_DTB), read("dtb-storage-wide.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&storage_rootfs(&[]))), "(blocks 512..4095)");
+    fs::write(dir.join(STORAGE_DTB), read("dtb-storage-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-good.config")).unwrap();
+    refused(&check_kit_with(&dir, Some(&storage_rootfs(&[]))), "CONFIG_MTD_UBI=y is required");
+    fs::write(dir.join("linux.config"), read("kernel-osinstall-good.config")).unwrap();
+    refused(&check_kit_with(&dir, Some(&storage_rootfs(&[]))), "must be 512");
+    fs::write(dir.join("linux.config"), read("kernel-storage-good.config")).unwrap();
+    fs::write(dir.join("nand-storage-window.patch"), repo(OSINSTALL_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&storage_rootfs(&[]))), "nand-storage-window.patch");
+    fs::write(dir.join("nand-storage-window.patch"), repo(STORAGE_PATCH)).unwrap();
+    fs::write(dir.join("busybox.config"), read("busybox-good.config")).unwrap();
+    refused(&check_kit_with(&dir, Some(&storage_rootfs(&[]))), "CONFIG_UBIATTACH=y is required");
+    fs::write(dir.join("busybox.config"), read("busybox-storage-good.config")).unwrap();
+    fs::remove_file(dir.join("nand-write-window.patch")).unwrap();
+    refused(&check_kit_with(&dir, Some(&storage_rootfs(&[]))), "nand-write-window.patch: cannot read");
+    fs::write(dir.join("nand-write-window.patch"), repo(WINDOW_PATCH)).unwrap();
+    fs::write(dir.join("nand-osinstall-window.patch"), repo(OSINSTALL_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&storage_rootfs(&[]))), "one set of NAND patches");
+    fs::remove_file(dir.join("nand-osinstall-window.patch")).unwrap();
+    fs::write(dir.join(BACKUP_DTB), read("dtb-backup-good.dtb")).unwrap();
+    assert_eq!(kit_kind(&dir), Kind::Backup, "a backup tree makes it a backup kit");
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "in the read-only backup kit");
+    fs::remove_dir_all(dir).unwrap();
+    // A RAM-boot kit (no storage tree) with the storage's patches: refused.
+    let dir = kit("ramboot-with-storage-parts", 0x021B_0000, &real_script());
+    fs::write(dir.join("nand-storage-window.patch"), repo(STORAGE_PATCH)).unwrap();
+    assert_eq!(kit_kind(&dir), Kind::RamBoot);
+    refused(&check_kit(&dir), "without the storage's tree");
+    fs::remove_dir_all(dir).unwrap();
+    // The NAND kits refuse the storage tree.
+    let dir = osinstall_kit("osinstall-with-storage-tree");
+    fs::write(dir.join(STORAGE_DTB), read("dtb-storage-good.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "one tree and one set of NAND patches per kit");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The repository's storage sources follow the rules: the NAND boot tree, the kernel fragment, the
+/// G2 defconfig, BusyBox's fragment, the storage script and the session.
+#[test]
+fn the_repository_storage_sources_follow_the_rules() {
+    let dts = repo("platform/nand/g2-write-window/linux/imx6ull-hp-prime-g2-nand.dts");
+    assert!(dts.contains("#include \"imx6ull-hp-prime-g2-backup.dts\""), "the backup kit's tree, its pins");
+    assert!(dts.contains("\t\t/delete-node/ partition@0;\n"), "the whole chip's partition removed");
+    assert!(dts.contains(
+        "\t\tpartition-data@4000000 {\n\t\t\tlabel = \"pr1sme-data\";\n\t\t\treg = <0x4000000 0x1c000000>;\n\t\t};\n"
+    ));
+    assert!(!dts.lines().any(|l| l.trim() == "read-only;"), "the storage is writeable");
+    let frag = repo("tools/image/external/board/g2/linux/storage.fragment");
+    let cfg = parse_config(&frag);
+    for (sym, want) in STORAGE_WINDOW_VALUES {
+        assert_eq!(cfg.get(*sym).map(String::as_str), Some(*want), "{sym}");
+    }
+    for (sym, _) in STORAGE_KERNEL_REQUIRED {
+        assert_eq!(cfg.get(*sym).map(String::as_str), Some("y"), "{sym}");
+    }
+    for sym in [
+        "MTD_UBI_FASTMAP",
+        "MTD_UBI_BLOCK",
+        "MTD_UBI_GLUEBI",
+        "MTD_CMDLINE_PARTS",
+        "MTD_PARTITIONED_MASTER",
+        "MTD_BLOCK",
+        "OF_OVERLAY",
+    ] {
+        assert!(frag.contains(&format!("# CONFIG_{sym} is not set")), "{sym}");
+    }
+    // Only the G2 kit takes it: the NAND kits' defconfigs never.
+    let g2 = repo("tools/image/external/configs/pr1sme_g2_defconfig");
+    assert!(g2.contains("board/g2/linux/storage.fragment") && g2.contains("g2-write-window/linux/storage\""));
+    assert!(g2.contains("board/g2/busybox.fragment"));
+    for k in ["backup", "restore", "install", "hprestore", "osinstall"] {
+        let d = repo(&format!("tools/image/external/configs/pr1sme_g2_{k}_defconfig"));
+        assert!(!d.contains("storage.fragment") && !d.contains("linux/storage"), "{k} takes the storage");
+    }
+    let bb = parse_config(&repo("tools/image/external/board/g2/busybox.fragment"));
+    assert_eq!(bb.get("UBIATTACH").map(String::as_str), Some("y"));
+    assert_eq!(bb.get("UBIMKVOL").map(String::as_str), Some("y"));
+    assert_eq!(bb.iter().filter(|(_, v)| *v == "y").count(), 2, "nothing else on");
+    let session = repo("tools/image/external/board/common/rootfs-overlay/usr/sbin/pr1sme-session");
+    let r = check_storage_rootfs(&cpio(&[
+        ("bin/busybox", STORAGE_BUSYBOX),
+        ("usr/sbin/pr1sme-session", Box::leak(session.into_bytes().into_boxed_slice())),
+        (
+            STORAGE_SCRIPT,
+            Box::leak(
+                repo("tools/image/external/board/g2/rootfs-overlay/etc/init.d/S10pr1sme-storage")
+                    .into_bytes()
+                    .into_boxed_slice(),
+            ),
+        ),
+    ]));
+    assert!(r.is_ok(), "{r:#?}");
+}

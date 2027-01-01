@@ -14,6 +14,22 @@ pub const WINDOW_LAST: u32 = 4095;
 /// The window partition's label in the Pr1sme install tree (`/dev/mtd1`).
 pub const WINDOW_LABEL: &str = "pr1sme-os";
 
+/// First block of Pr1sme's storage (install-design §10.5): the G2 kit's UBI partition, blocks
+/// `STORAGE_FIRST..=WINDOW_LAST`, where the apps' files live after a NAND boot. The image must end
+/// before it (refused otherwise); the install keeps it when it holds Pr1sme's storage, or erases it
+/// (`--storage`, [`crate::host::Storage`]). The G2 kit's device tree, kernel window and patch have
+/// the same number; `tools/g2/check` refuses a kit where any differs.
+pub const STORAGE_FIRST: u32 = 512;
+
+// The image's room (77..511): about 54 MiB, twice today's image with Doom.
+const _: () = assert!(prisme_g2_loader::osimage::REGION_FIRST + 400 < STORAGE_FIRST);
+const _: () = assert!(STORAGE_FIRST < WINDOW_LAST);
+
+/// `block` is in Pr1sme's storage.
+pub fn in_storage(block: u32) -> bool {
+    (STORAGE_FIRST..=WINDOW_LAST).contains(&block)
+}
+
 // The window holds Pr1sme's region (its image is written from REGION_FIRST on).
 const _: () = assert!(WINDOW_FIRST < prisme_g2_loader::osimage::REGION_FIRST);
 
@@ -46,5 +62,6 @@ mod tests {
         assert!(in_window(&G2, 4096 * 64 - 1));
         assert!(!block_in_window(0) && !block_in_window(11) && !block_in_window(4096));
         assert!(block_in_window(12) && block_in_window(76) && block_in_window(4095));
+        assert!(!in_storage(511) && in_storage(512) && in_storage(4095) && !in_storage(4096));
     }
 }

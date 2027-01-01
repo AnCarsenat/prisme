@@ -32,6 +32,8 @@ pub struct Headless {
     pub millis: Option<u64>,
     /// Boot source to report ([`Platform::boot_source`]; default: not known).
     pub boot: BootSource,
+    /// Whether the files survive a power-off ([`Platform::files_kept`]; default: no).
+    pub files_kept: bool,
 }
 
 impl Headless {
@@ -123,6 +125,10 @@ impl Platform for Headless {
 
     fn boot_source(&self) -> BootSource {
         self.boot
+    }
+
+    fn files_kept(&self) -> bool {
+        self.files_kept
     }
 
     fn battery(&self) -> Option<Battery> {

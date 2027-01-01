@@ -1034,7 +1034,8 @@ not this calculator's backup: stop. A block that went bad since the backup is sk
 **Untested on hardware.** Pr1sme written into the NAND, started without a computer. **HP's firmware
 images and HP OS's storage are erased** (your HP files, apps, settings): nothing can start HP until
 `tools/g2/restore/restore-hp.sh` (above, proven on your G2) puts them back. Blocks 0..11 (the loader,
-the DBBT) are not touched.
+the DBBT) are not touched. Blocks 512..4095 are Pr1sme's own storage: after a NAND boot your files
+live there and survive Off, RESET and power cuts (`install-design.md` §10.5).
 
 ### Before you start
 
@@ -1055,7 +1056,11 @@ the DBBT) are not touched.
 2. **The install**: 2 + RESET (USB loading mode), then
    `tools/g2/osinstall/install-pr1sme.sh --backup DIR --os-kit OSKIT --kit KIT` (add `--default menu`
    for the menu instead of Pr1sme at once). It prints the plan (blocks to write, to erase: HP's
-   firmware and storage, already as wanted, bad) and writes every block's action and hashes into
+   firmware and storage, already as wanted, kept: Pr1sme's storage, bad) and what happens to blocks
+   512..4095: with `--storage auto` (the default) they are **kept** when they already hold Pr1sme's
+   files (a reinstall or an update keeps your files), **erased** when they hold something else (HP
+   OS's data after a restore); `--storage keep` keeps them whatever they hold, `--storage wipe`
+   erases them (Pr1sme starts with no files). It writes every block's action and hashes into
    `…-install-pr1sme-….log.plan` next to the backup. Read it, then type `INSTALL PR1SME`. A few
    minutes: about a second per block written or erased.
 3. **Boot**: press RESET with no key: the loading screen fills while every part is read and checked;
@@ -1066,11 +1071,17 @@ the DBBT) are not touched.
 
 ### Using Pr1sme from the NAND
 
+- **Your files are kept**: after a NAND boot `/var/lib/pr1sme` (the home folder `/home/user`, the
+  exam store, custom apps) is a UBIFS volume on blocks 512..4095, formatted by itself on the first
+  boot (`dmesg | grep pr1sme-storage` says `first start on this NAND: creating the volume pr1sme`,
+  then `files kept on the NAND`). Power off's question says "Your files are kept". Power off, the
+  restarts and RESET sync first; a power cut loses at most the last seconds of writes (UBIFS's
+  journal). If the storage could not be mounted (`cat /run/pr1sme-storage`: `refused` when blocks
+  512.. hold something else, `error` otherwise; the reason in `dmesg`), the files stay in RAM as
+  before and Power off says they are lost: run the install again with `--storage wipe`.
 - **Off** (Shift+On) is a sleep: everything is kept, On wakes it. **Power off** (Settings >
   System) is safe: the next On starts Pr1sme again (or the menu, with `--default menu`), in
-  about 20 s. Your files (`/home/user`) are still kept in RAM only: Power off, RESET and every
-  restart of the calculator lose them (a sleep keeps them). Restart Pr1sme (Settings > System)
-  keeps them.
+  about 20 s. A RAM boot (`tools/g2/ramboot`) never touches the NAND: its files stay in RAM.
 - **Settings > System**: *Restart to HP OS* reads "HP OS erased" and is not a choice (HP's firmware
   is gone; Pr1sme refuses any app that asks). *Restart Pr1sme* and *USB loading mode* work as after
   a RAM boot. Pr1sme knows it was started from the NAND because U-Boot adds `PRISME_BOOT=nand` to
@@ -1079,7 +1090,9 @@ the DBBT) are not touched.
 ### Back to HP OS
 
 2 + RESET, then `tools/g2/restore/restore-hp.sh --backup DIR` (type `RESTORE HP OS`): HP's firmware and
-storage come back. Then RESET (with the rule, the menu; 1 starts HP). For RESET to start HP directly
+storage come back, over Pr1sme's storage: **Pr1sme's files are gone** (copy them first over the USB
+console, e.g. `tar c -C /var/lib/pr1sme home | base64`). The next Pr1sme install erases HP's data in
+blocks 512.. (`--storage auto`). Then RESET (with the rule, the menu; 1 starts HP). For RESET to start HP directly
 again, reinstall the loader without `--menu-on-reset`.
 
 ## Try it without a calculator
