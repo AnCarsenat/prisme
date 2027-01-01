@@ -12,6 +12,11 @@
 //!
 //! Scripts reach the CAS and the Home variables with `import prisme` (docs/PYTHON.md).
 //!
+//! **Clipboard** ([`prisme_ui::clipboard`]) on the entry line (and `input()`'s): Shift+arrows
+//! select (Shift+↑↓ to the line's start or end, not the recalled lines), Shift+Help cuts,
+//! Shift+View copies, Shift+Menu pastes. While a script runs otherwise, Shift+Menu shows the
+//! soft keys (stop).
+//!
 //! Code runs in the background, so the screen stays live: what it prints appears as it prints,
 //! `input()` asks on the entry line, and with `prisme` it can draw, read keys and the touch
 //! screen, and ask with menus, input forms and messages as the built-in apps do. **On** (or the
@@ -595,7 +600,10 @@ impl App for PythonApp {
         if self.picker.is_some() {
             return self.picker_key(key, sys);
         }
+        let selects = self.input.shift || self.input.selecting();
         match key {
+            // Shift+↑↓, and ↑↓ or Esc while selecting: the selection's.
+            Key::Up | Key::Down | Key::Esc if selects => {}
             Key::Up | Key::Down => return self.recall(key),
             Key::Esc if self.input.text().trim().is_empty() && self.block.is_empty() => return AppAction::Exit,
             Key::Esc => {
@@ -649,6 +657,16 @@ impl App for PythonApp {
             }
         }
         AppAction::Redraw
+    }
+
+    fn clip(&mut self, op: prisme_ui::clipboard::Clip, sys: &mut System) -> bool {
+        // The shell's line, or input()'s; not a script reading keys, a dialog or the file list.
+        let line = match (self.running, self.wait) {
+            (false, _) => self.picker.is_none() && self.dialog.is_none(),
+            (true, Some(Wait::Line)) => true,
+            _ => false,
+        };
+        line && self.input.clip(op, sys)
     }
 
     fn insert(&mut self, text: &str) -> Option<AppAction> {
@@ -845,6 +863,34 @@ mod tests {
         key(&mut a, Key::Plus);
         key(&mut a, Key::Enter);
         assert_eq!(log.borrow().as_slice(), ["1+2"]);
+    }
+
+    #[test]
+    fn the_clipboard_on_the_entry_line() {
+        use prisme_ui::clipboard::Clip;
+        let (mut a, log) = app();
+        enter_line(&mut a, "1+1");
+        let mut s = System::default();
+        a.input.set("x = 12");
+        // Shift+↑ selects to the start of the line; it does not recall "1+1".
+        key(&mut a, Key::Shift);
+        key(&mut a, Key::Up);
+        assert_eq!(a.line(), "x = 12");
+        key(&mut a, Key::Down);
+        key(&mut a, Key::Shift);
+        key(&mut a, Key::Left);
+        key(&mut a, Key::Left);
+        assert!(a.clip(Clip::Copy, &mut s));
+        assert_eq!(s.clipboard, "12");
+        assert!(a.clip(Clip::Paste, &mut s));
+        assert_eq!(a.line(), "x = 1212");
+        // Esc ends a selection, it does not clear the line.
+        key(&mut a, Key::Shift);
+        key(&mut a, Key::Left);
+        key(&mut a, Key::Esc);
+        assert_eq!(a.line(), "x = 1212");
+        key(&mut a, Key::Enter);
+        assert_eq!(log.borrow().last().map(String::as_str), Some("x = 1212"));
     }
 
     #[test]

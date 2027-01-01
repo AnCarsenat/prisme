@@ -265,8 +265,8 @@ impl ApplicationHandler<ToWindow> for Ui {
                     return;
                 }
                 // Held keys repeat: every press, first or repeated, types again.
-                let ctrl = self.modifiers.control_key();
-                for ev in keymap::translate(&event.logical_key, event.text.as_deref(), ctrl) {
+                let (ctrl, shift) = (self.modifiers.control_key(), self.modifiers.shift_key());
+                for ev in keymap::translate(&event.logical_key, event.text.as_deref(), ctrl, shift) {
                     self.send(ev);
                 }
             }

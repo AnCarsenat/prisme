@@ -84,6 +84,7 @@ during exam mode and after a NAND boot, when HP OS is erased: ask the user first
 | `help` | A line above the soft keys ("Enter function"), as on HP OS |
 | `clear` | Shift+Esc: wipe the history or the form |
 | `insert` | Text chosen in the Toolbox; return `Some` if you have an entry to put it in |
+| `clip` | Shift+Help / View / Menu: cut, copy, paste with `sys.clipboard`; `TextInput::clip`, `MathInput::clip` and `Form::clip` do it for an entry. Return false when there is nothing to do (Shift+Menu then arms the soft keys) |
 | `tick` | Called about once a second, often while `busy` is true, sooner when `next_tick` asks |
 | `next_tick` | Milliseconds until you want the next `tick` (animations, timers); see §4 |
 | `busy`, `interrupt` | Something is running; On stops it |

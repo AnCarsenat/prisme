@@ -241,6 +241,14 @@ impl App for Files {
         }
     }
 
+    /// The clipboard on the name being typed (new folder, rename).
+    fn clip(&mut self, op: prisme_ui::clipboard::Clip, sys: &mut System) -> bool {
+        match &mut self.mode {
+            Mode::NewFolder(t) | Mode::Rename(t) => t.clip(op, sys),
+            _ => false,
+        }
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         match self.mode {
             Mode::Browse => ["open", "up", "folder", "rename", "delete", "back"],
@@ -300,7 +308,7 @@ impl App for Files {
             }
             (Mode::Rename(inp), Event::Touch { x, y, phase: TouchPhase::Up }) => tap_prompt(inp, "rename to:", x, y),
             (Mode::NewFolder(inp) | Mode::Rename(inp), Event::Key { key, pressed: true }) => {
-                if key == Key::Esc {
+                if key == Key::Esc && !inp.selecting() {
                     self.mode = Mode::Browse;
                     return AppAction::Redraw;
                 }

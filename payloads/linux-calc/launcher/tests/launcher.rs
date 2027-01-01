@@ -714,7 +714,7 @@ fn graph_lines(h: &mut Host, lines: &[&str]) {
             h.handle(key(Key::Down));
         }
         // Enter edits; clear the old line, type the new one.
-        press(h, &[Key::Enter, Key::Shift, Key::Left, Key::Shift, Key::Backspace]);
+        press(h, &[Key::Enter, Key::Shift, Key::Up, Key::Backspace]); // select it all, delete
         for _ in 0..40 {
             h.handle(key(Key::Shift));
             h.handle(key(Key::Backspace));
@@ -862,7 +862,8 @@ fn golden_editor() {
     h.handle(key(Key::D6)); // Editor
     h.handle(tap(10, 230)); // open
     h.handle(key(Key::Enter)); // notes.txt
-    press(&mut h, &[Key::Down, Key::Shift, Key::Right, Key::Enter]);
+                               // The end of the line: Shift+→ selects, Shift+→ goes to the end, Esc keeps the cursor there.
+    press(&mut h, &[Key::Down, Key::Shift, Key::Right, Key::Shift, Key::Right, Key::Esc, Key::Enter]);
     type_line(&mut h, "f(x) = x^2 - 2");
     press(&mut h, &keys_for("roots near 1.41"));
     golden(&h, "editor.png");
@@ -2138,7 +2139,11 @@ fn program_on_demo(theme: Theme) -> Host {
     let runner = prisme_python_app::PythonApp::new(Box::new(PyLike), fs.clone());
     h.open_app(Box::new(prisme_program::Program::new(fs, runner)));
     h.handle(key(Key::Enter)); // ball.py
-    press(&mut h, &[Key::Shift, Key::Down, Key::Shift, Key::Down, Key::Shift, Key::Right]);
+                               // Down a line and two pages, to the line's end (Shift+arrows while selecting), Esc.
+    press(
+        &mut h,
+        &[Key::Shift, Key::Down, Key::Shift, Key::Down, Key::Shift, Key::Down, Key::Shift, Key::Right, Key::Esc],
+    );
     h
 }
 
@@ -2180,8 +2185,9 @@ fn program_check_goes_to_the_syntax_error() {
     assert!(m.starts_with("SyntaxError: ") && m.ends_with("(line 2)"), "{m}");
     assert!(p.runner().console().iter().all(|l| !l.1.contains("start")), "nothing ran");
     // Fixed: no error.
-    p.handle(key(Key::Shift), &mut sys);
-    p.handle(key(Key::Right), &mut sys);
+    for k in [Key::Shift, Key::Right, Key::Shift, Key::Right, Key::Esc] {
+        p.handle(key(k), &mut sys); // the end of the line
+    }
     p.insert(":");
     p.softkey(1, &mut sys);
     assert_eq!(p.editor().message(), Some("No syntax errors."));
