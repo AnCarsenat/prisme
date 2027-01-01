@@ -1,0 +1,109 @@
+/* The browser simulator's page (site/sim/). On top of ../style.css: same colours and type. */
+
+.sim-page { padding: 36px 0 64px; }
+.sim-head h1 { margin: 0; font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: -0.025em; line-height: 1.15; }
+.sim-head .sub { margin: 8px 0 28px; }
+
+.sim-layout { display: grid; grid-template-columns: auto minmax(260px, 1fr); gap: 36px; align-items: start; }
+
+/* The calculator: a dark body, the screen, the keypad under it. An original, plain drawing. */
+.calc {
+  --scale: 2;
+  --screen-w: calc(320px * var(--scale));
+  width: calc(var(--screen-w) + 36px);
+  max-width: 100%;
+  padding: 18px 18px 22px;
+  border-radius: 26px;
+  background: linear-gradient(180deg, #2a2d31, #1a1c1f);
+  box-shadow: 0 30px 60px -20px rgb(0 0 0 / 35%), 0 2px 0 rgb(255 255 255 / 6%) inset, 0 0 0 1px rgb(0 0 0 / 35%);
+  outline: none;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.calc:focus-visible, .calc.focused { box-shadow: 0 0 0 3px var(--accent), 0 30px 60px -20px rgb(0 0 0 / 35%); }
+
+.calc-screen { position: relative; width: var(--screen-w); max-width: 100%; aspect-ratio: 4 / 3; margin: 0 auto; background: #000; border-radius: 4px; overflow: hidden; }
+#screen { display: block; width: 100%; height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; touch-action: none; cursor: default; }
+#screen.asleep { visibility: hidden; }
+
+.overlay { position: absolute; inset: 0; display: grid; place-items: center; background: rgb(18 19 21 / 88%); color: #ecebe6; text-align: center; padding: 16px; }
+.overlay[hidden] { display: none; }
+.overlay p { margin: 0 0 12px; font-size: 0.95rem; }
+.bar { width: 200px; height: 6px; margin: 0 auto; border-radius: 3px; background: #3a3e44; overflow: hidden; }
+.bar[hidden] { display: none; }
+.bar span { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.1s linear; }
+.small-btn { min-height: 36px; padding: 0 16px; font-size: 0.9rem; }
+
+/* Wide but short windows: the keypad beside the screen (sim.js decides). */
+.calc.landscape { width: auto; display: grid; grid-template-columns: var(--screen-w) 360px; grid-template-rows: auto auto; column-gap: 22px; align-items: start; }
+.calc.landscape .calc-screen { grid-column: 1; grid-row: 1; }
+.calc.landscape .focus-hint { grid-column: 1; grid-row: 2; }
+.calc.landscape .keypad { grid-column: 2; grid-row: 1 / span 2; width: 360px; margin: 0; grid-auto-rows: 40px; gap: 7px 4px; }
+.sim-layout.landscape { grid-template-columns: 1fr; justify-items: center; }
+.sim-layout.landscape .sim-side { max-width: 70ch; width: 100%; }
+
+.focus-hint { margin: 10px 0 0; text-align: center; color: #9aa0a8; font-size: 0.8rem; }
+.calc.focused .focus-hint { color: #6b6f76; }
+
+/* The keypad: a 30-column grid (keypad.rs places each key). */
+.keypad {
+  display: grid;
+  grid-template-columns: repeat(30, 1fr);
+  grid-auto-rows: 38px;
+  gap: 7px 5px;
+  width: var(--screen-w);
+  max-width: 100%;
+  margin: 12px auto 0;
+}
+.keypad button {
+  position: relative;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  min-width: 0; padding: 0 2px;
+  border: 0; border-radius: 7px;
+  font: 650 0.86rem/1 var(--sans);
+  color: #f1f0ec; background: #3b3f45;
+  box-shadow: 0 2px 0 #121315, inset 0 1px 0 rgb(255 255 255 / 8%);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.keypad button:active, .keypad button.down { transform: translateY(1px); box-shadow: 0 1px 0 #121315; filter: brightness(1.2); }
+.keypad .k-nav { background: #2f3237; font-size: 0.8rem; }
+.keypad .k-num { background: #e9e6de; color: #17191c; font-size: 1.05rem; box-shadow: 0 2px 0 #8d8a82, inset 0 1px 0 rgb(255 255 255 / 60%); }
+.keypad .k-enter { background: var(--accent-btn); }
+.keypad .k-mod { font-size: 0.78rem; }
+.keypad .k-shift { background: #2d6fb5; }
+.keypad .k-alpha { background: #a86a00; }
+/* Small legends: Shift's (blue) at the top left, Alpha's letter (orange) at the top right. */
+.keypad .lg { position: absolute; top: 2px; font: 600 0.58rem/1 var(--sans); pointer-events: none; }
+.keypad .lg-s { left: 4px; color: #7fb3ee; }
+.keypad .lg-a { right: 4px; color: #f0b45a; }
+.keypad .k-num .lg-s { color: #2d6fb5; }
+.keypad .k-num .lg-a { color: #a86a00; }
+
+/* The help beside it. */
+.sim-side h2 { font-size: 1.25rem; margin: 0 0 10px; }
+.sim-side h2 + p { margin-top: 0; }
+.sim-side h2:not(:first-child) { margin-top: 28px; }
+.keys { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+.keys th { text-align: left; color: var(--ink-2); font-weight: 600; border-bottom: 1px solid var(--line); padding: 6px 8px 6px 0; }
+.keys td { border-bottom: 1px solid var(--line); padding: 6px 8px 6px 0; vertical-align: top; }
+kbd { font: 600 0.8em var(--mono); padding: 1px 5px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface); }
+.notes { padding-left: 18px; color: var(--ink-2); font-size: 0.92rem; }
+.notes li + li { margin-top: 8px; }
+.store-note { color: var(--accent-ink); }
+
+@media (max-width: 1100px) {
+  .sim-layout { grid-template-columns: 1fr; justify-items: center; }
+  .sim-side { max-width: 70ch; width: 100%; }
+}
+@media (max-width: 700px) {
+  .calc { padding: 10px 10px 14px; border-radius: 18px; }
+  .keypad { grid-auto-rows: 34px; gap: 6px 4px; }
+  .keypad button { font-size: 0.74rem; }
+  .keypad .k-num { font-size: 0.95rem; }
+  .keypad .lg { font-size: 0.5rem; }
+}
+@media (hover: none) {
+  .focus-hint { display: none; }
+}

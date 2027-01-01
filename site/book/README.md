@@ -10,6 +10,7 @@ anything on a calculator.
 
 ## Using Pr1sme
 
+- [The simulator in your browser](../sim/): try Pr1sme without installing anything.
 - [Guide](GUIDE.md): the simulator, the RAM boot on a G2 (nothing written), the backup, the
   install and the way back to HP OS.
 - [The apps](APPS.md): Calc, CAS, Graph, Stats, Matrices, Solve, Sheet, Shell, custom apps, typing

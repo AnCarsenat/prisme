@@ -1,18 +1,24 @@
 # The website
 
 Source of <https://ancarsenat.github.io/prisme/>, built and deployed by
-`.github/workflows/pages.yml` on every push to `main` that touches `docs/`, `site/` or
-`README.md` (pull requests build and check it without deploying).
+`.github/workflows/pages.yml` on every push to `main` that touches `docs/`, `site/`,
+`README.md`, or the code the browser simulator is built from (pull requests build and check it
+without deploying).
 
 | Served at | From |
 |---|---|
 | `/` | `index.html`, `style.css`, `assets/` (a hand-written page: no JavaScript, no external requests) |
 | `/docs/` | `docs/**/*.md` as an [mdBook](https://rust-lang.github.io/mdBook/), with `book/` (configuration, table of contents, the docs' home page, the accent colour) |
+| `/sim/` | `sim/` (the page, its style and script) and `sim/pkg/`, the launcher and apps built to WebAssembly by [`tools/websim/build.sh`](../tools/websim/README.md) |
 
 ```
 site/build.sh                       # into target/site/public; downloads the pinned mdBook
 python3 -m http.server -d target/site/public 8000   # then open http://localhost:8000/
 ```
+
+The simulator needs the `wasm32-unknown-unknown` Rust target (`rustup target add
+wasm32-unknown-unknown`); `tools/websim/build.sh` downloads the pinned wasm-bindgen the same way
+as mdBook (or uses `$WASM_BINDGEN`).
 
 `build.sh` uses `$MDBOOK`, else `mdbook` on the PATH if it is the pinned version, else downloads
 the pinned release into `target/site/tools` and checks its SHA-256 first. Nothing is installed on

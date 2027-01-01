@@ -2,6 +2,7 @@
 # Build the website into target/site/public (site/README.md):
 #   /            the landing page (site/index.html, site/style.css, site/assets/)
 #   /docs/       docs/*.md as an mdBook
+#   /sim/        the browser simulator (site/sim/, and tools/websim built to WebAssembly)
 # then check every link inside it.
 #
 #   site/build.sh           build and check
@@ -10,6 +11,9 @@
 # mdBook: $MDBOOK, else `mdbook` on PATH if it is the pinned version, else the pinned release is
 # downloaded into target/site/tools and checked against its SHA-256 before it is run. Nothing is
 # installed on the system.
+#
+# The simulator: tools/websim/build.sh (the wasm32-unknown-unknown Rust target, and the pinned
+# wasm-bindgen, downloaded and checked the same way, or $WASM_BINDGEN).
 set -euo pipefail
 shopt -s inherit_errexit
 cd "$(dirname "$0")/.."
@@ -65,6 +69,9 @@ mkdir -p "$PUBLIC"
 cp site/index.html site/style.css "$PUBLIC/"
 cp -r site/assets "$PUBLIC/assets"
 cp -r "$OUT/stage/book" "$PUBLIC/docs"
+mkdir -p "$PUBLIC/sim"
+cp site/sim/index.html site/sim/sim.css site/sim/sim.js "$PUBLIC/sim/"
+tools/websim/build.sh "$PUBLIC/sim/pkg"
 
 python3 -I site/check_links.py "$PUBLIC" /prisme/
 echo "site built: $PUBLIC"
