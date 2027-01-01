@@ -535,11 +535,19 @@ fn builtin_shell(fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> prisme_shell:
     prisme_shell::Shell::with_fs(fs.clone()).with_procs(procs.clone())
 }
 
+/// What the browser simulator shows in place of the apps it cannot run.
+pub const IN_BROWSER: &str = "not available in the browser yet";
+
 /// Create the app for an id, on the session's filesystem and process list. The Shell is the
 /// built-in one here; [`Host::open`] makes it a real shell where the platform has one.
 pub fn open(id: AppId, fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> Box<dyn App> {
     let cas = prisme_cas::engine();
     let engine = cas.name();
+    // The browser simulator has neither Giac (C++) nor an interpreter to start
+    // (tools/websim/README.md).
+    if cfg!(target_arch = "wasm32") && matches!(id, AppId::Cas | AppId::Python) {
+        return Box::new(Placeholder(info(id), IN_BROWSER));
+    }
     match id {
         // Calc and the CAS call the programs' functions by name.
         AppId::Cas => Box::new(prisme_cas_app::CasApp::new(cas).with_programs(programs(fs, None))),
@@ -1539,55 +1547,102 @@ pub fn run_with_fs<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs
 
 /// [`run_with_fs`], giving `log` the host's log lines (exam mode and your files).
 pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs, log: &mut dyn FnMut(&str)) -> Ended {
-    let mut host =
-        Host::with_fs(System { theme, boot: p.boot_source(), files_kept: p.files_kept(), ..System::default() }, fs);
-    host.set_terminal(p.terminal());
-    let mut dirty = true;
-    let mut shown_minute = None;
-    let mut backlight = None;
-    // An event read while draining moves (below) that is not one: handled after the frame.
-    let mut pending: Option<Event> = None;
-    while p.is_open() || pending.is_some() {
+    let mut s = Session::new(p, theme, fs);
+    while p.is_open() || s.pending.is_some() {
+        if let Some(ended) = s.frame(p, log) {
+            return ended;
+        }
+        // Wake up at least every second to keep the clock current; often while a script runs,
+        // or when the app asked for an earlier tick.
+        let Some(ev) = s.pending.take().or_else(|| p.next_event(Some(s.wait_ms()))) else { continue };
+        if let Some(ended) = s.handle(p, ev, log) {
+            return ended;
+        }
+    }
+    Ended::Closed
+}
+
+/// The main loop one turn at a time: [`run_logged`] is a loop around it that waits in
+/// [`Platform::next_event`]. A backend that cannot wait there (the browser simulator, whose
+/// code must return to the page's event loop) drives it itself: [`Session::frame`], then
+/// [`Session::handle`] for each event it has, then again after [`Session::wait_ms`] or at the
+/// next event.
+pub struct Session {
+    pub host: Host,
+    dirty: bool,
+    shown_minute: Option<(u8, u8)>,
+    backlight: Option<u8>,
+    /// An event read while draining moves ([`Session::handle`]) that is not one: handled after
+    /// the frame.
+    pending: Option<Event>,
+}
+
+impl Session {
+    /// A fresh session on `fs`, with `p`'s boot source, storage and terminal.
+    pub fn new<P: Platform>(p: &P, theme: Theme, fs: prisme_fs::SharedFs) -> Self {
+        let mut host =
+            Host::with_fs(System { theme, boot: p.boot_source(), files_kept: p.files_kept(), ..System::default() }, fs);
+        host.set_terminal(p.terminal());
+        Self { host, dirty: true, shown_minute: None, backlight: None, pending: None }
+    }
+
+    /// Time passed: the backlight, the clock, the timers; the screen drawn and shown if it
+    /// changed. `Some` when a timer asked to restart.
+    pub fn frame<P: Platform>(&mut self, p: &mut P, log: &mut dyn FnMut(&str)) -> Option<Ended> {
+        let host = &mut self.host;
         // Brightness setting -> backlight, whenever it changes.
         let want = host.sys.backlight();
-        if backlight != Some(want) {
+        if self.backlight != Some(want) {
             p.set_backlight(want);
-            backlight = Some(want);
+            self.backlight = Some(want);
         }
         host.sys.clock = p.clock();
         host.sys.millis = p.millis();
         host.sys.battery = p.battery();
         if host.sys.power.due(host.sys.millis.unwrap_or(0)) {
             if let Some(r) = p.power() {
-                dirty |= host.power_reading(r);
+                self.dirty |= host.power_reading(r);
             }
         }
         if host.tick() {
-            dirty = true;
+            self.dirty = true;
         }
         for line in host.take_log() {
             log(&line);
         }
         if let Some(ended) = host.restart() {
-            return ended; // asked from a tick (a timer)
+            return Some(ended); // asked from a tick (a timer)
         }
         // Redraw when the minute changes so the clock stays right.
         let minute = host.sys.clock.map(|c| (c.hour, c.minute));
-        if minute != shown_minute {
-            dirty = true;
+        if minute != self.shown_minute {
+            self.dirty = true;
         }
-        if dirty {
+        if self.dirty {
             host.draw(p.framebuffer());
             p.present();
-            shown_minute = minute;
-            dirty = false;
+            self.shown_minute = minute;
+            self.dirty = false;
         }
-        // Wake up at least every second to keep the clock current; often while a script runs,
-        // or when the app asked for an earlier tick.
-        let Some(mut ev) = pending.take().or_else(|| p.next_event(Some(host.tick_wait()))) else { continue };
-        // A move (or a pinch step) takes the ones already waiting with it before the next
-        // frame: a finger sends about a hundred a second, and one frame each would fall
-        // further and further behind the finger, and delay every key pressed after it.
+        None
+    }
+
+    /// How long to wait for the next event before the next [`Session::frame`] (milliseconds).
+    pub fn wait_ms(&self) -> u32 {
+        self.host.tick_wait()
+    }
+
+    /// The event [`Session::handle`] read and left for after the next frame, if any.
+    pub fn take_pending(&mut self) -> Option<Event> {
+        self.pending.take()
+    }
+
+    /// Handle `ev`. A move (or a pinch step) takes the ones already waiting with it
+    /// (`p.next_event(Some(0))`) before the next frame: a finger sends about a hundred a second,
+    /// and one frame each would fall further and further behind the finger, and delay every key
+    /// pressed after it. `Some` when the user asked to restart.
+    pub fn handle<P: Platform>(&mut self, p: &mut P, mut ev: Event, log: &mut dyn FnMut(&str)) -> Option<Ended> {
+        let host = &mut self.host;
         let mut handled = 0;
         loop {
             host.sys.millis = p.millis();
@@ -1597,7 +1652,7 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
             }
             match action {
                 HostAction::None => {}
-                HostAction::Redraw => dirty = true,
+                HostAction::Redraw => self.dirty = true,
                 HostAction::ScreenOff => {
                     p.set_backlight(0);
                     let t0 = p.millis();
@@ -1606,17 +1661,17 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
                         host.sys.power.screen_off(b.saturating_sub(a));
                     }
                     p.set_backlight(host.sys.backlight());
-                    dirty = true;
+                    self.dirty = true;
                     break;
                 }
                 HostAction::Suspend => {
                     p.set_backlight(0);
-                    power_around_off(&mut host, p);
+                    power_around_off(host, p);
                     p.suspend();
                     host.sys.millis = p.millis();
-                    power_around_off(&mut host, p);
+                    power_around_off(host, p);
                     p.set_backlight(host.sys.backlight());
-                    dirty = true;
+                    self.dirty = true;
                     break;
                 }
                 HostAction::PowerOff => {
@@ -1624,18 +1679,18 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
                     // Returns only if the machine is still on: then Off (a suspend), as Shift+On.
                     if !p.power_off() {
                         log("off: the calculator is still on; Off (suspend) instead (On wakes it)");
-                        power_around_off(&mut host, p);
+                        power_around_off(host, p);
                         p.suspend();
                         host.sys.millis = p.millis();
-                        power_around_off(&mut host, p);
+                        power_around_off(host, p);
                     }
                     p.set_backlight(host.sys.backlight());
-                    dirty = true;
+                    self.dirty = true;
                     break;
                 }
-                HostAction::RestartPr1sme => return Ended::RestartPr1sme,
-                HostAction::RestartToHpOs => return Ended::RestartToHpOs,
-                HostAction::RestartToUsbLoading => return Ended::RestartToUsbLoading,
+                HostAction::RestartPr1sme => return Some(Ended::RestartPr1sme),
+                HostAction::RestartToHpOs => return Some(Ended::RestartToHpOs),
+                HostAction::RestartToUsbLoading => return Some(Ended::RestartToUsbLoading),
             }
             handled += 1;
             if !coalesces(&ev) || handled == MAX_EVENTS_PER_FRAME {
@@ -1644,14 +1699,14 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
             match p.next_event(Some(0)) {
                 Some(next) if coalesces(&next) => ev = next,
                 Some(next) => {
-                    pending = Some(next);
+                    self.pending = Some(next);
                     break;
                 }
                 None => break,
             }
         }
+        None
     }
-    Ended::Closed
 }
 
 /// A power reading just before and just after an Off: the charge it took, over the time asleep,
