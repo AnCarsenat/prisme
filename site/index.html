@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pr1sme: an open calculator OS for the HP Prime G2</title>
+  <meta name="description" content="Pr1sme is open firmware for the HP Prime G2: its own boot menu, a small Linux and a calculator environment in Rust with the Giac CAS, Graph, Stats, Sheet, Python and custom apps.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f4f2ec" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#121315" media="(prefers-color-scheme: dark)">
+  <meta property="og:title" content="Pr1sme">
+  <meta property="og:description" content="An open calculator OS and boot menu for the HP Prime G2, written in Rust.">
+  <meta property="og:image" content="https://ancarsenat.github.io/prisme/assets/screens/home.png">
+  <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap top-in">
+    <a class="brand" href="./" aria-label="Pr1sme home">
+      <img src="assets/logo.svg" width="26" height="26" alt="">
+      <span>Pr1sme</span>
+    </a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#screens">Screens</a>
+      <a href="#status">Status</a>
+      <a href="docs/">Docs</a>
+      <a class="gh" href="https://github.com/AnCarsenat/prisme">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero">
+  <div class="wrap">
+    <p class="eyebrow">Open firmware for the HP Prime G2</p>
+    <h1>A calculator OS you can read, change and run.</h1>
+    <p class="lede">
+      Pr1sme gives the HP Prime G2 its own boot menu, a small Linux, and a calculator written in
+      Rust on the Giac computer algebra system: Calc, CAS, Graph, Stats, Matrices, Solve, Sheet,
+      Python, a real shell, and apps you write yourself.
+    </p>
+    <div class="cta">
+      <a class="btn primary" href="docs/GUIDE.html">Get started</a>
+      <a class="btn" href="#try">Try the simulator</a>
+      <a class="btn ghost" href="https://github.com/AnCarsenat/prisme">View on GitHub</a>
+    </div>
+    <ul class="chips" aria-label="At a glance">
+      <li>GPL-3.0-or-later</li>
+      <li>Rust</li>
+      <li>Giac 2.1.0 CAS</li>
+      <li>MicroPython</li>
+      <li>Pre-alpha</li>
+    </ul>
+
+    <figure class="device">
+      <div class="bezel">
+        <div class="bezel-top"><span class="cam" aria-hidden="true"></span></div>
+        <picture>
+          <source srcset="assets/screens/home-dark.png" media="(prefers-color-scheme: dark)">
+          <img class="screen-lg" src="assets/screens/home.png" width="640" height="480"
+               alt="Pr1sme's home screen on the calculator: a grid of apps, CAS, Calc, Graph, Python, Shell, Editor, Files, Settings, About, Program, Matrices, Solve, Stats and Sheet">
+        </picture>
+      </div>
+      <figcaption>The Application Library, drawn by the real code at the G2's 320&times;240.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="features" class="band">
+  <div class="wrap">
+    <h2>What's inside</h2>
+    <p class="sub">Built to feel like a calculator, not a slow Linux box.</p>
+    <div class="cards">
+      <article class="card">
+        <div class="ico" aria-hidden="true">&radic;x</div>
+        <h3>The apps</h3>
+        <p>Calc in Textbook, Algebraic, RPN and RPN+; the real Giac CAS; Graph with functions,
+          polar, parametric, implicit and inequalities; Stats with fits; Matrices; Solve;
+          a Sheet with charts; Program, Editor, Files.</p>
+        <a href="docs/APPS.html">The apps &rarr;</a>
+      </article>
+      <article class="card">
+        <div class="ico" aria-hidden="true">&#9776;</div>
+        <h3>Boot menu and NAND install</h3>
+        <p>A small loader in the NAND's boot blocks starts Pr1sme, opens a menu with 3&nbsp;+&nbsp;RESET
+          or the chip's USB loading mode with 2&nbsp;+&nbsp;RESET. Installed from a computer, verified at
+          every step.</p>
+        <a href="docs/GUIDE.html#pr1sme-alone-in-the-nand-install-and-boot">Install guide &rarr;</a>
+      </article>
+      <article class="card">
+        <div class="ico" aria-hidden="true">&#8634;</div>
+        <h3>A fast way back to HP OS</h3>
+        <p>Your own read-only backup of the calculator is taken first. A restore puts HP's
+          firmware back from it over USB, writing only the blocks that differ.</p>
+        <a href="docs/GUIDE.html#back-to-hp-os-fast-restore-from-the-backup">Restore &rarr;</a>
+      </article>
+      <article class="card">
+        <div class="ico" aria-hidden="true">&#9636;</div>
+        <h3>Files that stay</h3>
+        <p>Installed in the NAND, your home folder, programs and custom apps live in a UBIFS
+          volume: they survive Off, RESET and power cuts.</p>
+        <a href="docs/GUIDE.html#using-pr1sme-from-the-nand">Storage &rarr;</a>
+      </article>
+      <article class="card">
+        <div class="ico" aria-hidden="true">&#9211;</div>
+        <h3>Off and quick wake</h3>
+        <p>Shift+On suspends to RAM and keeps everything: open apps, files, settings. On wakes it
+          in about a second. The real power-off is in Settings.</p>
+        <a href="docs/GUIDE.html#on-and-off-to-be-confirmed">On and Off &rarr;</a>
+      </article>
+      <article class="card">
+        <div class="ico" aria-hidden="true">&#10697;</div>
+        <h3>One clipboard</h3>
+        <p>Select with Shift and the arrows, then cut, copy and paste between every app with
+          Shift+Help, Shift+View and Shift+Menu.</p>
+        <a href="docs/APPS.html#cut-copy-and-paste-shifthelp-shiftview-shiftmenu">Clipboard &rarr;</a>
+      </article>
+      <article class="card">
+        <div class="ico" aria-hidden="true">Py</div>
+        <h3>Python and custom apps</h3>
+        <p>MicroPython with a <code>prisme</code> module for the CAS, variables, screen and keys;
+          Rust apps with the SDK; native programs as confined custom apps, Doom among them.</p>
+        <a href="docs/PYTHON.html">Python &rarr;</a>
+      </article>
+      <article class="card">
+        <div class="ico exam" aria-hidden="true">EXAM</div>
+        <h3>An honest exam mode</h3>
+        <p>Blocks CAS, Python, Shell, Editor and Files, hides custom apps, shows a red badge on
+          every screen and says whether the build is a clean release. It never imitates HP OS.</p>
+        <a href="docs/DECISIONS.html#adr-0014--exam-mode-and-an-honest-build-check">ADR-0014 &rarr;</a>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="screens">
+  <div class="wrap">
+    <h2>Screens</h2>
+    <p class="sub">The project's golden test images: every one is checked by the test suite, pixel for pixel.</p>
+    <div class="gallery">
+      <figure class="shot"><img src="assets/screens/calc.png" width="320" height="240" loading="lazy" alt="Calc in Textbook entry: fractions, roots and powers with their results"><figcaption>Calc, Textbook entry</figcaption></figure>
+      <figure class="shot"><img src="assets/screens/graph.png" width="320" height="240" loading="lazy" alt="Graph plotting a parabola, lines and sine waves on a grid"><figcaption>Graph</figcaption></figure>
+      <figure class="shot"><img src="assets/screens/cas.png" width="320" height="240" loading="lazy" alt="CAS history with two plots"><figcaption>CAS, with plots</figcaption></figure>
+      <figure class="shot"><img src="assets/screens/sheet-chart.png" width="320" height="240" loading="lazy" alt="Sheet showing a bar chart in the dark theme"><figcaption>Sheet chart, dark theme</figcaption></figure>
+      <figure class="shot"><img src="assets/screens/solve.png" width="320" height="240" loading="lazy" alt="Solve app with a system of equations"><figcaption>Solve, a system</figcaption></figure>
+      <figure class="shot"><img src="assets/screens/python.png" width="320" height="240" loading="lazy" alt="Program editor with a Python script that imports the prisme module"><figcaption>A Python program</figcaption></figure>
+      <figure class="shot"><img src="assets/screens/shell.png" width="320" height="240" loading="lazy" alt="Shell app with ls, cat, date and battery commands"><figcaption>Shell</figcaption></figure>
+      <figure class="shot"><img src="assets/screens/custom-app.png" width="320" height="240" loading="lazy" alt="Home screen with Doom installed as a custom app"><figcaption>Doom as a custom app</figcaption></figure>
+      <figure class="shot"><img src="assets/screens/exam.png" width="320" height="240" loading="lazy" alt="Home screen in exam mode: a red EXAM badge, blocked apps greyed out"><figcaption>Exam mode</figcaption></figure>
+    </div>
+  </div>
+</section>
+
+<section id="how" class="band">
+  <div class="wrap">
+    <h2>How it boots</h2>
+    <p class="sub">From power-on to the home screen, every stage is open source and in this repository.</p>
+    <ol class="flow">
+      <li><b>Boot ROM</b><span>The i.MX6ULL's own ROM reads the NAND's boot blocks.</span></li>
+      <li><b>Pr1sme loader</b><span>Bare-metal Rust. No key: Pr1sme. 3&nbsp;+&nbsp;RESET: the menu. 2&nbsp;+&nbsp;RESET: USB loading mode.</span></li>
+      <li><b>U-Boot</b><span>Mainline, with a G2 board; sets the panel supply, hands over the display.</span></li>
+      <li><b>Linux</b><span>A trimmed kernel with the G2's keypad, touch and display, BusyBox init starting pr1sme.</span></li>
+      <li><b>pr1sme</b><span>The Rust launcher and apps, Giac linked in, MicroPython in its own process.</span></li>
+    </ol>
+    <div class="boot-art">
+      <figure class="shot"><img src="assets/screens/boot-menu.png" width="320" height="240" loading="lazy" alt="The loader's boot menu: 1 HP OS, 2 Pr1sme, 3 USB loading mode, 4 Power off"><figcaption>The loader's boot menu</figcaption></figure>
+      <p>
+        Everything but the flashing runs without a calculator: a desktop simulator for the apps,
+        QEMU's i.MX6UL machine for the real system image, and the test suite on emulated ARM in CI.
+        <a href="docs/ARCHITECTURE.html">Architecture &rarr;</a>
+      </p>
+    </div>
+  </div>
+</section>
+
+<section id="status">
+  <div class="wrap">
+    <h2>Status</h2>
+    <p class="sub">Pre-alpha, on the project's own G2 (one unit so far). Here is exactly where it stands.</p>
+    <div class="status">
+      <div class="col ok">
+        <h3><span class="dot" aria-hidden="true"></span>Confirmed on one G2</h3>
+        <ul>
+          <li>RAM boot over USB: U-Boot, Linux, console, keypad, touch, battery voltage, MicroPython</li>
+          <li>The display</li>
+          <li>The NAND loader's start and USB loading mode</li>
+          <li>Read-only NAND backup; the HP restore proof</li>
+        </ul>
+      </div>
+      <div class="col wip">
+        <h3><span class="dot" aria-hidden="true"></span>Implemented, being tested</h3>
+        <ul>
+          <li>Pr1sme alone in the NAND, started with no key</li>
+          <li>Files kept on the NAND (UBI/UBIFS)</li>
+          <li>Off and quick wake</li>
+          <li>The boot menu (fixes in progress)</li>
+        </ul>
+      </div>
+      <div class="col todo">
+        <h3><span class="dot" aria-hidden="true"></span>Not there yet</h3>
+        <ul>
+          <li>Battery charging</li>
+          <li>A one-command installer in PrimeLink</li>
+          <li>Signed releases</li>
+        </ul>
+      </div>
+    </div>
+    <p class="warn" role="note">
+      <b>Installing Pr1sme in the NAND erases HP's firmware and HP OS's storage.</b>
+      HP OS comes back only through the restore from the backup you take first. Running both side
+      by side turned out unsafe: HP's flash layer uses nearly the whole chip.
+    </p>
+  </div>
+</section>
+
+<section id="try" class="band">
+  <div class="wrap two">
+    <div>
+      <h2>Try it in a minute</h2>
+      <p>No calculator needed. With Rust installed (and, on Linux, the X11/Wayland headers):</p>
+<pre><code>git clone https://github.com/AnCarsenat/prisme
+cd prisme
+cargo run -p prisme-sim            <span class="c"># light theme</span>
+cargo run -p prisme-sim -- --dark  <span class="c"># dark theme</span></code></pre>
+      <p class="small">Tab is Shift, Alt is Alpha, F1&ndash;F12 are the top keys, the mouse is your finger.</p>
+    </div>
+    <div>
+      <h2>Then, on a G2</h2>
+      <ol class="steps">
+        <li><a href="docs/GUIDE.html#first-test-on-a-g2-ram-boot-nothing-written">RAM boot</a>: runs from RAM, writes nothing.</li>
+        <li><a href="docs/GUIDE.html#backing-up-the-calculators-storage-phase-1-read-only">Back up</a> the whole NAND, read-only. Keep two copies.</li>
+        <li><a href="docs/GUIDE.html#back-to-hp-os-fast-restore-from-the-backup">Prove the restore</a>, with HP OS still in place.</li>
+        <li><a href="docs/GUIDE.html#pr1sme-alone-in-the-nand-install-and-boot">Install</a> the loader and Pr1sme.</li>
+      </ol>
+      <p class="small">Every writing step has a <code>--dry-run</code> that touches no USB device and asks you to type a confirmation.</p>
+    </div>
+  </div>
+</section>
+
+<section id="safety">
+  <div class="wrap">
+    <h2>Safety rules</h2>
+    <ul class="rules">
+      <li><b>Backup first.</b> Nothing is written before a full, twice-read backup exists; every write is read back and compared.</li>
+      <li><b>No fuses, ever.</b> No secure-boot lock-in. The power chip is left alone, with one owner-approved exception: the panel supply (LDO1) set to 3.3&nbsp;V.</li>
+      <li><b>A way out.</b> The loader's USB loading mode and the restore tools work whatever else is in the NAND.</li>
+      <li><b>Flashing is a human step.</b> CI only builds, tests and emulates.</li>
+    </ul>
+    <p><a href="docs/SECURITY.html">Security, safety and recovery &rarr;</a></p>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <div>
+      <p class="brand small-brand"><img src="assets/logo.svg" width="20" height="20" alt=""> Pr1sme</p>
+      <p>Free software under the <a href="https://github.com/AnCarsenat/prisme/blob/main/LICENSE">GPL-3.0-or-later</a>.</p>
+      <p>Built on the work of others: Giac/Xcas, MicroPython, U-Boot and Linux, and the imported
+        work listed with sources, revisions and licences in
+        <a href="https://github.com/AnCarsenat/prisme/blob/main/NOTICE">NOTICE</a>: zephray's HP
+        Prime G2 ports, doomgeneric and Freedoom.</p>
+    </div>
+    <div>
+      <p><a href="docs/">Documentation</a> &middot; <a href="https://github.com/AnCarsenat/prisme">Source</a> &middot; <a href="https://ko-fi.com/ancar">Support on Ko-fi</a></p>
+      <p class="disclaimer">Pr1sme is an independent project, not affiliated with, endorsed by or
+        supported by HP Inc. &ldquo;HP&rdquo; and &ldquo;HP Prime&rdquo; are trademarks of their
+        owner, used only to name the calculator Pr1sme runs on.</p>
+    </div>
+  </div>
+</footer>
+</body>
+</html>
