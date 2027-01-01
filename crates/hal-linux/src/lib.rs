@@ -603,6 +603,11 @@ mod device {
             }
         }
 
+        /// The cable in a wall charger or a charging port (the USB PHY's detection).
+        fn on_wall_charger(&self) -> bool {
+            self.battery.as_ref().is_some_and(|b| b.plugged() && b.source() == prisme_hal::UsbSource::Wall)
+        }
+
         fn now_ms(&self) -> u64 {
             self.started.elapsed().as_millis() as u64
         }
@@ -613,6 +618,13 @@ mod device {
         /// no suspend (not configured, or refused); nothing slept.
         fn sleep(&mut self) -> bool {
             let Some(state) = self.cfg.off.state() else { return false };
+            // On a wall charger: no suspend. Asleep, nothing follows the cable (the charger
+            // driver drops to a computer's 500 mA); awake with the screen off it charges at
+            // full speed, and nothing drains. The idle timer suspends once the cable is out.
+            if self.on_wall_charger() {
+                log!("off: on a wall charger: no suspend (charging at full speed), the screen off instead");
+                return false;
+            }
             // A NAND kit's long job (its inittab creates the inhibit file, tools/g2/check
             // requires it) is driven from the computer over USB: never suspend under it.
             if let Some(hold) = self.cfg.idle_inhibit.as_deref().filter(|p| p.exists()) {
@@ -786,6 +798,17 @@ mod device {
                     return false;
                 }
                 IdleCheck::Fire => {}
+            }
+            if self.cfg.off.state().is_some() && self.on_wall_charger() {
+                // Charging from a wall charger: the screen off, awake (see `sleep`); the timer
+                // starts again and suspends once the cable is out.
+                if !self.idle_blanked {
+                    log!("idle: on a wall charger: the screen off, no suspend");
+                }
+                self.idle.input(Instant::now());
+                self.write_backlight(0);
+                self.idle_blanked = true;
+                return false;
             }
             if self.cfg.off.state().is_some() {
                 log!("idle: Off (suspend)");
@@ -984,6 +1007,9 @@ mod device {
                 charging: bat.is_some_and(|b| b.charging()),
                 full: bat.is_some_and(|b| b.full() && !b.charging()),
                 charger: bat.is_some_and(|b| !b.status.is_empty()),
+                source: bat.map_or(prisme_hal::UsbSource::Unknown, |b| b.source()),
+                charge_ma: bat.and_then(|b| b.charge_ma()),
+                input_ma: bat.and_then(|b| b.input_ma()),
                 usb: crate::power::usb_present(&self.cfg.sys),
                 cpu: std::fs::read_to_string(proc.join("stat")).ok().and_then(|t| crate::power::parse_stat(&t)),
                 procs: crate::power::processes(proc),

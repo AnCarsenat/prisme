@@ -24,7 +24,7 @@ pub mod headless;
 
 pub use framebuffer::{rgb565_to_rgb888, Framebuffer};
 pub use key::Key;
-pub use power::{PowerReadout, ProcCpu};
+pub use power::{PowerReadout, ProcCpu, UsbSource};
 pub use pty::{Pty, PtyRead, PtySpawn};
 
 /// Panel width in pixels.

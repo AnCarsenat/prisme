@@ -19,8 +19,8 @@
 #      bad-block-table writes, no fastmap, no MTD block device, no command-line partitions.
 #   3. No fuse (OCOTP) writes: CONFIG_NVMEM_IMX_OCOTP is not set, and U-Boot has CONFIG_CMD_FUSE=n,
 #      CONFIG_CMD_NAND=n, no MMC/SF/MTD/UBI/DFU/fastboot/SDP/bmode, its environment in RAM only.
-#   4. No PF1550 voltage writes: no PMIC regulator or charger driver (a read-only charger status
-#      reader only), no cpufreq; U-Boot's commands that write memory or I2C devices are compiled
+#   4. No PF1550 voltage writes: no PMIC regulator or charger driver (Pr1sme's charger driver only,
+#      its charger writes pinned), no cpufreq; U-Boot's commands that write memory or I2C devices are compiled
 #      out; its board code writes LDO1 (3.3 V, on) and the charger (500 mA in and charge current,
 #      then charging on), nothing else.
 

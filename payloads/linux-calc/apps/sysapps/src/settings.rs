@@ -178,6 +178,15 @@ impl Settings {
         rows.push(Row::Info("Battery", battery));
         let source = prisme_ui::power::power_from(m);
         rows.push(Row::Info("Power from", source.into()));
+        if let Some((charger, current)) = prisme_ui::power::charger_rows(m) {
+            rows.push(Row::Info("Charger", charger));
+            if let Some(c) = current {
+                rows.push(Row::Info("Charge current", c));
+            }
+        }
+        if let Some(full) = prisme_ui::power::full_in(m) {
+            rows.push(Row::Info("Full in", full));
+        }
         let gathering = |have: u64, need: u64| match have {
             0 => String::from("not enough data yet"),
             _ => format!("not enough data yet ({} of {})", span(have), span(need)),

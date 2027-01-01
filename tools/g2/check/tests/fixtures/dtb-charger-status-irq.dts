@@ -27,10 +27,14 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 			charger@8 {
-				compatible = "pr1sme,pf1550-charger-status";
+				compatible = "pr1sme,pf1550-charger";
 				reg = <0x08>;
+				usb-phy = <&usbphy>;
 				interrupts = <4 8>;
 			};
+		};
+		usbphy: usbphy@20c9000 {
+			compatible = "fsl,imx6ul-usbphy", "fsl,imx23-usbphy";
 		};
 		keypad@20b8000 {
 			compatible = "fsl,imx6ul-kpp", "fsl,imx21-kpp";

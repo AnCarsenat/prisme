@@ -23,8 +23,9 @@ What we protect against, in priority order:
 
 The G2's PMIC (NXP PF1550) sets the board's voltages; a wrong write can damage the calculator.
 Pr1sme never writes it, with these exceptions only, each approved by the device owner and
-pinned by `tools/g2/check` (`check_uboot_pmic`: the exact registers, masks and values, one write
-helper, the chip's ID checked first; tests refuse mutated copies):
+pinned by `tools/g2/check` (`check_uboot_pmic` for U-Boot, `check_charger_patch` for Linux: the
+exact registers, masks and values, one write helper, the chip's ID checked first, the conditions;
+tests refuse mutated copies):
 
 | Field | Value | Where | Approved |
 |---|---|---|---|
@@ -32,12 +33,17 @@ helper, the chip's ID checked first; tests refuse mutated copies):
 | `VBUS_INLIM_CNFG` (0x94) bits 7..3 | 14: at most 500 mA drawn from USB (OTP: 1500 mA) | U-Boot board code, every start, behind the charge-voltage guard | 2027-01-01 |
 | `CHG_CURR_CNFG` (0x8e) bits 4..0 | 8: 500 mA fast charge, 0.25 C for the 2000 mAh cell (OTP: 100 mA) | same | 2027-01-01 |
 | `CHG_OPER` (0x89) bits 1..0 | 2, charger on (battery charged on USB), after the two above; only while `BATT_REG` (0x8f) charge voltage reads at most 4.20 V | same | 2027-01-01 |
+| `VBUS_INLIM_CNFG` (0x94) bits 7..3 | 20 (1500 mA) on a wall charger or charging port (the USB PHY's BC1.2 detection), 14 (500 mA) otherwise and at suspend | Linux, `pr1sme-pf1550-charger`, only with the charger on and the charge voltage at most 4.20 V | 2027-01-01 ("fast charging") |
+| `VBUS_LIN_DPM` (0x95) bits 2..0 | 5: input voltage regulation at 4.4 V | same | same |
+| `CHG_CURR_CNFG` (0x8e) bits 4..0 | 18 (1000 mA, the chip's highest, 0.5 C) only once the battery thermistor reads between 15 and 45 °C, else 8 (500 mA) | same | same |
+| `THM_REG_CNFG` (0x92) bits 1..0 | 2: JEITA temperature control, written before the 1000 mA | same | same |
+| `CHG_TMR` (0x8a) bits 2..0 | 5: 10 h fast-charge safety timer, written before the 1000 mA | same | same |
 
 Each is read-modify-write (other bits kept), written only if it reads otherwise, and read back.
-Still forbidden: every other PMIC register (the other rails, the charge voltage, the timers and
-end of charge, the thermistor and thermal settings, the OTP and test registers), the fuses, any PMIC driver that
-writes at probe (mainline's PF1550 MFD, regulator and charger drivers), and userspace I2C. Linux
-reads the charger only (`pr1sme-pf1550-status`, checked read-only).
+Still forbidden: every other PMIC register and field (the other rails, the charge voltage, the
+end of charge, the JEITA thresholds, the die regulation, the interrupt registers, the OTP and
+test registers), the fuses, any PMIC driver that writes at probe otherwise (mainline's PF1550
+MFD, regulator and charger drivers), and userspace I2C.
 
 ## Non-goals (explicit)
 

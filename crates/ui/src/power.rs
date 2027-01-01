@@ -27,7 +27,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use prisme_hal::PowerReadout;
+use prisme_hal::{PowerReadout, UsbSource};
 
 const MIN: u64 = 60_000;
 const HOUR: u64 = 60 * MIN;
@@ -52,6 +52,10 @@ pub const CPU_HIGH_PCT: u32 = 50;
 pub const CPU_HIGH_MS: u64 = 2 * MIN;
 /// Awake drain (thousandths of a percent an hour) that counts as high: 20 %/h.
 pub const DRAIN_HIGH_MILLI_PER_H: i64 = 20_000;
+/// The charging readings kept for the time-to-full estimate (boot time, asleep included).
+pub const CHARGE_WINDOW_MS: u64 = 30 * MIN;
+/// Charging readings needed (spanned) before there is a time-to-full estimate.
+pub const CHARGE_MIN_SPAN_MS: u64 = 10 * MIN;
 /// Processes listed in the Power tab.
 pub const TOP: usize = 3;
 /// Where the Offs are saved, on the apps' file system (outside the home folder: exam mode's
@@ -84,6 +88,18 @@ pub enum Rate {
     External,
     /// Thousandths of a percent an hour (never negative).
     Drain { milli_per_h: i64 },
+}
+
+/// The time to full while charging ([`Monitor::time_to_full`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Full {
+    /// Not enough charging readings yet: spanned, needed (milliseconds).
+    Measuring { have_ms: u64, need_ms: u64 },
+    /// The charge does not rise (the last, constant-voltage stage, or the calculator drawing
+    /// about what the charger gives).
+    Flat,
+    /// Minutes, at the recent rise.
+    Minutes(u32),
 }
 
 /// Why the top bar shows the high-power mark.
@@ -134,6 +150,14 @@ pub struct Monitor {
     pub full: bool,
     /// A charger reports its state.
     pub charger: bool,
+    /// What the cable is plugged into.
+    pub source: UsbSource,
+    /// The charge current the charger is set to, mA.
+    pub charge_ma: Option<u32>,
+    /// The most the charger draws from USB, mA.
+    pub input_ma: Option<u32>,
+    /// Readings while charging: (boot time, charge), for [`Monitor::time_to_full`].
+    charging_points: VecDeque<(u64, u32)>,
     pub cpu_pct: Option<u32>,
     pub top: Vec<Busy>,
     pub cpu_mhz: Option<u32>,
@@ -219,6 +243,18 @@ impl Monitor {
         self.charging = r.charging;
         self.full = r.full && !r.charging;
         self.charger = r.charger;
+        self.source = r.source;
+        self.charge_ma = r.charge_ma;
+        self.input_ma = r.input_ma;
+        match (r.charging, r.charge_milli) {
+            (true, Some(c)) => {
+                self.charging_points.push_back((r.boot_ms, c));
+                while self.charging_points.front().is_some_and(|p| r.boot_ms - p.0 > CHARGE_WINDOW_MS) {
+                    self.charging_points.pop_front();
+                }
+            }
+            _ => self.charging_points.clear(),
+        }
         self.cpu_mhz = r.cpu_mhz;
         self.awake_ms = awake;
         self.asleep_ms = r.asleep_ms;
@@ -279,6 +315,40 @@ impl Monitor {
         }
         let drop: i64 = self.sleeps.iter().map(|s| s.drop_milli as i64).sum();
         Rate::Drain { milli_per_h: (drop * HOUR as i64 / have as i64).max(0) }
+    }
+
+    /// While charging: the time to full at the rise of the charge over the last
+    /// [`CHARGE_WINDOW_MS`] (a least-squares line; the voltage reads high while charging and
+    /// stays flat in the charger's last, constant-voltage stage, so this is rough and errs
+    /// short).
+    pub fn time_to_full(&self) -> Option<Full> {
+        if !self.charging {
+            return None;
+        }
+        let p = &self.charging_points;
+        let span = match (p.front(), p.back()) {
+            (Some(a), Some(b)) => b.0 - a.0,
+            _ => 0,
+        };
+        if span < CHARGE_MIN_SPAN_MS || p.len() < 3 {
+            return Some(Full::Measuring { have_ms: span, need_ms: CHARGE_MIN_SPAN_MS });
+        }
+        let n = p.len() as f64;
+        let (t0, c0) = (p[0].0 as f64, p[0].1 as f64);
+        let tm = p.iter().map(|q| q.0 as f64 - t0).sum::<f64>() / n;
+        let cm = p.iter().map(|q| q.1 as f64 - c0).sum::<f64>() / n;
+        let (mut sxx, mut sxy) = (0f64, 0f64);
+        for q in p {
+            let (dt, dc) = (q.0 as f64 - t0 - tm, q.1 as f64 - c0 - cm);
+            sxx += dt * dt;
+            sxy += dt * dc;
+        }
+        let per_ms = if sxx > 0.0 { sxy / sxx } else { 0.0 };
+        let left = 100_000u32.saturating_sub(p[p.len() - 1].1) as f64;
+        if per_ms <= 0.0 {
+            return Some(Full::Flat);
+        }
+        Some(Full::Minutes((left / per_ms / MIN as f64 + 0.5) as u32))
     }
 
     /// Hours of awake use left at the current drain, if known.
@@ -361,6 +431,34 @@ fn tenths(milli: i64) -> String {
 /// "2.4 %/day" from thousandths of a percent an hour.
 pub fn per_day(milli_per_h: i64) -> String {
     format!("{} %/day", tenths(milli_per_h * 24))
+}
+
+/// On USB, for Settings > Power: what the cable is in and the most drawn from it
+/// (`wall charger, 1500 mA in`, `computer port, 500 mA in`), then the charge current.
+pub fn charger_rows(m: &Monitor) -> Option<(String, Option<String>)> {
+    if m.usb != Some(true) {
+        return None;
+    }
+    let kind = match m.source {
+        UsbSource::Wall => "wall charger",
+        UsbSource::Computer => "computer port",
+        UsbSource::Unknown => "USB",
+    };
+    let charger = match m.input_ma {
+        Some(ma) => format!("{kind}, {ma} mA in"),
+        None => kind.into(),
+    };
+    Some((charger, m.charge_ma.map(|ma| format!("{ma} mA"))))
+}
+
+/// While charging, for Settings > Power: the time to full ([`Monitor::time_to_full`]).
+pub fn full_in(m: &Monitor) -> Option<String> {
+    Some(match m.time_to_full()? {
+        Full::Minutes(min) => format!("~{} (at the recent rise)", span(min as u64 * MIN)),
+        Full::Measuring { have_ms: 0, .. } => "measuring".into(),
+        Full::Measuring { have_ms, need_ms } => format!("measuring ({} of {})", span(have_ms), span(need_ms)),
+        Full::Flat => "- (not rising: topping off, or the calculator uses it all)".into(),
+    })
 }
 
 /// "3 h 05", "12 min", "45 s".
@@ -490,6 +588,60 @@ mod tests {
         assert_eq!(power_from(&m), "USB", "no charger status: only the cable is known");
         at(&mut m, PowerReadout { usb: None, ..base });
         assert_eq!(power_from(&m), "battery (USB not sensed)");
+    }
+
+    #[test]
+    fn the_charger_rows() {
+        let mut m = Monitor::default();
+        assert_eq!(charger_rows(&m), None, "no reading");
+        let usb = |source, input, charge| PowerReadout {
+            usb: Some(true),
+            charging: true,
+            charger: true,
+            source,
+            input_ma: input,
+            charge_ma: charge,
+            ..reading(1000, 0, 50_000)
+        };
+        m.sample(usb(UsbSource::Wall, Some(1500), Some(1000)), 0);
+        assert_eq!(charger_rows(&m), Some(("wall charger, 1500 mA in".into(), Some("1000 mA".into()))));
+        assert_eq!(full_in(&m).as_deref(), Some("measuring"));
+        m.sample(usb(UsbSource::Computer, Some(500), Some(500)), 10_000);
+        assert_eq!(charger_rows(&m), Some(("computer port, 500 mA in".into(), Some("500 mA".into()))));
+        m.sample(usb(UsbSource::Unknown, None, None), 20_000);
+        assert_eq!(charger_rows(&m), Some(("USB".into(), None)));
+        m.sample(PowerReadout { usb: Some(false), ..reading(1000, 0, 50_000) }, 30_000);
+        assert_eq!((charger_rows(&m), full_in(&m)), (None, None), "on battery");
+    }
+
+    #[test]
+    fn time_to_full_from_the_rise() {
+        let mut m = Monitor::default();
+        assert_eq!(m.time_to_full(), None, "not charging");
+        let charging = |t: u64, c: u32| PowerReadout { charging: true, usb: Some(true), ..reading(t, 0, c) };
+        m.sample(charging(0, 40_000), 0);
+        assert!(matches!(m.time_to_full(), Some(Full::Measuring { have_ms: 0, .. })));
+        // 0.5 % a minute (30 %/h): after ten minutes 55 % is left, 110 minutes.
+        let mut c = 40_000;
+        for k in 1..=60u64 {
+            c += 500 / 6; // every 10 s
+            m.sample(charging(k * SAMPLE_EVERY_MS, c), k * SAMPLE_EVERY_MS);
+        }
+        match m.time_to_full() {
+            Some(Full::Minutes(min)) => assert!((105..=115).contains(&min), "{min}"),
+            other => panic!("{other:?}"),
+        }
+        // Flat: the last stage.
+        let mut f = Monitor::default();
+        for k in 0..=70u64 {
+            f.sample(charging(k * SAMPLE_EVERY_MS, 99_000), k * SAMPLE_EVERY_MS);
+        }
+        assert_eq!(f.time_to_full(), Some(Full::Flat));
+        // Unplugged: forgotten.
+        m.sample(reading(70 * SAMPLE_EVERY_MS, 0, c), 70 * SAMPLE_EVERY_MS);
+        assert_eq!(m.time_to_full(), None);
+        m.sample(charging(71 * SAMPLE_EVERY_MS, c), 71 * SAMPLE_EVERY_MS);
+        assert!(matches!(m.time_to_full(), Some(Full::Measuring { have_ms: 0, .. })), "starts again");
     }
 
     #[test]

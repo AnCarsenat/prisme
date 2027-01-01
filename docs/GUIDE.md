@@ -344,21 +344,33 @@ What to report (in the issue, with the console log):
 
 With HP OS gone nothing turned the PMIC's charger on: after a power-off it comes back in "system
 from USB, battery not charged". Pr1sme's U-Boot now turns it on at every start (RAM boot and
-NAND boot), with the approval of the calculator's owner (2027-01-01): 500 mA charge current
-(the chip's default was 100 mA, a 20-hour charge), at most 500 mA drawn from USB (what any USB
-2.0 port supplies), then the charger on: about 5 hours from empty. The charge voltage (4.20 V)
+NAND boot), with the approval of the calculator's owner (2027-01-01). The charge voltage (4.20 V)
 is never written; if the chip reads above 4.20 V, Pr1sme leaves the charger alone and says so.
 Being tested on one unit.
+
+- **On a wall charger** (a phone charger, 1 A or more; the calculator tells it from a computer by
+  the USB charger detection): 1000 mA charge current, the most this charger chip gives (half
+  the battery's 2000 mAh an hour), with the battery's temperature watched (charging slows under
+  15 °C and over 45 °C, stops under 0 °C and over 60 °C) and a 10-hour safety timer. **About
+  2.5 hours from empty to full, 1.2 h from 20 % to 80 %**; an hour is not possible with this
+  chip. Off (Shift+On) turns the screen off but does not sleep on a wall charger, so it keeps
+  charging at full speed.
+- **On a computer**: at most 500 mA from the port (what USB 2.0 allows), shared with the
+  calculator's own use: about 4-5 hours, more while busy.
 
 - **Top bar**: an arrow into the battery while charging, a plug on USB without charging (the
   charger off, a fault, too hot), `full` when the charger is done. The percentage comes from the
   cell's voltage, which reads high while charging: it settles once the cable is out.
 - **Settings > Power**, *Power from*: `USB, charging`, `USB, full`, `USB, not charging`,
-  `battery`. No drain estimate while on USB.
+  `battery`; *Charger*: `wall charger, 1500 mA in` or `computer port, 500 mA in`; *Charge
+  current*; *Full in*: from how fast the level rose in the last 30 minutes (rough: the level
+  reads high while charging and stops rising near the end). No drain estimate while on USB.
 - **Off** on USB never powers off for real (the 5 % and 3-day limits apply on battery only).
 - **Check it** (USB console): `cat /sys/class/power_supply/pf1550-battery/status` (`Charging`,
   `Full`, `Not charging`, `Discharging`), `cat /sys/class/power_supply/pf1550-usb/online`,
-  `cat /sys/bus/i2c/devices/0-0008/registers` (the charger's registers, read only), and
+  `cat /sys/class/power_supply/pf1550-usb/usb_type` (`[SDP]` a computer, `[DCP]` a wall charger),
+  `cat /sys/class/power_supply/pf1550-battery/constant_charge_current` (µA),
+  `cat /sys/bus/i2c/devices/0-0008/registers` (the charger's registers), and
   `dmesg | grep pf1550`. At the U-Boot prompt (RAM boot): the `PMIC: charger ...` lines, and
   `run pr1sme_charger`. If the battery does not charge, report these lines
   (`docs/HARDWARE.md` §1.6 has the test plan).

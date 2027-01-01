@@ -97,7 +97,7 @@ the same time; ratio = cell volts ÷ (raw × 3.3 / 4095). Put it on the kernel c
 | Backlight | PWM7 (pad CSI_VSYNC), enable GPIO2_IO21 | H | [zdts] |
 | Touch | **Goodix** on **I2C2 @ 0x14**, IRQ GPIO1_IO25 (falling edge), reset GPIO1_IO24. The DT says `goodix,gt928`, but a live unit reported product **5688** fw 0200, so the silicon is **GT5688**. Mainline `goodix.c` supports `"5688"` and `goodix,gt5688`. The newer port added an optional Ilitek at 0x26 for another variant, so **touch controllers differ between production lots**. | H (one unit), M (variants) | [zdts], [lefony], [mainline], [raymii] snippet |
 | Keyboard | **i.MX KPP** keypad controller at `0x020b8000`, 8×8 matrix with **50 keys populated**. Rows ROW1–7 and columns COL0–7 are on ENET1/ENET2 pads; the full pin list is in [zdts] `pinctrl_kpp_1`. A decoded keymap is in [lefony] `reference/keypad-matrix.csv`. **ON is not in the matrix**: it reaches the SoC's **ONOFF** pad, read through the SNVS (`SNVS_HPSR` BTN), and probably the PF1550's ONKEY pin too (zephray used the PF1550 on-key). §1.4. | H (matrix), M (ONOFF) | [zdts], [lefony] |
-| PMIC / charger | **NXP PF1550** on **I2C1 @ 0x08**, IRQ GPIO5_IO04 (SNVS_TAMPER4). It provides SW1–3, VREFDDR, LDO1–3, the charger and the on-key. **Charger op-mode resets to mode 1 (system powered from VBUS, battery NOT charged)**: an OS must write `CHG_OPER=BAT_ON`. HP OS did at every start; **Pr1sme's U-Boot does since 2027-01-01** (CHG_OPER bits 1..0 = 2, the owner's approval; §1.6). HP's OTP charge limits stay in force (never written). There is **no fuel gauge**: the battery level comes from i.MX **ADC1 ch1** (GPIO1_IO01) voltage. Mainline has `pf1550` MFD, regulator, charger and onkey drivers from 6.19 (not in 6.18; they write at probe, §1.6): Pr1sme uses its own read-only charger status reader. The chip does not auto-increment: one register per I2C read. | H | [zdts], [lefony] BATTERY-CHARGER.md, [mainline] tree |
+| PMIC / charger | **NXP PF1550** on **I2C1 @ 0x08**, IRQ GPIO5_IO04 (SNVS_TAMPER4). It provides SW1–3, VREFDDR, LDO1–3, the charger and the on-key. **Charger op-mode resets to mode 1 (system powered from VBUS, battery NOT charged)**: an OS must write `CHG_OPER=BAT_ON`. HP OS did at every start; **Pr1sme's U-Boot does since 2027-01-01** (CHG_OPER bits 1..0 = 2, the owner's approval; §1.6). The charge voltage (4.20 V) is never written; the charge current is (§1.6). There is **no fuel gauge**: the battery level comes from i.MX **ADC1 ch1** (GPIO1_IO01) voltage. Mainline has `pf1550` MFD, regulator, charger and onkey drivers from 6.19 (not in 6.18; they write at probe, §1.6): Pr1sme uses its own charger driver (a fixed table of charger writes). The chip does not auto-increment: one register per I2C read. | H | [zdts], [lefony] BATTERY-CHARGER.md, [mainline] tree |
 | USB | **USB OTG1** micro-B, used as peripheral (`dr_mode="peripheral"`). Linux exposes `g_serial` (`ttyGS0`) as the console. Host mode works only with external VBUS. | H | [zdts], [prinux], [uefi] |
 | RTC | Only the on-SoC **SNVS_LP SRTC** (PF1550 has no RTC). Whether time survives "coma"/battery removal is **unknown**. | M | i.MX6ULL RM; [lefony] SNVS notes |
 | Debug UART | U-Boot and DT use **UART1** (UART1_TX/RX pads, `ttymxc0`, 115200). **No public test-point location.** Everyone uses USB serial instead. | H (UART1), unknown (pads) | [zuboot], [zdts], [prinux] |
@@ -254,14 +254,15 @@ the 72-hour limit are what protect it until a measurement exists.
 7. If step 2 fails: the same with `standby`; then report, and use `PRISME_OFF=standby` or
    `blank` meanwhile.
 
-### 1.6 Charging (Pr1sme: U-Boot sets the charger's mode; Linux reads the charger)
+### 1.6 Charging (Pr1sme: U-Boot turns the charger on; Linux sets the charge current)
 
 **The problem.** After a PMIC power cycle the PF1550's charger is in mode 1, "charger off, linear
 on": the system runs from USB, the battery is never charged. HP OS set mode 2 at every start;
 with HP OS erased (the owner's unit, Pr1sme alone in the NAND) nothing did. **Owner's decision
 (2027-01-01): "Do all that is necessary to have good charging"**: writes to the charger block
 needed for charging are allowed; the fuses, every other PMIC rail but LDO1, and the OTP stay
-forbidden.
+forbidden. Then (same day, after a test at 100 mA that only matched the calculator's own draw):
+**"Needs fast charging. (Around 1H/2H for a full charge)"**.
 
 **Registers.** NXP PF1550 data sheet Rev. 3.0 (2 May 2018, "advance information", a public
 distributor copy: Farnell `datasheets/2645827.pdf`), tables 154-162 and 12 ("Pre-programmed OTP
@@ -277,32 +278,55 @@ writes):
 | 0x87 | CHG_SNS | 0x01 | bits 3..0 = 1 fast charge, constant current; bits 7..4 (TREG, THM, WDT sense) 0. Other states: 0 precharge, 2 CV, 3 end of charge, **4 done**, 6 timer fault, 7 thermistor suspend, 8 input invalid, 9 battery over-voltage, 10 too hot, 12 linear only | read |
 | 0x88 | BATT_SNS | 0x04 | 4: battery above the precharge threshold | read |
 | 0x89 | CHG_OPER | 0x02 | bits 1..0 = 2 charger on (reset value 1: charger off, linear on); bit 3 WDTEN 0 (charger watchdog off); bit 4 DISBATFET 0 | **bits 1..0 ← 2** |
-| 0x8a | CHG_TMR | 0x00 | FCHGTIME 0: fast-charge safety timer **disabled**; EOCTIME 0: end of charge after a 16 s debounce; TPRECHG 0: precharge timer 30 min | read |
+| 0x8a | CHG_TMR | 0x00 | FCHGTIME 0: fast-charge safety timer **disabled**; EOCTIME 0: end of charge after a 16 s debounce; TPRECHG 0: precharge timer 30 min | Linux, fast: **bits 2..0 ← 5 (10 h)** |
 | 0x8d | CHG_EOC_CNFG | 0x40 | CHG_RESTART 0: recharge 100 mV below CHGCV; IEOC 4: end of charge at **50 mA** | read |
-| 0x8e | CHG_CURR_CNFG | 0x00 | CHG_CC 0: **100 mA** fast charge (100 mA + 50 mA per step, 18 = 1 A; above reserved); PRECHGLB_THRSH 0: precharge below 2.8 V | **bits 4..0 ← 8 (500 mA)** |
+| 0x8e | CHG_CURR_CNFG | 0x00 | CHG_CC 0: **100 mA** fast charge (100 mA + 50 mA per step, 18 = 1 A; above reserved); PRECHGLB_THRSH 0: precharge below 2.8 V | U-Boot: **bits 4..0 ← 8 (500 mA)**; Linux, fast: **← 18 (1000 mA)** |
 | 0x8f | BATT_REG | 0xab | CHGCV 0x2b: **4.20 V**; VSYSMIN 2: 4.3 V | read; guard CHGCV ≤ 0x2b |
-| 0x92 | THM_REG_CNFG | 0x00 | THM_CNFG 0: the thermistor does not control the charger (no cold/hot stop; JEITA off); REGTEMP 0: die thermal regulation at 80 °C; TEMP_FB_EN 0 | read |
-| 0x94 | VBUS_INLIM_CNFG | 0xa0 | VBUS_LIN_ILIM 20: **1500 mA** input limit (table: 0-8 10-50 mA, 9 100, 10 150, 11 200, 12-19 300-1000 mA by 100, 20 1500) | **bits 7..3 ← 14 (500 mA)** |
-| 0x95 | VBUS_LIN_DPM | 0x00 | VBUS_DPM_REG 0: input DPM (charge current cut back when VBUS sags) at 3.9 V; VIN_DPM_STOP 200 mV | read |
+| 0x92 | THM_REG_CNFG | 0x00 | THM_CNFG 0: the thermistor does not control the charger (no cold/hot stop; JEITA off; its cool/warm sense, CHG_SNS bit 6, still works); REGTEMP 0: die thermal regulation at 80 °C; TEMP_FB_EN 0 | Linux, fast: **bits 1..0 ← 2 (JEITA 1)** |
+| 0x94 | VBUS_INLIM_CNFG | 0xa0 | VBUS_LIN_ILIM 20: **1500 mA** input limit (table: 0-8 10-50 mA, 9 100, 10 150, 11 200, 12-19 300-1000 mA by 100, 20 1500) | U-Boot: **bits 7..3 ← 14 (500 mA)**; Linux: 20 (1500 mA) on a wall charger, 14 otherwise |
+| 0x95 | VBUS_LIN_DPM | 0x00 | VBUS_DPM_REG 0: input DPM (charge current cut back when VBUS sags) at 3.9 V; VIN_DPM_STOP 200 mV | Linux: **bits 2..0 ← 5 (4.4 V)** |
+| 0x9a | THM_ADJ_SETTING | - | JEITA: THM_WARM/COOL (45 °C / 15 °C by default), CV_ADJ (−60 mV), CC_ADJ (25 %) | read (printed) |
 
 These are the data sheet's generic i.MX OTP values (table 12: CC 100 mA, VSYSMIN 4.3 V, CV 4.2 V,
 ILIM 1500 mA, DPM 3.9 V, fast-charge timer disabled), not values tuned for the G2: HP OS must
 have set its own at each start. The interrupt registers (0x80, 0x82, 0x84) are never read (0x80
 clears on read) nor written.
 
-**The charge current (2027-01-01).** The G2's cell is 2000 mAh, 3.7-3.8 V (Wikipedia "HP
-Prime"; replacement cells HSTNJ-BC01 2000 mAh 3.8 V). At 100 mA a full charge takes about 20 h.
-Pr1sme sets **500 mA** fast charge (0.25 C: about 4 h of constant current plus the constant-voltage
-tail, about 5 h from empty) and an input limit of **500 mA**, what every USB 2.0 port supplies (the
-OTP's 1500 mA would let the charger plus the calculator pull well over 500 mA from a computer's
-port; without charger-type detection the calculator cannot know it is on a wall charger). While
-awake the calculator's own draw comes out of the same 500 mA, so the battery gets less until
-the screen is off. Left as the chip holds them: the charge voltage (4.20 V), the end of charge
-(50 mA), the restart threshold, the timers, the thermistor mode and the 80 °C die regulation
-(which folds the current back if the PMIC heats). The thermistor not being in control is why
-the current stays at 0.25 C, well under the 0.5-1 C a Li-ion cell takes at room temperature.
-Later, with USB charger detection (BC1.2, the i.MX6ULL's USB PHY has it), a wall charger could
-allow 1000 mA in and out.
+**Fast charging (2027-01-01).** The G2's cell is 2000 mAh, 3.7-3.8 V Li-ion (Wikipedia "HP
+Prime"; replacement cells HSTNJ-BC01 2000 mAh 3.8 V, the Samsung EB-L1G6LLU 2100 mAh fits). The
+PF1550's highest charge current is **1000 mA** (CHG_CC 18; 19-31 are "reserved"): 0.5 C. A full
+charge from empty is then about **2.5 h**: about 1.6 h of constant current to ~80 %, then the
+constant-voltage stage down to 50 mA; 20→80 % about 1.2 h. **1 h is impossible with this chip**
+(it would need 2 A), and 2 h gives about 90 %. The PMIC's die regulation (80 °C, REGTEMP 0) may fold
+the current back while it dissipates (5 V − 3.7 V) × 1 A ≈ 1.3 W: a slower charge, never a hotter one.
+
+What sets it (`pr1sme-pf1550-charger`, Linux; U-Boot's 500 mA / 500 mA until it runs):
+
+- **Temperature protection first.** The data sheet's thermistor comparators (a 10 kΩ NTC on the
+  THM pin, 10 kΩ bias) report cool/warm in CHG_SNS bit 6 (THM_SNS) even with THM_CNFG 0, with
+  USB in. The first test read THM_SNS 0 at room temperature: the voltage was between the 15 °C and
+  45 °C thresholds, which a floating pin (reads below −10 °C) or a shorted one (above 60 °C) cannot
+  give, so the G2's battery thermistor is wired. 1000 mA only once THM_SNS has read 0 with USB in
+  (or JEITA is already on), and then with **JEITA 1** on (THM_CNFG 2: charging stopped under 0 °C
+  and over 60 °C, the current cut to 25 % and the voltage by 60 mV under 15 °C and over 45 °C)
+  and the **10 h fast-charge timer** (FCHGTIME 5: the OTP had none). Otherwise 500 mA (0.25 C),
+  the thermistor mode untouched.
+- **The input: the USB PHY's charger detection** (mainline `phy-mxs-usb.c`
+  `mxs_phy_charger_detect`, BC1.2 data-contact, primary and secondary detection through the
+  anatop `USB1_CHRG_DETECT` registers, run by the chipidea gadget at every cable change; the
+  type comes through the USB PHY's charger notifier): **1500 mA** in on a DCP (wall charger), CDP
+  (charging port) or ACA, **500 mA** on an SDP (a computer's port: USB 2.0 allows 500 mA) or
+  unknown; input voltage regulation at **4.4 V** (VBUS_DPM_REG 5, the data sheet's typical), so a
+  weak charger or a long cable makes the charger take less current instead of collapsing VBUS.
+  On a computer the calculator's own draw comes out of the 500 mA (about 4-5 h for a full charge,
+  more while busy).
+- **Asleep** nothing follows the cable: the driver drops to 500 mA in at suspend and decides
+  again at resume; and Pr1sme does not suspend on a wall charger (Off turns the screen off, the
+  calculator stays awake, charging at full speed; the idle timer suspends once the cable is out).
+- Not written: the charge voltage (4.20 V), the end of charge (50 mA) and restart (−100 mV), the
+  precharge, the JEITA thresholds and adjustments, the die regulation, the interrupt registers.
+  Each write is read-modify-write, only if it reads otherwise, read back; nothing at all unless
+  the charger is on with a charge voltage at most 4.20 V (U-Boot's checks, repeated).
 
 **Why not mainline's driver.** Not in Linux 6.18 (Pr1sme's kernel), and its probe writes too
 much: `pf1550-charger.c` `pf1550_reg_init` writes CHG_INT_MASK (0x82) = 0x51, BATT_REG CHGCV
@@ -325,22 +349,28 @@ DT setting leaves the charge voltage untouched.
   `run pr1sme_charger` at the prompt prints the charger's registers one by one (read only).
 - **Suspend and resume** do not power-cycle the PMIC (PMIC_STBY_REQ only, §1.5): CHG_OPER keeps
   its value; a real power-off does, and the next start goes through U-Boot again.
-- **Linux** (`board/g2/linux/patches/0004`, `pr1sme-pf1550-status`, the tree's `charger@8`,
-  `compatible = "pr1sme,pf1550-charger-status"`): reads the registers above one byte at a time
-  (`i2c_smbus_read_byte_data`), writes nothing, no interrupt. `pf1550-usb` (USB: `online`) and
-  `pf1550-battery` (Battery: `status` Charging for CHG_SNS 0-3, Full for 4, Not charging on USB
-  with the charger off or a fault, Discharging without USB; `charge_type`, `health`, `present`);
-  `/sys/bus/i2c/devices/0-0008/registers` prints the charger's registers; one `dmesg` line at
-  probe (`PF1550 charger (read only): CHG_OPER 0x.. (charger on|off), VBUS_SNS ..`).
-  `tools/g2/check` requires the driver, allows this node only (I2C1, 0x08, no other property, no
-  child) and holds the patch to reads of the listed registers (`check_charger_status_patch`).
-- **Pr1sme** (`crates/hal-linux`): charging, full and the cable from those files; the top bar's
-  arrow (charging), plug (on USB, not charging) or `full`; Settings > Power *Power from*; no drain
-  estimate on USB (the voltage reads high while charging); an Off on USB never powers off for real.
+- **Linux** (`board/g2/linux/patches/0004`, `pr1sme-pf1550-charger`, the tree's `charger@8`,
+  `compatible = "pr1sme,pf1550-charger"`, `usb-phy = <&usbphy1>`): the charge current above, from
+  a fixed table of seven writes (five fields); no interrupt. `pf1550-usb` (USB: `online`,
+  `usb_type` `Unknown SDP [DCP] CDP ACA`, `input_current_limit`) and `pf1550-battery` (Battery:
+  `status` Charging for CHG_SNS 0-3, Full for 4, Not charging on USB with the charger off or a
+  fault, Discharging without USB; `charge_type`, `health` (Overheat in a thermistor suspend,
+  Safety timer expire), `present`, `constant_charge_current`); `/sys/bus/i2c/devices/0-0008/registers`
+  prints the charger's registers; `dmesg` says each decision (`wall charger: input 1500 mA,
+  charge 1000 mA (thermistor seen: JEITA, 10 h timer)`). `tools/g2/check` requires the driver,
+  allows this node only (I2C1, 0x08, `usb-phy`, no other property, no child) and holds the patch
+  to its table, its reads and its rules (`check_charger_patch`).
+- **Pr1sme** (`crates/hal-linux`): charging, full, the cable and its type from those files; the
+  top bar's arrow (charging), plug (on USB, not charging) or `full`; Settings > Power *Power from*,
+  *Charger* (`wall charger, 1500 mA in` / `computer port, 500 mA in`), *Charge current*, *Full in*
+  (the rise of the last 30 minutes: rough, the voltage reads high while charging and stays flat at
+  the end); no drain estimate on USB; an Off on USB never powers off for real, and on a wall
+  charger it does not suspend.
 
-**Open, to test on the unit:** the charge time at 500 mA, the cell's temperature (no thermistor
-control), and whether the charger keeps mode 2 for a whole charge (WDTEN reads 0: no charger
-watchdog; the live `status` would show `Not charging` otherwise). The checks to run are in GUIDE.md
+**Open, to test on the unit:** that the USB PHY tells a wall charger from a computer on the G2
+(`usb_type`), the charge time at 1000 mA, the case's temperature during it, that JEITA does not
+suspend a battery at room temperature (it would mean the thermistor reading was luck), and that
+the charger keeps mode 2 for a whole charge (WDTEN reads 0: no charger watchdog). The checks to run are in GUIDE.md
 "Charging". QEMU models no PF1550: none of this runs in CI
 beyond the checks and the unit tests.
 

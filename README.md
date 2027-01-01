@@ -168,8 +168,10 @@ Pr1sme runs below any OS and can make a calculator unbootable. The rules it foll
 - **Never written**: the chip's fuses (no secure-boot lock-in, ever). The power chip (PMIC) is
   read-only with **two exceptions**, approved by the owner, both in U-Boot (read-modify-write,
   read back, only after checking the chip's ID): the PF1550's LDO1, the panel's supply, to
-  3.3 V; and the charger: 500 mA from USB at most, 500 mA charge current, then charging on
-  (CHG_OPER), with the charge voltage (4.20 V) never written. Linux only reads the charger.
+  3.3 V; and the charger: U-Boot turns it on (500 mA in and charge current), Linux sets the
+  charge current for the source (up to 1000 mA on a wall charger, with the battery's thermistor
+  watched), from a fixed table pinned by the check; the charge voltage (4.20 V) is never
+  written.
   Every kit is scanned by `tools/g2/check.sh`, which refuses any other fuse or PMIC write path,
   and any NAND write path a kit is not meant to have.
 - **The way out stays reachable**: the loader's USB loading mode (2 + RESET) and the restore tools
