@@ -19,6 +19,7 @@
 
 extern crate alloc;
 
+#[cfg(target_os = "linux")]
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -129,13 +130,11 @@ pub fn set_log(log: Option<fn(&str)>) {
     *LOG.lock().unwrap_or_else(|e| e.into_inner()) = log;
 }
 
+#[cfg(target_os = "linux")]
 fn log(line: &str) {
-    #[cfg(target_os = "linux")]
     if let Some(f) = *LOG.lock().unwrap_or_else(|e| e.into_inner()) {
         f(line);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = line;
 }
 
 /// Held keys are let go after a gap this long between two ticks (the app was in the
@@ -155,6 +154,7 @@ enum State {
 pub struct ExternalApp {
     app: Installed,
     state: State,
+    #[cfg(target_os = "linux")]
     parser: proto::Parser,
     palette: [u16; 256],
     frame: Option<Vec<u8>>,
@@ -163,7 +163,9 @@ pub struct ExternalApp {
     last_tick: Option<u64>,
     /// Frames shown, and the clock at the first and the last.
     frames: u64,
+    #[cfg(target_os = "linux")]
     first_ms: u64,
+    #[cfg(target_os = "linux")]
     last_ms: u64,
 }
 
@@ -172,13 +174,16 @@ impl ExternalApp {
         Self {
             app,
             state: State::Idle,
+            #[cfg(target_os = "linux")]
             parser: proto::Parser::new(),
             palette: [0; 256],
             frame: None,
             held: [false; 64],
             last_tick: None,
             frames: 0,
+            #[cfg(target_os = "linux")]
             first_ms: 0,
+            #[cfg(target_os = "linux")]
             last_ms: 0,
         }
     }
@@ -204,10 +209,12 @@ impl ExternalApp {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn tag(&self) -> String {
         format!("app {}", self.app.folder)
     }
 
+    #[cfg(target_os = "linux")]
     fn rate(&self) -> String {
         if self.frames < 2 || self.last_ms <= self.first_ms {
             return format!("{} frames", self.frames);
