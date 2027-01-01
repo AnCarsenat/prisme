@@ -117,5 +117,38 @@ or brick-risky steps come only after the pipeline that de-risks them exists.
   and offered by their autocompletion with argument hints.
   Next: more examples and a short guide.
 
+## Gated features (need an owner decision first)
+
+Each of these is blocked today by a project rule, on purpose. None is started until the owner
+decides; each entry says what is blocked, what it would take and what must stay forbidden.
+Listed 2027-01-01, after Pr1sme went alone into the NAND.
+
+1. **Battery charging** — *decided 2027-01-01, in progress.* The PF1550 charger comes back in
+   "system from USB, battery not charged" after a power cycle; HP OS switched charging on, and
+   with HP OS erased nothing did. The owner approved the charger writes needed for good
+   charging (HP's factory charge limits kept). Still forbidden: other PMIC rails (but LDO1), OTP.
+2. **CPU speed and voltage (DVFS).** The CPU runs at a fixed 396 MHz; the i.MX6ULL also runs
+   528/792 MHz (faster CAS, Python, Sheet), and slowing down when idle saves battery. Faster
+   clocks need a higher core voltage: first check, read-only, whether that is the chip's own
+   internal LDO (`VDD_ARM` in the PMU, not the PMIC) or the PF1550's SW1. Only then decide.
+3. **Pr1sme updating itself (no PC).** Today every update goes through the USB loading mode and
+   a computer; the running system cannot write its image region (blocks 77..511) by design.
+   Would take: a write window to that region from the normal kit, a second image slot or a
+   verified fallback, SHA-256 checks before switching. The loader (blocks 0..11) stays
+   PC-only.
+4. **File transfer with a computer.** The only USB function is the serial console; USB mass
+   storage is refused by the kit checks (U-Boot and Linux). Copying programs, sheets and
+   scripts needs a USB function (mass storage or MTP of the files folder only, never the raw
+   NAND) or a small protocol over the serial port; ties in with PrimeLink.
+5. **Importing HP OS files.** The backup holds HP OS's storage (programs, apps, notes), but
+   reverse-engineering HP firmware or its formats is forbidden (ADR-0003). Possible only from
+   publicly documented formats, or from files the user exports with HP's own tools.
+6. **Debug access on the calculator.** The normal kits have no `/dev/mem` and no `/dev/i2c`
+   (kit rules), which made the 2026-12-31 white-screen diagnosis go through U-Boot. A separate,
+   clearly labelled debug kit could allow read-only access; the normal kit never.
+
+Not reachable whatever the rules: a battery fuel gauge (the G2 has none), Wi-Fi (no
+hardware), anything with fuses or secure boot.
+
 **Rule:** no phase starts flashing hardware before Phase 4's recovery path is proven. Everything up
 to Phase 3 is emulator-only and safe for autonomous work.
