@@ -1,17 +1,22 @@
 # Installing Pr1sme — guide
 
-> **Status: not installable yet. Do not try to install Pr1sme on a calculator today.**
-> This guide describes how installing *will* work and the safety rules it follows
-> (ADR-0013). Steps marked **(planned)** do not exist yet. The guide is completed only with
-> steps that have been validated on the project's own calculators. Meanwhile, everything can be
-> tried in the simulator: see [Try it without a calculator](#try-it-without-a-calculator).
-> The one thing prepared for a real G2 is a **RAM-only first test** that writes nothing:
-> [First test on a G2](#first-test-on-a-g2-ram-boot-nothing-written) (works on one unit), and
-> after it a **read-only backup of the calculator's storage**, the first step towards installing:
-> [Backing up the calculator's storage](#backing-up-the-calculators-storage-phase-1-read-only)
-> (untested on hardware).
+> **Status: pre-alpha, for volunteers comfortable with opening electronics.** Everything can be
+> tried in the simulator first: [Try it without a calculator](#try-it-without-a-calculator).
+> On a real G2, in order: the **RAM-only first test**, which writes nothing
+> ([First test on a G2](#first-test-on-a-g2-ram-boot-nothing-written), works on one unit); the
+> **read-only backup** of the calculator's storage
+> ([Backing up](#backing-up-the-calculators-storage-phase-1-read-only)); the
+> [restore proof](#back-to-hp-os-fast-restore-from-the-backup); then
+> [Pr1sme alone in the NAND](#pr1sme-alone-in-the-nand-install-and-boot), which **erases HP's
+> firmware and HP OS's storage** until the restore puts them back. Each section says what has been
+> tested on hardware.
+>
+> Sections 1 to 5 below describe the PrimeLink installer planned at first (ADR-0012, ADR-0013),
+> with Pr1sme *next to* HP OS. That coexistence was found unsafe (HP's flash layer uses nearly
+> the whole NAND, [install design §10](pr1sme/install-design.md)); steps marked **(planned)** do
+> not exist.
 
-## What installing does — and doesn't
+## What installing does — and doesn't (the first plan)
 
 - **Your HP Prime stays an HP Prime.** Pr1sme is added *next to* HP OS. At power-on a menu lets
   you choose HP OS or Pr1sme. HP OS, its apps and your data are never modified.
