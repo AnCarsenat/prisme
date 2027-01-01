@@ -28,7 +28,11 @@ otherwise (read-modify-write, read back), approved by the owner on
 2027-01-01: after a PMIC power cycle the mode is 1 (system from USB,
 battery not charged), and HP OS, which set it at every start, is gone.
 Only if the charge voltage the PMIC holds (BATT_REG CHGCV) is at most
-4.20 V; the charger's settings are printed, never written.
+4.20 V, and after two more charger fields (data sheet tables 157, 161):
+VBUS_INLIM_CNFG bits 7..3 to 14 (500 mA from USB at most, OTP 1500 mA)
+and CHG_CURR_CNFG bits 4..0 to 8 (500 mA fast charge, OTP 100 mA). The
+charge voltage, timers, end of charge and thermal settings stay as the
+chip holds them.
 ---
  arch/arm/dts/Makefile                        |   1 +
  arch/arm/dts/imx6ull-hp-prime-g2-u-boot.dtsi |  11 ++
@@ -37,11 +41,11 @@ Only if the charge voltage the PMIC holds (BATT_REG CHGCV) is at most
  board/hp/mx6ull_prime/Kconfig                |  15 +++
  board/hp/mx6ull_prime/Makefile               |   3 +
  board/hp/mx6ull_prime/imximage.cfg           | 103 +++++++++++++++++++
- board/hp/mx6ull_prime/mx6ull_prime.c         | 230 ++++++++++++++++++++++
+ board/hp/mx6ull_prime/mx6ull_prime.c         | 251 ++++++++++++++++++++++
  board/hp/mx6ull_prime/mx6ull_prime.env       |  58 ++++++++
  configs/mx6ull_prime_defconfig               |  83 +++++++++++++++
  include/configs/mx6ull_prime.h               |  26 +++++
- 11 files changed, 621 insertions(+)
+ 11 files changed, 642 insertions(+)
  create mode 100644 arch/arm/dts/imx6ull-hp-prime-g2-u-boot.dtsi
  create mode 100644 arch/arm/dts/imx6ull-hp-prime-g2.dts
  create mode 100644 board/hp/mx6ull_prime/Kconfig
@@ -340,7 +344,7 @@ new file mode 100644
 index 00000000..e5a996c9
 --- /dev/null
 +++ b/board/hp/mx6ull_prime/mx6ull_prime.c
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,251 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * HP Prime G2 calculator (i.MX6ULL, 256 MiB DDR3), RAM boot only.
@@ -351,9 +355,9 @@ index 00000000..e5a996c9
 + * from the device tree; this file only sizes the DRAM and names the board.
 + *
 + * Nothing here writes the NAND or the fuses (Pr1sme safety rules). Of the
-+ * PMIC three fields only, by the owner's decisions: LDO1 to 3.3 V and on
-+ * (2026-12-31) and the charger's operating mode to charge (2027-01-01)
-+ * (pr1sme_pmic below).
++ * PMIC five fields only, by the owner's decisions: LDO1 to 3.3 V and on
++ * (2026-12-31); the charger's input limit, charge current and operating
++ * mode (2027-01-01) (pr1sme_pmic below).
 + */
 +
 +#include <i2c.h>
@@ -407,14 +411,14 @@ index 00000000..e5a996c9
 +#define PR1SME_NAND_BOOT	0x424e3150
 +
 +/*
-+ * The PF1550 PMIC, I2C1 (U-Boot bus 0) at 0x08. Pr1sme writes exactly three
++ * The PF1550 PMIC, I2C1 (U-Boot bus 0) at 0x08. Pr1sme writes exactly five
 + * fields of it, each read-modify-write (the other bits kept), read back, and
 + * only when it reads otherwise (idempotent), and only after the chip answered
 + * with the PF1550's device ID (0x7c). Registers and bits: Linux
 + * include/linux/mfd/pf1550.h, drivers/regulator/pf1550-regulator.c,
 + * drivers/power/supply/pf1550-charger.c; Zephyr drivers/charger/charger_pf1550.c.
-+ * Nothing else of the PMIC is written: no other rail, no charge voltage or
-+ * current, no OTP. Runs at every U-Boot start, RAM boot and NAND boot alike
++ * Nothing else of the PMIC is written: no other rail, no charge voltage, no
++ * OTP. Runs at every U-Boot start, RAM boot and NAND boot alike
 + * (so after every PMIC power cycle), before Linux. One console line each.
 + *
 + * 1. The panel's 3.3 V: LDO1. HP OS set it to 3.3 V; after the PMIC's own
@@ -429,13 +433,23 @@ index 00000000..e5a996c9
 + *    mode is 1, "charger off, linear on": the system runs from USB but the
 + *    battery is never charged. HP OS set mode 2 at every start; with HP OS
 + *    erased nothing did. Approved by the owner on 2027-01-01 ("Do all that is
-+ *    necessary to have good charging"). The charge voltage, charge current,
-+ *    input current limit and thermal settings stay at what the PMIC holds
-+ *    (its OTP values): they are read and printed, never written. The charger
-+ *    is turned on only if the charge voltage it holds (BATT_REG CHGCV, bits
-+ *    5..0: 3.50 V + 20 mV per step above 8) is at most 4.20 V (0x2b), the
-+ *    usual full voltage of a single Li-ion cell; above that, the mode is left
-+ *    as it is and the line says why.
++ *    necessary to have good charging"). The charger is turned on only if the
++ *    charge voltage it holds (BATT_REG CHGCV, bits 5..0: 3.50 V + 20 mV per
++ *    step above 8) is at most 4.20 V (0x2b), the usual full voltage of a
++ *    single Li-ion cell; above that, nothing of the charger is written and
++ *    the line says why. The charge voltage is never written.
++ *
++ * 3. The charge current, before the charger is turned on (same approval, the
++ *    owner's unit read on 2027-01-01: CHG_CURR_CNFG 0x00, VBUS_INLIM_CNFG
++ *    0xa0, the PF1550's generic OTP values, not tuned for the G2):
++ *    - VBUS_INLIM_CNFG (0x94) bits 7..3 (VBUS_LIN_ILIM) to 14: 500 mA drawn
++ *      from USB at most (OTP: 20, 1500 mA), what a USB 2.0 port must supply;
++ *    - CHG_CURR_CNFG (0x8e) bits 4..0 (CHG_CC) to 8: 500 mA fast charge
++ *      (OTP: 0, 100 mA: 20 hours for the G2's 2000 mAh cell; 500 mA is 0.25 C,
++ *      about 5 hours, and the input limit keeps the total at 500 mA).
++ *    Tables: NXP PF1550 data sheet (Rev. 3.0) tables 157 and 161. The
++ *    precharge, end-of-charge, timers, thermistor and thermal settings stay
++ *    as the chip holds them.
 + */
 +#define PF1550_I2C_BUS		0
 +#define PF1550_ADDR		0x08
@@ -452,14 +466,18 @@ index 00000000..e5a996c9
 +#define PF1550_BATT_REG		0x8f
 +#define PF1550_CHGCV_MASK	0x3f
 +#define PF1550_CHGCV_MAX	0x2b
++#define PF1550_CHG_CURR_CNFG	0x8e
++#define PF1550_CHG_CC_MASK	0x1f
++#define PF1550_CHG_CC_500MA	0x08
++#define PF1550_VBUS_INLIM_CNFG	0x94
++#define PF1550_VBUS_ILIM_MASK	0xf8
++#define PF1550_VBUS_ILIM_500MA	0x70
 +
 +/* Charger registers printed (read only) before the mode is set. */
 +#define PF1550_VBUS_SNS		0x86
 +#define PF1550_CHG_SNS		0x87
 +#define PF1550_BATT_SNS		0x88
-+#define PF1550_CHG_CURR_CNFG	0x8e
 +#define PF1550_THM_REG_CNFG	0x92
-+#define PF1550_VBUS_INLIM_CNFG	0x94
 +
 +/*
 + * One field of a PMIC register to `want`: 0 as found, 1 written and read
@@ -517,7 +535,7 @@ index 00000000..e5a996c9
 +	int breg = dm_i2c_reg_read(dev, PF1550_BATT_REG);
 +	int thm = dm_i2c_reg_read(dev, PF1550_THM_REG_CNFG);
 +	int inlim = dm_i2c_reg_read(dev, PF1550_VBUS_INLIM_CNFG);
-+	int oper, set;
++	int oper, set, ilim, iset, cc, cset;
 +
 +	printf("PMIC: charger VBUS_SNS 0x%02x CHG_SNS 0x%02x BATT_SNS 0x%02x CHG_CURR_CNFG 0x%02x BATT_REG 0x%02x THM_REG_CNFG 0x%02x VBUS_INLIM_CNFG 0x%02x\n",
 +	       vbus & 0xff, chg & 0xff, batt & 0xff, curr & 0xff, breg & 0xff,
@@ -527,6 +545,13 @@ index 00000000..e5a996c9
 +		       breg & 0xff);
 +		return;
 +	}
++	iset = pr1sme_pmic_set(dev, PF1550_VBUS_INLIM_CNFG, PF1550_VBUS_ILIM_MASK,
++			       PF1550_VBUS_ILIM_500MA, &ilim);
++	cset = pr1sme_pmic_set(dev, PF1550_CHG_CURR_CNFG, PF1550_CHG_CC_MASK,
++			       PF1550_CHG_CC_500MA, &cc);
++	printf("PMIC: charger input limit 500 mA %s (VBUS_INLIM_CNFG was 0x%02x), fast charge 500 mA %s (CHG_CURR_CNFG was 0x%02x)\n",
++	       iset < 0 ? "NOT set" : iset ? "set" : "already", ilim & 0xff,
++	       cset < 0 ? "NOT set" : cset ? "set" : "already", cc & 0xff);
 +	set = pr1sme_pmic_set(dev, PF1550_CHG_OPER, PF1550_CHG_OPER_MASK,
 +			      PF1550_CHG_OPER_BAT_ON, &oper);
 +	if (set < 0)
@@ -596,7 +621,7 @@ index 00000000..304b459f
 +pr1sme_console=setenv stdin serial,usbacm; setenv stdout serial,usbacm;
 +	setenv stderr serial,usbacm
 +pr1sme_banner=echo; echo "Pr1sme for the HP Prime G2: RAM boot.";
-+	echo "Nothing is written to the NAND or the fuses; of the PMIC only LDO1 (panel, 3.3 V) and the charger's mode (charge).";
++	echo "Nothing is written to the NAND or the fuses; of the PMIC only LDO1 (panel, 3.3 V) and the charger (mode, current).";
 +	echo "Power off or press RESET to leave: the NAND starts HP OS, or Pr1sme if installed."; echo
 +
 +/* Read-only diagnostics: hab_status, fuse shadows, boot mode, I2C, PMIC, keypad. */

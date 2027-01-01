@@ -2115,7 +2115,7 @@ fn uboots_only_pmic_writes_are_ldo1_and_the_charger_mode() {
         repo("tools/image/external/board/g2/uboot/0001-board-hp-add-mx6ull_prime-the-HP-Prime-G2-RAM-boot-o.patch");
     let r = check_uboot_pmic(&patch);
     assert!(r.is_ok(), "{r:#?}");
-    assert!(r.passed[0].contains("the charger's mode to charge"), "{r:#?}");
+    assert!(r.passed[0].contains("charge current to 500 mA, then its mode to charge"), "{r:#?}");
     let swap = |from: &str, to: &str| {
         assert!(patch.contains(from), "{from}");
         check_uboot_pmic(&patch.replacen(from, to, 1))
@@ -2157,6 +2157,21 @@ fn uboots_only_pmic_writes_are_ldo1_and_the_charger_mode() {
         &swap("\tpr1sme_charger_on(dev);\n", "\tpr1sme_charger_on(dev);\n+\tpr1sme_charger_on(dev);\n"),
         "called once",
     );
+    // The charge current: 500 mA in, 500 mA fast charge, never more, set before the mode.
+    refused(&swap("#define PF1550_CHG_CC_500MA\t0x08", "#define PF1550_CHG_CC_500MA\t0x12"), "CHG_CC_500MA");
+    refused(&swap("#define PF1550_VBUS_ILIM_500MA\t0x70", "#define PF1550_VBUS_ILIM_500MA\t0xa0"), "ILIM_500MA");
+    refused(&swap("#define PF1550_CHG_CC_MASK\t0x1f", "#define PF1550_CHG_CC_MASK\t0xff"), "CHG_CC_MASK");
+    refused(&swap("#define PF1550_CHG_CURR_CNFG\t0x8e", "#define PF1550_CHG_CURR_CNFG\t0x8f"), "CHG_CURR_CNFG");
+    refused(&swap("PF1550_CHG_CC_500MA, &cc);", "0x12, &cc);"), "another register, field or value");
+    refused(&swap("PF1550_VBUS_ILIM_500MA, &ilim);", "0xa0, &ilim);"), "another register, field or value");
+    let mode = "\tset = pr1sme_pmic_set(dev, PF1550_CHG_OPER, PF1550_CHG_OPER_MASK,\n+\t\t\t      PF1550_CHG_OPER_BAT_ON, &oper);\n";
+    assert!(patch.contains(mode), "the mode's write found");
+    let moved = patch.replacen(mode, "", 1).replacen(
+        "\tiset = pr1sme_pmic_set(",
+        &format!("{mode}+\tiset = pr1sme_pmic_set("),
+        1,
+    );
+    refused(&check_uboot_pmic(&moved), "turned on before its input limit and charge current");
     refused(
         &swap("\tpr1sme_pmic();\n", "\tpr1sme_pmic();\n+\tpr1sme_pmic_set(dev, 0x8f, 0x3f, 0x37, &x);\n"),
         "another register, field or value",
@@ -3182,4 +3197,19 @@ fn the_charger_status_driver_reads_and_never_writes() {
         "changes drivers/mfd/Kconfig",
     );
     refused(&check_charger_status_patch("+int x;\n"), "not added");
+}
+
+/// U-Boot's hush shell read an apostrophe in the banner's double-quoted echo as a quote and
+/// printed "syntax error" at every RAM boot (the first G2 test of the charging kit): no single
+/// quote anywhere in the board's environment.
+#[test]
+fn the_uboot_environment_has_no_single_quote() {
+    let patch =
+        repo("tools/image/external/board/g2/uboot/0001-board-hp-add-mx6ull_prime-the-HP-Prime-G2-RAM-boot-o.patch");
+    let env = patch.split("+++ b/board/hp/mx6ull_prime/mx6ull_prime.env").nth(1).expect("the env file");
+    let env = env.split("\ndiff --git").next().unwrap();
+    for l in env.lines().filter(|l| l.starts_with('+')) {
+        let code = l.split("/*").next().unwrap();
+        assert!(!code.contains('\''), "a single quote in the environment: {l}");
+    }
 }

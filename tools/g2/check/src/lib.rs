@@ -4969,8 +4969,10 @@ pub fn check_loader_layout(link: &str, menu: &str, loader_rs: &str) -> Report {
 /// of 2026-12-31 (the panel's supply); CHG_OPER (0x89, bits 1..0 = 2: charger on, linear on) (Linux
 /// `pf1550-charger.c` `PF1550_CHG_BAT_ON`, Zephyr `charger_pf1550.c` `CHG_OPER_CHG_OPER_MASK`), the
 /// owner's exception of 2027-01-01 (charging), only while BATT_REG's charge voltage (0x8f, bits
-/// 5..0) reads at most 0x2b (4.20 V).
-pub const UBOOT_PMIC_DEFINES: [&str; 15] = [
+/// 5..0) reads at most 0x2b (4.20 V); with it, the charge current: VBUS_INLIM_CNFG (0x94, bits 7..3
+/// = 14: 500 mA from USB) and CHG_CURR_CNFG (0x8e, bits 4..0 = 8: 500 mA fast charge) (NXP PF1550
+/// data sheet Rev. 3.0, tables 157 and 161).
+pub const UBOOT_PMIC_DEFINES: [&str; 21] = [
     "#define PF1550_I2C_BUS\t\t0",
     "#define PF1550_ADDR\t\t0x08",
     "#define PF1550_DEVICE_ID\t0x00",
@@ -4986,17 +4988,33 @@ pub const UBOOT_PMIC_DEFINES: [&str; 15] = [
     "#define PF1550_BATT_REG\t\t0x8f",
     "#define PF1550_CHGCV_MASK\t0x3f",
     "#define PF1550_CHGCV_MAX\t0x2b",
+    "#define PF1550_CHG_CURR_CNFG\t0x8e",
+    "#define PF1550_CHG_CC_MASK\t0x1f",
+    "#define PF1550_CHG_CC_500MA\t0x08",
+    "#define PF1550_VBUS_INLIM_CNFG\t0x94",
+    "#define PF1550_VBUS_ILIM_MASK\t0xf8",
+    "#define PF1550_VBUS_ILIM_500MA\t0x70",
 ];
 
 /// The calls of `pr1sme_pmic_set` U-Boot's board code may make, exactly these, each once: the
 /// function it sits in, the call's first line (register and mask) and its second (the value).
-pub const UBOOT_PMIC_WRITES: [(&str, &str, &str); 3] = [
+pub const UBOOT_PMIC_WRITES: [(&str, &str, &str); 5] = [
     (
         "pr1sme_panel_power",
         "vset = pr1sme_pmic_set(dev, PF1550_LDO1_VOLT, PF1550_LDO1_VSEL_MASK,",
         "PF1550_LDO1_VSEL_3V3, &volt);",
     ),
     ("pr1sme_panel_power", "cset = pr1sme_pmic_set(dev, PF1550_LDO1_CTRL, PF1550_LDO1_EN,", "PF1550_LDO1_EN, &ctrl);"),
+    (
+        "pr1sme_charger_on",
+        "iset = pr1sme_pmic_set(dev, PF1550_VBUS_INLIM_CNFG, PF1550_VBUS_ILIM_MASK,",
+        "PF1550_VBUS_ILIM_500MA, &ilim);",
+    ),
+    (
+        "pr1sme_charger_on",
+        "cset = pr1sme_pmic_set(dev, PF1550_CHG_CURR_CNFG, PF1550_CHG_CC_MASK,",
+        "PF1550_CHG_CC_500MA, &cc);",
+    ),
     (
         "pr1sme_charger_on",
         "set = pr1sme_pmic_set(dev, PF1550_CHG_OPER, PF1550_CHG_OPER_MASK,",
@@ -5026,7 +5044,8 @@ pub fn check_uboot_pmic(patch: &str) -> Report {
     let code = added_code(patch);
     let mut current = String::new();
     let mut writes = 0;
-    let mut seen = [0usize; 3];
+    let mut seen = [0usize; 5];
+    let mut at = [0usize; 5];
     let mut guard_at: Option<usize> = None;
     let mut charger_write_at: Option<usize> = None;
     let mut id_check: Option<usize> = None;
@@ -5064,7 +5083,8 @@ pub fn check_uboot_pmic(patch: &str) -> Report {
             {
                 Some(k) => {
                     seen[k] += 1;
-                    if k == 2 {
+                    at[k] = i;
+                    if k >= 2 && charger_write_at.is_none() {
                         charger_write_at = Some(i);
                     }
                 }
@@ -5102,9 +5122,12 @@ pub fn check_uboot_pmic(patch: &str) -> Report {
     }
     if !matches!((guard_at, charger_write_at), (Some(g), Some(w)) if g < w) {
         r.fail(format!(
-            "{tag}: the charger's mode written without the charge-voltage guard (`{UBOOT_CHGCV_GUARD}` then return) \
+            "{tag}: the charger written without the charge-voltage guard (`{UBOOT_CHGCV_GUARD}` then return) \
              before it"
         ));
+    }
+    if seen.iter().all(|n| *n == 1) && !(at[2] < at[4] && at[3] < at[4]) {
+        r.fail(format!("{tag}: the charger's mode turned on before its input limit and charge current are set"));
     }
     for f in ["pr1sme_panel_power(dev);", "pr1sme_charger_on(dev);"] {
         let at: Vec<&(String, usize, &str)> = callers.iter().filter(|c| c.2 == f).collect();
@@ -5119,8 +5142,8 @@ pub fn check_uboot_pmic(patch: &str) -> Report {
     }
     if r.is_ok() {
         r.ok(format!(
-            "{tag}: one PMIC write path: the PF1550's LDO1 to 3.3 V and on, the charger's mode to charge (charge \
-             voltage at most 4.20 V), nothing else"
+            "{tag}: one PMIC write path: the PF1550's LDO1 to 3.3 V and on; the charger's input limit and charge \
+             current to 500 mA, then its mode to charge (charge voltage at most 4.20 V); nothing else"
         ));
     }
     r

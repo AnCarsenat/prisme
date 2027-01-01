@@ -38,9 +38,10 @@ confirmed), and `pr1sme-display` tunes it live.
    settings); only Pr1sme's read-only charger status reader (`linux/patches/0004`,
    `pr1sme,pf1550-charger-status`: reads, never writes); no cpufreq; no userspace I2C
    (`/dev/i2c-*`); U-Boot's I2C write subcommands compiled out. U-Boot's board code writes the
-   PMIC's two owner-approved fields only: LDO1 to 3.3 V and on (2026-12-31), and the charger's
-   operating mode CHG_OPER bits 1..0 to 2, charger on (2027-01-01), only while the charge voltage
-   the chip holds is at most 4.20 V (`tools/g2/check`: `check_uboot_pmic`).
+   PMIC's owner-approved fields only: LDO1 to 3.3 V and on (2026-12-31); the charger's input
+   limit (VBUS_INLIM_CNFG bits 7..3 = 14, 500 mA), charge current (CHG_CURR_CNFG bits 4..0 = 8,
+   500 mA) and operating mode (CHG_OPER bits 1..0 = 2, charger on) (2027-01-01), only while the
+   charge voltage the chip holds is at most 4.20 V (`tools/g2/check`: `check_uboot_pmic`).
 5. **No flashing route from the host.** U-Boot has no DFU, fastboot, SDP, mass storage, bmode;
    the uuu script may only contain `SDP: boot`, `SDP: write -addr` (to RAM) and `SDP: jump`.
 6. **No reset by itself; a restart on request.** `wdog1` is enabled for `imx2_wdt`'s restart
@@ -69,7 +70,7 @@ confirmed), and `pr1sme-display` tunes it live.
 | RTC | SNVS |
 | Display (LCDIF + ILI9322, 8-bit serial RGB) | **milestone 2, a picture on one unit (2026-12-27), timing being tuned** (`pr1sme-display`): DRM `mxsfb` with the serial-RGB patch, `panel-hp-prime-g2` on a bit-banged, write-only SPI bus (`spi-gpio`), `/dev/fb0` 320×240 XRGB8888. The panel's 3.3 V (PF1550 LDO1) is set by U-Boot: Linux never writes the PMIC |
 | On key, Off | the SNVS's own: `snvs-pwrkey` (On, `KEY_POWER`; writes `SNVS_LPCR` DP_EN and `SNVS_LPSR` SPO) and `syscon-poweroff` (Off: `SNVS_LPCR` DP_EN\|TOP, which drops PMIC_ON_REQ); no PMIC driver. To be confirmed on hardware (`docs/HARDWARE.md` §1.4); `tools/g2/check` allows exactly these two nodes |
-| Charger (PF1550) | **on, being tested** (`docs/HARDWARE.md` §1.6): U-Boot sets CHG_OPER to charge at every start (HP's charge voltage, current and limits untouched); Linux reads it with `pr1sme-pf1550-status` (`pf1550-usb`: online; `pf1550-battery`: Charging, Full, Not charging, Discharging; `/sys/bus/i2c/devices/0-0008/registers`). U-Boot's `run pr1sme_charger` prints the charger's registers |
+| Charger (PF1550) | **on, being tested** (`docs/HARDWARE.md` §1.6): U-Boot sets 500 mA in, 500 mA charge current and CHG_OPER to charge at every start (the charge voltage untouched); Linux reads it with `pr1sme-pf1550-status` (`pf1550-usb`: online; `pf1550-battery`: Charging, Full, Not charging, Discharging; `/sys/bus/i2c/devices/0-0008/registers`). U-Boot's `run pr1sme_charger` prints the charger's registers |
 | Backlight (PWM7) | `pwm-backlight`, 200 Hz, enable GPIO2_IO21, 256 levels, half at boot; switched with the panel |
 | Suspend to RAM | **on, to be proven on a unit** (`docs/HARDWARE.md` §1.5): Off (Shift+On) writes `mem` (`/etc/default/pr1sme`: `PRISME_OFF=mem`); wake: the SNVS power key, the SNVS RTC alarm (hourly battery checks) |
 | LED, cpufreq | off |

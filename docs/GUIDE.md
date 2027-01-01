@@ -344,10 +344,11 @@ What to report (in the issue, with the console log):
 
 With HP OS gone nothing turned the PMIC's charger on: after a power-off it comes back in "system
 from USB, battery not charged". Pr1sme's U-Boot now turns it on at every start (RAM boot and
-NAND boot), with the approval of the calculator's owner (2027-01-01). It writes one field only,
-the charger's operating mode; the charge voltage, charge current and input limit stay what the
-chip holds (HP's factory values). If the charge voltage it reads is above 4.20 V it leaves the
-charger off and says so. Being tested on one unit.
+NAND boot), with the approval of the calculator's owner (2027-01-01): 500 mA charge current
+(the chip's default was 100 mA, a 20-hour charge), at most 500 mA drawn from USB (what any USB
+2.0 port supplies), then the charger on: about 5 hours from empty. The charge voltage (4.20 V)
+is never written; if the chip reads above 4.20 V, Pr1sme leaves the charger alone and says so.
+Being tested on one unit.
 
 - **Top bar**: an arrow into the battery while charging, a plug on USB without charging (the
   charger off, a fault, too hot), `full` when the charger is done. The percentage comes from the

@@ -263,24 +263,46 @@ with HP OS erased (the owner's unit, Pr1sme alone in the NAND) nothing did. **Ow
 needed for charging are allowed; the fuses, every other PMIC rail but LDO1, and the OTP stay
 forbidden.
 
-**Registers** (mainline Linux `include/linux/mfd/pf1550.h`, `drivers/power/supply/pf1550-charger.c`,
-Samuel Kayode's 6.19 series from Robin Gong's NXP driver, GPL-2.0; Zephyr
-`drivers/charger/charger_pf1550.c`, Apache-2.0; the datasheet was not reachable, so field
-widths come from these two drivers):
+**Registers.** NXP PF1550 data sheet Rev. 3.0 (2 May 2018, "advance information", a public
+distributor copy: Farnell `datasheets/2645827.pdf`), tables 154-162 and 12 ("Pre-programmed OTP
+configuration"), cross-checked with mainline Linux `include/linux/mfd/pf1550.h` and
+`drivers/power/supply/pf1550-charger.c` (GPL-2.0) and Zephyr `drivers/charger/charger_pf1550.c`
+(Apache-2.0). The charger registers load from OTP at a PMIC reset ("RW1S"). **Read on the
+owner's G2 on 2027-01-01** (RAM boot, USB in, after Pr1sme's `CHG_OPER` write, before the current
+writes):
 
-| Reg | Name | Fields used | Pr1sme |
-|---|---|---|---|
-| 0x86 | VBUS_SNS | bit 2 UVLO, 3 IN2SYS, 4 OVLO, **5 VBUS valid** | read |
-| 0x87 | CHG_SNS | bits 3..0: 0 precharge, 1 fast CC, 2 fast CV, 3 end of charge, **4 done**, 6 timer fault, 7 thermistor suspend, 8 input invalid, 9 battery over-voltage, 10 too hot, 12 linear only (charger off) | read |
-| 0x88 | BATT_SNS | bits 2..0: 0 no VBUS, 1 below precharge, 2 charge failed, 4 above precharge, 5 over-voltage, 6 no battery | read |
-| 0x89 | CHG_OPER | **bits 1..0**: 0 charger off, linear off; **1 charger off, linear on (reset)**; **2 charger on, linear on** | **bits 1..0 ← 2** (U-Boot) |
-| 0x8a, 0x8d | CHG_TMR, CHG_EOC_CNFG | timers, end-of-charge | read (printed) |
-| 0x8e | CHG_CURR_CNFG | bits 4..0 fast-charge current, 100 mA + 50 mA per step (max 1 A) | read (printed) |
-| 0x8f | BATT_REG | bits 5..0 CHGCV, 3.50 V + 20 mV per step above 8 (0x2b = 4.20 V); bits 7..6 VSYSMIN | read; guard ≤ 0x2b |
-| 0x92 | THM_REG_CNFG | bits 1..0 thermistor mode (0 off, 1 thermistor, 2/3 JEITA), bits 3..2 thermal regulation | read (printed) |
-| 0x94, 0x95 | VBUS_INLIM_CNFG, VBUS_LIN_DPM | input current limit (bits 7..3), VBUS DPM | read (printed) |
+| Reg | Name | Read | Decoded | Pr1sme |
+|---|---|---|---|---|
+| 0x86 | VBUS_SNS | 0x20 | bit 5 VBUS valid (USB in) | read |
+| 0x87 | CHG_SNS | 0x01 | bits 3..0 = 1 fast charge, constant current; bits 7..4 (TREG, THM, WDT sense) 0. Other states: 0 precharge, 2 CV, 3 end of charge, **4 done**, 6 timer fault, 7 thermistor suspend, 8 input invalid, 9 battery over-voltage, 10 too hot, 12 linear only | read |
+| 0x88 | BATT_SNS | 0x04 | 4: battery above the precharge threshold | read |
+| 0x89 | CHG_OPER | 0x02 | bits 1..0 = 2 charger on (reset value 1: charger off, linear on); bit 3 WDTEN 0 (charger watchdog off); bit 4 DISBATFET 0 | **bits 1..0 ← 2** |
+| 0x8a | CHG_TMR | 0x00 | FCHGTIME 0: fast-charge safety timer **disabled**; EOCTIME 0: end of charge after a 16 s debounce; TPRECHG 0: precharge timer 30 min | read |
+| 0x8d | CHG_EOC_CNFG | 0x40 | CHG_RESTART 0: recharge 100 mV below CHGCV; IEOC 4: end of charge at **50 mA** | read |
+| 0x8e | CHG_CURR_CNFG | 0x00 | CHG_CC 0: **100 mA** fast charge (100 mA + 50 mA per step, 18 = 1 A; above reserved); PRECHGLB_THRSH 0: precharge below 2.8 V | **bits 4..0 ← 8 (500 mA)** |
+| 0x8f | BATT_REG | 0xab | CHGCV 0x2b: **4.20 V**; VSYSMIN 2: 4.3 V | read; guard CHGCV ≤ 0x2b |
+| 0x92 | THM_REG_CNFG | 0x00 | THM_CNFG 0: the thermistor does not control the charger (no cold/hot stop; JEITA off); REGTEMP 0: die thermal regulation at 80 °C; TEMP_FB_EN 0 | read |
+| 0x94 | VBUS_INLIM_CNFG | 0xa0 | VBUS_LIN_ILIM 20: **1500 mA** input limit (table: 0-8 10-50 mA, 9 100, 10 150, 11 200, 12-19 300-1000 mA by 100, 20 1500) | **bits 7..3 ← 14 (500 mA)** |
+| 0x95 | VBUS_LIN_DPM | 0x00 | VBUS_DPM_REG 0: input DPM (charge current cut back when VBUS sags) at 3.9 V; VIN_DPM_STOP 200 mV | read |
 
-The interrupt registers (0x80, 0x82, 0x84) are never read (0x80 clears on read) nor written.
+These are the data sheet's generic i.MX OTP values (table 12: CC 100 mA, VSYSMIN 4.3 V, CV 4.2 V,
+ILIM 1500 mA, DPM 3.9 V, fast-charge timer disabled), not values tuned for the G2: HP OS must
+have set its own at each start. The interrupt registers (0x80, 0x82, 0x84) are never read (0x80
+clears on read) nor written.
+
+**The charge current (2027-01-01).** The G2's cell is 2000 mAh, 3.7-3.8 V (Wikipedia "HP
+Prime"; replacement cells HSTNJ-BC01 2000 mAh 3.8 V). At 100 mA a full charge takes about 20 h.
+Pr1sme sets **500 mA** fast charge (0.25 C: about 4 h of constant current plus the constant-voltage
+tail, about 5 h from empty) and an input limit of **500 mA**, what every USB 2.0 port supplies (the
+OTP's 1500 mA would let the charger plus the calculator pull well over 500 mA from a computer's
+port; without charger-type detection the calculator cannot know it is on a wall charger). While
+awake the calculator's own draw comes out of the same 500 mA, so the battery gets less until
+the screen is off. Left as the chip holds them: the charge voltage (4.20 V), the end of charge
+(50 mA), the restart threshold, the timers, the thermistor mode and the 80 °C die regulation
+(which folds the current back if the PMIC heats). The thermistor not being in control is why
+the current stays at 0.25 C, well under the 0.5-1 C a Li-ion cell takes at room temperature.
+Later, with USB charger detection (BC1.2, the i.MX6ULL's USB PHY has it), a wall charger could
+allow 1000 mA in and out.
 
 **Why not mainline's driver.** Not in Linux 6.18 (Pr1sme's kernel), and its probe writes too
 much: `pf1550-charger.c` `pf1550_reg_init` writes CHG_INT_MASK (0x82) = 0x51, BATT_REG CHGCV
@@ -295,9 +317,11 @@ DT setting leaves the charge voltage untouched.
 - **U-Boot** (`board/g2/uboot/0001-*`, `pr1sme_charger_on`, every start: RAM boot and NAND boot,
   so after every PMIC power cycle): after the PF1550's ID (0x7c), prints one line with VBUS_SNS,
   CHG_SNS, BATT_SNS, CHG_CURR_CNFG, BATT_REG, THM_REG_CNFG and VBUS_INLIM_CNFG; if BATT_REG's
-  CHGCV reads at most 0x2b (4.20 V) sets CHG_OPER bits 1..0 to 2 (read-modify-write, other bits
-  kept, only if it reads otherwise, read back): `PMIC: charger turned on (CHG_OPER was 0x..)`,
-  `PMIC: charger already on`, or why not. Nothing else of the charger is written.
+  CHGCV reads at most 0x2b (4.20 V): VBUS_INLIM_CNFG bits 7..3 to 14 (500 mA), CHG_CURR_CNFG
+  bits 4..0 to 8 (500 mA) (`PMIC: charger input limit 500 mA set (...) fast charge 500 mA set
+  (...)`), then CHG_OPER bits 1..0 to 2 (`PMIC: charger turned on (CHG_OPER was 0x..)`,
+  `PMIC: charger already on`, or why not). Each read-modify-write, other bits kept, only if it
+  reads otherwise, read back. Nothing else of the charger is written.
   `run pr1sme_charger` at the prompt prints the charger's registers one by one (read only).
 - **Suspend and resume** do not power-cycle the PMIC (PMIC_STBY_REQ only, §1.5): CHG_OPER keeps
   its value; a real power-off does, and the next start goes through U-Boot again.
@@ -314,9 +338,9 @@ DT setting leaves the charge voltage untouched.
   arrow (charging), plug (on USB, not charging) or `full`; Settings > Power *Power from*; no drain
   estimate on USB (the voltage reads high while charging); an Off on USB never powers off for real.
 
-**Open, to test on the unit:** the values HP left in OTP (charge voltage and current, thermistor
-mode), whether the charger keeps mode 2 for a whole charge (a charger watchdog would switch it
-back: the live `status` shows `Not charging` then), and the charge time. The checks to run are in GUIDE.md
+**Open, to test on the unit:** the charge time at 500 mA, the cell's temperature (no thermistor
+control), and whether the charger keeps mode 2 for a whole charge (WDTEN reads 0: no charger
+watchdog; the live `status` would show `Not charging` otherwise). The checks to run are in GUIDE.md
 "Charging". QEMU models no PF1550: none of this runs in CI
 beyond the checks and the unit tests.
 

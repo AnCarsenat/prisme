@@ -29,11 +29,13 @@ helper, the chip's ID checked first; tests refuse mutated copies):
 | Field | Value | Where | Approved |
 |---|---|---|---|
 | `LDO1_VOLT` (0x4c) bits 4..0, `LDO1_CTRL` (0x4d) bit 0 | 0x1f (3.3 V), enabled: the panel's supply | U-Boot board code, every start | 2026-12-31 |
-| `CHG_OPER` (0x89) bits 1..0 | 2, charger on (battery charged on USB); only while `BATT_REG` (0x8f) charge voltage reads at most 4.20 V | U-Boot board code, every start | 2027-01-01 |
+| `VBUS_INLIM_CNFG` (0x94) bits 7..3 | 14: at most 500 mA drawn from USB (OTP: 1500 mA) | U-Boot board code, every start, behind the charge-voltage guard | 2027-01-01 |
+| `CHG_CURR_CNFG` (0x8e) bits 4..0 | 8: 500 mA fast charge, 0.25 C for the 2000 mAh cell (OTP: 100 mA) | same | 2027-01-01 |
+| `CHG_OPER` (0x89) bits 1..0 | 2, charger on (battery charged on USB), after the two above; only while `BATT_REG` (0x8f) charge voltage reads at most 4.20 V | same | 2027-01-01 |
 
 Each is read-modify-write (other bits kept), written only if it reads otherwise, and read back.
-Still forbidden: every other PMIC register (the other rails, the charge voltage and current, the
-input limit, the thermal settings, the OTP and test registers), the fuses, any PMIC driver that
+Still forbidden: every other PMIC register (the other rails, the charge voltage, the timers and
+end of charge, the thermistor and thermal settings, the OTP and test registers), the fuses, any PMIC driver that
 writes at probe (mainline's PF1550 MFD, regulator and charger drivers), and userspace I2C. Linux
 reads the charger only (`pr1sme-pf1550-status`, checked read-only).
 
