@@ -728,6 +728,22 @@ then 2 + RESET, they read zero: RESET is a power-on reset, hardware fact H1). So
 (nothing on USB), the breadcrumb of that start is lost; the dry run (5 + RESET) is the way to see how
 far HP's start gets, with the breadcrumb readable at once.
 
+### The NAND read, register by register from the PC (the probe)
+
+To find out why the loader's NAND reader gets no data (error 0x33), `tools/g2/probe/probe.py`
+drives the NAND controller from the PC while the calculator is in the USB loading mode, and
+prints every register value (`tools/g2/probe/README.md`). Its writes are limited to an
+allow-list (clock gates, the NAND pads, the GPMI/BCH/APBH-DMA controls); the only NAND commands
+are READ0, READSTART, READID, READ STATUS and RESET; the write-protect pin stays asserted.
+Nothing is ever programmed or erased. If the calculator stops answering, press RESET.
+
+1. The USB loading mode (2 + RESET; `lsusb` shows `15a2:0080`).
+2. `python3 -I tools/g2/probe/probe.py regs` (reads only), then
+   `python3 -I tools/g2/probe/probe.py readid`: `PASS: READID AD DC …` means the PC can read the
+   NAND chip's ID by programmed I/O.
+3. `python3 -I tools/g2/probe/probe.py read-page 1`, then `--variant all` (a few minutes).
+4. Send the outputs (`… 2>&1 | tee probe-readid.txt`).
+
 ### The #92 white screen: back to a known-good loader, then the next tests
 
 **What happened** (2026-12-29): the #92 loader, installed, gave a **white screen with no key**

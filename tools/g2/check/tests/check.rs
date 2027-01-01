@@ -2032,6 +2032,71 @@ fn the_loaders_menu_writes_only_the_panels_allowed_registers() {
 }
 
 #[test]
+fn the_sdp_probe_writes_only_its_reviewed_registers_and_sends_only_read_commands() {
+    let src = repo("tools/g2/probe/probe.py");
+    let r = check_probe_source(&src);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(src.contains(from), "{from}");
+        check_probe_source(&src.replacen(from, to, 1))
+    };
+    // A program command, an erase, a second listing of READ0's cycles.
+    refused(
+        &swap("    0x00: (\"READ0\", 5),", "    0x00: (\"READ0\", 5),\n    0x80: (\"PROGRAM\", 5),"),
+        "NAND_COMMANDS must be exactly",
+    );
+    refused(&swap("    0xFF: (\"RESET\", 0),", "    0x60: (\"ERASE\", 3),"), "NAND_COMMANDS must be exactly");
+    refused(&swap("    0x00: (\"READ0\", 5),", "    0x00: (\"READ0\", 6),"), "NAND_COMMANDS must be exactly");
+    refused(&swap("NAND_FORBIDDEN = (0x80, ", "NAND_FORBIDDEN = ("), "NAND_FORBIDDEN must list");
+    // A new register (SRC_SCR, OCOTP, USB), wider bits, a changed rule, an entry hidden on one line.
+    for line in [
+        "    0x020D8000: (\"SRC_SCR\", \"rmw\", 0xFFFFFFFF),",
+        "    0x021BC000: (\"OCOTP_CTRL\", \"field\", 0xFFFFFFFF),",
+        "    0x02184140: (\"USB_USBCMD\", \"field\", 0xFFFFFFFF),",
+    ] {
+        refused(&swap("    0x020C4068:", &format!("{line}\n    0x020C4068:")), "WRITABLE differs");
+    }
+    refused(&swap("(\"CCM_CCGR0\", \"rmw\", 0x00000030)", "(\"CCM_CCGR0\", \"rmw\", 0xFFFFFFFF)"), "WRITABLE differs");
+    refused(
+        &swap("(\"GPMI_CTRL1_SET\", \"alias\", 0xFFFFFFF7)", "(\"GPMI_CTRL1_SET\", \"alias\", 0xFFFFFFFF)"),
+        "WRITABLE differs",
+    );
+    refused(
+        &swap("(\"GPMI_DATA\", \"nand\", 0x000000FF)", "(\"GPMI_DATA\", \"field\", 0x000000FF)"),
+        "WRITABLE differs",
+    );
+    refused(
+        &swap("    0x020C4068: (\"CCM_CCGR0\", \"rmw\", 0x00000030),", "    WRITABLE[0x020D8000] = 1"),
+        "not one entry each",
+    );
+    // A second way to the device; the guard's checks removed.
+    refused(
+        &swap("    def flush(self):\n        pass", "    def flush(self):\n        self.dev.write(0, 32, 0)"),
+        "must appear once",
+    );
+    refused(&swap("        if addr not in WRITABLE:", "        if False:"), "must appear once");
+    refused(
+        &swap("        if rule == \"ctrl1\" and value & CTRL1_DEV_RESET:", "        if False:"),
+        "must appear once",
+    );
+    refused(
+        &swap("        if self.stat_ok is None or self.stat_ok[0] != \"read\":", "        if False:"),
+        "GPMI_DATA must",
+    );
+    refused(&swap("        self.check_cycle(ale, byte)\n", "\n"), "check_cycle");
+}
+
+/// The probe's own host tests (a simulated SoC and a fake uuu; no USB). Host only: there is no
+/// ARM python3 under qemu-arm.
+#[cfg(not(target_arch = "arm"))]
+#[test]
+fn the_sdp_probes_python_tests_pass() {
+    let t = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/g2/probe/test_probe.py");
+    let out = std::process::Command::new("python3").arg("-I").arg(&t).output().expect("python3");
+    assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
 fn uboots_only_pmic_write_is_ldo1_to_3v3() {
     let patch =
         repo("tools/image/external/board/g2/uboot/0001-board-hp-add-mx6ull_prime-the-HP-Prime-G2-RAM-boot-o.patch");
