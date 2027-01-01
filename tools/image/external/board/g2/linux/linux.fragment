@@ -195,7 +195,8 @@ CONFIG_REGULATOR_FIXED_VOLTAGE=y
 # pf1550-usb (online, usb_type, input limit) and pf1550-battery (status: Charging, Full, Not
 # charging, Discharging; charge current), and the charge current for the source: 1500 mA in on
 # a wall charger (the USB PHY's BC1.2 detection), 1000 mA charge with the thermistor seen
-# (JEITA, 10 h timer). Five charger fields from a fixed table; U-Boot turns the charger on.
+# (JEITA, 10 h timer); "Charge to 90%" (4.10 V). Six charger fields from a fixed table; U-Boot
+# turns the charger on.
 # Mainline's PF1550 drivers stay off (above). tools/g2/check requires it and pins its writes.
 CONFIG_CHARGER_PR1SME_PF1550=y
 # SNVS real-time clock.

@@ -5191,10 +5191,13 @@ pub const PF1550_CHARGER_DEFINES: &[(&str, &str)] = &[
     ("THM_CNFG_JEITA1", "0x02"),
     ("FCHGTIME_MASK", "0x07"),
     ("FCHGTIME_10H", "0x05"),
+    ("CHGCV_4V10", "0x26"),
+    ("CHGCV_4V20", "0x2b"),
 ];
 
 /// The charger driver's write table, exactly: 500 or 1500 mA in, the 4.4 V input regulation, 500
-/// or 1000 mA charge current, JEITA control, the 10 h fast-charge timer.
+/// or 1000 mA charge current, JEITA control, the 10 h fast-charge timer, and the charge voltage
+/// 4.10 or 4.20 V (never higher: HP's is 4.20 V).
 pub const PF1550_CHARGER_WRITES: &[&str] = &[
     "[W_ILIM_500] = { PF1550_VBUS_INLIM_CNFG, VBUS_ILIM_MASK, VBUS_ILIM_500MA },",
     "[W_ILIM_1500] = { PF1550_VBUS_INLIM_CNFG, VBUS_ILIM_MASK, VBUS_ILIM_1500MA },",
@@ -5203,12 +5206,16 @@ pub const PF1550_CHARGER_WRITES: &[&str] = &[
     "[W_CC_1000] = { PF1550_CHG_CURR_CNFG, CHG_CC_MASK, CHG_CC_1000MA },",
     "[W_JEITA] = { PF1550_THM_REG_CNFG, THM_CNFG_MASK, THM_CNFG_JEITA1 },",
     "[W_TIMER_10H] = { PF1550_CHG_TMR, FCHGTIME_MASK, FCHGTIME_10H },",
+    "[W_CV_4V10] = { PF1550_BATT_REG, CHGCV_MASK, CHGCV_4V10 },",
+    "[W_CV_4V20] = { PF1550_BATT_REG, CHGCV_MASK, CHGCV_4V20 },",
 ];
 
 /// Lines of the charger driver that carry its safety rules, each required verbatim: nothing but
 /// 500 mA in unless the charger is on with a charge voltage at most 4.20 V; 1000 mA only with
 /// the thermistor seen (or JEITA already on), and then JEITA and the timer first; 1500 mA in only
-/// on a dedicated or charging port (BC1.2 DCP, CDP, ACA).
+/// on a dedicated or charging port (BC1.2 DCP, CDP, ACA); the charge voltage only between 4.10 and
+/// 4.20 V, only when it read one of them at probe, through the one writable property that takes
+/// 4100000 or 4200000 alone.
 pub const PF1550_CHARGER_RULES: &[&str] = &[
     "(oper & CHG_OPER_MASK) != CHG_OPER_BAT_ON || (breg & CHGCV_MASK) > CHGCV_MAX) {",
     "err = pr1sme_pf1550_write(p, W_ILIM_500);",
@@ -5217,6 +5224,15 @@ pub const PF1550_CHARGER_RULES: &[&str] = &[
     "return p->phy->chg_type == DCP_TYPE || p->phy->chg_type == CDP_TYPE ||",
     "p->phy->chg_type == ACA_TYPE;",
     "err = err ?: pr1sme_pf1550_write(p, wall ? W_ILIM_1500 : W_ILIM_500);",
+    "p->cv_ours = cv == CHGCV_4V20 || cv == CHGCV_4V10;",
+    "if (p->cv_ours && oper >= 0 && breg >= 0 && (oper & CHG_OPER_MASK) == CHG_OPER_BAT_ON &&",
+    "(breg & CHGCV_MASK) <= CHGCV_MAX) {",
+    "err = pr1sme_pf1550_write(p, p->cv90 ? W_CV_4V10 : W_CV_4V20);",
+    "if (psp != POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE)",
+    "if (val->intval != 4100000 && val->intval != 4200000)",
+    "if (!p->cv_ours)",
+    "p->cv90 = val->intval == 4100000;",
+    "return psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE;",
 ];
 
 /// Check the kernel patch adding `pr1sme-pf1550-charger` (its added lines): it changes only the
@@ -5266,8 +5282,6 @@ pub fn check_charger_patch(patch: &str) -> Report {
             "i2c_smbus_read_i2c_block",
             "i2c_smbus_read_word",
             "i2c_smbus_read_block",
-            "set_property",
-            "property_is_writeable",
             "_store(",
             "DEVICE_ATTR_RW",
             "DEVICE_ATTR_WO",
@@ -5326,7 +5340,7 @@ pub fn check_charger_patch(patch: &str) -> Report {
             let arg = &rest[at + "pr1sme_pf1550_write(p, ".len()..];
             let arg = arg.split(')').next().unwrap_or("");
             let ok = arg.split(['?', ':']).map(str::trim).enumerate().all(|(i, s)| {
-                (i == 0 && s == "wall")
+                (i == 0 && (s == "wall" || s == "p->cv90"))
                     || s.starts_with("W_") && s[2..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             });
             if !ok {
@@ -5397,6 +5411,23 @@ pub fn check_charger_patch(patch: &str) -> Report {
              the 10 h timer"
         ));
     }
+    for cv in ["W_CV_4V10", "W_CV_4V20"] {
+        let n = code.iter().filter(|l| l.contains(cv)).count();
+        if n != 3 {
+            r.fail(format!("{tag}: {cv} named {n} times: the enum, the table and the 90 % line only"));
+        }
+    }
+    // One writable property: the charge voltage, through pr1sme_pf1550_set_property.
+    let setters: Vec<&&str> =
+        code.iter().filter(|l| l.contains("set_property") || l.contains("property_is_writeable")).collect();
+    let allowed_setters = [
+        "static int pr1sme_pf1550_set_property(struct power_supply *psy,",
+        ".set_property = pr1sme_pf1550_set_property,",
+        ".property_is_writeable = pr1sme_pf1550_writeable,",
+    ];
+    if setters.len() != 3 || setters.iter().any(|l| !allowed_setters.contains(l)) {
+        r.fail(format!("{tag}: writable properties other than the charge voltage's: {setters:?}"));
+    }
     let ilim = code.iter().filter(|l| l.contains("W_ILIM_1500")).count();
     if ilim != 3 {
         r.fail(format!("{tag}: W_ILIM_1500 named {ilim} times: the enum, the table and the wall-charger line only"));
@@ -5404,7 +5435,8 @@ pub fn check_charger_patch(patch: &str) -> Report {
     if r.is_ok() {
         r.ok(format!(
             "{tag}: reads the PF1550's charger registers; writes only its table (500/1500 mA in, 4.4 V input \
-             regulation, 500/1000 mA charge current behind the thermistor, JEITA, 10 h timer); no interrupt"
+             regulation, 500/1000 mA charge current behind the thermistor, JEITA, 10 h timer, 4.10/4.20 V); no \
+             interrupt"
         ));
     }
     r

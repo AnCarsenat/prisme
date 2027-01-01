@@ -138,6 +138,10 @@ pub trait Platform {
     /// Backlight level, 0 (off) ..= 255.
     fn set_backlight(&mut self, level: u8);
 
+    /// "Charge to 90%": the charger stops at a lower voltage (the G2: 4.10 V instead of 4.20 V),
+    /// easier on the cell. Platforms without a charger ignore it.
+    fn set_charge_to_90(&mut self, _on: bool) {}
+
     /// Off (Shift+On, the idle timer): suspend to RAM, everything kept (apps, files, exam mode);
     /// returns after the wake-up. This is the calculator's "off" (ADR-0003). A platform that
     /// cannot suspend turns the screen off instead and returns at the next key.

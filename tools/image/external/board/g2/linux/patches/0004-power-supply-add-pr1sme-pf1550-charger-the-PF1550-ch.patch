@@ -8,27 +8,30 @@ Pr1sme on the HP Prime G2: U-Boot turns the NXP PF1550's charger on at
 every start (500 mA in, 500 mA charge current). This driver shows the
 charger as two power supplies, pf1550-usb (online, usb_type from the USB
 PHY's BC1.2 detection, input_current_limit) and pf1550-battery (status,
-charge_type, health, present, constant_charge_current), and sets the
-charge current for the source: 1500 mA in on a wall charger (DCP, CDP,
-ACA), 500 mA on a computer's port, asleep or unplugged; input voltage
-regulation at 4.4 V; 1000 mA charge current once the battery's
-thermistor has been seen between 15 and 45 C, with JEITA control and
-the 10 h fast-charge timer on, 500 mA otherwise. Every write is one
-entry of a fixed table (five fields), read-modify-write, read back;
-never the charge voltage, a voltage rail, an interrupt register or the
-OTP. No interrupt: the USB PHY's charger notifier and resume drive it.
+charge_type, health, present, constant_charge_current,
+constant_charge_voltage), and sets the charge current for the source:
+1500 mA in on a wall charger (DCP, CDP, ACA), 500 mA on a computer's
+port, asleep or unplugged; input voltage regulation at 4.4 V; 1000 mA
+charge current once the battery's thermistor has been seen between 15
+and 45 C, with JEITA control and the 10 h fast-charge timer on, 500 mA
+otherwise. "Charge to 90%": constant_charge_voltage, the only writable
+property, takes 4100000 or 4200000 (BATT_REG CHGCV 0x26 or 0x2b), and
+only if it read one of these at probe: never above HP's 4.20 V. Every
+write is one entry of a fixed table (six fields), read-modify-write,
+read back; never a voltage rail, an interrupt register or the OTP. No
+interrupt: the USB PHY's charger notifier and resume drive it.
 ---
- drivers/power/supply/Kconfig                 |  15 +
+ drivers/power/supply/Kconfig                 |  16 +
  drivers/power/supply/Makefile                |   1 +
- drivers/power/supply/pr1sme-pf1550-charger.c | 612 +++++++++++++++++++
- 3 files changed, 628 insertions(+)
+ drivers/power/supply/pr1sme-pf1550-charger.c | 680 +++++++++++++++++++
+ 3 files changed, 697 insertions(+)
  create mode 100644 drivers/power/supply/pr1sme-pf1550-charger.c
 
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
-index dca4be2..d6abb69 100644
+index dca4be2..1a500ef 100644
 --- a/drivers/power/supply/Kconfig
 +++ b/drivers/power/supply/Kconfig
-@@ -518,6 +518,21 @@ config CHARGER_MAX8903
+@@ -518,6 +518,22 @@ config CHARGER_MAX8903
  	  pins based on the status of charger connections with interrupt
  	  handlers.
  
@@ -42,8 +45,9 @@ index dca4be2..d6abb69 100644
 +	  charge current: 500 mA from a computer's port, up to 1 A charge
 +	  current from a wall charger (USB BC1.2 detection by the USB PHY)
 +	  once the battery's thermistor is seen, with JEITA temperature
-+	  control and the fast-charge safety timer. It writes only five
-+	  charger fields, from a fixed table; never the charge voltage, a
++	  control and the fast-charge safety timer, and "Charge to 90%"
++	  (the charge voltage 4.10 V instead of 4.20 V, never higher). It
++	  writes only six charger fields, from a fixed table; never a
 +	  voltage rail or the OTP. The boot loader turns the charger on.
 +	  Not the mainline PF1550 drivers (MFD_PF1550, CHARGER_PF1550).
 +
@@ -64,10 +68,10 @@ index 99a820d..f51424e 100644
  obj-$(CONFIG_CHARGER_LP8727)	+= lp8727_charger.o
 diff --git a/drivers/power/supply/pr1sme-pf1550-charger.c b/drivers/power/supply/pr1sme-pf1550-charger.c
 new file mode 100644
-index 0000000..03745f0
+index 0000000..d500f3a
 --- /dev/null
 +++ b/drivers/power/supply/pr1sme-pf1550-charger.c
-@@ -0,0 +1,612 @@
+@@ -0,0 +1,680 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * NXP PF1550 charger: status and charge current, for Pr1sme on the HP Prime G2.
@@ -97,8 +101,15 @@ index 0000000..03745f0
 + *    charging stopped under 0 C and over 60 C, reduced under 15 C and over
 + *    45 C) and the fast-charge safety timer at 10 h (CHG_TMR bits 2..0 =
 + *    5); otherwise 500 mA;
++ *  - the charge voltage (BATT_REG bits 5..0, CHGCV), only down: 4.20 V
++ *    (0x2b, HP's value), or 4.10 V (0x26) while "Charge to 90%" is on
++ *    (constant_charge_voltage, the only writable property: 4100000 or
++ *    4200000), and only if it read one of these two at probe;
 + *  - nothing at all unless the charger is on and its charge voltage reads
 + *    at most 4.20 V (BATT_REG CHGCV <= 0x2b), the boot loader's own checks.
++ *
++ * The end-of-charge current stays at the chip's 50 mA (CHG_EOC_CNFG IEOC 4):
++ * the data sheet's highest (table 156: 5, 10, 20, 30, 50 mA; 5-7 reserved).
 + *
 + * Every write is one entry of pr1sme_pf1550_writes[] (register, field,
 + * value), read-modify-write, read back; nothing else of the PMIC is written:
@@ -113,6 +124,7 @@ index 0000000..03745f0
 +#include <linux/bits.h>
 +#include <linux/delay.h>
 +#include <linux/i2c.h>
++#include <linux/minmax.h>
 +#include <linux/module.h>
 +#include <linux/mod_devicetable.h>
 +#include <linux/mutex.h>
@@ -160,6 +172,8 @@ index 0000000..03745f0
 +#define THM_CNFG_JEITA1		0x02
 +#define FCHGTIME_MASK		0x07
 +#define FCHGTIME_10H		0x05
++#define CHGCV_4V10		0x26
++#define CHGCV_4V20		0x2b
 +
 +/* CHG_SNS states (pf1550.h). */
 +#define PF1550_CHG_PRECHARGE		0
@@ -199,6 +213,8 @@ index 0000000..03745f0
 +	W_CC_1000,
 +	W_JEITA,
 +	W_TIMER_10H,
++	W_CV_4V10,
++	W_CV_4V20,
 +};
 +
 +struct pr1sme_pf1550_write {
@@ -215,6 +231,8 @@ index 0000000..03745f0
 +	[W_CC_1000] = { PF1550_CHG_CURR_CNFG, CHG_CC_MASK, CHG_CC_1000MA },
 +	[W_JEITA] = { PF1550_THM_REG_CNFG, THM_CNFG_MASK, THM_CNFG_JEITA1 },
 +	[W_TIMER_10H] = { PF1550_CHG_TMR, FCHGTIME_MASK, FCHGTIME_10H },
++	[W_CV_4V10] = { PF1550_BATT_REG, CHGCV_MASK, CHGCV_4V10 },
++	[W_CV_4V20] = { PF1550_BATT_REG, CHGCV_MASK, CHGCV_4V20 },
 +};
 +
 +/* VBUS_LIN_ILIM codes in mA (data sheet table 161). */
@@ -232,6 +250,8 @@ index 0000000..03745f0
 +	struct work_struct work;
 +	struct mutex lock;	/* the charge current decision */
 +	bool suspended;
++	bool cv_ours;		/* CHGCV read 4.20 or 4.10 V at probe: ours to set */
++	bool cv90;		/* "Charge to 90%": 4.10 V */
 +	int fast;		/* -1 not decided yet, 0 500 mA, 1 1000 mA */
 +	int wall;		/* -1 not decided yet */
 +};
@@ -281,6 +301,13 @@ index 0000000..03745f0
 +	vbus = pr1sme_pf1550_read(p, PF1550_VBUS_SNS);
 +	oper = pr1sme_pf1550_read(p, PF1550_CHG_OPER);
 +	breg = pr1sme_pf1550_read(p, PF1550_BATT_REG);
++	if (p->cv_ours && oper >= 0 && breg >= 0 && (oper & CHG_OPER_MASK) == CHG_OPER_BAT_ON &&
++	    (breg & CHGCV_MASK) <= CHGCV_MAX) {
++		err = pr1sme_pf1550_write(p, p->cv90 ? W_CV_4V10 : W_CV_4V20);
++		if (err)
++			dev_err(&p->client->dev, "charge voltage not set: %d\n", err);
++		breg = pr1sme_pf1550_read(p, PF1550_BATT_REG);
++	}
 +	if (p->suspended || vbus < 0 || !(vbus & VBUS_VALID) || oper < 0 || breg < 0 ||
 +	    (oper & CHG_OPER_MASK) != CHG_OPER_BAT_ON || (breg & CHGCV_MASK) > CHGCV_MAX) {
 +		/* No USB, the charger off, or asleep: back to 500 mA in. */
@@ -484,6 +511,16 @@ index 0000000..03745f0
 +			return -ENODATA;
 +		val->intval = pr1sme_pf1550_ilim_ma[v] * 1000;
 +		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
++		v = pr1sme_pf1550_read(p, PF1550_BATT_REG);
++		if (v < 0)
++			return v;
++		v &= CHGCV_MASK;
++		val->intval = 3500000 + 20000 * (clamp(v, 8, 55) - 8);
++		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
++		val->intval = 4200000;
++		return 0;
 +	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
 +		v = pr1sme_pf1550_read(p, PF1550_CHG_CURR_CNFG);
 +		if (v < 0)
@@ -513,6 +550,31 @@ index 0000000..03745f0
 +	}
 +}
 +
++/* "Charge to 90%": the only writable property, two values. */
++static int pr1sme_pf1550_set_property(struct power_supply *psy,
++				      enum power_supply_property psp,
++				      const union power_supply_propval *val)
++{
++	struct pr1sme_pf1550 *p = power_supply_get_drvdata(psy);
++
++	if (psp != POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE)
++		return -EINVAL;
++	if (val->intval != 4100000 && val->intval != 4200000)
++		return -EINVAL;
++	if (!p->cv_ours)
++		return -EPERM;
++	mutex_lock(&p->lock);
++	p->cv90 = val->intval == 4100000;
++	mutex_unlock(&p->lock);
++	pr1sme_pf1550_apply(p);
++	return 0;
++}
++
++static int pr1sme_pf1550_writeable(struct power_supply *psy, enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE;
++}
++
 +static const enum power_supply_property pr1sme_pf1550_usb_props[] = {
 +	POWER_SUPPLY_PROP_ONLINE,
 +	POWER_SUPPLY_PROP_USB_TYPE,
@@ -527,6 +589,8 @@ index 0000000..03745f0
 +	POWER_SUPPLY_PROP_HEALTH,
 +	POWER_SUPPLY_PROP_PRESENT,
 +	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
 +	POWER_SUPPLY_PROP_MODEL_NAME,
 +	POWER_SUPPLY_PROP_MANUFACTURER,
 +};
@@ -548,6 +612,8 @@ index 0000000..03745f0
 +	.properties = pr1sme_pf1550_battery_props,
 +	.num_properties = ARRAY_SIZE(pr1sme_pf1550_battery_props),
 +	.get_property = pr1sme_pf1550_get_property,
++	.set_property = pr1sme_pf1550_set_property,
++	.property_is_writeable = pr1sme_pf1550_writeable,
 +};
 +
 +static ssize_t registers_show(struct device *dev, struct device_attribute *attr,
@@ -588,7 +654,7 @@ index 0000000..03745f0
 +	struct device *dev = &client->dev;
 +	struct power_supply_config cfg = {};
 +	struct pr1sme_pf1550 *p;
-+	int id, ret;
++	int id, cv, ret;
 +
 +	p = devm_kzalloc(dev, sizeof(*p), GFP_KERNEL);
 +	if (!p)
@@ -606,6 +672,12 @@ index 0000000..03745f0
 +	if (id != PF1550_ID)
 +		return dev_err_probe(dev, -ENODEV, "device ID 0x%02x, not the PF1550's 0x%02x\n",
 +				     id, PF1550_ID);
++
++	/* Only the two values this driver writes may be changed back and forth. */
++	cv = pr1sme_pf1550_read(p, PF1550_BATT_REG);
++	if (cv >= 0)
++		cv &= CHGCV_MASK;
++	p->cv_ours = cv == CHGCV_4V20 || cv == CHGCV_4V10;
 +
 +	p->phy = devm_usb_get_phy_by_phandle(dev, "usb-phy", 0);
 +	if (IS_ERR(p->phy))

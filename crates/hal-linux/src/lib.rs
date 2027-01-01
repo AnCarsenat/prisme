@@ -935,6 +935,15 @@ mod device {
             self.write_backlight(level);
         }
 
+        fn set_charge_to_90(&mut self, on: bool) {
+            let Some(b) = &self.battery else { return };
+            match b.set_charge_to_90(on) {
+                Ok(true) => log!("charger: charge to {}", if on { "90 % (4.10 V)" } else { "full (4.20 V)" }),
+                Ok(false) => {}
+                Err(e) => log!("charger: charge voltage not set: {e}"),
+            }
+        }
+
         fn boot_source(&self) -> BootSource {
             self.cfg.boot
         }

@@ -38,10 +38,11 @@ tests refuse mutated copies):
 | `CHG_CURR_CNFG` (0x8e) bits 4..0 | 18 (1000 mA, the chip's highest, 0.5 C) only once the battery thermistor reads between 15 and 45 °C, else 8 (500 mA) | same | same |
 | `THM_REG_CNFG` (0x92) bits 1..0 | 2: JEITA temperature control, written before the 1000 mA | same | same |
 | `CHG_TMR` (0x8a) bits 2..0 | 5: 10 h fast-charge safety timer, written before the 1000 mA | same | same |
+| `BATT_REG` (0x8f) bits 5..0 (CHGCV) | 0x26 (4.10 V, "Charge to 90%") or 0x2b (4.20 V, HP's), never higher; only if it read one of these two at probe | same | 2027-01-01 ("Charge to 90%") |
 
 Each is read-modify-write (other bits kept), written only if it reads otherwise, and read back.
-Still forbidden: every other PMIC register and field (the other rails, the charge voltage, the
-end of charge, the JEITA thresholds, the die regulation, the interrupt registers, the OTP and
+Still forbidden: every other PMIC register and field (the other rails, a charge voltage above
+4.20 V or other than 4.10/4.20 V, the end of charge, the JEITA thresholds, the die regulation, the interrupt registers, the OTP and
 test registers), the fuses, any PMIC driver that writes at probe otherwise (mainline's PF1550
 MFD, regulator and charger drivers), and userspace I2C.
 

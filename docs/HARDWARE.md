@@ -279,9 +279,9 @@ writes):
 | 0x88 | BATT_SNS | 0x04 | 4: battery above the precharge threshold | read |
 | 0x89 | CHG_OPER | 0x02 | bits 1..0 = 2 charger on (reset value 1: charger off, linear on); bit 3 WDTEN 0 (charger watchdog off); bit 4 DISBATFET 0 | **bits 1..0 ← 2** |
 | 0x8a | CHG_TMR | 0x00 | FCHGTIME 0: fast-charge safety timer **disabled**; EOCTIME 0: end of charge after a 16 s debounce; TPRECHG 0: precharge timer 30 min | Linux, fast: **bits 2..0 ← 5 (10 h)** |
-| 0x8d | CHG_EOC_CNFG | 0x40 | CHG_RESTART 0: recharge 100 mV below CHGCV; IEOC 4: end of charge at **50 mA** | read |
+| 0x8d | CHG_EOC_CNFG | 0x40 | CHG_RESTART 0: recharge 100 mV below CHGCV; IEOC 4: end of charge at **50 mA**, the table's highest (table 156: 5, 10, 20, 30, 50 mA; 5-7 reserved) | read |
 | 0x8e | CHG_CURR_CNFG | 0x00 | CHG_CC 0: **100 mA** fast charge (100 mA + 50 mA per step, 18 = 1 A; above reserved); PRECHGLB_THRSH 0: precharge below 2.8 V | U-Boot: **bits 4..0 ← 8 (500 mA)**; Linux, fast: **← 18 (1000 mA)** |
-| 0x8f | BATT_REG | 0xab | CHGCV 0x2b: **4.20 V**; VSYSMIN 2: 4.3 V | read; guard CHGCV ≤ 0x2b |
+| 0x8f | BATT_REG | 0xab | CHGCV 0x2b: **4.20 V**; VSYSMIN 2: 4.3 V | guard CHGCV ≤ 0x2b; Linux: CHGCV **0x26 (4.10 V)** with "Charge to 90%", else 0x2b (4.20 V), never higher |
 | 0x92 | THM_REG_CNFG | 0x00 | THM_CNFG 0: the thermistor does not control the charger (no cold/hot stop; JEITA off; its cool/warm sense, CHG_SNS bit 6, still works); REGTEMP 0: die thermal regulation at 80 °C; TEMP_FB_EN 0 | Linux, fast: **bits 1..0 ← 2 (JEITA 1)** |
 | 0x94 | VBUS_INLIM_CNFG | 0xa0 | VBUS_LIN_ILIM 20: **1500 mA** input limit (table: 0-8 10-50 mA, 9 100, 10 150, 11 200, 12-19 300-1000 mA by 100, 20 1500) | U-Boot: **bits 7..3 ← 14 (500 mA)**; Linux: 20 (1500 mA) on a wall charger, 14 otherwise |
 | 0x95 | VBUS_LIN_DPM | 0x00 | VBUS_DPM_REG 0: input DPM (charge current cut back when VBUS sags) at 3.9 V; VIN_DPM_STOP 200 mV | Linux: **bits 2..0 ← 5 (4.4 V)** |
@@ -323,8 +323,17 @@ What sets it (`pr1sme-pf1550-charger`, Linux; U-Boot's 500 mA / 500 mA until it 
 - **Asleep** nothing follows the cable: the driver drops to 500 mA in at suspend and decides
   again at resume; and Pr1sme does not suspend on a wall charger (Off turns the screen off, the
   calculator stays awake, charging at full speed; the idle timer suspends once the cable is out).
-- Not written: the charge voltage (4.20 V), the end of charge (50 mA) and restart (−100 mV), the
-  precharge, the JEITA thresholds and adjustments, the die regulation, the interrupt registers.
+- **Ending earlier (the owner, 2027-01-01).** A higher end-of-charge current (100-150 mA) would
+  cut the constant-voltage tail, but the PF1550's IEOC stops at 50 mA (already the chip's value):
+  not possible in the charger. What shortens the end instead: **"Charge to 90%"** (Settings >
+  Power, off by default, saved with the Offs in `/var/power`): the charge voltage 4.10 V
+  (CHGCV 0x26) instead of 4.20 V, about 90 % of the capacity, most of the tail gone, easier on the
+  cell. Only down from HP's 4.20 V: the driver sets 4.10 or 4.20 V alone (its one writable
+  property, `constant_charge_voltage`, takes 4100000 or 4200000 and nothing else), and only if
+  it read one of these two at probe; off, it sets 4.20 V back. The recharge threshold stays
+  100 mV below the charge voltage (4.00 V with the setting).
+- Not written: the end of charge (50 mA) and restart (−100 mV), the precharge, the JEITA
+  thresholds and adjustments, the die regulation, the interrupt registers.
   Each write is read-modify-write, only if it reads otherwise, read back; nothing at all unless
   the charger is on with a charge voltage at most 4.20 V (U-Boot's checks, repeated).
 
@@ -351,19 +360,21 @@ DT setting leaves the charge voltage untouched.
   its value; a real power-off does, and the next start goes through U-Boot again.
 - **Linux** (`board/g2/linux/patches/0004`, `pr1sme-pf1550-charger`, the tree's `charger@8`,
   `compatible = "pr1sme,pf1550-charger"`, `usb-phy = <&usbphy1>`): the charge current above, from
-  a fixed table of seven writes (five fields); no interrupt. `pf1550-usb` (USB: `online`,
+  a fixed table of nine writes (six fields); no interrupt. `pf1550-usb` (USB: `online`,
   `usb_type` `Unknown SDP [DCP] CDP ACA`, `input_current_limit`) and `pf1550-battery` (Battery:
   `status` Charging for CHG_SNS 0-3, Full for 4, Not charging on USB with the charger off or a
   fault, Discharging without USB; `charge_type`, `health` (Overheat in a thermistor suspend,
-  Safety timer expire), `present`, `constant_charge_current`); `/sys/bus/i2c/devices/0-0008/registers`
+  Safety timer expire), `present`, `constant_charge_current`, `constant_charge_voltage` (writable:
+  4100000 or 4200000), `constant_charge_voltage_max` (4200000)); `/sys/bus/i2c/devices/0-0008/registers`
   prints the charger's registers; `dmesg` says each decision (`wall charger: input 1500 mA,
   charge 1000 mA (thermistor seen: JEITA, 10 h timer)`). `tools/g2/check` requires the driver,
   allows this node only (I2C1, 0x08, `usb-phy`, no other property, no child) and holds the patch
   to its table, its reads and its rules (`check_charger_patch`).
 - **Pr1sme** (`crates/hal-linux`): charging, full, the cable and its type from those files; the
   top bar's arrow (charging), plug (on USB, not charging) or `full`; Settings > Power *Power from*,
-  *Charger* (`wall charger, 1500 mA in` / `computer port, 500 mA in`), *Charge current*, *Full in*
-  (the rise of the last 30 minutes: rough, the voltage reads high while charging and stays flat at
+  *Charger* (`wall charger, 1500 mA in` / `computer port, 500 mA in`), *Charge current*, *Charge
+  to 90%* (written to `constant_charge_voltage` at each start and change), *Full in* (to 90 % with it,
+  the rise of the last 30 minutes: rough, the voltage reads high while charging and stays flat at
   the end); no drain estimate on USB; an Off on USB never powers off for real, and on a wall
   charger it does not suspend.
 

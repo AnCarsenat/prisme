@@ -156,6 +156,9 @@ pub struct Monitor {
     pub charge_ma: Option<u32>,
     /// The most the charger draws from USB, mA.
     pub input_ma: Option<u32>,
+    /// "Charge to 90%" (Settings > Power, saved in [`FILE`]): the platform charges to a lower
+    /// voltage, about 90 %.
+    pub charge_to_90: bool,
     /// Readings while charging: (boot time, charge), for [`Monitor::time_to_full`].
     charging_points: VecDeque<(u64, u32)>,
     pub cpu_pct: Option<u32>,
@@ -344,7 +347,8 @@ impl Monitor {
             sxy += dt * dc;
         }
         let per_ms = if sxx > 0.0 { sxy / sxx } else { 0.0 };
-        let left = 100_000u32.saturating_sub(p[p.len() - 1].1) as f64;
+        let target = if self.charge_to_90 { 90_000u32 } else { 100_000 };
+        let left = target.saturating_sub(p[p.len() - 1].1) as f64;
         if per_ms <= 0.0 {
             return Some(Full::Flat);
         }
@@ -373,20 +377,25 @@ impl Monitor {
         }
     }
 
-    /// The saved Offs, for [`FILE`].
+    /// The saved Offs and the "Charge to 90%" setting, for [`FILE`].
     pub fn save(&self) -> String {
         let mut s = format!("{HEADER}\n");
+        if self.charge_to_90 {
+            s += "charge-to 90\n";
+        }
         for x in &self.sleeps {
             s += &format!("sleep {} {}\n", x.drop_milli, x.asleep_s);
         }
         s
     }
 
-    /// Offs saved earlier ([`Monitor::save`]); lines it does not know are skipped.
+    /// Offs and the setting saved earlier ([`Monitor::save`]); lines it does not know are
+    /// skipped.
     pub fn load(&mut self, text: &str) {
         if text.lines().next() != Some(HEADER) {
             return;
         }
+        self.charge_to_90 = text.lines().any(|l| l.trim() == "charge-to 90");
         let mut v: Vec<Sleep> = text
             .lines()
             .filter_map(|l| {
@@ -588,6 +597,32 @@ mod tests {
         assert_eq!(power_from(&m), "USB", "no charger status: only the cable is known");
         at(&mut m, PowerReadout { usb: None, ..base });
         assert_eq!(power_from(&m), "battery (USB not sensed)");
+    }
+
+    #[test]
+    fn charge_to_90_is_saved_and_aims_lower() {
+        let mut m = Monitor::default();
+        assert!(!m.save().contains("charge-to"), "off: nothing saved");
+        m.charge_to_90 = true;
+        let text = m.save();
+        assert!(text.contains("charge-to 90\n"), "{text}");
+        let mut n = Monitor::default();
+        n.load(&text);
+        assert!(n.charge_to_90);
+        n.load("pr1sme-power 1\nsleep 100 3600\n");
+        assert!(!n.charge_to_90, "a file without it: off");
+        // The same rise reaches 90 % sooner than 100 %.
+        let charging = |t: u64, c: u32| PowerReadout { charging: true, usb: Some(true), ..reading(t, 0, c) };
+        let (mut full, mut ninety) = (Monitor::default(), Monitor { charge_to_90: true, ..Monitor::default() });
+        for k in 0..=70u64 {
+            let c = 50_000 + k as u32 * 100;
+            full.sample(charging(k * SAMPLE_EVERY_MS, c), k * SAMPLE_EVERY_MS);
+            ninety.sample(charging(k * SAMPLE_EVERY_MS, c), k * SAMPLE_EVERY_MS);
+        }
+        match (full.time_to_full(), ninety.time_to_full()) {
+            (Some(Full::Minutes(a)), Some(Full::Minutes(b))) => assert!(b < a, "{a} {b}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

@@ -376,11 +376,18 @@ fn power_tab_is_information_and_follows_the_readings() {
     let (mut app, mut s) = (settings(), System::default());
     press(&mut app, &mut s, &[Key::D4, Key::Right]); // Exam, then the next tab
     assert_eq!(app.title(&s), "Power Settings");
-    assert_eq!(app.softkeys(&s), ["", "", ">Page 5/5", "", "", "back"], "nothing to edit");
+    assert_eq!(app.softkeys(&s), ["Edit", "", ">Page 5/5", "", "", "back"], "one choice: Charge to 90%");
     let before = s.clone();
-    press(&mut app, &mut s, &[Key::Down, Key::Enter, Key::Up, Key::Enter, Key::Plus]);
-    assert_eq!(app.softkey(0, &mut s), AppAction::None);
-    assert_eq!(s, before, "the keys change nothing here");
+    press(&mut app, &mut s, &[Key::Plus, Key::Minus]);
+    assert_eq!(s, before, "+ and - change nothing here");
+    // Charge to 90%: Enter opens its choice, Down and Enter turn it on, saved with the Offs.
+    assert!(!s.power.charge_to_90);
+    press(&mut app, &mut s, &[Key::Enter, Key::Down, Key::Enter]);
+    assert!(s.power.charge_to_90, "on");
+    assert!(s.power.unsaved, "to be saved");
+    assert!(s.power.save().contains("charge-to 90"));
+    press(&mut app, &mut s, &[Key::Enter, Key::Up, Key::Enter]);
+    assert!(!s.power.charge_to_90, "off again");
     // A new reading: the tab redraws once.
     assert_eq!(app.tick(&mut s), AppAction::None);
     s.power.sample(prisme_hal::power::Fake::default().read(60_000, 0), 0);

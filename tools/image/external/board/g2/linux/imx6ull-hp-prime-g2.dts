@@ -24,8 +24,8 @@
  *    nand-on-flash-bbt, which makes Linux WRITE a bad-block table into HP's NAND.
  *  - The PF1550 PMIC: no mainline driver (6.19+, not in 6.18: its MFD unlocks the PMIC's
  *    OTP/test registers at probe, its charger rewrites the charge voltage and thermal
- *    settings). Only Pr1sme's charger driver (charger@8 on I2C1: five charger fields from
- *    a fixed table, never a voltage); no regulator is described, so Linux can never change
+ *    settings). Only Pr1sme's charger driver (charger@8 on I2C1: six charger fields from
+ *    a fixed table, never a rail voltage; the charge voltage only 4.10 or 4.20 V); no regulator is described, so Linux can never change
  *    a PMIC voltage. No PF1550 on-key. Charging: U-Boot's board code turns the charger on
  *    at every start; Linux sets the charge current for the source (the owner's decisions
  *    of 2027-01-01).
@@ -169,7 +169,7 @@
 	 * pf1550-battery and sets the charge current for the source, from the USB PHY's
 	 * charger detection (usb-phy): 1500 mA in on a wall charger, 500 mA from a computer;
 	 * 1000 mA charge current with the thermistor seen (JEITA, 10 h timer), else 500 mA.
-	 * Its writes are a fixed table of five charger fields. U-Boot turns the charger on at
+	 * Its writes are a fixed table of six charger fields ("Charge to 90%": 4.10 V). U-Boot turns the charger on at
 	 * every start (see the header). No interrupt, no child (tools/g2/check).
 	 */
 	charger@8 {

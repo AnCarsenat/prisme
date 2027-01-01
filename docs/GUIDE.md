@@ -357,6 +357,10 @@ Being tested on one unit.
   charging at full speed.
 - **On a computer**: at most 500 mA from the port (what USB 2.0 allows), shared with the
   calculator's own use: about 4-5 hours, more while busy.
+- **Charge to 90%** (Settings > Power, off by default, kept across restarts): the charger stops
+  at 4.10 V instead of 4.20 V, about 90 %. The last, slow part of the charge (the chip cannot end
+  it earlier by current: its end-of-charge current is at most 50 mA) is mostly skipped, and the
+  battery lasts more years. Never a higher voltage than HP's.
 
 - **Top bar**: an arrow into the battery while charging, a plug on USB without charging (the
   charger off, a fault, too hot), `full` when the charger is done. The percentage comes from the

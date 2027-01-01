@@ -146,6 +146,9 @@ pub struct BatteryReader {
     /// `constant_charge_current` files (µA) of every supply that has one (the G2:
     /// `pf1550-battery`).
     pub charge_current: Vec<PathBuf>,
+    /// `constant_charge_voltage` files (µV): the G2's charger takes 4100000 ("Charge to 90%")
+    /// or 4200000 there, nothing else.
+    pub charge_voltage: Vec<PathBuf>,
 }
 
 /// Battery settings (from the environment, see the crate docs).
@@ -202,7 +205,9 @@ impl BatteryReader {
         let usb = supplies.iter().filter(|d| read_trim(&d.join("type")).as_deref() == Some("USB")).cloned().collect();
         let charge_current =
             supplies.iter().map(|d| d.join("constant_charge_current")).filter(|p| p.exists()).collect();
-        Some(BatteryReader { gauge, status, online, usb, charge_current })
+        let charge_voltage =
+            supplies.iter().map(|d| d.join("constant_charge_voltage")).filter(|p| p.exists()).collect();
+        Some(BatteryReader { gauge, status, online, usb, charge_current, charge_voltage })
     }
 
     /// The cell voltage in mV, for an ADC gauge.
@@ -258,6 +263,16 @@ impl BatteryReader {
             }
         }
         UsbSource::Unknown
+    }
+
+    /// "Charge to 90%": 4.10 V, else 4.20 V, to every charger that takes a charge voltage.
+    /// `Ok(false)`: none does.
+    pub fn set_charge_to_90(&self, on: bool) -> io::Result<bool> {
+        let uv = if on { "4100000\n" } else { "4200000\n" };
+        for p in &self.charge_voltage {
+            fs::write(p, uv)?;
+        }
+        Ok(!self.charge_voltage.is_empty())
     }
 
     /// The charge current the charger is set to, mA.
@@ -467,6 +482,15 @@ mod tests {
         assert_eq!((r.source(), r.charge_ma(), r.input_ma()), (UsbSource::Wall, Some(1000), Some(1500)));
         t.file("class/power_supply/pf1550-usb/online", "0\n");
         assert_eq!((r.source(), r.input_ma()), (UsbSource::Unknown, None), "unplugged");
+        assert!(!r.set_charge_to_90(true).unwrap(), "no charge voltage file: nothing to set");
+        t.file("class/power_supply/pf1550-battery/constant_charge_voltage", "4200000\n");
+        let r = BatteryReader::find(&t.0, &BatteryConfig::default()).unwrap();
+        assert!(r.set_charge_to_90(true).unwrap());
+        let v = fs::read_to_string(t.0.join("class/power_supply/pf1550-battery/constant_charge_voltage")).unwrap();
+        assert_eq!(v, "4100000\n");
+        r.set_charge_to_90(false).unwrap();
+        let v = fs::read_to_string(t.0.join("class/power_supply/pf1550-battery/constant_charge_voltage")).unwrap();
+        assert_eq!(v, "4200000\n");
     }
 
     #[test]

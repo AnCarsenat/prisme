@@ -36,7 +36,8 @@ confirmed), and `pr1sme-display` tunes it live.
 4. **No PMIC voltage writes.** No mainline PF1550 driver (the core driver, 6.19+, unlocks the
    PMIC's OTP/test registers at probe; its charger driver rewrites the charge voltage and thermal
    settings); only Pr1sme's charger driver (`linux/patches/0004`,
-   `pr1sme,pf1550-charger`: five charger fields from a fixed table, never a voltage); no
+   `pr1sme,pf1550-charger`: six charger fields from a fixed table, never a rail voltage, the
+   charge voltage only 4.10 or 4.20 V); no
    cpufreq; no userspace I2C
    (`/dev/i2c-*`); U-Boot's I2C write subcommands compiled out. U-Boot's board code writes the
    PMIC's owner-approved fields only: LDO1 to 3.3 V and on (2026-12-31); the charger's input
@@ -71,7 +72,7 @@ confirmed), and `pr1sme-display` tunes it live.
 | RTC | SNVS |
 | Display (LCDIF + ILI9322, 8-bit serial RGB) | **milestone 2, a picture on one unit (2026-12-27), timing being tuned** (`pr1sme-display`): DRM `mxsfb` with the serial-RGB patch, `panel-hp-prime-g2` on a bit-banged, write-only SPI bus (`spi-gpio`), `/dev/fb0` 320×240 XRGB8888. The panel's 3.3 V (PF1550 LDO1) is set by U-Boot: Linux never writes the PMIC |
 | On key, Off | the SNVS's own: `snvs-pwrkey` (On, `KEY_POWER`; writes `SNVS_LPCR` DP_EN and `SNVS_LPSR` SPO) and `syscon-poweroff` (Off: `SNVS_LPCR` DP_EN\|TOP, which drops PMIC_ON_REQ); no PMIC driver. To be confirmed on hardware (`docs/HARDWARE.md` §1.4); `tools/g2/check` allows exactly these two nodes |
-| Charger (PF1550) | **on, being tested** (`docs/HARDWARE.md` §1.6): U-Boot sets 500 mA in, 500 mA charge current and CHG_OPER to charge at every start (the charge voltage untouched); Linux sets the charge current with `pr1sme-pf1550-charger` (1500 mA in on a wall charger by the USB PHY's detection, 1000 mA charge with the thermistor seen, JEITA, 10 h timer; `pf1550-usb`: online, usb_type, input limit; `pf1550-battery`: Charging, Full, Not charging, Discharging, charge current; `/sys/bus/i2c/devices/0-0008/registers`). U-Boot's `run pr1sme_charger` prints the charger's registers |
+| Charger (PF1550) | **on, being tested** (`docs/HARDWARE.md` §1.6): U-Boot sets 500 mA in, 500 mA charge current and CHG_OPER to charge at every start (the charge voltage untouched); Linux sets the charge current with `pr1sme-pf1550-charger` (1500 mA in on a wall charger by the USB PHY's detection, 1000 mA charge with the thermistor seen, JEITA, 10 h timer; "Charge to 90%": 4.10 V; `pf1550-usb`: online, usb_type, input limit; `pf1550-battery`: Charging, Full, Not charging, Discharging, charge current; `/sys/bus/i2c/devices/0-0008/registers`). U-Boot's `run pr1sme_charger` prints the charger's registers |
 | Backlight (PWM7) | `pwm-backlight`, 200 Hz, enable GPIO2_IO21, 256 levels, half at boot; switched with the panel |
 | Suspend to RAM | **on, to be proven on a unit** (`docs/HARDWARE.md` §1.5): Off (Shift+On) writes `mem` (`/etc/default/pr1sme`: `PRISME_OFF=mem`); wake: the SNVS power key, the SNVS RTC alarm (hourly battery checks) |
 | LED, cpufreq | off |

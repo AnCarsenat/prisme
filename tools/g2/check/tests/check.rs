@@ -3218,6 +3218,42 @@ fn the_charger_driver_writes_only_its_table_and_only_behind_its_rules() {
         &swap("(oper & CHG_OPER_MASK) != CHG_OPER_BAT_ON || (breg & CHGCV_MASK) > CHGCV_MAX) {", "0) {"),
         "CHGCV_MAX) {",
     );
+    // The charge voltage: 4.10 or 4.20 V, never higher, one writable property.
+    refused(&swap("#define CHGCV_4V20\t\t0x2b", "#define CHGCV_4V20\t\t0x2c"), "CHGCV_4V20");
+    refused(&swap("#define CHGCV_4V10\t\t0x26", "#define CHGCV_4V10\t\t0x32"), "CHGCV_4V10");
+    refused(
+        &swap(
+            "[W_CV_4V20] = { PF1550_BATT_REG, CHGCV_MASK, CHGCV_4V20 },",
+            "[W_CV_4V20] = { PF1550_BATT_REG, CHGCV_MASK, 0x32 },",
+        ),
+        "not exactly the allowed table",
+    );
+    refused(
+        &swap("if (val->intval != 4100000 && val->intval != 4200000)", "if (val->intval > 4400000)"),
+        "4100000 && val->intval != 4200000",
+    );
+    refused(&swap("p->cv_ours = cv == CHGCV_4V20 || cv == CHGCV_4V10;", "p->cv_ours = true;"), "p->cv_ours = cv");
+    refused(
+        &swap(
+            "return psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE;",
+            "return psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT;",
+        ),
+        "return psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE;",
+    );
+    refused(
+        &swap(
+            "+\t.set_property = pr1sme_pf1550_set_property,\n",
+            "+\t.set_property = pr1sme_pf1550_set_property,\n+\t.set_property = other_set_property,\n",
+        ),
+        "writable properties other than",
+    );
+    refused(
+        &swap(
+            "err = pr1sme_pf1550_write(p, p->cv90 ? W_CV_4V10 : W_CV_4V20);",
+            "err = pr1sme_pf1550_write(p, W_CV_4V20);",
+        ),
+        "p->cv90 ? W_CV_4V10 : W_CV_4V20",
+    );
     refused(&swap("static DEVICE_ATTR_RO(registers);", "static DEVICE_ATTR_RW(registers);"), "DEVICE_ATTR_RW");
     refused(
         &check_charger_patch(&format!("{patch}--- a/drivers/mfd/Kconfig\n+++ b/drivers/mfd/Kconfig\n")),
