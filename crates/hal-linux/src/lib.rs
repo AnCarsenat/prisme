@@ -12,6 +12,7 @@
 //! | clock | `localtime_r` (`TZ`, else `/etc/localtime`) |
 //! | millis | `CLOCK_MONOTONIC` (through `std::time::Instant`), from the backend's creation |
 //! | screen off | the On key: backlight off, wait for a key or a touch |
+//! | power | battery voltage (8 ADC readings averaged), `/proc` CPU and process times, interrupts, USB power, time asleep: read-only ([`power`]) |
 //! | off | Shift+On: suspend to RAM (`/sys/power/state`, opt-in: `PRISME_OFF=mem`), woken by the On key; the RTC's `wakealarm` for the battery checks ([`sleep`]); the screen off if refused |
 //! | idle | after N idle minutes, Off (as Shift+On); without a suspend, a command (`pr1sme-poweroff`): a RAM-booted G2 must not drain its cell; held while an inhibit file exists (a NAND kit's long job) |
 //! | power-off | Settings > System > Power off, a long Off, a low battery while off: `sync`, then `pr1sme-poweroff` (the kernel's power-off); Off if it returns |
@@ -32,6 +33,7 @@ pub mod fbdev;
 pub mod keymap;
 #[cfg(target_os = "linux")]
 pub mod logfwd;
+pub mod power;
 #[cfg(target_os = "linux")]
 pub mod pty;
 #[cfg(target_os = "linux")]
@@ -112,6 +114,8 @@ pub struct Config {
     pub fb: PathBuf,
     pub input: PathBuf,
     pub sys: PathBuf,
+    /// procfs root (CPU and process times for Settings > Power).
+    pub proc: PathBuf,
     /// The console to switch to graphics mode; `None` leaves the console alone.
     pub tty: Option<PathBuf>,
     pub touch: Calibration,
@@ -170,6 +174,7 @@ impl Config {
     /// | `PRISME_FB` | `/dev/fb0` | framebuffer device |
     /// | `PRISME_INPUT` | `/dev/input` | folder scanned for `event*` |
     /// | `PRISME_SYSFS` | `/sys` | sysfs root (backlight, battery, power) |
+    /// | `PRISME_PROC` | `/proc` | procfs root (CPU, processes, interrupts: Settings > Power) |
     /// | `PRISME_TTY` | `/dev/tty0` | console put in graphics mode; `none` to leave it |
     /// | `PRISME_TOUCH` | — | `swap-xy`, `invert-x`, `invert-y` (comma list) |
     /// | `PRISME_BATTERY` | — | `off`: no battery readout |
@@ -205,6 +210,7 @@ impl Config {
             fb: path("PRISME_FB", "/dev/fb0"),
             input: path("PRISME_INPUT", "/dev/input"),
             sys: path("PRISME_SYSFS", "/sys"),
+            proc: path("PRISME_PROC", "/proc"),
             tty,
             touch: get("PRISME_TOUCH").map(|s| Calibration::parse(&s)).unwrap_or_default(),
             battery: BatteryConfig {
@@ -442,9 +448,11 @@ mod device {
     use std::collections::VecDeque;
     use std::io;
 
-    use prisme_hal::{Battery, BootSource, Clock, Event, Framebuffer, Platform, TouchPhase};
+    use prisme_hal::{Battery, BootSource, Clock, Event, Framebuffer, Platform, PowerReadout, TouchPhase};
 
     const BATTERY_EVERY: Duration = Duration::from_secs(10);
+    /// ADC readings averaged for each power readout (the ADC is noisy).
+    const POWER_ADC_READS: u32 = 8;
 
     /// The calculator on Linux: framebuffer, evdev, sysfs.
     pub struct Device {
@@ -952,6 +960,27 @@ mod device {
             let b = reader.read();
             self.battery_cache.set(Some((now, b)));
             b
+        }
+
+        fn power(&self) -> Option<PowerReadout> {
+            let (boot, mono) = (sys::boottime_us(), sys::monotonic_us());
+            let bat = self.battery.as_ref();
+            let millivolts = bat.and_then(|b| b.millivolts_avg(POWER_ADC_READS));
+            let proc = &self.cfg.proc;
+            Some(PowerReadout {
+                boot_ms: boot / 1000,
+                asleep_ms: boot.saturating_sub(mono) / 1000,
+                millivolts,
+                charge_milli: bat.and_then(|b| b.charge_milli(millivolts)),
+                charging: bat.is_some_and(|b| b.charging()),
+                usb: crate::power::usb_present(&self.cfg.sys),
+                cpu: std::fs::read_to_string(proc.join("stat")).ok().and_then(|t| crate::power::parse_stat(&t)),
+                procs: crate::power::processes(proc),
+                cpu_mhz: crate::power::cpu_mhz(&self.cfg.sys),
+                interrupts: std::fs::read_to_string(proc.join("interrupts"))
+                    .ok()
+                    .map(|t| crate::power::parse_interrupts(&t)),
+            })
         }
 
         fn clock(&self) -> Option<Clock> {

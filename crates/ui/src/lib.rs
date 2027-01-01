@@ -26,6 +26,7 @@ pub mod mathinput;
 pub mod menu;
 pub mod panel;
 pub mod picker;
+pub mod power;
 mod prisme_sans;
 pub mod procs;
 pub mod pycomplete;

@@ -314,11 +314,42 @@ The values are shared by every app, like the Home variables A..Z:
 
 ## Settings
 
-Shift+Home, as on HP OS. Four pages (←→ or 1–4, or the **Page** soft key): **Calc** (angle,
+Shift+Home, as on HP OS. Five pages (←→ or 1–5, or the **Page** soft key): **Calc** (angle,
 CAS results, entry, number format, textbook display), **Display** (theme, brightness),
 **System** (date, time, battery, CAS engine, build; reset settings, restart Pr1sme, restart to
-HP OS, USB loading mode) and
-**Exam** (exam mode and its settings). ↑↓ choose a field, Enter (or **Edit**) changes it.
+HP OS, USB loading mode),
+**Exam** (exam mode and its settings) and **Power** (below). ↑↓ choose a field, Enter (or
+**Edit**) changes it.
+
+**Power** says whether the calculator uses a lot of power, and what uses it. Information only
+(no fields), refreshed with every reading (every 10 s):
+
+| Row | What |
+|---|---|
+| Battery | cell voltage (8 ADC readings averaged) and the charge from the voltage curve, to 0.1 % |
+| Power from | `battery`, `USB`, or `USB, charging` (a USB/Mains `power_supply`'s `online`, else the USB gadget's state: `not attached` is no cable); `battery (USB not sensed)` when neither is there |
+| Drain, awake | %/h and the hours left at that rate; *not enough data yet (3 min of 10 min)* until 10 min of awake readings; `-` on USB power |
+| Drain, Off | %/day asleep, from the charge before and after each Off of 10 min or more (the last 32, kept in `/var/power` across restarts); needs 3 h asleep in all |
+| CPU | busy share of the last 10 s (`/proc/stat`) and the core clock |
+| Busiest | the three processes that used the most CPU in the last 10 s (`/proc/<pid>/stat`), with their pid; a Python interpreter is named by its script (`spin.py`) |
+| Backlight, Interrupts | the brightness setting; interrupts a second (`/proc/interrupts`: each wakes the core) |
+| Since boot, Screen on | time awake and asleep (Off) since boot; awake time less the On key's screen-offs |
+
+The drain is a least-squares slope through the charge readings of the last 2 h awake: the
+ADC is noisy, a line through a few hundred readings is not. An Off or a time on USB power starts
+a new segment (the jump across it is not drain). The charge comes from a provisional voltage
+curve, so the numbers are estimates.
+
+**High power use**: a lightning mark in the top bar, left of the battery, and a red line at the
+top of the Power tab naming the cause, when
+
+- the CPU is 50 % busy or more for 2 minutes with no key pressed meanwhile (a script or an app in
+  a busy loop; the line names the busiest process). While someone types (a long computation they
+  wait for) it is not raised; once raised it stays until the load drops;
+- or the awake drain is 20 %/h or more (empty in under 5 h).
+
+The thresholds are provisional, to check on a G2 (`crates/ui/src/power.rs`). Nothing is
+stopped: `kill` in the Shell (or leaving the app) ends a runaway script.
 
 **Restart Pr1sme** (System; help line *Close Pr1sme and start it again; files kept*) closes
 Pr1sme and starts it again; the calculator stays on. It asks first: *Restart Pr1sme? Your files

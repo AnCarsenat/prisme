@@ -694,8 +694,30 @@ impl Host {
             let note = exam_files::recover(&mut *h.fs.borrow_mut());
             h.note(note);
         }
+        // The Offs measured before this start (Settings > Power's Off drain).
+        if let Ok(text) = h.fs.borrow().read(prisme_ui::power::FILE) {
+            h.sys.power.load(&text);
+        }
         h.sync();
         h
+    }
+
+    /// A power reading from the platform ([`prisme_ui::power`]), at [`System::millis`]; the
+    /// Offs are saved when one was added. True: redraw (the top bar's high-power mark came or
+    /// went).
+    pub fn power_reading(&mut self, r: prisme_hal::PowerReadout) -> bool {
+        let was = self.sys.power.warning().is_some();
+        self.sys.power.sample(r, self.sys.millis.unwrap_or(0));
+        if self.sys.power.unsaved {
+            self.sys.power.unsaved = false;
+            let text = self.sys.power.save();
+            let mut fs = self.fs.borrow_mut();
+            let _ = fs.mkdir("/var");
+            if let Err(e) = fs.write(prisme_ui::power::FILE, &text, false) {
+                self.log.push(format!("power: cannot save {}: {e:?}", prisme_ui::power::FILE));
+            }
+        }
+        was != self.sys.power.warning().is_some()
     }
 
     /// Show a note about exam mode and your files in Settings, and log it.
@@ -1229,6 +1251,10 @@ impl Host {
         if let Event::Softkey(i) = ev {
             return self.softkey_from_keyboard(i as usize);
         }
+        if matches!(ev, Event::Key { pressed: true, .. } | Event::Touch { phase: TouchPhase::Down, .. }) {
+            // Someone is there: a busy CPU is then no cause for the high-power mark.
+            self.sys.power.input(self.sys.millis.unwrap_or(0));
+        }
         let armed = self.armed.is_some();
         // A pinch: the finger that came first ended without an Up (the device backend sends
         // none, so it taps nothing); a soft key it held is let go.
@@ -1531,6 +1557,11 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
         host.sys.clock = p.clock();
         host.sys.millis = p.millis();
         host.sys.battery = p.battery();
+        if host.sys.power.due(host.sys.millis.unwrap_or(0)) {
+            if let Some(r) = p.power() {
+                dirty |= host.power_reading(r);
+            }
+        }
         if host.tick() {
             dirty = true;
         }
@@ -1569,14 +1600,21 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
                 HostAction::Redraw => dirty = true,
                 HostAction::ScreenOff => {
                     p.set_backlight(0);
+                    let t0 = p.millis();
                     p.screen_off();
+                    if let (Some(a), Some(b)) = (t0, p.millis()) {
+                        host.sys.power.screen_off(b.saturating_sub(a));
+                    }
                     p.set_backlight(host.sys.backlight());
                     dirty = true;
                     break;
                 }
                 HostAction::Suspend => {
                     p.set_backlight(0);
+                    power_around_off(&mut host, p);
                     p.suspend();
+                    host.sys.millis = p.millis();
+                    power_around_off(&mut host, p);
                     p.set_backlight(host.sys.backlight());
                     dirty = true;
                     break;
@@ -1586,7 +1624,10 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
                     // Returns only if the machine is still on: then Off (a suspend), as Shift+On.
                     if !p.power_off() {
                         log("off: the calculator is still on; Off (suspend) instead (On wakes it)");
+                        power_around_off(&mut host, p);
                         p.suspend();
+                        host.sys.millis = p.millis();
+                        power_around_off(&mut host, p);
                     }
                     p.set_backlight(host.sys.backlight());
                     dirty = true;
@@ -1611,6 +1652,14 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
         }
     }
     Ended::Closed
+}
+
+/// A power reading just before and just after an Off: the charge it took, over the time asleep,
+/// is the Off drain ([`prisme_ui::power`]).
+fn power_around_off<P: Platform>(host: &mut Host, p: &mut P) {
+    if let Some(r) = p.power() {
+        host.power_reading(r);
+    }
 }
 
 /// How often the home screen looks for custom apps installed meanwhile (milliseconds).
