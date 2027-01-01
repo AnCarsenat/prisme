@@ -3024,3 +3024,33 @@ fn the_repository_storage_sources_follow_the_rules() {
     ]));
     assert!(r.is_ok(), "{r:#?}");
 }
+
+/// Every start script in the kits' root filesystem overlays is executable: BusyBox's `rcS` runs
+/// only executable `/etc/init.d/S??*` files, so a script committed without its executable bit is
+/// silently skipped (the G2 storage script was, on the first NAND boot of 2027-01-01: Pr1sme's files
+/// stayed in RAM). Host only: the mode bits are read from the checkout.
+#[cfg(all(unix, not(target_arch = "arm")))]
+#[test]
+fn every_init_script_in_the_overlays_is_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let boards = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/image/external/board");
+    let mut seen = 0;
+    let mut not_exec = Vec::new();
+    for board in fs::read_dir(&boards).unwrap() {
+        let dir = board.unwrap().path().join("rootfs-overlay/etc/init.d");
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for e in entries {
+            let p = e.unwrap().path();
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            if !(name.starts_with('S') || name.starts_with('K') || name == "rcS" || name == "rcK") {
+                continue;
+            }
+            seen += 1;
+            if fs::metadata(&p).unwrap().permissions().mode() & 0o100 == 0 {
+                not_exec.push(p.display().to_string());
+            }
+        }
+    }
+    assert!(seen > 0, "no init scripts found under {}", boards.display());
+    assert!(not_exec.is_empty(), "init scripts without the executable bit (rcS skips them): {not_exec:#?}");
+}
