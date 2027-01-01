@@ -62,7 +62,8 @@ confirmed), and `pr1sme-display` tunes it live.
 | On key, Off | the SNVS's own: `snvs-pwrkey` (On, `KEY_POWER`; writes `SNVS_LPCR` DP_EN and `SNVS_LPSR` SPO) and `syscon-poweroff` (Off: `SNVS_LPCR` DP_EN\|TOP, which drops PMIC_ON_REQ); no PMIC driver. To be confirmed on hardware (`docs/HARDWARE.md` §1.4); `tools/g2/check` allows exactly these two nodes |
 | Charger (PF1550) | **off** (see rule 4); after review |
 | Backlight (PWM7) | `pwm-backlight`, 200 Hz, enable GPIO2_IO21, 256 levels, half at boot; switched with the panel |
-| LED, suspend, cpufreq | off |
+| Suspend to RAM | **on, to be proven on a unit** (`docs/HARDWARE.md` §1.5): Off (Shift+On) writes `mem` (`/etc/default/pr1sme`: `PRISME_OFF=mem`); wake: the SNVS power key, the SNVS RTC alarm (hourly battery checks) |
+| LED, cpufreq | off |
 | Network | none (no IP in the kernel; the ifupdown scripts are left out of the image) |
 
 Sizes (2026-12-24 build): `zImage` 3.6 MiB, gzip (the generic i.MX kernel: 11 MiB), DTB

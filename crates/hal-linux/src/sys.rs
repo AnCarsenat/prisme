@@ -161,6 +161,15 @@ pub fn monotonic_us() -> u64 {
     ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000
 }
 
+/// `CLOCK_BOOTTIME` in microseconds: as `CLOCK_MONOTONIC`, but it also counts the time spent
+/// suspended (the kernel adds it from the RTC at resume): how long an Off slept.
+pub fn boottime_us() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `ts` is a live, writable timespec; CLOCK_BOOTTIME exists since Linux 2.6.39.
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000
+}
+
 /// A shared, writable memory mapping of a file (the framebuffer), unmapped on drop.
 pub struct Mapping {
     ptr: *mut u8,

@@ -187,6 +187,17 @@ fn save_and_load_csv() {
 }
 
 #[test]
+fn a_shared_list_loads_into_a_column() {
+    let fs = prisme_sdk::fs::shared();
+    let mut h = Harness::new(Stats::new(fs));
+    h.sys.lists[2] = vec![4.0, 5.0, 6.0];
+    // >Data: sort ×2, clear ×2, save, then L2 (no CSV file yet).
+    h.tap_softkey(">Data");
+    h.press(Key::D6);
+    assert_eq!(h.app.column(0), [4.0, 5.0, 6.0]);
+}
+
+#[test]
 fn esc_leaves_and_clear_empties_the_column() {
     let mut h = app();
     h.app.set_column(0, &[1.0]);

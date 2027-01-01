@@ -173,7 +173,7 @@ power-off request, in the SNVS (secure non-volatile storage, `0x020cc000`, the R
   (bit 18, write-1-to-clear: its own interrupt flag); at each button interrupt, `SNVS_LPSR` = SPO
   again. It reads `SNVS_HPVIDR1` (version), `SNVS_HPSR` (BTN), `SNVS_LPSR`. No
   `power-off-time-sec` (it would rewrite LPCR's BTN_PRESS_TIME).
-- **Off** (Shift+On, the idle power-off): `syscon-poweroff` on the SNVS (mainline
+- **Power off** (Settings > System, the battery guard of a sleeping Off; §1.5): `syscon-poweroff` on the SNVS (mainline
   `drivers/power/reset/syscon-poweroff.c`): at power-off only, `SNVS_LPCR` |= DP_EN|TOP (mask and
   value 0x60, read-modify-write), then 1 s of waiting and "Unable to poweroff system" if the
   power is still there. Not zephray's vendor value 0x61, which would also rewrite LPCR bit 0.
@@ -192,6 +192,60 @@ power-off request, in the SNVS (secure non-volatile storage, `0x020cc000`, the R
 **Open** (§ Open questions, 10): does On arrive (the `snvs-pwrkey` input device and its
 interrupt), does Off cut the power, and does On start the calculator again afterwards (if not:
 the USB cable, RESET, or, last, the battery connector).
+
+### 1.5 Off: suspend to RAM (Pr1sme: `mem`, the On key and the SNVS RTC wake it)
+
+Off (Shift+On, the 15-minute idle timer) is a suspend to RAM: `mem` into `/sys/power/state`
+(`PRISME_OFF=mem`, the G2 image's default). What the kernel does on the i.MX6ULL (mainline
+`arch/arm/mach-imx/pm-imx6.c`, `suspend-imx6.S`, Linux 6.18):
+
+| Step | Detail | Conf. |
+|---|---|---|
+| drivers | every driver's suspend: DRM `mxsfb` (`drm_mode_config_helper_suspend`: the panel's disable, display off and power off (ILI9322 register 0x05 = 0), then unprepare; LCDIF stopped), `pwm-backlight` off, Goodix (the GT5688's sleep command), `imx_keypad` (its clock off; a wake source only with `PRISME_WAKE=keys`), the USB gadget, the ADC. Resume: the panel is reset and set up again (prepare: reset, VCOM, gamma; enable: power on, display on: about 0.3 s) | H (code), unproven on a G2 |
+| platform | `imx6q_pm_enter(PM_SUSPEND_MEM)`: CCM low-power mode STOP with the ARM powered down (GPC), `CLPCR` VSTBY (PMIC_STBY_REQ asserted: the PF1550 goes to its standby, its rails at their OTP standby values) and SBYOS (24 MHz oscillator off); the DDR into self-refresh from code copied into OCRAM (`mmio-sram`, `CONFIG_SRAM`); the MMDC pads to low power. No PMIC register is written | H (code) |
+| wake | the GPC unmasks only the wake-up interrupts: the SNVS power key (`wakeup-source` in `imx6ul.dtsi`, interrupt 4) and the SNVS RTC alarm (`rtc-snvs`, wake IRQ). The ARM core comes back through the boot ROM's warm-reset path to the resume address in `SRC_GPR1` | H (code), M (the ROM path on HP's fused G2) |
+| `standby` | `PRISME_OFF=standby`: STOP with the ARM core powered (no ROM path), no VSTBY, the oscillator on: no PMIC standby. Draws more, avoids the two unknowns below | H (code) |
+
+The two unknowns, to test on a unit: what the PF1550's OTP does in standby (if it dropped the
+DDR rail the RAM would be lost: no wake, RESET needed), and whether the boot ROM on a G2 takes
+the warm-reset path. Neither can damage anything: the worst case is a calculator that does not
+wake and needs RESET (RAM lost, as a power-off).
+
+Pr1sme's side (`crates/hal-linux/src/sleep.rs`): files synced, backlight off, the RTC alarm set
+for the next battery check (`/sys/class/rtc/rtc0/wakealarm`: `+3600`), `mem` written. After the
+write returns: the alarm cleared; a wake-up at the alarm's time with no key is a battery check
+(the screen stays dark: suspend again, or a real power-off at 5 % or after 72 h asleep, the
+alarm cleared first since the SNVS alarm can power the chip back on); anything else is the user:
+the waking key dropped, the screen redrawn. `CLOCK_BOOTTIME` measures the sleep (the kernel adds
+the suspended time from the RTC).
+
+**Suspend current**: not measurable here (no meter on the cell). Estimate only: DDR3 self-refresh
+(256 MiB) a few mA, the SoC in DSM well under 1 mA, plus the PF1550's standby quiescent current
+and whatever the board keeps powered (the panel's LDO1 is always on): of the order of 5–15 mA,
+so days to a couple of weeks on the G2's cell. The hourly checks (about a second awake each) and
+the 72-hour limit are what protect it until a measurement exists.
+
+**Tests on a unit** (USB console, `cat /var/log/pr1sme.log` for the `off:` lines):
+
+1. Drivers only, no sleep: `echo devices > /sys/power/pm_test; echo mem > /sys/power/state`: the
+   screen goes off and comes back about 5 s later with the picture right (the panel set up
+   again), touch and keys still working. `echo none > /sys/power/pm_test` after. Then
+   `echo core > /sys/power/pm_test` the same way (every step but the platform's last).
+2. The real sleep from the console: `echo +20 > /sys/class/rtc/rtc0/wakealarm; echo mem >
+   /sys/power/state`: the USB console drops; after 20 s the calculator should wake by itself
+   (screen back, console back: `dmesg | tail -30`, `cat /sys/power/pm_wakeup_irq`). If it does
+   not: press On; then RESET. Report which.
+3. Shift+On: the screen goes dark at once; On wakes it in about a second with the same screen;
+   the On press does not type anything. Repeat with an app open, with a Python script running,
+   in exam mode (Settings > Exam: still on after the wake, the same time left).
+4. Keys do not wake it (`PRISME_WAKE=on`); a touch does not either.
+5. The battery check: `PRISME_OFF_CHECK=2` on the kernel command line, Shift+On, wait 5
+   minutes: the log has `off: battery check after 2 min asleep (NN%): asleep again` twice, the
+   screen stayed dark. With `PRISME_OFF_MAX=0.05` (3 minutes): `off: asleep 0 h: powering off`
+   and the calculator powers off (On then starts the NAND's system).
+6. The current, if a meter can be put in series with the cell: running, screen off (On), Off.
+7. If step 2 fails: the same with `standby`; then report, and use `PRISME_OFF=standby` or
+   `blank` meanwhile.
 
 ---
 
