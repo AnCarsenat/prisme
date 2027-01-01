@@ -22,6 +22,7 @@
 //! `--mem` keeps them in memory instead (lost at exit; scripts then see no files).
 
 mod keymap;
+mod pckeys;
 
 use std::num::NonZeroU32;
 use std::rc::Rc;

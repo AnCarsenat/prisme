@@ -1,6 +1,8 @@
-# The website (https://ancarsenat.github.io/prisme/): the landing page and docs/ as an mdBook,
-# built by site/build.sh (which downloads the pinned mdBook release and checks its SHA-256, then
-# checks every link in the built site).
+# The website (https://ancarsenat.github.io/prisme/): the landing page, docs/ as an mdBook and
+# the browser simulator (tools/websim, built to WebAssembly), built by site/build.sh (which
+# downloads the pinned mdBook and wasm-bindgen releases and checks their SHA-256, then checks
+# every link in the built site). The simulator is the launcher and apps' code, so a change to it
+# rebuilds the site.
 # Pull requests only build and check it; a push to main also deploys it to GitHub Pages.
 # Actions are pinned to commit SHAs, as in ci.yml. Pages must use "GitHub Actions" as its source
 # (Settings > Pages).
@@ -9,9 +11,9 @@ name: Pages
 on:
   push:
     branches: [main]
-    paths: ['docs/**', 'site/**', 'README.md', '.github/workflows/pages.yml']
+    paths: ['docs/**', 'site/**', 'README.md', '.github/workflows/pages.yml', 'tools/websim/**', 'tools/sim/src/pckeys.rs', 'crates/**', 'payloads/linux-calc/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml']
   pull_request:
-    paths: ['docs/**', 'site/**', 'README.md', '.github/workflows/pages.yml']
+    paths: ['docs/**', 'site/**', 'README.md', '.github/workflows/pages.yml', 'tools/websim/**', 'tools/sim/src/pckeys.rs', 'crates/**', 'payloads/linux-calc/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml']
   workflow_dispatch:
 
 permissions:
@@ -25,9 +27,16 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Rust toolchain (from rust-toolchain.toml) and the WebAssembly target
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Build and check the site
         run: site/build.sh

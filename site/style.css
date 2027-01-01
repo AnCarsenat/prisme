@@ -1,4 +1,5 @@
-/* Pr1sme landing page. Self-contained: system fonts, no external requests, no JavaScript. */
+/* Pr1sme landing page (and the simulator page's base). Self-contained: system fonts, no external
+   requests, no JavaScript on the landing page. */
 
 :root {
   --bg: #f4f2ec;          /* the launcher's paper */
@@ -183,7 +184,7 @@ pre .c { color: #8c9199; }
   .boot-art { grid-template-columns: 1fr; justify-items: center; }
 }
 @media (max-width: 700px) {
-  .top nav a:not(.gh):not([href="docs/"]) { display: none; }
+  .top nav a:not(.gh):not([href="docs/"]):not([href="sim/"]):not([href="../docs/"]) { display: none; }
   .hero { padding-top: 48px; }
   section { padding: 60px 0; }
   .bezel { padding: 10px 10px 14px; border-radius: 18px; }

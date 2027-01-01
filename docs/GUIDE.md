@@ -1107,6 +1107,9 @@ again, reinstall the loader without `--menu-on-reset`.
 
 ## Try it without a calculator
 
+The quickest: [the simulator in your browser](https://ancarsenat.github.io/prisme/sim/), nothing
+to install (the CAS and Python are not in it yet; how it is built: [`tools/websim/README.md`](../tools/websim/README.md)).
+
 Everything in Pr1sme today runs in the desktop simulator (Rust needed):
 
 ```

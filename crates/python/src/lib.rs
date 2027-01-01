@@ -106,18 +106,23 @@ impl Python for Unavailable {
         "no Python on this build".into()
     }
     fn run(&mut self, _: &str, _: &mut dyn Host) -> Output {
-        Output { text: String::new(), error: Some("Python is not available on this build".into()) }
+        let why = if cfg!(target_arch = "wasm32") {
+            "Python is not available in the browser yet"
+        } else {
+            "Python is not available on this build"
+        };
+        Output { text: String::new(), error: Some(why.into()) }
     }
     fn restart(&mut self) {}
 }
 
-/// The engine of this build.
+/// The engine of this build. None in the browser (wasm32): there is no process to start.
 pub fn engine() -> Box<dyn Python> {
-    #[cfg(feature = "std")]
+    #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
     {
         Box::new(process::Process::new())
     }
-    #[cfg(not(feature = "std"))]
+    #[cfg(any(not(feature = "std"), target_arch = "wasm32"))]
     {
         Box::new(Unavailable)
     }

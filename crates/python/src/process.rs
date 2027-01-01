@@ -101,6 +101,7 @@ pub fn confine(landlock_ready: bool, something_hidden: bool) -> Confine {
 pub const REFUSED: &str = "Python is not available during this exam: this system cannot keep scripts away from your hidden files (no Landlock)";
 
 /// The path of `program` as `exec` finds it.
+#[cfg(target_os = "linux")]
 fn which(program: &str) -> Option<PathBuf> {
     if program.contains('/') {
         return std::fs::canonicalize(program).ok();
@@ -114,6 +115,7 @@ fn which(program: &str) -> Option<PathBuf> {
 
 /// Read-only paths added by `PRISME_PYTHON_PATHS` (`:`-separated): an interpreter installed
 /// elsewhere, such as `tools/micropython/test.sh --arm`'s ARM build.
+#[cfg(target_os = "linux")]
 fn extra_paths() -> Vec<PathBuf> {
     std::env::var_os("PRISME_PYTHON_PATHS").map(|v| std::env::split_paths(&v).collect()).unwrap_or_default()
 }

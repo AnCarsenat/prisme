@@ -1,7 +1,9 @@
 # prisme-sim — desktop simulator (ADR-0010, tier 1)
 
 Runs Pr1sme payload code on your computer: the G2 panel (320×240) in a window, the PC keyboard
-standing in for the G2 keyboard, the mouse for the finger.
+standing in for the G2 keyboard, the mouse for the finger. Without Rust, the same code runs in a
+browser: <https://ancarsenat.github.io/prisme/sim/> ([`tools/websim`](../websim/README.md); no
+CAS or Python there yet). Both share the key table (`src/pckeys.rs`).
 
 ```
 cargo run -p prisme-sim                # light theme (default)
