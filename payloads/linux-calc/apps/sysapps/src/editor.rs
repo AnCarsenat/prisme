@@ -559,6 +559,22 @@ impl Editor {
             }
             Key::Left | Key::Right | Key::Up | Key::Down => self.step(key),
             Key::Esc => return self.guarded(After::Exit),
+            Key::Paren if !shift && self.alpha == Alpha::Off && !self.selection().is_some_and(|(a, b)| a != b) => {
+                // A bracket left open: the bracket key closes it, or steps over its ")"
+                // (prisme_ui::brackets, as in every text entry).
+                use prisme_ui::brackets::{self, BracketKey, Syntax};
+                let syntax = if self.code { Syntax::Python } else { Syntax::Plain };
+                self.anchor = None;
+                self.checkpoint(false);
+                match brackets::on_lines(&self.lines, self.row, self.col, syntax) {
+                    BracketKey::Close => self.insert_str(")"),
+                    BracketKey::StepOver => self.col += 1,
+                    BracketKey::Pair => self.insert_str("()"),
+                }
+                self.keep_visible();
+                self.update_popup(true);
+                return AppAction::Redraw;
+            }
             _ => {
                 self.shift = shift;
                 match typed_text(key, &mut self.alpha, &mut self.shift) {

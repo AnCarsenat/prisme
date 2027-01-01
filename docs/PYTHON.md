@@ -32,6 +32,8 @@ or the Editor. Programs are blocked in exam mode whenever Python is.
 - **Arguments**: inside a call's brackets a slim box over the line shows the function's
   arguments, the one being typed in the accent colour: `circle(x, y, r, color='black', fill=False)`.
 - **Typing**: brackets and quotes close themselves, and typing the closing one steps over it.
+  When a `(` is left open (`print(x` after deleting its `)`), the bracket key closes it
+  ([the bracket key](APPS.md#typing-shift-and-alpha)).
   Enter keeps the indentation, one level more after a `:`, one less after `return`, `pass`,
   `break`, `continue` or `raise`. Backspace in the indentation removes a level (4 spaces), and
   between an empty pair both halves.

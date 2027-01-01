@@ -119,7 +119,7 @@ impl PythonApp {
             engine,
             cas: Box::new(prisme_cas::Unavailable),
             fs,
-            input: TextInput::new(),
+            input: TextInput::for_python(),
             block: Vec::new(),
             console: Vec::new(),
             history: Vec::new(),
@@ -850,6 +850,23 @@ mod tests {
     fn enter_line(a: &mut PythonApp, s: &str) {
         a.input.set(s);
         key(a, Key::Enter);
+    }
+
+    #[test]
+    fn the_bracket_key_closes_an_open_bracket() {
+        let (mut a, _) = app();
+        // (), the cursor after it, Backspace, the bracket key: "()" again, not "(()".
+        for k in [Key::Paren, Key::Right, Key::Backspace, Key::Paren] {
+            key(&mut a, k);
+        }
+        assert_eq!(a.line(), "()");
+        // A bracket in a string or a comment doesn't count.
+        a.input.set("print(')'");
+        key(&mut a, Key::Paren);
+        assert_eq!(a.line(), "print(')')");
+        a.input.set("x = 1 # (");
+        key(&mut a, Key::Paren);
+        assert_eq!(a.line(), "x = 1 # (()", "in a comment: a pair");
     }
 
     #[test]

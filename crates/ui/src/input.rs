@@ -12,6 +12,7 @@
 //!   or end of the line; then the arrows alone go on selecting until the selection is used
 //!   (typing replaces it, Backspace deletes it, [`TextInput::clip`] cuts or copies it) or Esc
 //!   ends it, the cursor staying where it is (Shift+↑, Esc: the start of the line).
+//! - The bracket key types `()`, or `)` when a bracket is left open ([`crate::brackets`]).
 //! - Enter submits. Other keys (↑↓, Esc, Menu...) are left to the app.
 
 use alloc::string::String;
@@ -57,6 +58,8 @@ pub struct TextInput {
     pub shift: bool,
     /// Where the selection started (a byte offset), while selecting; it runs to the cursor.
     anchor: Option<usize>,
+    /// How the bracket key tells strings and comments from code ([`crate::brackets`]).
+    syntax: crate::brackets::Syntax,
 }
 
 /// What a key types in number mode.
@@ -118,6 +121,11 @@ fn shifted(key: Key) -> Option<&'static str> {
 impl TextInput {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An entry for Python code: the bracket key skips its strings and `#` comments.
+    pub fn for_python() -> Self {
+        Self { syntax: crate::brackets::Syntax::Python, ..Self::default() }
     }
 
     pub fn text(&self) -> &str {
@@ -384,10 +392,20 @@ impl TextInput {
                 None => Input::Unhandled(key),
             };
         }
-        if key == Key::Paren && !self.shift && self.alpha == Alpha::Off && self.closes_paren() {
-            // A bracket is left open: the bracket key closes it.
-            self.insert(")");
-            return Input::Changed;
+        if key == Key::Paren && !self.shift && self.alpha == Alpha::Off {
+            // A bracket is left open: the bracket key closes it, or steps over its ")".
+            use crate::brackets::BracketKey;
+            match crate::brackets::on_line(&self.text, self.cursor, self.syntax) {
+                BracketKey::Close => {
+                    self.insert(")");
+                    return Input::Changed;
+                }
+                BracketKey::StepOver => {
+                    self.step(true);
+                    return Input::Changed;
+                }
+                BracketKey::Pair => {}
+            }
         }
         match typed_text(key, &mut self.alpha, &mut self.shift) {
             Some(s) => {
@@ -396,21 +414,6 @@ impl TextInput {
             }
             None => Input::Unhandled(key),
         }
-    }
-
-    /// True when the line has a "(" without its ")", open before the cursor, and the key can't
-    /// be starting a call or a group (after a name, an operator, a comma or another "(", it
-    /// opens a pair as usual).
-    fn closes_paren(&self) -> bool {
-        let depth = |s: &str| {
-            s.chars().fold(0i32, |d, c| match c {
-                '(' => d + 1,
-                ')' => d - 1,
-                _ => d,
-            })
-        };
-        let before = &self.text[..self.cursor];
-        depth(&self.text) > 0 && depth(before) > 0 && ends_with_value(before.chars().rev())
     }
 }
 
@@ -917,7 +920,12 @@ mod tests {
         let t = typed(&[Key::Paren, Key::D1, Key::Plus, Key::D2]);
         assert_eq!((t.text(), t.cursor()), ("(1+2)", 4), "a pair, cursor inside");
         let t = typed(&[Key::Paren, Key::D1, Key::Paren]);
-        assert_eq!(t.text(), "(1())", "balanced line: a new pair (Right steps over the ))");
+        assert_eq!((t.text(), t.cursor()), ("(1)", 3), "it steps over the ) typed with the (");
+        let t = typed(&[Key::Paren, Key::Paren]);
+        assert_eq!((t.text(), t.cursor()), ("(())", 2), "an empty pair: another inside");
+        // The owner's sequence: (), then after it, Backspace, then the bracket key again.
+        let t = typed(&[Key::Paren, Key::Right, Key::Backspace, Key::Paren]);
+        assert_eq!((t.text(), t.cursor()), ("()", 2), "an open ( left alone is closed");
         let mut t = TextInput::new();
         t.set("diff(sin");
         t.key(Key::Paren);

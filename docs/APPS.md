@@ -39,6 +39,14 @@ the home screen, the Toolbox's lines). A PC keyboard (simulator, QEMU, USB) type
 as they are, whatever Shift and Alpha are, and leaves a lock on: from nothing pending `a` is
 Alpha, Vars and `A` is Shift, Alpha, Vars.
 
+**The bracket key**, the same in every text entry (Calc, CAS, Sheet, Graph, forms, the Python
+line, the Editor and the Program app): it types `()` with the cursor between, but when a `(`
+before the cursor is left open on the line it types `)` to close it (`(x+1` → `(x+1)`, and
+`(` → `()`), and right after a value it steps over the `)` already there (`(1|)` → `(1)|`).
+After a name (`sin`: a call), an operator or a comma it still opens a pair, and `()` then the
+key again nests `(())`. Brackets in strings, and in Python comments, don't count; in code a
+bracket left open on a line above (the statement goes on) counts. Shift+bracket types `[]`.
+
 ## Cut, copy and paste (Shift+Help, Shift+View, Shift+Menu)
 
 One clipboard for every app, as text, in RAM (`crates/ui/src/clipboard.rs`). Shift first, as

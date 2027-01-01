@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod brackets;
 pub mod build;
 pub mod catalog;
 pub mod clipboard;

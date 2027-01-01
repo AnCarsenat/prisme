@@ -211,6 +211,11 @@ DDR rail the RAM would be lost: no wake, RESET needed), and whether the boot ROM
 the warm-reset path. Neither can damage anything: the worst case is a calculator that does not
 wake and needs RESET (RAM lost, as a power-off).
 
+**Confirmed on hardware (2027-01-01, the owner's G2):** Off with Shift+On and the wake with On work
+(reported "works flawlessly"). With the image's default `PRISME_OFF=mem`, that answers both
+unknowns for this unit: the RAM kept its contents through the PMIC standby, and the boot ROM took
+the warm-reset path to the resume address.
+
 Pr1sme's side (`crates/hal-linux/src/sleep.rs`): files synced, backlight off, the RTC alarm set
 for the next battery check (`/sys/class/rtc/rtc0/wakealarm`: `+3600`), `mem` written. After the
 write returns: the alarm cleared; a wake-up at the alarm's time with no key is a battery check
