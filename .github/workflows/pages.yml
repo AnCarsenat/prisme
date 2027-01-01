@@ -1,0 +1,53 @@
+# The website (https://ancarsenat.github.io/prisme/): the landing page and docs/ as an mdBook,
+# built by site/build.sh (which downloads the pinned mdBook release and checks its SHA-256, then
+# checks every link in the built site).
+# Pull requests only build and check it; a push to main also deploys it to GitHub Pages.
+# Actions are pinned to commit SHAs, as in ci.yml. Pages must use "GitHub Actions" as its source
+# (Settings > Pages).
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**', 'site/**', 'README.md', '.github/workflows/pages.yml']
+  pull_request:
+    paths: ['docs/**', 'site/**', 'README.md', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deployment at a time, never cancelled half-way; pull requests build in their own group.
+concurrency:
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build and check the site
+        run: site/build.sh
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        if: github.event_name != 'pull_request'
+        with:
+          path: target/site/public
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write     # publish to GitHub Pages
+      id-token: write  # prove the deployment comes from this workflow (OIDC)
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
