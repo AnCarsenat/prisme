@@ -69,6 +69,8 @@ struct Sim {
     shell_home: Option<std::path::PathBuf>,
     /// `--nand`: act as after a NAND boot (no HP OS); otherwise a RAM boot.
     boot: BootSource,
+    /// Time spent suspended (Off), for the made-up power readout.
+    asleep: Duration,
 }
 
 impl Sim {
@@ -119,6 +121,7 @@ impl Platform for Sim {
 
     fn suspend(&mut self) {
         let _ = self.proxy.send_event(ToWindow::Sleep);
+        let t0 = Instant::now();
         // Sleep until a key (the window sends Wake) or the window closes.
         loop {
             match self.rx.recv() {
@@ -130,6 +133,7 @@ impl Platform for Sim {
                 Ok(ToCalc::Event(_)) => {}
             }
         }
+        self.asleep += t0.elapsed();
     }
 
     fn boot_source(&self) -> BootSource {
@@ -138,6 +142,13 @@ impl Platform for Sim {
 
     fn battery(&self) -> Option<Battery> {
         Some(Battery { percent: 87, charging: false })
+    }
+
+    /// A made-up calculator ([`prisme_hal::power::Fake`]): Settings > Power has something to show.
+    fn power(&self) -> Option<prisme_hal::PowerReadout> {
+        let asleep = self.asleep.as_millis() as u64;
+        let awake = (self.start.elapsed().as_millis() as u64).saturating_sub(asleep);
+        Some(prisme_hal::power::Fake::default().read(awake, asleep))
     }
 
     fn clock(&self) -> Option<Clock> {
@@ -382,6 +393,7 @@ fn main() {
         start: Instant::now(),
         shell_home: None,
         boot,
+        asleep: Duration::ZERO,
     };
     if real_shell {
         let home = data_dir()

@@ -26,6 +26,11 @@ pub struct Headless {
     pub backlight: Option<u8>,
     /// Battery state to report.
     pub battery: Option<Battery>,
+    /// Power readout to report ([`Platform::power`]; tests change it between events).
+    pub power: Option<crate::PowerReadout>,
+    /// The power readout after the next Off ([`Platform::suspend`] moves it to `power`): the
+    /// time asleep and the charge it took.
+    pub power_after_off: Option<crate::PowerReadout>,
     /// Time to report (fixed, so snapshots are reproducible).
     pub clock: Option<Clock>,
     /// Steady time to report, in milliseconds (fixed unless a test moves it).
@@ -112,6 +117,9 @@ impl Platform for Headless {
 
     fn suspend(&mut self) {
         self.suspends += 1;
+        if let Some(r) = self.power_after_off.take() {
+            self.power = Some(r);
+        }
     }
 
     fn screen_off(&mut self) {
@@ -133,6 +141,10 @@ impl Platform for Headless {
 
     fn battery(&self) -> Option<Battery> {
         self.battery
+    }
+
+    fn power(&self) -> Option<crate::PowerReadout> {
+        self.power.clone()
     }
 
     fn clock(&self) -> Option<Clock> {

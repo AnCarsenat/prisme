@@ -18,7 +18,7 @@ fn read_trim(p: &Path) -> Option<String> {
 }
 
 /// Entries of a directory, in name order.
-fn entries(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn entries(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
     v.sort();
     v
@@ -72,6 +72,23 @@ impl Curve {
         }
         v.sort_unstable();
         (!v.is_empty()).then_some(Curve(v))
+    }
+
+    /// The charge in thousandths of a percent (68 250 = 68.25%), not rounded: small changes
+    /// show, for the drain estimate (`prisme_ui::power`).
+    pub fn charge_milli(&self, mv: u32) -> u32 {
+        let p = &self.0;
+        if mv <= p[0].0 {
+            return p[0].1 as u32 * 1000;
+        }
+        for w in p.windows(2) {
+            let ((v0, c0), (v1, c1)) = (w[0], w[1]);
+            if mv <= v1 {
+                let t = (mv - v0) as i64 * (c1 as i64 - c0 as i64) * 1000 / (v1 - v0).max(1) as i64;
+                return (c0 as i64 * 1000 + t).max(0) as u32;
+            }
+        }
+        p[p.len() - 1].1 as u32 * 1000
     }
 
     pub fn percent(&self, mv: u32) -> u8 {
@@ -167,13 +184,33 @@ impl BatteryReader {
         Some((raw * scale * ratio).max(0.0) as u32)
     }
 
+    /// The cell voltage averaged over `n` ADC readings (each one a conversion): the ADC is
+    /// noisy, the drain estimate wants small, steady changes.
+    pub fn millivolts_avg(&self, n: u32) -> Option<u32> {
+        let v: Vec<u32> = (0..n.max(1)).filter_map(|_| self.millivolts()).collect();
+        (!v.is_empty()).then(|| (v.iter().map(|m| *m as u64).sum::<u64>() / v.len() as u64) as u32)
+    }
+
+    /// The charge for a voltage (thousandths of a percent), for an ADC gauge; a fuel gauge's
+    /// `capacity` times 1000.
+    pub fn charge_milli(&self, mv: Option<u32>) -> Option<u32> {
+        match &self.gauge {
+            Gauge::Capacity(p) => Some(read_trim(p)?.parse::<i32>().ok()?.clamp(0, 100) as u32 * 1000),
+            Gauge::Adc { curve, .. } => Some(curve.charge_milli(mv?)),
+        }
+    }
+
+    /// A charger says `Charging`.
+    pub fn charging(&self) -> bool {
+        self.status.iter().any(|p| read_trim(p).as_deref() == Some("Charging"))
+    }
+
     pub fn read(&self) -> Option<Battery> {
         let percent = match &self.gauge {
             Gauge::Capacity(p) => read_trim(p)?.parse::<i32>().ok()?.clamp(0, 100) as u8,
             Gauge::Adc { curve, .. } => curve.percent(self.millivolts()?),
         };
-        let charging = self.status.iter().any(|p| read_trim(p).as_deref() == Some("Charging"));
-        Some(Battery { percent, charging })
+        Some(Battery { percent, charging: self.charging() })
     }
 }
 
@@ -273,6 +310,9 @@ mod tests {
         assert_eq!(c.percent(4300), 100);
         assert_eq!(c.percent(3700), 30);
         assert_eq!(c.percent(3650), 20);
+        assert_eq!(c.charge_milli(3650), 20_000);
+        assert_eq!(c.charge_milli(3705), 31_500, "between two points, not rounded");
+        assert_eq!((c.charge_milli(3000), c.charge_milli(4300)), (0, 100_000));
         assert_eq!(Curve::parse("4200:100, 3000:0").unwrap().percent(3600), 50, "points are sorted");
         assert_eq!(Curve::parse("x"), None);
         assert_eq!(Curve::parse(""), None);
@@ -303,6 +343,8 @@ mod tests {
         // 2300 × 0.8057 × 2 ≈ 3706 mV.
         assert_eq!(r.millivolts(), Some(3706));
         assert_eq!(r.read(), Some(Battery { percent: 31, charging: false }));
+        assert_eq!(r.millivolts_avg(4), Some(3706));
+        assert_eq!(r.charge_milli(Some(3706)), Some(31_800));
         let cfg = BatteryConfig { ratio: Some(1.0), curve: Curve::parse("0:0,3706:100"), ..Default::default() };
         let r = BatteryReader::find(&t.0, &cfg).unwrap();
         assert_eq!(r.read().unwrap().percent, 50);

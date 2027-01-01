@@ -16,6 +16,7 @@ extern crate std;
 
 mod framebuffer;
 mod key;
+pub mod power;
 pub mod pty;
 
 #[cfg(feature = "std")]
@@ -23,6 +24,7 @@ pub mod headless;
 
 pub use framebuffer::{rgb565_to_rgb888, Framebuffer};
 pub use key::Key;
+pub use power::{PowerReadout, ProcCpu};
 pub use pty::{Pty, PtyRead, PtySpawn};
 
 /// Panel width in pixels.
@@ -150,6 +152,13 @@ pub trait Platform {
 
     /// Battery state, if known.
     fn battery(&self) -> Option<Battery> {
+        None
+    }
+
+    /// Everything power-related the backend can read now ([`power`]): battery voltage, CPU and
+    /// process times, interrupts, time asleep. Cumulative counters, read every few seconds by
+    /// the launcher for Settings > Power. `None` (the default): nothing to read.
+    fn power(&self) -> Option<PowerReadout> {
         None
     }
 
