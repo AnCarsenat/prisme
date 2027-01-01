@@ -19,6 +19,24 @@ What we protect against, in priority order:
    bad image instead of jumping into garbage.
 4. **Supply-chain** — malicious dependency or build input. See below.
 
+## The power chip (PMIC): what may be written
+
+The G2's PMIC (NXP PF1550) sets the board's voltages; a wrong write can damage the calculator.
+Pr1sme never writes it, with these exceptions only, each approved by the device owner and
+pinned by `tools/g2/check` (`check_uboot_pmic`: the exact registers, masks and values, one write
+helper, the chip's ID checked first; tests refuse mutated copies):
+
+| Field | Value | Where | Approved |
+|---|---|---|---|
+| `LDO1_VOLT` (0x4c) bits 4..0, `LDO1_CTRL` (0x4d) bit 0 | 0x1f (3.3 V), enabled: the panel's supply | U-Boot board code, every start | 2026-12-31 |
+| `CHG_OPER` (0x89) bits 1..0 | 2, charger on (battery charged on USB); only while `BATT_REG` (0x8f) charge voltage reads at most 4.20 V | U-Boot board code, every start | 2027-01-01 |
+
+Each is read-modify-write (other bits kept), written only if it reads otherwise, and read back.
+Still forbidden: every other PMIC register (the other rails, the charge voltage and current, the
+input limit, the thermal settings, the OTP and test registers), the fuses, any PMIC driver that
+writes at probe (mainline's PF1550 MFD, regulator and charger drivers), and userspace I2C. Linux
+reads the charger only (`pr1sme-pf1550-status`, checked read-only).
+
 ## Non-goals (explicit)
 
 - **No defeat of HP's signed firmware.** We boot alongside HP OS; we never patch or forge it.

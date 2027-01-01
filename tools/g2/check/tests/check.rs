@@ -2110,11 +2110,12 @@ fn the_sdp_probes_python_tests_pass() {
 }
 
 #[test]
-fn uboots_only_pmic_write_is_ldo1_to_3v3() {
+fn uboots_only_pmic_writes_are_ldo1_and_the_charger_mode() {
     let patch =
         repo("tools/image/external/board/g2/uboot/0001-board-hp-add-mx6ull_prime-the-HP-Prime-G2-RAM-boot-o.patch");
     let r = check_uboot_pmic(&patch);
     assert!(r.is_ok(), "{r:#?}");
+    assert!(r.passed[0].contains("the charger's mode to charge"), "{r:#?}");
     let swap = |from: &str, to: &str| {
         assert!(patch.contains(from), "{from}");
         check_uboot_pmic(&patch.replacen(from, to, 1))
@@ -2122,15 +2123,44 @@ fn uboots_only_pmic_write_is_ldo1_to_3v3() {
     refused(&swap("#define PF1550_LDO1_VOLT\t0x4c", "#define PF1550_LDO1_VOLT\t0x4f"), "PF1550_LDO1_VOLT");
     refused(&swap("#define PF1550_LDO1_VSEL_3V3\t0x1f", "#define PF1550_LDO1_VSEL_3V3\t0x1c"), "VSEL_3V3");
     refused(
-        &swap("cset = pr1sme_ldo1_set(dev, PF1550_LDO1_CTRL,", "cset = pr1sme_ldo1_set(dev, 0x80,"),
+        &swap("cset = pr1sme_pmic_set(dev, PF1550_LDO1_CTRL,", "cset = pr1sme_pmic_set(dev, 0x80,"),
         "another register",
     );
-    refused(
-        &swap("\tpr1sme_panel_power();\n", "\tpr1sme_panel_power();\n+\tdm_i2c_reg_write(dev, 0x82, 1);\n"),
-        "dm_i2c_reg_write",
-    );
+    refused(&swap("\tpr1sme_pmic();\n", "\tpr1sme_pmic();\n+\tdm_i2c_reg_write(dev, 0x82, 1);\n"), "dm_i2c_reg_write");
     refused(&swap("\tif (id != PF1550_ID) {", "\tif (0) {"), "device ID");
     refused(&swap("PF1550_I2C_BUS, PF1550_ADDR, 1, &dev", "1, 0x14, 1, &dev"), "another I2C chip");
+    // The charger: only CHG_OPER's two mode bits, only to 2, only behind the voltage guard.
+    refused(&swap("#define PF1550_CHG_OPER\t\t0x89", "#define PF1550_CHG_OPER\t\t0x8f"), "PF1550_CHG_OPER");
+    refused(&swap("#define PF1550_CHG_OPER_MASK\t0x03", "#define PF1550_CHG_OPER_MASK\t0xff"), "CHG_OPER_MASK");
+    refused(&swap("#define PF1550_CHG_OPER_BAT_ON\t0x02", "#define PF1550_CHG_OPER_BAT_ON\t0x03"), "BAT_ON");
+    refused(&swap("#define PF1550_CHGCV_MAX\t0x2b", "#define PF1550_CHGCV_MAX\t0x37"), "CHGCV_MAX");
+    refused(
+        &swap(
+            "set = pr1sme_pmic_set(dev, PF1550_CHG_OPER, PF1550_CHG_OPER_MASK,",
+            "set = pr1sme_pmic_set(dev, PF1550_BATT_REG, PF1550_CHGCV_MASK,",
+        ),
+        "another register",
+    );
+    refused(&swap("PF1550_CHG_OPER_BAT_ON, &oper);", "0x03, &oper);"), "another register, field or value");
+    refused(
+        &swap("if (breg < 0 || (breg & PF1550_CHGCV_MASK) > PF1550_CHGCV_MAX) {", "if (breg < 0) {"),
+        "charge-voltage guard",
+    );
+    refused(
+        &swap(
+            "above 4.20 V\\n\",\n+\t\t       breg & 0xff);\n+\t\treturn;",
+            "above 4.20 V\\n\",\n+\t\t       breg & 0xff);\n+\t\t;",
+        ),
+        "charge-voltage guard",
+    );
+    refused(
+        &swap("\tpr1sme_charger_on(dev);\n", "\tpr1sme_charger_on(dev);\n+\tpr1sme_charger_on(dev);\n"),
+        "called once",
+    );
+    refused(
+        &swap("\tpr1sme_pmic();\n", "\tpr1sme_pmic();\n+\tpr1sme_pmic_set(dev, 0x8f, 0x3f, 0x37, &x);\n"),
+        "another register, field or value",
+    );
 }
 
 // --- The HP restore kit (HP OS back from the backup: blocks 4..4095) ------------------------------
@@ -3066,4 +3096,90 @@ fn every_init_script_in_the_overlays_is_executable() {
     }
     assert!(seen > 0, "no init scripts found under {}", boards.display());
     assert!(not_exec.is_empty(), "init scripts without the executable bit (rcS skips them): {not_exec:#?}");
+}
+
+// --- Charging: the PF1550 charger status, read only (owner's decision of 2027-01-01) ----------
+
+const CHARGER_STATUS_PATCH: &str =
+    "tools/image/external/board/g2/linux/patches/0004-power-supply-add-pr1sme-pf1550-status-the-PF1550-cha.patch";
+
+#[test]
+fn the_charger_status_node_is_the_only_pmic_node_allowed() {
+    let good = check_dtb(&read("dtb-charger-status-good.dtb"), Dtb::Linux);
+    assert!(good.is_ok(), "{good:#?}");
+    assert!(good.passed.iter().any(|p| p.contains("the PF1550 charger status")), "{good:#?}");
+    for which in [Dtb::LinuxBackup, Dtb::LinuxStorage] {
+        let r = check_dtb(&read("dtb-charger-status-good.dtb"), which);
+        assert!(!r.failures.iter().any(|f| f.contains("charger")), "{r:#?}");
+    }
+    refused(&check_dtb(&read("dtb-charger-status-good.dtb"), Dtb::UBoot), "PMIC node");
+    refused(&check_dtb(&read("dtb-charger-status-irq.dtb"), Dtb::Linux), "has interrupts");
+    refused(&check_dtb(&read("dtb-charger-status-addr.dtb"), Dtb::Linux), "reg is not <0x08>");
+    refused(&check_dtb(&read("dtb-charger-status-child.dtb"), Dtb::Linux), "has child nodes");
+    refused(&check_dtb(&read("dtb-charger-status-mfd.dtb"), Dtb::Linux), "PMIC node");
+    refused(&check_dtb(&read("dtb-pmic-okay.dtb"), Dtb::Linux), "PMIC node");
+}
+
+#[test]
+fn the_g2_tree_and_kernel_carry_the_charger_status_reader() {
+    let dts = repo("tools/image/external/board/g2/linux/imx6ull-hp-prime-g2.dts");
+    assert!(dts.contains("compatible = \"pr1sme,pf1550-charger-status\";"), "the G2 tree has the status node");
+    assert!(!dts.contains("\"nxp,pf1550"), "no mainline PF1550 node left in the G2 tree");
+    let frag = repo("tools/image/external/board/g2/linux/linux.fragment");
+    assert!(frag.contains("\nCONFIG_CHARGER_PR1SME_PF1550_STATUS=y\n"), "the fragment builds the reader");
+    for sym in ["MFD_PF1550", "CHARGER_PF1550", "REGULATOR_PF1550", "I2C_CHARDEV"] {
+        assert!(frag.contains(&format!("# CONFIG_{sym} is not set")), "the fragment keeps {sym} off");
+    }
+    let mut cfg = text("kernel-good.config");
+    assert!(check_kernel_config(&cfg).is_ok());
+    cfg = cfg.replace("CONFIG_CHARGER_PR1SME_PF1550_STATUS=y\n", "");
+    refused(&check_kernel_config(&cfg), "CONFIG_CHARGER_PR1SME_PF1550_STATUS=y is required");
+    refused(&check_kernel_config(&format!("{cfg}CONFIG_CHARGER_PF1550=y\n")), "CONFIG_CHARGER_PF1550=y is forbidden");
+}
+
+#[test]
+fn the_charger_status_driver_reads_and_never_writes() {
+    let patch = repo(CHARGER_STATUS_PATCH);
+    let r = check_charger_status_patch(&patch);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(patch.contains(from), "{from}");
+        check_charger_status_patch(&patch.replacen(from, to, 1))
+    };
+    refused(
+        &swap(
+            "+\treturn i2c_smbus_read_byte_data(p->client, reg);",
+            "+\treturn i2c_smbus_write_byte_data(p->client, reg, 2);",
+        ),
+        "i2c_smbus_write",
+    );
+    refused(
+        &swap("+\tcfg.drv_data = p;", "+\ti2c_smbus_write_byte_data(client, 0x89, 2);\n+\tcfg.drv_data = p;"),
+        "i2c_smbus_write",
+    );
+    refused(&swap("+\tcfg.drv_data = p;", "+\tregmap_write(map, 0x89, 2);\n+\tcfg.drv_data = p;"), "regmap");
+    refused(
+        &swap("+\tcfg.drv_data = p;", "+\ti2c_smbus_read_byte_data(client, 0x80);\n+\tcfg.drv_data = p;"),
+        "read only in pr1sme_pf1550_read",
+    );
+    refused(&swap("#define PF1550_CHG_TMR\t\t0x8a", "#define PF1550_CHG_TMR\t\t0x80"), "is not one it may read");
+    refused(&swap("#define PF1550_CHG_TMR\t\t0x8a", "#define PF1550_CHG_INT\t\t0x80"), "is not one it may read");
+    refused(
+        &swap("v = pr1sme_pf1550_read(p, PF1550_VBUS_SNS);", "v = pr1sme_pf1550_read(p, 0x80);"),
+        "only the listed registers",
+    );
+    refused(&swap("\tPF1550_VBUS_LIN_DPM,\n", "\tPF1550_VBUS_LIN_DPM, 0x82,\n"), "pr1sme_pf1550_shown lists `0x82`");
+    refused(&swap("static DEVICE_ATTR_RO(registers);", "static DEVICE_ATTR_RW(registers);"), "DEVICE_ATTR_RW");
+    refused(
+        &swap(
+            "+\t.get_property = pr1sme_pf1550_get_property,\n",
+            "+\t.get_property = pr1sme_pf1550_get_property,\n+\t.set_property = x,\n",
+        ),
+        "set_property",
+    );
+    refused(
+        &check_charger_status_patch(&format!("{patch}--- a/drivers/mfd/Kconfig\n+++ b/drivers/mfd/Kconfig\n")),
+        "changes drivers/mfd/Kconfig",
+    );
+    refused(&check_charger_status_patch("+int x;\n"), "not added");
 }

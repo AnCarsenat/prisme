@@ -4,8 +4,8 @@
 # 1. SAFETY (checked by tools/g2/check.sh on the built .config, which refuses the kit
 #    otherwise): no driver that can write the NAND (no MTD at all, so no GPMI NAND and no
 #    bad-block-table writes), no fuse (OCOTP) write path, no PMIC regulator or charger
-#    driver, no CPU frequency scaling (it changes core voltages), no /dev/mem, no userspace
-#    I2C access, no SD/eMMC.
+#    driver (only a read-only charger status reader), no CPU frequency scaling (it changes
+#    core voltages), no /dev/mem, no userspace I2C access, no SD/eMMC.
 # 2. SIZE: the generic i.MX kernel is 11 MiB; RAM loading wants it small. Only the i.MX6UL/ULL
 #    SoC and the G2's blocks are kept.
 
@@ -191,6 +191,11 @@ CONFIG_IIO=y
 CONFIG_VF610_ADC=y
 CONFIG_REGULATOR=y
 CONFIG_REGULATOR_FIXED_VOLTAGE=y
+# The PF1550 charger's state, read only (board/g2/linux/patches/0004: pr1sme-pf1550-status,
+# the tree's charger@8): pf1550-usb (online) and pf1550-battery (status: Charging, Full, Not
+# charging, Discharging). It never writes the PMIC; U-Boot turns the charger on at each start.
+# Mainline's PF1550 drivers stay off (above). tools/g2/check requires it.
+CONFIG_CHARGER_PR1SME_PF1550_STATUS=y
 # SNVS real-time clock.
 CONFIG_RTC_CLASS=y
 CONFIG_RTC_DRV_SNVS=y

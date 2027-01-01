@@ -22,9 +22,12 @@
  * SAFETY (milestone 1, enforced by tools/g2/check.sh on the compiled DTB):
  *  - &gpmi (the NAND controller) is disabled. zephray's non-"nobbt" tree has
  *    nand-on-flash-bbt, which makes Linux WRITE a bad-block table into HP's NAND.
- *  - The PF1550 PMIC is described but disabled: the mainline driver (6.19+, not in 6.18)
- *    unlocks the PMIC's OTP/test registers at probe, more than a read; no regulator is
- *    described, so Linux can never change a PMIC voltage. The PF1550 on-key goes with it.
+ *  - The PF1550 PMIC: no mainline driver (6.19+, not in 6.18: its MFD unlocks the PMIC's
+ *    OTP/test registers at probe, its charger rewrites the charge voltage and thermal
+ *    settings). Only Pr1sme's read-only charger status reader (charger@8 on I2C1); no
+ *    regulator is described, so Linux can never change a PMIC voltage. No PF1550 on-key.
+ *    Charging: U-Boot's board code sets the charger's operating mode to "charger on" at
+ *    every start (the owner's decision of 2027-01-01); Linux only reads the charger.
  *  - The On key and Off (docs/HARDWARE.md, "On key and power-off"): the On key reaches the
  *    SoC's ONOFF pad, read by the SNVS (Lefony reads it from SNVS_HPSR on the G2), so
  *    snvs-pwrkey gives KEY_POWER without any PMIC driver. Off is snvs-poweroff: SNVS_LPCR
@@ -159,20 +162,16 @@
 	pinctrl-0 = <&pinctrl_i2c1>;
 	status = "okay";
 
-	/* Disabled in milestone 1, see the header. */
-	pmic@8 {
-		compatible = "nxp,pf1550";
+	/*
+	 * The PF1550 PMIC (interrupt: pad SNVS_TAMPER4, GPIO5_IO04, not used), read only:
+	 * pr1sme-pf1550-status (board/g2/linux/patches/0004) reads the charger's sense and
+	 * configuration registers and shows pf1550-usb and pf1550-battery; it writes nothing.
+	 * U-Boot turns the charger on at every start (see the header). No interrupt, no child,
+	 * nothing for a driver to write (tools/g2/check).
+	 */
+	charger@8 {
+		compatible = "pr1sme,pf1550-charger-status";
 		reg = <0x08>;
-		/* interrupt: pad SNVS_TAMPER4 (GPIO5_IO04, in iomuxc-snvs) */
-		interrupt-parent = <&gpio5>;
-		interrupts = <4 IRQ_TYPE_LEVEL_LOW>;
-		status = "disabled";
-
-		onkey {
-			compatible = "nxp,pf1550-onkey";
-			linux,keycode = <KEY_POWER>;
-			wakeup-source;
-		};
 	};
 };
 

@@ -1,18 +1,24 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
-# Kernel patches for the HP Prime G2: the display (milestone 2, being tuned on hardware) and the keypad
+# Kernel patches for the HP Prime G2: the display (milestone 2, being tuned on hardware), the keypad and the charger's status
 
 Applied by Buildroot to Linux 6.18 (`BR2_LINUX_KERNEL_PATCH`) in **both** images: the G2's, and
 QEMU's, where the EVK's ordinary parallel panel proves the patched `mxsfb` unchanged for it
 (`tools/image/run-qemu.sh --smoke`). `git format-patch` form; to refresh them, apply them to a
-6.18 tree, commit, and `git format-patch --zero-commit --no-signature -3`.
+6.18 tree, commit, and `git format-patch --zero-commit --no-signature -4`.
 
 | Patch | What | Licence |
 |---|---|---|
 | `0001-drm-mxsfb-…` | DRM `mxsfb`: the 8-bit serial RGB bus (`MEDIA_BUS_FMT_RGB888_3X8`): 8-bit bus and words, input byte swap, byte packaging 0x7, the clock and every horizontal count ×3 (the mode stays in pixels, as ingenic-drm does for this bus); only XRGB8888 framebuffers on it. Parallel buses: unchanged. Live tuning, this bus only: `serial_hshift` (dots before the first pixel, default 1), `serial_vshift`, `serial_swizzle` (default 1), `serial_clk` (module parameters, read at each mode set) | GPL-2.0-or-later (the file's) |
 | `0002-drm-panel-…` | `panel-hp-prime-g2` (`hp,prime-g2-panel`): the ILI9322 over a write-only SPI bus; reset, VCOM, gamma, power on/off; a fixed list of writable registers that excludes the panel's OTP ones (0x42–0x44); the 320×240 mode (18 MHz dot clock), bus format and flags; the backlight from the device tree. Live tuning (module parameters, written at each prepare): `vcom_amp`, `vcom_high`, `vreg1out`, `contrast`, `brightness`, `gamma`, inside the register list (checked by `tools/g2/check`: `check_panel_patch`) | GPL-2.0-or-later (new file, SPDX header) |
 | `0003-Input-imx_keypad-…` | `imx_keypad`: the scans from a soft (softirq) high-resolution timer instead of a jiffies timer (10 ms at `HZ=100`), and the timing from the device tree: `pr1sme,scan-period-us` (1000–10000), `pr1sme,stable-scans` (2–5), `pr1sme,held-scan-period-us` (1000–60000, the rescan while a key is held). Absent: mainline's values (10 ms, 3 scans, 60 ms); out of range: clamped. Key reporting, the interrupt sequence and the matrix scan itself unchanged. The G2 tree sets 4000 / 2 / 10000 (`tools/g2/check`: `check_keypad_patch` on the patch, the bounds on the tree, the property names in the kit's kernel) | GPL-2.0 (the file's, `SPDX-License-Identifier: GPL-2.0`) |
+| `0004-power-supply-add-pr1sme-pf1550-status-…` | `pr1sme-pf1550-status` (`pr1sme,pf1550-charger-status`, `CHARGER_PR1SME_PF1550_STATUS`): the NXP PF1550 charger's state, **read only** (`i2c_smbus_read_byte_data`, one byte at a time, no write, no interrupt): `pf1550-usb` (online), `pf1550-battery` (status, charge_type, health, present), the `registers` attribute (the charger's registers, for diagnostics). U-Boot turns the charger on; Linux never writes the PMIC (`tools/g2/check`: `check_charger_status_patch`; `docs/HARDWARE.md` §1.6) | GPL-2.0-only (new file, SPDX header) |
 
 ## Provenance
+
+`0004` is Pr1sme's own driver; the register addresses, fields and the status mapping follow
+mainline Linux's `include/linux/mfd/pf1550.h` and `drivers/power/supply/pf1550-charger.c` (Robin
+Gong, Samuel Kayode; GPL-2.0, Linux 6.19), which Pr1sme does not use because their probe writes
+the charger's settings and the MFD core unlocks the OTP registers. Nothing from HP's firmware.
 
 `0003` is Pr1sme's own change to mainline Linux 6.18.66's `drivers/input/keyboard/imx_keypad.c`
 (Alberto Panizzo, 2009, GPL-2.0); nothing from zephray's tree, which uses the vendor driver's

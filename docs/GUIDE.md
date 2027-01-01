@@ -121,7 +121,8 @@ calculator's flash memory (NAND), to its fuses or to its power chip (PMIC):** th
 check (`tools/g2/check.sh`) refuses to run otherwise. Switch off or press RESET and it is a
 stock HP Prime again.
 
-**What it does not do yet.** The battery is not charged, and the display (milestone 2) showed its first picture on 2026-12-27 and
+**Charging** (being tested): U-Boot turns the PMIC's charger on at every start, so the battery
+charges on USB under Pr1sme too ([Charging](#charging)). **What it does not do yet.** The display (milestone 2) showed its first picture on 2026-12-27 and
 is being tuned ([Tuning the display](#tuning-the-display)): if the screen stays dark, everything still works in a terminal on the computer, over the same USB
 cable.
 
@@ -144,7 +145,7 @@ are in the G2 device tree, `pr1sme,scan-period-us` and `pr1sme,stable-scans`).
 | Opening the case **voids HP's warranty**, and clips or screws can break. | Only on a calculator you accept to risk. |
 | **Static electricity (ESD)** can kill the board while it is open. | Work on a bare table, touch a grounded metal object first, hold the board by its edges; an ESD wrist strap is best. |
 | **Shorting the wrong pad** can damage the board. | Short only the BOOT_MODE1 pad shown in zephray's photo (below), to a ground point, with fine tweezers or a wire, only while pressing RESET. Do not touch anything else. |
-| **Battery**: the test runs on battery and the charger is not enabled. | Charge to **at least 50 %** in HP OS first. Switch off after the test. |
+| **Battery**: the test may run on battery; charging under Pr1sme is new and being tested. | Charge to **at least 50 %** first. Switch off after the test. |
 | A loose cable can stop the load half-way. | Harmless (only RAM is loaded): press RESET without the short, start again. |
 
 ### Steps
@@ -288,7 +289,9 @@ the power chip (PMIC), which stays untouched. As on HP OS:
   and **keeps everything**: open apps, files, settings, exam mode. **On** wakes it in about a
   second, as it was (the key that wakes it does nothing else). 15 minutes without a key does the
   same Off. While it sleeps it wakes itself every hour, screen dark, to look at the battery: at
-  5 % or less (not charging), or after 3 days asleep, it **powers off** for real (below).
+  5 % or less, or after 3 days asleep, it **powers off** for real (below); never while the USB
+  cable is in (charging, full, or running from USB): the checks go on, and the limits apply again
+  once the cable is out.
 - **Power off** (Settings > System, the last row): the real power-off, for storing the
   calculator. It asks first; the question depends on how Pr1sme was started:
   - RAM boot: *"Power off? Pr1sme runs from RAM: it and its files are lost; the next On starts
@@ -336,6 +339,28 @@ What to report (in the issue, with the console log):
   Off, and how HP OS shows the battery after it (a calculator that stayed on in the dark would
   have drained it);
 - whether holding On for 5 seconds (while Pr1sme runs) switches the calculator off.
+
+### Charging
+
+With HP OS gone nothing turned the PMIC's charger on: after a power-off it comes back in "system
+from USB, battery not charged". Pr1sme's U-Boot now turns it on at every start (RAM boot and
+NAND boot), with the approval of the calculator's owner (2027-01-01). It writes one field only,
+the charger's operating mode; the charge voltage, charge current and input limit stay what the
+chip holds (HP's factory values). If the charge voltage it reads is above 4.20 V it leaves the
+charger off and says so. Being tested on one unit.
+
+- **Top bar**: an arrow into the battery while charging, a plug on USB without charging (the
+  charger off, a fault, too hot), `full` when the charger is done. The percentage comes from the
+  cell's voltage, which reads high while charging: it settles once the cable is out.
+- **Settings > Power**, *Power from*: `USB, charging`, `USB, full`, `USB, not charging`,
+  `battery`. No drain estimate while on USB.
+- **Off** on USB never powers off for real (the 5 % and 3-day limits apply on battery only).
+- **Check it** (USB console): `cat /sys/class/power_supply/pf1550-battery/status` (`Charging`,
+  `Full`, `Not charging`, `Discharging`), `cat /sys/class/power_supply/pf1550-usb/online`,
+  `cat /sys/bus/i2c/devices/0-0008/registers` (the charger's registers, read only), and
+  `dmesg | grep pf1550`. At the U-Boot prompt (RAM boot): the `PMIC: charger ...` lines, and
+  `run pr1sme_charger`. If the battery does not charge, report these lines
+  (`docs/HARDWARE.md` §1.6 has the test plan).
 
 ### Tuning the display
 
