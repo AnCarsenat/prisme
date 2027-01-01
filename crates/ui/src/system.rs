@@ -245,6 +245,9 @@ pub struct System {
     /// launcher, shown in Settings > Exam): the exam refused to start, or files are kept aside.
     pub exam_note: Option<alloc::string::String>,
     pub battery: Option<Battery>,
+    /// Power use ([`crate::power`]): fed by the launcher's readings, shown in Settings > Power
+    /// and as the top bar's high-power mark.
+    pub power: crate::power::Monitor,
     pub clock: Option<Clock>,
     /// Where Pr1sme was started from ([`prisme_hal::Platform::boot_source`], set by the
     /// launcher): what Off's question says, and whether Settings offers Restart to HP OS.
@@ -282,6 +285,7 @@ impl Default for System {
             exam_since: None,
             exam_note: None,
             battery: None,
+            power: crate::power::Monitor::default(),
             clock: None,
             boot: BootSource::Unknown,
             files_kept: false,
@@ -305,8 +309,8 @@ impl System {
     }
 
     /// Back to the default settings (angle, CAS, entry, theme, brightness, number format,
-    /// display). Exam mode (and its note), the clock, the steady clock, the battery, the boot
-    /// source, the Home variables, the matrices, the lists and the clipboard are not settings
+    /// display). Exam mode (and its note), the clock, the steady clock, the battery and its power
+    /// readings, the boot source, the Home variables, the matrices, the lists and the clipboard are not settings
     /// and stay.
     pub fn reset_settings(&mut self) {
         let d = System::default();
@@ -316,6 +320,7 @@ impl System {
             exam_since: self.exam_since,
             exam_note: self.exam_note.take(),
             battery: self.battery,
+            power: core::mem::take(&mut self.power),
             clock: self.clock,
             boot: self.boot,
             millis: self.millis,

@@ -140,6 +140,7 @@ pr1sme --log-forward [--console DEV] [LOG]
 | `PRISME_FB` | `/dev/fb0` | framebuffer device |
 | `PRISME_INPUT` | `/dev/input` | folder scanned for `event*` devices |
 | `PRISME_SYSFS` | `/sys` | sysfs root |
+| `PRISME_PROC` | `/proc` | procfs root (CPU, processes, interrupts for Settings > Power) |
 | `PRISME_TTY` | `/dev/tty0` | console switched to graphics mode (`KDSETMODE`) so fbcon stops drawing; `none` to leave it |
 | `PRISME_TOUCH` | — | touch calibration: comma list of `swap-xy`, `invert-x`, `invert-y` |
 | `PRISME_BATTERY` | — | `off`: no battery readout |
@@ -283,6 +284,17 @@ Also accepted from any keyboard: `KEY_KPENTER` (Enter), `KEY_HELP` (Help), `KEY_
   `PRISME_BATTERY_CURVE`. "Charging" is shown when a `power_supply` reports `status` =
   `Charging` (the PF1550 charger), not merely when USB is plugged in: the PF1550 does not charge
   until the OS enables it. Read at most every 10 s.
+- Power readout (Settings > Power, `crates/hal-linux/src/power.rs`), read-only, every 10 s and
+  just before and after each Off: the cell voltage averaged over 8 ADC readings and its charge
+  to 0.001 %, charging, USB power (a `USB`/`Mains` `power_supply`'s `online`, else
+  `/sys/class/udc/*/state`; provisional: whether the G2's gadget controller reports
+  `not attached` without a cable is still to check), `/proc/stat` (busy/total ticks),
+  `/proc/<pid>/stat` and `cmdline` (each process's CPU time; a Python interpreter is named by its
+  script), `/proc/interrupts`, the core clock (cpufreq if the kernel has it, else debugfs
+  `clk/arm/clk_rate`), and the time asleep (`CLOCK_BOOTTIME − CLOCK_MONOTONIC`). The launcher
+  turns the differences into the drain estimates and the high-power mark
+  (`crates/ui/src/power.rs`, `docs/APPS.md` > Settings); the Offs' drain is kept in
+  `/var/power` under `PRISME_ROOT`. Nothing is written to the hardware.
 - Clock: local time from the system clock and `TZ`/`/etc/localtime`. `millis` (timers,
   animations): `CLOCK_MONOTONIC` since `pr1sme` started.
 - **On and Off**, as on HP OS: **On** turns the screen off (any key or On wakes it, a touch
