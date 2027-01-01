@@ -36,6 +36,7 @@ mod mmu;
 mod qemu;
 
 use core::arch::global_asm;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use hw::step;
 use prisme_g2_loader::boot::Reader;
@@ -127,8 +128,31 @@ extern "C" {
 /// NAND region is written with). The first stage loaded this menu and is still there.
 const FIRST_STAGE: usize = 0x0090_7000;
 
-/// The first stage's configuration block, as it left it.
+/// Whether the first stage loaded and started this menu: its breadcrumb's step at the menu's
+/// entry is `MENU_JUMP` (kept in `SRC_GPR3`), set by [`menu_main`] before anything else. Not when
+/// the ROM's serial downloader started it (a RAM test, try-loader.sh step 4): the on-chip RAM may
+/// then still hold an earlier first stage's image and configuration (the RAM test's own step 2),
+/// and the NAND controller is not as a NAND boot leaves it. The RAM test of #119 chose Pr1sme in
+/// exactly that state: the menu believed the stale configuration and hung on its first GPMI
+/// register access (the trail's last event GPMI_CTRL0 after step 19). Without the first stage
+/// the menu touches no NAND register at all: Pr1sme gives error 0x90 and the USB loading mode.
+static FROM_FIRST_STAGE: AtomicBool = AtomicBool::new(false);
+
+/// The first stage's configuration block, as it left it: only if the first stage started this
+/// menu ([`FROM_FIRST_STAGE`]) and not from a RAM-test configuration.
 fn first_stage_config() -> Result<Config, config::ConfigError> {
+    if !FROM_FIRST_STAGE.load(Ordering::Relaxed) {
+        return Err(config::ConfigError::Magic);
+    }
+    let cfg = first_stage_config_in_ocram()?;
+    if cfg.ram_test {
+        return Err(config::ConfigError::Magic);
+    }
+    Ok(cfg)
+}
+
+/// The configuration block in the first stage's image in the on-chip RAM.
+fn first_stage_config_in_ocram() -> Result<Config, config::ConfigError> {
     // SAFETY: the first stage's first page in the on-chip RAM (read only; nothing of the menu lives
     // there). A menu started on its own (a RAM test) finds no valid block: refused.
     let own: &[u8; DATA] = unsafe { &*(FIRST_STAGE as *const [u8; DATA]) };
@@ -336,6 +360,12 @@ fn wait_release() {
 extern "C" fn menu_main() -> ! {
     // SAFETY: the address of the vector table (32-byte aligned, .balign).
     cpu::set_vbar(unsafe { &menu_vectors as *const u8 as u32 });
+    // Who started this menu (before the menu's own steps overwrite the breadcrumb).
+    let entry_step = hw::crumb_read(hw::crumb::STEP);
+    FROM_FIRST_STAGE.store(
+        entry_step >> 16 == hw::crumb::MAGIC >> 16 && entry_step & 0xff == step::MENU_JUMP,
+        Ordering::Relaxed,
+    );
     timer::start();
     // V = 0: vectors at VBAR; then the flat map, the MMU and the caches on (mmu.rs).
     cpu::set_sctlr(cpu::sctlr() & !(1 << 13));
