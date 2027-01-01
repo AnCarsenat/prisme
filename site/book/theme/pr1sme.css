@@ -1,0 +1,22 @@
+/* Pr1sme accent on mdBook's themes: the launcher's red. */
+.light, .rust, html:not(.js) {
+  --links: #b8322a;
+  --sidebar-active: #b8322a;
+  --search-mark-bg: #f6c6c1;
+  --sidebar-header-border-color: #e8483c;
+}
+.coal, .navy, .ayu {
+  --links: #ff7a6e;
+  --sidebar-active: #ff7a6e;
+  --sidebar-header-border-color: #e8483c;
+}
+.light { --bg: #fbfaf7; --sidebar-bg: #f4f2ec; --sidebar-fg: #2a2c30; --table-alternate-bg: #f4f2ec; --quote-bg: #f4f2ec; --quote-border: #e8483c; }
+blockquote { border-inline-start: 4px solid #e8483c; }
+.pr1sme-home {
+  display: inline-flex; align-items: center; gap: 6px;
+  margin-inline-start: 8px; padding: 2px 10px; border-radius: 6px;
+  font-weight: 600; font-size: 1.4rem; text-decoration: none;
+  color: var(--icons);
+}
+.pr1sme-home:hover { color: var(--icons-hover); }
+.pr1sme-home img { width: 18px; height: 18px; }

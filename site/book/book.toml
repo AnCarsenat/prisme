@@ -1,0 +1,23 @@
+# mdBook configuration for the documentation part of the website (site/build.sh).
+# The book is assembled by site/stage.py: docs/*.md plus the files next to this one.
+[book]
+title = "Pr1sme documentation"
+description = "Documentation of Pr1sme, open firmware for the HP Prime G2."
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "coal"
+git-repository-url = "https://github.com/AnCarsenat/prisme"
+site-url = "/prisme/docs/"
+additional-css = ["theme/pr1sme.css"]
+additional-js = ["theme/pr1sme.js"]
+no-section-label = true
+
+[output.html.search]
+enable = true
