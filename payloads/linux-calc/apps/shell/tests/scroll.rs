@@ -245,3 +245,52 @@ fn terminal_full_screen_programs_have_no_scrollback() {
     assert_eq!(t.scrolled_back(), 4);
     assert_eq!(t.terminal().row(0, 4)[..7].iter().map(|c| c.c).collect::<String>(), "line 78");
 }
+
+// ---- the clipboard (prisme_ui::clipboard) ----
+
+/// Built-in shell: Shift+↑↓ still scroll back; Shift+←→ select on the command line, and then
+/// ↑↓ are the selection's (not the history, not scrolling).
+#[test]
+fn built_in_selection_is_on_the_command_line() {
+    use prisme_ui::clipboard::Clip;
+    let mut s = System::default();
+    let mut sh = long_shell(&mut s);
+    for k in [Key::D1, Key::D2, Key::D3] {
+        sh.handle(key(k), &mut s);
+    }
+    sh.handle(key(Key::Shift), &mut s);
+    sh.handle(key(Key::Up), &mut s);
+    assert_eq!((sh.scrolled_back(), sh.line()), (1, "123"), "Shift+↑ scrolls back");
+    sh.handle(key(Key::Esc), &mut s);
+    sh.handle(key(Key::Shift), &mut s);
+    sh.handle(key(Key::Left), &mut s);
+    sh.handle(key(Key::Up), &mut s); // to the start of the line
+    assert_eq!(sh.scrolled_back(), 0, "selecting: ↑ does not scroll");
+    assert!(sh.clip(Clip::Copy, &mut s));
+    assert_eq!(s.clipboard, "123");
+    // Esc ends a selection; the line stays.
+    sh.handle(key(Key::Shift), &mut s);
+    sh.handle(key(Key::Right), &mut s);
+    assert_eq!(sh.handle(key(Key::Esc), &mut s), AppAction::Redraw);
+    assert_eq!(sh.line(), "123");
+    // Paste at the cursor (after the 1), from scrolled back: back to the bottom.
+    drag(&mut sh, &mut s, 60, 120);
+    assert!(sh.scrolled_back() > 0);
+    assert!(sh.clip(Clip::Paste, &mut s));
+    assert_eq!((sh.scrolled_back(), sh.line()), (0, "112323"));
+    assert!(sh.clip(Clip::Cut, &mut s), "nothing selected: the whole line");
+    assert_eq!((sh.line(), s.clipboard.as_str()), ("", "112323"));
+}
+
+/// The terminal: Shift+Menu types the clipboard on one line; nothing to cut or copy.
+#[test]
+fn terminal_pastes_on_one_line() {
+    use prisme_ui::clipboard::Clip;
+    let (mut t, io, mut s) = terminal();
+    io.borrow_mut().typed.clear();
+    assert!(!t.clip(Clip::Paste, &mut s), "an empty clipboard");
+    s.clipboard = "ls\nrm -rf x".into();
+    assert!(t.clip(Clip::Paste, &mut s));
+    assert_eq!(io.borrow().typed, b"ls rm -rf x", "no line break: nothing runs by itself");
+    assert!(!t.clip(Clip::Copy, &mut s) && !t.clip(Clip::Cut, &mut s));
+}

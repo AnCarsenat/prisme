@@ -36,11 +36,21 @@ fn named(k: NamedKey) -> Option<Key> {
     })
 }
 
-/// Ctrl+letter: the G2's function keys.
-fn ctrl(c: char) -> Option<Key> {
-    Some(match c.to_ascii_lowercase() {
+/// Ctrl+letter: the G2's function keys, and the clipboard (Ctrl+X, C, V: Shift and Help,
+/// View, Menu: cut, copy, paste).
+fn ctrl(c: char) -> Vec<Key> {
+    let c = c.to_ascii_lowercase();
+    if let Some(k) = match c {
+        'x' => Some(Key::Help),
+        'c' => Some(Key::View),
+        'v' => Some(Key::Menu),
+        _ => None,
+    } {
+        return vec![Key::Shift, k];
+    }
+    let k = match c {
         's' => Key::Sin,
-        'c' => Key::Cos,
+        'o' => Key::Cos,
         't' => Key::Tan,
         'l' => Key::Ln,
         'g' => Key::Log,
@@ -48,10 +58,11 @@ fn ctrl(c: char) -> Option<Key> {
         'q' => Key::Square,
         'n' => Key::Neg,
         'e' => Key::Eex,
-        'x' => Key::Xttn,
+        'k' => Key::Xttn,
         'a' => Key::AbC,
-        _ => return None,
-    })
+        _ => return vec![],
+    };
+    vec![k]
 }
 
 /// A press and a release of each key.
@@ -60,19 +71,24 @@ fn taps(keys: impl IntoIterator<Item = Key>) -> Vec<Event> {
 }
 
 /// The events for one PC key press: G2 key taps, or the characters typed.
-pub fn translate(key: &WKey, text: Option<&str>, ctrl_held: bool) -> Vec<Event> {
+pub fn translate(key: &WKey, text: Option<&str>, ctrl_held: bool, shift_held: bool) -> Vec<Event> {
     match key {
         WKey::Named(NamedKey::Delete) => taps([Key::Shift, Key::Backspace]),
         WKey::Named(NamedKey::Space) => vec![Event::Char(' ')],
-        WKey::Named(n) => taps(named(*n)),
+        WKey::Named(n) => match named(*n) {
+            // Shift+arrows: Shift, then the arrow (a selection, in a text entry).
+            Some(k @ (Key::Left | Key::Right | Key::Up | Key::Down)) if shift_held => taps([Key::Shift, k]),
+            k => taps(k),
+        },
         WKey::Character(s) => {
             if ctrl_held {
                 let c = s.chars().next();
-                // Ctrl+1..6: soft key 1..6, the G2 way (Shift, Menu, then its number).
+                // Ctrl+1..6: soft key 1..6 (the G2 way is Shift, Menu, then its number; but
+                // Shift+Menu pastes when there is something to paste).
                 if let Some(d @ '1'..='6') = c {
-                    return taps([Key::Shift, Key::Menu, Key::for_char(d)[0]]);
+                    return vec![Event::Softkey(d as u8 - b'1')];
                 }
-                return taps(c.and_then(ctrl));
+                return taps(c.map(ctrl).unwrap_or_default());
             }
             // Prefer the text the layout produced (handles Shift, AltGr, dead keys). Characters
             // no G2 key types are dropped.
@@ -95,23 +111,31 @@ mod tests {
     fn characters_not_positions() {
         // On AZERTY the key left of Z types "a": what matters is the character.
         for c in ["a", "A", "7", "(", "=", "<"] {
-            assert_eq!(translate(&ch(c), Some(c), false), [Event::Char(c.chars().next().unwrap())]);
+            assert_eq!(translate(&ch(c), Some(c), false, false), [Event::Char(c.chars().next().unwrap())]);
         }
-        assert_eq!(translate(&ch("é"), Some("é"), false), [], "no G2 key: dropped");
+        assert_eq!(translate(&ch("é"), Some("é"), false, false), [], "no G2 key: dropped");
     }
 
     #[test]
     fn named_and_ctrl_keys() {
-        assert_eq!(translate(&WKey::Named(NamedKey::ArrowLeft), None, false), taps([Key::Left]));
-        assert_eq!(translate(&WKey::Named(NamedKey::Tab), None, false), taps([Key::Shift]));
-        assert_eq!(translate(&WKey::Named(NamedKey::F12), None, false), taps([Key::On]));
-        assert_eq!(translate(&WKey::Named(NamedKey::Delete), None, false), taps([Key::Shift, Key::Backspace]));
-        assert_eq!(translate(&WKey::Named(NamedKey::Space), None, false), [Event::Char(' ')]);
-        assert_eq!(translate(&ch("s"), Some("\u{13}"), true), taps([Key::Sin]));
-        assert_eq!(translate(&ch("x"), None, true), taps([Key::Xttn]));
-        assert_eq!(translate(&ch("1"), None, true), taps([Key::Shift, Key::Menu, Key::D1]));
-        assert_eq!(translate(&ch("6"), Some("6"), true), taps([Key::Shift, Key::Menu, Key::D6]));
-        assert_eq!(translate(&ch("7"), None, true), [], "no seventh soft key");
+        assert_eq!(translate(&WKey::Named(NamedKey::ArrowLeft), None, false, false), taps([Key::Left]));
+        assert_eq!(translate(&WKey::Named(NamedKey::Tab), None, false, false), taps([Key::Shift]));
+        assert_eq!(translate(&WKey::Named(NamedKey::F12), None, false, false), taps([Key::On]));
+        assert_eq!(translate(&WKey::Named(NamedKey::Delete), None, false, false), taps([Key::Shift, Key::Backspace]));
+        assert_eq!(translate(&WKey::Named(NamedKey::Space), None, false, false), [Event::Char(' ')]);
+        assert_eq!(translate(&ch("s"), Some("\u{13}"), true, false), taps([Key::Sin]));
+        assert_eq!(translate(&ch("k"), None, true, false), taps([Key::Xttn]));
+        assert_eq!(translate(&ch("o"), None, true, false), taps([Key::Cos]));
+        assert_eq!(translate(&ch("1"), None, true, false), [Event::Softkey(0)]);
+        assert_eq!(translate(&ch("6"), Some("6"), true, false), [Event::Softkey(5)]);
+        // The clipboard: Ctrl+X, C, V; Shift+arrows select.
+        assert_eq!(translate(&ch("x"), None, true, false), taps([Key::Shift, Key::Help]));
+        assert_eq!(translate(&ch("C"), None, true, false), taps([Key::Shift, Key::View]));
+        assert_eq!(translate(&ch("v"), None, true, false), taps([Key::Shift, Key::Menu]));
+        assert_eq!(translate(&WKey::Named(NamedKey::ArrowLeft), None, false, true), taps([Key::Shift, Key::Left]));
+        assert_eq!(translate(&WKey::Named(NamedKey::ArrowUp), None, false, true), taps([Key::Shift, Key::Up]));
+        assert_eq!(translate(&WKey::Named(NamedKey::Enter), None, false, true), taps([Key::Enter]));
+        assert_eq!(translate(&ch("7"), None, true, false), [], "no seventh soft key");
     }
 
     #[test]

@@ -68,7 +68,7 @@ impl Popup {
         alloc::format!("{}.{}", self.module.as_deref().unwrap_or(""), self.word)
     }
 
-    fn hide(&mut self) {
+    pub(super) fn hide(&mut self) {
         self.items.clear();
         self.sel = 0;
     }
@@ -103,6 +103,7 @@ impl Editor {
     }
 
     fn restore(&mut self, s: Snap) {
+        self.anchor = None;
         self.lines = s.lines;
         self.row = s.row.min(self.lines.len() - 1);
         self.col = s.col.min(self.line_len());
@@ -330,9 +331,10 @@ impl Editor {
         Some((alloc::format!("{name}({args})"), *arg))
     }
 
-    /// Esc is for the editor (to hide the list, or leave a prompt), not to close it.
+    /// Esc is for the editor (to hide the list, leave a prompt, end a selection), not to close
+    /// it.
     pub fn wants_esc(&self) -> bool {
-        self.popup.visible() || self.prompting()
+        self.popup.visible() || self.prompting() || self.anchor.is_some()
     }
 
     /// Asking what to find or which line to go to.
@@ -343,6 +345,7 @@ impl Editor {
     // ---- line actions ----
 
     fn changed(&mut self) {
+        self.anchor = None;
         self.dirty = true;
         self.col = self.col.min(self.line_len());
         self.keep_visible();
@@ -639,8 +642,11 @@ mod tests {
         press(e, s, &[Key::Alpha]); // lock off
     }
 
+    /// To the end of the line: Shift+→ selects, Shift+→ again goes to the end, Esc ends it.
     fn end(e: &mut Editor, s: &mut System) {
-        press(e, s, &[Key::Shift, Key::Right]);
+        if e.col < e.line_len() {
+            press(e, s, &[Key::Shift, Key::Right, Key::Shift, Key::Right, Key::Esc]);
+        }
     }
 
     #[test]

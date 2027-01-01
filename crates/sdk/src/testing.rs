@@ -17,7 +17,8 @@
 //!
 //! The harness plays the launcher's part: it hands keys and touches to the app, turns a tap on
 //! the soft-key row into [`App::softkey`], keeps the global keys from the app as the launcher
-//! does (Apps leaves; On, Home and CAS do nothing here), and draws frames with the top bar, help
+//! does (Apps leaves; On, Home and CAS do nothing here; Shift+Help, Shift+View and Shift+Menu
+//! cut, copy and paste through [`App::clip`] with `sys.clipboard`), and draws frames with the top bar, help
 //! line and soft keys ([`crate::render`]). Its [`System`] has a fixed clock and battery, so
 //! frames do not change with the time of day, and a steady clock (`sys.millis`) that starts at
 //! 0 and moves only when the test says: [`Harness::advance`] or [`Harness::run_for`].
@@ -43,12 +44,14 @@ pub struct Harness<A: App> {
     exited: bool,
     toolbox: bool,
     last: AppAction,
+    /// Shift pressed and not yet used, as the launcher tracks it for its combinations.
+    shift: bool,
 }
 
 impl<A: App> Harness<A> {
     pub fn new(app: A) -> Self {
         let sys = System { clock: Some(CLOCK), battery: Some(BATTERY), millis: Some(0), ..System::default() };
-        Harness { app, sys, exited: false, toolbox: false, last: AppAction::None }
+        Harness { app, sys, exited: false, toolbox: false, last: AppAction::None, shift: false }
     }
 
     /// The same, in the dark theme.
@@ -73,7 +76,18 @@ impl<A: App> Harness<A> {
             match key {
                 Key::Apps => return self.after(AppAction::Exit),
                 Key::On | Key::Home | Key::Cas => return AppAction::None,
-                _ => {}
+                // The clipboard, as the launcher does it: the app forgets its Shift, then
+                // cuts, copies or pastes (with nothing to do, the keys do nothing here).
+                Key::Help | Key::View | Key::Menu if self.shift => {
+                    self.shift = false;
+                    let op = prisme_ui::clipboard::Clip::after_shift(key).expect("a clipboard key");
+                    self.app.cancel_shift(&mut self.sys);
+                    let done = self.app.clip(op, &mut self.sys);
+                    return self.after(if done { AppAction::Redraw } else { AppAction::None });
+                }
+                Key::Shift if self.app.alpha() != prisme_ui::input::Alpha::Off => self.shift = false,
+                Key::Shift => self.shift = !self.shift,
+                _ => self.shift = false,
             }
         }
         let a = self.app.handle(ev, &mut self.sys);

@@ -443,3 +443,30 @@ fn a_tap_in_an_equation_puts_the_cursor_there() {
     press(&mut g, &mut s, &[Key::Minus, Key::Enter]);
     assert_eq!(g.function(0), "-sin(2x)");
 }
+
+/// The clipboard in Symb (prisme_ui::clipboard): a chosen line copies, a paste edits it.
+#[test]
+fn copy_a_function_and_paste_it_into_another() {
+    use prisme_ui::clipboard::Clip;
+    let (mut g, mut s) = (Graph::new(), System::default());
+    press(&mut g, &mut s, &[Key::Symb]);
+    assert!(g.clip(Clip::Copy, &mut s), "the line chosen");
+    assert_eq!(s.clipboard, "sin(x)");
+    // The third line is empty: paste edits it with the clipboard, Enter keeps it.
+    press(&mut g, &mut s, &[Key::Down, Key::Down]);
+    assert!(!g.clip(Clip::Copy, &mut s), "an empty line: nothing to copy");
+    assert!(g.clip(Clip::Paste, &mut s));
+    press(&mut g, &mut s, &[Key::Plus, Key::D1, Key::Enter]);
+    assert_eq!(g.function(2), "sin(x)+1");
+    // Editing: select the "+1", cut it.
+    press(&mut g, &mut s, &[Key::Enter, Key::Shift, Key::Left, Key::Left]);
+    assert!(g.clip(Clip::Cut, &mut s));
+    press(&mut g, &mut s, &[Key::Esc]); // the edit, cancelled: the line is as it was
+    assert_eq!((g.function(2), s.clipboard.as_str()), ("sin(x)+1", "+1"));
+    // Esc while selecting only ends the selection, the cursor where the arrow put it.
+    press(&mut g, &mut s, &[Key::Enter, Key::Shift, Key::Left, Key::Esc, Key::Backspace, Key::Enter]);
+    assert_eq!(g.function(2), "sin(x)1");
+    // No clipboard in Plot.
+    press(&mut g, &mut s, &[Key::Plot]);
+    assert!(!g.clip(Clip::Copy, &mut s));
+}

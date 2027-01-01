@@ -369,6 +369,16 @@ impl App for Program {
         }
     }
 
+    /// The clipboard in the editor, the name being typed, or the running program's line.
+    fn clip(&mut self, op: prisme_ui::clipboard::Clip, sys: &mut System) -> bool {
+        match &mut self.view {
+            View::NewName(t) => t.clip(op, sys),
+            View::Edit => self.editor.clip(op, sys),
+            View::Run { .. } => self.runner.clip(op, sys),
+            _ => false,
+        }
+    }
+
     fn alpha(&self) -> Alpha {
         match &self.view {
             View::NewName(t) => t.alpha,

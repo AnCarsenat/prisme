@@ -2,9 +2,16 @@
 //! see).
 //!
 //! Typing follows every text entry's rules (Alpha, Shift, Shift+Alpha: [`prisme_ui::input`]). Enter breaks the line,
-//! Backspace deletes (Shift+Backspace: the character after), arrows move, Shift+←→ go to the
-//! line ends, Shift+↑↓ a page. Soft keys: open, save, save as, new, close. Leaving or opening
-//! another file with unsaved changes asks first. Touch: tap to place the cursor, drag to scroll.
+//! Backspace deletes (Shift+Backspace: the character after), arrows move. Soft keys: open, save,
+//! save as, new, close. Leaving or opening another file with unsaved changes asks first. Touch:
+//! tap to place the cursor, drag to scroll.
+//!
+//! **Selection and clipboard** ([`prisme_ui::clipboard`]): Shift+arrows select (←→ a character,
+//! ↑↓ a line); then the arrows alone go on, and Shift+←→ take the selection to the line's start
+//! or end, Shift+↑↓ a page. Typing (or Enter) replaces the selection, Backspace deletes it, Esc
+//! ends it, the cursor staying where it is (Shift+→, Shift+→, Esc: the end of the line).
+//! Shift+Help cuts, Shift+View copies (with nothing selected: the whole line), Shift+Menu pastes,
+//! lines and all; each is one undo step.
 //!
 //! For code ([`Editor::for_code`], the Program app; `editor/code.rs`): Python is coloured, names
 //! complete as they are typed, a hint shows a call's arguments, brackets and quotes close
@@ -97,6 +104,8 @@ pub struct Editor {
     /// What was last found, and where it is shown (row, col, chars) until the next key.
     find: String,
     found: Option<(usize, usize, usize)>,
+    /// Where the selection started (row, column), while selecting; it runs to the cursor.
+    anchor: Option<(usize, usize)>,
 }
 
 /// Every file under `dir`, as paths relative to it.
@@ -136,6 +145,7 @@ impl Editor {
             popup: Popup::default(),
             find: String::new(),
             found: None,
+            anchor: None,
         }
     }
 
@@ -181,6 +191,107 @@ impl Editor {
         self.lines.join("\n")
     }
 
+    /// The selection, start and end (row, column), in order; `None` without one. Kept inside
+    /// the text, whatever changed it.
+    fn selection(&self) -> Option<((usize, usize), (usize, usize))> {
+        let (ar, ac) = self.anchor?;
+        let ar = ar.min(self.lines.len() - 1);
+        let a = (ar, ac.min(self.lines[ar].chars().count()));
+        let c = (self.row, self.col);
+        Some(if a <= c { (a, c) } else { (c, a) })
+    }
+
+    /// The text selected ("" without a selection), lines joined with `\n`.
+    pub fn selected(&self) -> String {
+        let Some(((r0, c0), (r1, c1))) = self.selection() else { return String::new() };
+        let mut out = String::new();
+        for (r, line) in self.lines.iter().enumerate().take(r1 + 1).skip(r0) {
+            let from = if r == r0 { c0 } else { 0 };
+            let to = if r == r1 { c1 } else { line.chars().count() };
+            out.extend(line.chars().skip(from).take(to.saturating_sub(from)));
+            if r < r1 {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// Delete what is selected, the cursor at its start. False: nothing was selected.
+    fn delete_selection(&mut self) -> bool {
+        let Some(((r0, c0), (r1, c1))) = self.selection() else { return false };
+        self.anchor = None;
+        if (r0, c0) == (r1, c1) {
+            return false;
+        }
+        let tail: String = self.lines[r1].chars().skip(c1).collect();
+        let head: String = self.lines[r0].chars().take(c0).collect();
+        self.lines.drain(r0 + 1..=r1);
+        self.lines[r0] = head + &tail;
+        self.row = r0;
+        self.col = c0;
+        self.dirty = true;
+        true
+    }
+
+    /// Put `s` at the cursor as it is, line breaks and all; the cursor goes after it.
+    fn paste_text(&mut self, s: &str) {
+        let s = s.replace('\r', "");
+        for (i, part) in s.split('\n').enumerate() {
+            if i > 0 {
+                self.newline_plain();
+            }
+            let at = self.byte(self.col);
+            self.lines[self.row].insert_str(at, part);
+            self.col += part.chars().count();
+        }
+        self.dirty = true;
+    }
+
+    /// A clipboard command (Shift+Help, Shift+View, Shift+Menu) while editing the text.
+    fn clip_edit(&mut self, op: prisme_ui::clipboard::Clip, sys: &mut System) -> bool {
+        use prisme_ui::clipboard::Clip;
+        let picked = self.selection().is_some_and(|(a, b)| a != b);
+        match op {
+            Clip::Copy | Clip::Cut => {
+                // Nothing selected: the whole line (cut takes the line away).
+                let s = if picked { self.selected() } else { self.lines[self.row].clone() };
+                if s.is_empty() && !(op == Clip::Cut && self.lines.len() > 1) {
+                    self.anchor = None;
+                    return false;
+                }
+                sys.clipboard = s;
+                if op == Clip::Cut {
+                    self.checkpoint(false);
+                    if picked {
+                        self.delete_selection();
+                    } else if self.lines.len() > 1 {
+                        self.lines.remove(self.row);
+                        self.row = self.row.min(self.lines.len() - 1);
+                        self.col = 0;
+                        self.dirty = true;
+                    } else {
+                        self.lines[0].clear();
+                        self.col = 0;
+                        self.dirty = true;
+                    }
+                }
+                self.anchor = None;
+            }
+            Clip::Paste if sys.clipboard.is_empty() => return false,
+            Clip::Paste => {
+                self.checkpoint(false);
+                self.delete_selection();
+                let s = sys.clipboard.clone();
+                self.paste_text(&s);
+            }
+        }
+        self.typing_on = None;
+        self.col = self.col.min(self.line_len());
+        self.keep_visible();
+        self.update_popup(false);
+        true
+    }
+
     pub fn path(&self) -> Option<&str> {
         self.path.as_deref()
     }
@@ -207,6 +318,7 @@ impl Editor {
                     self.lines.pop();
                 }
                 self.path = Some(path.into());
+                self.anchor = None;
                 self.row = 0;
                 self.col = 0;
                 self.top = 0;
@@ -358,33 +470,9 @@ impl Editor {
         }
     }
 
-    fn key_edit(&mut self, key: Key) -> AppAction {
-        if modifier_key(key, &mut self.alpha, &mut self.shift) {
-            return AppAction::Redraw;
-        }
-        if self.code {
-            if let Some(a) = self.popup_key(key) {
-                return a;
-            }
-        }
-        let shift = core::mem::replace(&mut self.shift, false);
+    /// The cursor one step by an arrow: ←→ a character (across lines), ↑↓ a line.
+    fn step(&mut self, key: Key) {
         match key {
-            Key::Enter => {
-                self.checkpoint(false);
-                self.newline();
-            }
-            Key::Backspace => {
-                self.checkpoint(true);
-                if self.code && !shift {
-                    self.code_backspace();
-                } else {
-                    self.backspace(shift);
-                }
-            }
-            Key::Left if shift => self.col = 0,
-            Key::Right if shift => self.col = self.line_len(),
-            Key::Up if shift => self.row = self.row.saturating_sub(ROWS),
-            Key::Down if shift => self.row = (self.row + ROWS).min(self.lines.len() - 1),
             Key::Left => {
                 if self.col > 0 {
                     self.col -= 1;
@@ -402,14 +490,84 @@ impl Editor {
                 }
             }
             Key::Up => self.row = self.row.saturating_sub(1),
-            Key::Down => self.row = (self.row + 1).min(self.lines.len() - 1),
+            _ => self.row = (self.row + 1).min(self.lines.len() - 1),
+        }
+    }
+
+    fn key_edit(&mut self, key: Key) -> AppAction {
+        if modifier_key(key, &mut self.alpha, &mut self.shift) {
+            return AppAction::Redraw;
+        }
+        if self.code {
+            if let Some(a) = self.popup_key(key) {
+                return a;
+            }
+        }
+        let shift = core::mem::replace(&mut self.shift, false);
+        let arrow = matches!(key, Key::Left | Key::Right | Key::Up | Key::Down);
+        if arrow && (shift || self.anchor.is_some()) {
+            // Selecting: Shift and an arrow start it, the arrows go on; Shift+arrow while
+            // selecting goes to the line's start or end, or a page.
+            let jump = shift && self.anchor.is_some();
+            self.anchor.get_or_insert((self.row, self.col));
+            match key {
+                Key::Left if jump => self.col = 0,
+                Key::Right if jump => self.col = self.line_len(),
+                Key::Up if jump => self.row = self.row.saturating_sub(ROWS),
+                Key::Down if jump => self.row = (self.row + ROWS).min(self.lines.len() - 1),
+                _ => self.step(key),
+            }
+            self.popup.hide();
+            self.col = self.col.min(self.line_len());
+            self.keep_visible();
+            return AppAction::Redraw;
+        }
+        if self.anchor.is_some() {
+            match key {
+                Key::Esc => {
+                    self.anchor = None;
+                    return AppAction::Redraw;
+                }
+                // Backspace deletes the selection; Enter takes its place.
+                Key::Backspace | Key::Enter if self.selection().is_some_and(|(a, b)| a != b) => {
+                    self.checkpoint(false);
+                    self.delete_selection();
+                    if key == Key::Enter {
+                        self.newline();
+                    }
+                    self.typing_on = None;
+                    self.keep_visible();
+                    self.update_popup(false);
+                    return AppAction::Redraw;
+                }
+                Key::Backspace | Key::Enter => self.anchor = None,
+                _ => {}
+            }
+        }
+        match key {
+            Key::Enter => {
+                self.checkpoint(false);
+                self.newline();
+            }
+            Key::Backspace => {
+                self.checkpoint(true);
+                if self.code && !shift {
+                    self.code_backspace();
+                } else {
+                    self.backspace(shift);
+                }
+            }
+            Key::Left | Key::Right | Key::Up | Key::Down => self.step(key),
             Key::Esc => return self.guarded(After::Exit),
             _ => {
                 self.shift = shift;
                 match typed_text(key, &mut self.alpha, &mut self.shift) {
                     Some(t) => {
-                        // A space or a bracket ends the undo step a word makes.
-                        self.checkpoint(t.chars().all(|c| c.is_alphanumeric() || c == '_'));
+                        // A space or a bracket ends the undo step a word makes; so does typing
+                        // over a selection (one step: what was selected comes back).
+                        let over = self.selection().is_some_and(|(a, b)| a != b);
+                        self.checkpoint(!over && t.chars().all(|c| c.is_alphanumeric() || c == '_'));
+                        self.delete_selection();
                         if self.code {
                             self.type_code(&t);
                         } else {
@@ -437,6 +595,14 @@ impl Editor {
 impl App for Editor {
     fn name(&self) -> &str {
         "Editor"
+    }
+
+    fn clip(&mut self, op: prisme_ui::clipboard::Clip, sys: &mut System) -> bool {
+        match &mut self.mode {
+            Mode::Edit => self.clip_edit(op, sys),
+            Mode::SaveAs(t) | Mode::Find(t) | Mode::GoTo(t) => t.clip(op, sys),
+            _ => false,
+        }
     }
 
     fn alpha(&self) -> Alpha {
@@ -493,6 +659,7 @@ impl App for Editor {
                     if was_drag || row < 0 {
                         return AppAction::None;
                     }
+                    self.anchor = None;
                     self.row = (self.top + row as usize).min(self.lines.len() - 1);
                     let col = ((x as i32 - self.gutter() - 2 + CHAR_W / 2) / CHAR_W).max(0) as usize;
                     self.col = (self.left + col).min(self.line_len());
@@ -530,7 +697,7 @@ impl App for Editor {
                 AppAction::Redraw
             }
             (Mode::SaveAs(inp), Event::Key { key, pressed: true }) => {
-                if key == Key::Esc {
+                if key == Key::Esc && !inp.selecting() {
                     self.mode = Mode::Edit;
                     return AppAction::Redraw;
                 }
@@ -622,6 +789,7 @@ impl App for Editor {
         }
         if !text.is_empty() {
             self.checkpoint(false);
+            self.delete_selection();
         }
         if text.contains('\n') {
             self.insert_block(text);
@@ -711,6 +879,23 @@ impl App for Editor {
             } else {
                 let shown: String = l.chars().skip(self.left).take(cols).collect();
                 text(fb, &shown, Point::new(gutter + 2, y), ink);
+            }
+            if let Some(((r0, c0), (r1, c1))) = self.selection().filter(|_| matches!(self.mode, Mode::Edit)) {
+                // The selected characters on the selection colour; a selected line break is
+                // one cell after the line.
+                if (r0..=r1).contains(&k) {
+                    let len = l.chars().count();
+                    let from = if k == r0 { c0 } else { 0 };
+                    let to = if k == r1 { c1 } else { len + 1 };
+                    let (a, b) = (from.max(self.left), to.min(self.left + cols));
+                    if a < b {
+                        let x = gutter + 2 + (a - self.left) as i32 * CHAR_W;
+                        let w = (b - a) as i32 * CHAR_W;
+                        fill_rect(fb, Rectangle::new(Point::new(x, y - 1), Size::new(w as u32, LINE_H as u32)), t.sel);
+                        let picked: String = l.chars().skip(a).take(b - a).collect();
+                        text(fb, &picked, Point::new(x, y), MonoTextStyle::new(prisme_ui::font::CODE, t.sel_ink));
+                    }
+                }
             }
             if k == self.row && matches!(self.mode, Mode::Edit | Mode::Discard(_) | Mode::Find(_) | Mode::GoTo(_)) {
                 let cx = gutter + 2 + (self.col.saturating_sub(self.left)) as i32 * CHAR_W;

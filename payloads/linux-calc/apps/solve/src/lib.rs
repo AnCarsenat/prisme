@@ -443,7 +443,7 @@ impl Solve {
 
     fn key_edit(&mut self, key: Key, sys: &mut System) -> AppAction {
         let Some(inp) = &mut self.edit else { return AppAction::None };
-        if key == Key::Esc {
+        if key == Key::Esc && !inp.selecting() {
             self.edit = None;
             return AppAction::Redraw;
         }
@@ -904,6 +904,11 @@ impl App for Solve {
 
     fn alpha(&self) -> Alpha {
         self.edit.as_ref().map(|e| e.alpha).unwrap_or_default()
+    }
+
+    /// The clipboard on the line being typed (prisme_ui::clipboard).
+    fn clip(&mut self, op: prisme_sdk::ui::clipboard::Clip, sys: &mut System) -> bool {
+        self.edit.as_mut().is_some_and(|e| e.clip(op, sys))
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {
