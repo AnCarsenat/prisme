@@ -144,3 +144,20 @@ fn a_sheet_range_pastes_into_the_editor_as_lines() {
     press(&mut h, &[Key::Shift, Key::Up, Key::Shift, Key::Up, Key::Shift, Key::Left, Key::Shift, Key::View]);
     assert_eq!(h.sys.clipboard, "1\t2\n3\t4\n");
 }
+
+/// Copy `6*7` in Calc, select B1:B5 in the Sheet (Shift+↓ then ↓ ↓ ↓: Shift lasts one key,
+/// the range goes on growing), Shift+Menu: all five cells get it.
+#[test]
+fn copy_in_calc_fills_a_sheet_range() {
+    let mut h = host();
+    press(&mut h, &[Key::Home]);
+    press(&mut h, &[Key::D6, Key::Multiply, Key::D7, Key::Shift, Key::View]);
+    assert_eq!(h.sys.clipboard, "6*7");
+    h.open(prisme_launcher::AppId::Sheet);
+    press(&mut h, &[Key::Right, Key::Shift, Key::Down, Key::Down, Key::Down, Key::Down]);
+    press(&mut h, &[Key::Shift, Key::Menu]);
+    assert_eq!(h.softkeys_armed(), None, "pasted, not the soft keys");
+    // B1:B5 is still selected: Shift+View copies the five values.
+    press(&mut h, &[Key::Shift, Key::View]);
+    assert_eq!(h.sys.clipboard, "42\n42\n42\n42\n42\n");
+}
