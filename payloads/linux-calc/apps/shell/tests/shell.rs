@@ -5,7 +5,7 @@ use prisme_ui::{Angle, AppAction, Entry, System};
 fn sys() -> System {
     System {
         clock: Some(Clock { year: 2026, month: 12, day: 17, hour: 14, minute: 32 }),
-        battery: Some(Battery { percent: 87, charging: true }),
+        battery: Some(Battery { percent: 87, charging: true, plugged: true, full: false }),
         ..System::default()
     }
 }

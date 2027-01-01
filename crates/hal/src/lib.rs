@@ -67,11 +67,30 @@ pub enum Event {
 }
 
 /// Battery state, when the backend knows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Battery {
-    /// Charge, 0..=100.
+    /// Charge, 0..=100. An estimate from the cell's voltage on the G2, which reads high while
+    /// charging.
     pub percent: u8,
+    /// A charger says it is charging.
     pub charging: bool,
+    /// External power (the USB cable) is there, charging or not.
+    pub plugged: bool,
+    /// A charger says the battery is full (charge done, still on USB).
+    pub full: bool,
+}
+
+impl Battery {
+    /// In words: `charging`, `full` (on USB), `on USB` (the cable in, not charging), or
+    /// `on battery`.
+    pub fn state(&self) -> &'static str {
+        match (self.charging, self.full, self.plugged) {
+            (true, _, _) => "charging",
+            (false, true, _) => "full",
+            (false, false, true) => "on USB",
+            (false, false, false) => "on battery",
+        }
+    }
 }
 
 /// Wall-clock time from the RTC (local time).

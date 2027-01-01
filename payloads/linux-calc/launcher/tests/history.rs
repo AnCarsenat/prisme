@@ -10,7 +10,7 @@ use prisme_launcher::{run, Host, LIGHT};
 use prisme_ui::{Entry, System, BAR_H, CONTENT, WIDTH_I};
 
 const CLOCK: Clock = Clock { year: 2026, month: 12, day: 17, hour: 14, minute: 32 };
-const BATTERY: Battery = Battery { percent: 87, charging: false };
+const BATTERY: Battery = Battery { percent: 87, charging: false, plugged: false, full: false };
 
 /// The bottom of the history in Algebraic entry, just above the line.
 const BOTTOM: i32 = CONTENT.top_left.y + CONTENT.size.height as i32 - prisme_ui::font::ROW - 2 - 4;

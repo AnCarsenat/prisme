@@ -34,7 +34,7 @@ use prisme_ui::{App, AppAction, System};
 /// The clock frames show: 2026-12-17 14:32.
 pub const CLOCK: Clock = Clock { year: 2026, month: 12, day: 17, hour: 14, minute: 32 };
 /// The battery frames show: 87 %, not charging.
-pub const BATTERY: Battery = Battery { percent: 87, charging: false };
+pub const BATTERY: Battery = Battery { percent: 87, charging: false, plugged: false, full: false };
 
 /// An app under test, with the shared state the launcher would lend it.
 pub struct Harness<A: App> {

@@ -104,7 +104,7 @@ fn the_home_screen_with_a_custom_app() {
     let d = disk();
     let mut h = host(&d, ExamData::Keep);
     h.sys.clock = Some(Clock { year: 2026, month: 12, day: 29, hour: 14, minute: 2 });
-    h.sys.battery = Some(Battery { percent: 87, charging: false });
+    h.sys.battery = Some(Battery { percent: 87, charging: false, plugged: false, full: false });
     while h.home.selected() != AppId::Cas {
         key(&mut h, Key::Left);
     }

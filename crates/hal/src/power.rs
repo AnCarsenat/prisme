@@ -32,6 +32,11 @@ pub struct PowerReadout {
     pub charge_milli: Option<u32>,
     /// A charger says it is charging.
     pub charging: bool,
+    /// A charger says the battery is full (charge done, the cable still in).
+    pub full: bool,
+    /// A charger reports its state at all (so "not charging" on USB means it: the G2's
+    /// PF1550 left off, a fault, too hot).
+    pub charger: bool,
     /// External power is present (the USB cable): `None` when the platform cannot tell.
     pub usb: Option<bool>,
     /// CPU time since boot, clock ticks: (busy, total). Busy is everything but idle and I/O wait.
@@ -99,6 +104,8 @@ impl Fake {
             millivolts: Some(Self::millivolts(charge)),
             charge_milli: Some(charge),
             charging: false,
+            full: false,
+            charger: false,
             usb: Some(self.usb),
             cpu: Some((busy, total)),
             procs: self

@@ -142,7 +142,7 @@ impl Platform for Sim {
     }
 
     fn battery(&self) -> Option<Battery> {
-        Some(Battery { percent: 87, charging: false })
+        Some(Battery { percent: 87, charging: false, plugged: false, full: false })
     }
 
     /// A made-up calculator ([`prisme_hal::power::Fake`]): Settings > Power has something to show.

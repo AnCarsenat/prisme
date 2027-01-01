@@ -176,13 +176,7 @@ impl Settings {
             _ => dash(),
         };
         rows.push(Row::Info("Battery", battery));
-        let source = match (m.charging, m.usb) {
-            (true, _) => "USB, charging",
-            (false, Some(true)) => "USB",
-            (false, Some(false)) => "battery",
-            (false, None) if m.samples == 0 => "-",
-            (false, None) => "battery (USB not sensed)",
-        };
+        let source = prisme_ui::power::power_from(m);
         rows.push(Row::Info("Power from", source.into()));
         let gathering = |have: u64, need: u64| match have {
             0 => String::from("not enough data yet"),
@@ -251,9 +245,7 @@ impl Settings {
                 Row::Info("Time", sys.clock.map(|c| time(&c)).unwrap_or_else(|| "-".into())),
                 Row::Info(
                     "Battery",
-                    sys.battery
-                        .map(|b| format!("{}%, {}", b.percent, if b.charging { "charging" } else { "on battery" }))
-                        .unwrap_or_else(|| "-".into()),
+                    sys.battery.map(|b| format!("{}%, {}", b.percent, b.state())).unwrap_or_else(|| "-".into()),
                 ),
                 Row::Info("CAS engine", self.cas_engine.clone()),
                 Row::Info("Build", self.build.describe()),

@@ -20,7 +20,7 @@ fn host(theme: Theme) -> Host {
     Host::new(System {
         theme,
         clock: Some(clock),
-        battery: Some(Battery { percent: 87, charging: false }),
+        battery: Some(Battery { percent: 87, charging: false, plugged: false, full: false }),
         ..System::default()
     })
 }

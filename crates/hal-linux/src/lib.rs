@@ -668,7 +668,16 @@ mod device {
                     sleep::Next::Sleep => log!(
                         "off: battery check after {} min asleep ({}): asleep again",
                         off.slept().as_secs() / 60,
-                        battery.map_or("no reading".into(), |b| format!("{}%", b.percent))
+                        battery.map_or("no reading".into(), |b| format!(
+                            "{}%{}",
+                            b.percent,
+                            match (b.charging, b.full, b.plugged) {
+                                (true, _, _) => ", charging",
+                                (false, true, _) => ", full, on USB",
+                                (false, false, true) => ", on USB",
+                                _ => "",
+                            }
+                        ))
                     ),
                     sleep::Next::PowerOff(why) => {
                         match why {
@@ -973,6 +982,8 @@ mod device {
                 millivolts,
                 charge_milli: bat.and_then(|b| b.charge_milli(millivolts)),
                 charging: bat.is_some_and(|b| b.charging()),
+                full: bat.is_some_and(|b| b.full() && !b.charging()),
+                charger: bat.is_some_and(|b| !b.status.is_empty()),
                 usb: crate::power::usb_present(&self.cfg.sys),
                 cpu: std::fs::read_to_string(proc.join("stat")).ok().and_then(|t| crate::power::parse_stat(&t)),
                 procs: crate::power::processes(proc),

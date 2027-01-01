@@ -95,6 +95,20 @@ pub enum Warning {
     Drain { milli_per_h: i64 },
 }
 
+/// Where the power comes from, for Settings > Power: the USB cable (charging, the battery full,
+/// or the charger not charging: left off, a fault, too hot) or the battery.
+pub fn power_from(m: &Monitor) -> &'static str {
+    match (m.charging, m.full, m.usb) {
+        (true, _, _) => "USB, charging",
+        (false, true, _) => "USB, full",
+        (false, false, Some(true)) if m.charger => "USB, not charging",
+        (false, false, Some(true)) => "USB",
+        (false, false, Some(false)) => "battery",
+        (false, false, None) if m.samples == 0 => "-",
+        (false, false, None) => "battery (USB not sensed)",
+    }
+}
+
 /// What the readings say so far. Lives in [`crate::System::power`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Monitor {
@@ -116,6 +130,10 @@ pub struct Monitor {
     pub external: bool,
     pub usb: Option<bool>,
     pub charging: bool,
+    /// The charger says full (on USB, charge done).
+    pub full: bool,
+    /// A charger reports its state.
+    pub charger: bool,
     pub cpu_pct: Option<u32>,
     pub top: Vec<Busy>,
     pub cpu_mhz: Option<u32>,
@@ -153,7 +171,7 @@ impl Monitor {
     pub fn sample(&mut self, r: PowerReadout, now_ms: u64) {
         self.samples = self.samples.wrapping_add(1);
         self.last_at = Some(now_ms);
-        let external = r.charging || r.usb == Some(true);
+        let external = r.charging || r.full || r.usb == Some(true);
         let last = self.last.take().filter(|l| l.boot_ms <= r.boot_ms && l.asleep_ms <= r.asleep_ms);
         let awake = r.boot_ms - r.asleep_ms;
         if let Some(l) = &last {
@@ -199,6 +217,8 @@ impl Monitor {
         self.external = external;
         self.usb = r.usb;
         self.charging = r.charging;
+        self.full = r.full && !r.charging;
+        self.charger = r.charger;
         self.cpu_mhz = r.cpu_mhz;
         self.awake_ms = awake;
         self.asleep_ms = r.asleep_ms;
@@ -446,6 +466,30 @@ mod tests {
         m.sample(reading(2000, 5 * MIN + 2 * HOUR, 49_500), 2000);
         assert_eq!(m.sleeps, [Sleep { drop_milli: 500, asleep_s: 7200 }]);
         assert_eq!(m.off(), Rate::Gathering { have_ms: 2 * HOUR, need_ms: MIN_OFF_MS });
+    }
+
+    #[test]
+    fn where_the_power_comes_from() {
+        let mut m = Monitor::default();
+        assert_eq!(power_from(&m), "-", "no reading yet");
+        let at = |m: &mut Monitor, r: PowerReadout| {
+            let t = m.samples as u64 * SAMPLE_EVERY_MS;
+            m.sample(r, t);
+        };
+        let base = reading(1000, 0, 50_000);
+        at(&mut m, PowerReadout { usb: Some(false), charger: true, ..base.clone() });
+        assert_eq!(power_from(&m), "battery");
+        at(&mut m, PowerReadout { usb: Some(true), charger: true, charging: true, ..base.clone() });
+        assert_eq!(power_from(&m), "USB, charging");
+        assert_eq!(m.awake(), Rate::External, "no drain estimate while charging");
+        at(&mut m, PowerReadout { usb: Some(true), charger: true, full: true, ..base.clone() });
+        assert_eq!(power_from(&m), "USB, full");
+        at(&mut m, PowerReadout { usb: Some(true), charger: true, ..base.clone() });
+        assert_eq!(power_from(&m), "USB, not charging", "the charger reports, and does not charge");
+        at(&mut m, PowerReadout { usb: Some(true), ..base.clone() });
+        assert_eq!(power_from(&m), "USB", "no charger status: only the cable is known");
+        at(&mut m, PowerReadout { usb: None, ..base });
+        assert_eq!(power_from(&m), "battery (USB not sensed)");
     }
 
     #[test]
