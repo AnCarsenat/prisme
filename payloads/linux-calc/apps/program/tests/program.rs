@@ -100,6 +100,24 @@ fn the_editor_indents_python_and_inserts_snippets() {
 }
 
 #[test]
+fn the_bracket_key_closes_an_open_bracket_in_the_editor() {
+    // The owner's report: (), the cursor after it, Backspace, the bracket key: "()" not "(()".
+    let (mut p, _, _) = program();
+    let mut s = System::default();
+    p.softkey(1, &mut s);
+    press(&mut p, &mut s, &letters("t"));
+    press(&mut p, &mut s, &[Key::Enter, Key::D1]); // Empty
+    press(&mut p, &mut s, &[Key::Paren]);
+    assert_eq!((p.editor().text().as_str(), p.editor().cursor()), ("()", (0, 1)));
+    press(&mut p, &mut s, &[Key::Right, Key::Backspace]);
+    assert_eq!((p.editor().text().as_str(), p.editor().cursor()), ("(", (0, 1)));
+    press(&mut p, &mut s, &[Key::Paren]);
+    assert_eq!((p.editor().text().as_str(), p.editor().cursor()), ("()", (0, 2)));
+    press(&mut p, &mut s, &[Key::Paren]);
+    assert_eq!((p.editor().text().as_str(), p.editor().cursor()), ("()()", (0, 3)), "balanced: a new pair");
+}
+
+#[test]
 fn names_are_checked_and_delete_asks() {
     let (mut p, fs, _) = program();
     let mut s = System::default();
