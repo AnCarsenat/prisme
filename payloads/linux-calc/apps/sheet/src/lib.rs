@@ -8,17 +8,20 @@
 //! **Formulas** ([`formula`]) use Calc's spelling and functions, cell references (`B3`,
 //! `$B$3`), ranges (`A1:B5`), `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `IF`..., the Home
 //! variables, and the shared lists and matrices (`L1(2)`, `M1(1,2)`). While typing one, an
-//! arrow after an operator or a bracket points at a cell and writes its name; Shift+arrows
-//! make it a range. Changes flow to what depends on them; a cell that depends on itself shows
+//! arrow after an operator or a bracket points at a cell and writes its name; Shift+arrow
+//! makes it a range, which the arrows alone then grow (Esc stops). Changes flow to what depends on them; a cell that depends on itself shows
 //! `#CYCLE!`.
 //!
-//! **Selection.** Shift+arrows grow it from where they started ([`cell::Selection`]); a tap
-//! on a column letter or a row number takes the whole column or row; Esc goes back to one
-//! cell. The help line sums up a selection (count, sum, mean).
+//! **Selection.** Shift+arrow starts it from the cursor ([`cell::Selection`]) and, Shift
+//! lasting one key, the arrows alone then grow it (`sel` on the line under the grid) until Esc
+//! (back to one cell), Enter (the range stays), an edit or a command on it. A tap on a column
+//! letter or a row number takes the whole column or row. The help line sums up a selection
+//! (count, sum, mean).
 //!
 //! **Clipboard** (the system one, [`prisme_sdk::ui::clipboard`]): Shift+Help cuts the
 //! selection, Shift+View copies it, Shift+Menu pastes from the cursor cell (the **cells** menu
-//! does the same). What is copied goes to the other apps as its values, a tab between cells
+//! does the same). Over a range, one cell or one value copied fills every cell of it, and a
+//! block tiles it when the range is a multiple of it ([`Sheet::paste_over`]). What is copied goes to the other apps as its values, a tab between cells
 //! and a line per row; pasted back here it is the cells themselves (formulas copied move their
 //! references, as in other spreadsheets; a cut keeps them). Text copied elsewhere is typed in
 //! from the cursor, a cell per tab (or comma) and a row per line: Calc's `1+2` becomes a
@@ -90,6 +93,8 @@ struct Pointing {
     cur: Pos,
     start: usize,
     len: usize,
+    /// Shift+arrow made it a range: plain arrows go on growing it (Esc stops).
+    grow: bool,
 }
 
 /// The Home variables, lists, matrices and angle mode the formulas last read.
@@ -116,6 +121,9 @@ pub struct SheetApp {
     fs: SharedFs,
     sheet: Sheet,
     sel: Selection,
+    /// Shift+arrow started a range: plain arrows go on growing it until Esc, Enter, an edit or
+    /// a command on it (Shift lasts one key).
+    selecting: bool,
     /// First row and column on screen.
     top: usize,
     left: usize,
@@ -182,6 +190,7 @@ impl SheetApp {
             fs,
             sheet,
             sel: Selection::default(),
+            selecting: false,
             top: 0,
             left: 0,
             input: TextInput::new(),
@@ -204,6 +213,11 @@ impl SheetApp {
 
     pub fn selection(&self) -> Selection {
         self.sel
+    }
+
+    /// Plain arrows grow the selection (Shift+arrow started it).
+    pub fn selecting(&self) -> bool {
+        self.selecting
     }
 
     pub fn editing(&self) -> bool {
@@ -307,8 +321,14 @@ impl SheetApp {
     }
 
     fn go(&mut self, p: Pos) {
-        self.sel.go(p);
+        self.select(Selection::at(p));
         self.scroll_to(p);
+    }
+
+    /// A new selection, not grown by the arrows.
+    fn select(&mut self, s: Selection) {
+        self.sel = s;
+        self.selecting = false;
     }
 
     fn extend(&mut self, p: Pos) {
@@ -322,6 +342,7 @@ impl SheetApp {
         self.input.set(text);
         self.editing = true;
         self.point = None;
+        self.select(Selection::at(self.cursor()));
     }
 
     fn cancel_edit(&mut self) {
@@ -362,18 +383,20 @@ impl SheetApp {
     }
 
     fn pointing(&mut self, (dr, dc): (isize, isize)) {
-        let grow = core::mem::take(&mut self.input.shift);
+        // Shift+arrow makes it a range; then plain arrows go on growing it (Shift lasts one key).
+        let shift = core::mem::take(&mut self.input.shift);
         let pt = match self.point {
             Some(mut pt) => {
+                pt.grow |= shift;
                 pt.cur = pt.cur.moved(dr, dc);
-                if !grow {
+                if !pt.grow {
                     pt.anchor = pt.cur;
                 }
                 pt
             }
             None => {
                 let at = self.cursor().moved(dr, dc);
-                Pointing { anchor: at, cur: at, start: self.input.cursor(), len: 0 }
+                Pointing { anchor: at, cur: at, start: self.input.cursor(), len: 0, grow: shift }
             }
         };
         let name = Range::new(pt.anchor, pt.cur).name();
@@ -388,6 +411,11 @@ impl SheetApp {
     fn edit_key(&mut self, k: Key, sys: &System) -> AppAction {
         if let Some(d) = arrow(k).filter(|_| self.can_point()) {
             self.pointing(d);
+            return AppAction::Redraw;
+        }
+        // Esc while a pointed range grows: it stops growing (a second Esc cancels the typing).
+        if let Some(pt) = self.point.as_mut().filter(|pt| pt.grow && k == Key::Esc) {
+            pt.grow = false;
             return AppAction::Redraw;
         }
         // While pointing, the bracket key steps over the ")" typed with "(" (the arrows point).
@@ -431,9 +459,13 @@ impl SheetApp {
 
     fn grid_key(&mut self, k: Key, sys: &mut System) -> AppAction {
         if let Some((dr, dc)) = arrow(k) {
-            let grow = core::mem::take(&mut self.input.shift);
+            // Shift+arrow starts (or grows) a range; then plain arrows go on growing it, as in
+            // every text entry (Shift lasts one key).
+            if core::mem::take(&mut self.input.shift) {
+                self.selecting = true;
+            }
             let p = self.cursor().moved(dr, dc);
-            if grow {
+            if self.selecting {
                 self.extend(p);
             } else {
                 self.go(p);
@@ -441,23 +473,25 @@ impl SheetApp {
             return AppAction::Redraw;
         }
         match k {
+            // Enter ends growing the range and keeps it.
+            Key::Enter if self.selecting && self.input.plain() => self.selecting = false,
             Key::Enter if self.input.plain() => {
                 let src = String::from(self.sheet.src(self.cursor()));
-                self.sel.go(self.cursor());
                 self.start_edit(&src);
             }
             Key::Backspace if self.input.plain() => {
+                self.selecting = false;
                 self.sheet.clear(self.sel.range(), sys);
                 self.save();
             }
-            Key::Esc if self.sel.is_range() => self.sel.go(self.cursor()),
+            Key::Esc if self.selecting || self.sel.is_range() => self.go(self.cursor()),
             Key::Esc => return AppAction::Exit,
             Key::Plot => self.open_chart(),
             _ => {
                 return match self.input.key(k) {
                     Input::Changed => {
                         if !self.input.text().is_empty() {
-                            self.sel.go(self.cursor());
+                            self.select(Selection::at(self.cursor()));
                             self.editing = true;
                             self.point = None;
                         }
@@ -482,6 +516,7 @@ impl SheetApp {
     }
 
     fn open_chart(&mut self) {
+        self.selecting = false;
         let r = self.working_range();
         match Chart::of(&self.sheet, r, self.kind) {
             Ok(c) => self.chart = Some(c),
@@ -530,19 +565,30 @@ impl SheetApp {
     /// per line); the cells filled become the selection, the cursor on the first one.
     pub fn paste_text(&mut self, text: &str, sys: &System) {
         let r = self.sheet.paste_text(text, self.cursor(), sys);
-        self.sel = Selection { anchor: r.end, cursor: r.start };
+        self.select(Selection { anchor: r.end, cursor: r.start });
+        self.save();
+    }
+
+    /// After a paste over `r`: the selection, unless it was not all of it.
+    fn pasted(&mut self, r: Range) {
+        let keep = if r == self.sel.range() { self.sel } else { Selection { anchor: r.end, cursor: r.start } };
+        self.select(keep);
         self.save();
     }
 
     /// Shift+Menu (or the cells menu's paste): the cells this sheet copied while their text is
-    /// still in the clipboard, else the clipboard's text, from the cursor. False: nothing.
+    /// still in the clipboard, else the clipboard's text, from the cursor. A range selected and
+    /// one cell (or one value) in the clipboard: every cell of it gets it; a block tiles the
+    /// range when it is a multiple of it ([`Sheet::paste_over`]). False: nothing.
     fn paste(&mut self, sys: &System) -> bool {
+        let sel = self.sel.range();
         let ours = sys.clipboard.is_empty() || self.shared.as_deref() == Some(sys.clipboard.as_str());
         let clip = match self.clip.clone() {
             Some(c) if ours => c,
             _ if !sys.clipboard.is_empty() => {
                 let text = sys.clipboard.clone();
-                self.paste_text(&text, sys);
+                let r = self.sheet.paste_text_over(&text, sel, sys);
+                self.pasted(r);
                 return true;
             }
             _ => {
@@ -550,13 +596,12 @@ impl SheetApp {
                 return false;
             }
         };
-        let r = self.sheet.paste(&clip, self.cursor(), sys);
+        let r = self.sheet.paste_over(&clip, sel, sys);
         if clip.cut {
             // Pasted once, then it is an ordinary copy of the new place.
             self.clip = Some(self.sheet.copy(r, false));
         }
-        self.sel = Selection { anchor: r.end, cursor: r.start };
-        self.save();
+        self.pasted(r);
         true
     }
 
@@ -649,6 +694,8 @@ impl SheetApp {
     }
 
     fn answer(&mut self, m: Menu, choice: &str, sys: &mut System) {
+        // A command on the range: the arrows move again (the range stays selected).
+        self.selecting = false;
         let r = self.sel.range();
         let index = choice.parse::<usize>().ok().filter(|i| *i < COUNT);
         match (m, choice) {
@@ -731,7 +778,7 @@ impl SheetApp {
                     return self.say(format!("L{k} is empty"), true);
                 }
                 let got = self.sheet.put_numbers(self.cursor(), v.len(), 1, &v, sys);
-                self.sel = Selection { anchor: got.end, cursor: got.start };
+                self.select(Selection { anchor: got.end, cursor: got.start });
             }
             (Menu::FromMatrix, _) => {
                 let Some(k) = index else { return };
@@ -740,7 +787,7 @@ impl SheetApp {
                     return self.say(format!("M{k} is empty"), true);
                 }
                 let got = self.sheet.put_numbers(self.cursor(), a.rows, a.cols, &a.cells, sys);
-                self.sel = Selection { anchor: got.end, cursor: got.start };
+                self.select(Selection { anchor: got.end, cursor: got.start });
             }
             _ => return,
         }
@@ -749,13 +796,13 @@ impl SheetApp {
 
     fn select_col(&mut self, c: usize) {
         let last = self.sheet.extent().map_or(0, |e| e.row);
-        self.sel = Selection { anchor: Pos::new(0, c), cursor: Pos::new(last, c) };
+        self.select(Selection { anchor: Pos::new(0, c), cursor: Pos::new(last, c) });
         self.scroll_to(Pos::new(0, c));
     }
 
     fn select_row(&mut self, r: usize) {
         let last = self.sheet.extent().map_or(0, |e| e.col);
-        self.sel = Selection { anchor: Pos::new(r, 0), cursor: Pos::new(r, last) };
+        self.select(Selection { anchor: Pos::new(r, 0), cursor: Pos::new(r, last) });
         self.scroll_to(Pos::new(r, 0));
     }
 
@@ -885,7 +932,11 @@ impl SheetApp {
         let name = sel.name();
         let x = s.muted(LEFT, ENTRY_Y + 1, &name) + 6;
         let p = self.cursor();
-        let mode = self.input.mode();
+        // Pending Shift or Alpha, else "sel" while the arrows grow the range.
+        let mode = match self.input.mode() {
+            "" if self.selecting => "sel",
+            m => m,
+        };
         let right = RIGHT - if mode.is_empty() { 0 } else { font::width(mode) + 8 };
         match self.sheet.cell(p) {
             Some(cell) if cell.is_formula() => {
@@ -913,7 +964,9 @@ impl SheetApp {
     /// type.
     fn grid_help(&self, sys: &System) -> String {
         if self.editing {
-            return if self.point.is_some() {
+            return if self.point.is_some_and(|pt| pt.grow) {
+                "Arrows grow the range, Esc stops; type on".into()
+            } else if self.point.is_some() {
                 "Arrows point at a cell, Shift+arrows a range; type on".into()
             } else if self.input.text().starts_with('=') {
                 "Enter stores; after an operator an arrow points at a cell".into()
@@ -983,6 +1036,7 @@ impl App for SheetApp {
             self.point = None;
             return self.input.clip(op, sys);
         }
+        self.selecting = false;
         match op {
             Op::Copy => self.copy_shared(false, sys),
             Op::Cut => self.copy_shared(true, sys),
@@ -1097,7 +1151,6 @@ impl App for SheetApp {
         match i {
             0 => {
                 let src = String::from(self.sheet.src(self.cursor()));
-                self.sel.go(self.cursor());
                 self.start_edit(&src);
             }
             1 => self.open_menu(Menu::Cells, sys),
@@ -1127,7 +1180,6 @@ impl App for SheetApp {
         }
         if !self.editing {
             self.start_edit("");
-            self.sel.go(self.cursor());
         }
         self.input.type_text(text);
         self.point = None;
