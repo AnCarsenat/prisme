@@ -76,6 +76,8 @@ STEPS = {
     16: "boot menu running",
     17: "boot menu shown",
     18: "dry run (5 held): HP's image loaded, the jump NOT taken, USB loading mode instead",
+    19: "boot menu: loading Pr1sme from the NAND region",
+    20: "boot menu: Pr1sme loaded and checked, jumping to U-Boot",
 }
 CHOICES = {0: "(none yet)", 1: "HP (no key, or not exactly one of 1..5)", 2: "HP once 1 is up",
            3: "USB loading mode (2)", 4: "boot menu (3)", 6: "boot menu (--menu-on-reset)",
@@ -97,7 +99,18 @@ ERRORS = {0: "none", 0x10: "configuration block refused", 0x11: "no boot menu im
           0x2A: "GPMI start-up: the clock gates of the APBH-DMA, GPMI or BCH did not read back on; none of "
                 "them touched",
           0x30: "self-test failed (the NAND reader is not trusted)",
-          0x40: "DBBT refused", 0xE0: "CPU exception (first stage)", 0xE1: "CPU exception (boot menu)",
+          0x40: "DBBT refused",
+          0x80: "boot menu: no Pr1sme header in the NAND region", 0x81: "boot menu: Pr1sme's header refused",
+          0x82: "boot menu: a region page not read (bits 8..: the page)",
+          0x83: "boot menu: a region page uncorrectable (bits 8..: the page)",
+          0x84: "boot menu: a region page not Pr1sme's (bits 8..: the page)",
+          0x89: "boot menu: U-Boot's SHA-256 wrong", 0x8A: "boot menu: the kernel's SHA-256 wrong",
+          0x8B: "boot menu: the device tree's SHA-256 wrong", 0x8C: "boot menu: the root filesystem's SHA-256 wrong",
+          0x90: "boot menu: not started by the first stage (a RAM test over USB), or no configuration from it: "
+                "the NAND not touched",
+          0x91: "boot menu: the first stage's page layout unusable",
+          0x9F: "boot menu: HP OS refused (Pr1sme owns the NAND)",
+          0xE0: "CPU exception (first stage)", 0xE1: "CPU exception (boot menu)",
           0xEE: "panic (first stage)", 0xEF: "panic (boot menu)"}
 # boot::outcome
 OUTCOMES = {0: "not tried", 1: "the controller stayed busy at a command/address cycle (its clock or reset)",

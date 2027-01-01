@@ -36,7 +36,7 @@
 //! RAM boot. Each part's SHA-256 is in the header, and the header's own SHA-256 closes it.
 
 use crate::boot::{Memory, Nand, Reader};
-use crate::page::{Status, DATA};
+use crate::page::{Fast, Status, DATA};
 use crate::sha256::{sha256, Sha256};
 
 /// The region's first block.
@@ -469,9 +469,16 @@ impl Header {
     }
 }
 
-/// Reads and decodes `page` (a region page), its metadata checked.
-fn read_ours<N: Nand>(r: &mut Reader, nand: &mut N, page: u32) -> Result<(), OsError> {
-    match r.read(nand, page) {
+/// Reads and decodes `page` (a region page), its metadata checked; `fast` and `next` as
+/// [`Reader::read_with`].
+fn read_ours<N: Nand>(
+    r: &mut Reader,
+    nand: &mut N,
+    page: u32,
+    fast: Option<&Fast>,
+    next: Option<u32>,
+) -> Result<(), OsError> {
+    match r.read_with(nand, page, fast, next) {
         Ok(Status::Clean | Status::Corrected(_)) => {}
         // Every page of a part is programmed (its parity is not all ones even for 0xFF data): an
         // erased page is not ours.
@@ -492,7 +499,7 @@ pub fn find_header<N: Nand>(r: &mut Reader, nand: &mut N) -> Result<Header, OsEr
     let mut why = OsError::NoHeader;
     for b in REGION_FIRST..REGION_FIRST + HEADER_SEARCH {
         let page = b * PPB;
-        match read_ours(r, nand, page) {
+        match read_ours(r, nand, page, None, None) {
             Ok(()) => {}
             Err(e) => {
                 if matches!(why, OsError::NoHeader) && !matches!(e, OsError::Signature(_)) {
@@ -522,7 +529,7 @@ pub fn find_header<N: Nand>(r: &mut Reader, nand: &mut N) -> Result<Header, OsEr
 pub fn installed<N: Nand>(r: &mut Reader, nand: &mut N) -> Option<bool> {
     let mut unknown = false;
     for b in REGION_FIRST..REGION_FIRST + HEADER_SEARCH {
-        match read_ours(r, nand, b * PPB) {
+        match read_ours(r, nand, b * PPB, None, None) {
             Ok(()) => return Some(true),
             Err(OsError::Read(_)) => unknown = true,
             Err(_) => {}
@@ -559,17 +566,34 @@ pub fn load<N: Nand>(
     mem: &mut dyn Memory,
     progress: &mut dyn Progress,
 ) -> Result<u32, OsError> {
+    load_with(h, r, None, nand, mem, progress)
+}
+
+/// [`load`] as the boot menu runs it: each page decoded by `fast` if given ([`Fast`]: the same
+/// result as without it), and the NAND told the next page as soon as one came
+/// ([`Nand::prefetch`]: the menu's reader then reads it while this one is decoded, hashed and
+/// copied). The same checks and result as [`load`].
+pub fn load_with<N: Nand>(
+    h: &Header,
+    r: &mut Reader,
+    fast: Option<&Fast>,
+    nand: &mut N,
+    mem: &mut dyn Memory,
+    progress: &mut dyn Progress,
+) -> Result<u32, OsError> {
     let start = progress.now();
     let mut hashing = 0u32;
-    let res = load_parts(h, r, nand, mem, progress, &mut hashing);
+    let res = load_parts(h, r, fast, nand, mem, progress, &mut hashing);
     let total = progress.now().wrapping_sub(start);
     progress.timing(total, hashing);
     res
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load_parts<N: Nand>(
     h: &Header,
     r: &mut Reader,
+    fast: Option<&Fast>,
     nand: &mut N,
     mem: &mut dyn Memory,
     progress: &mut dyn Progress,
@@ -579,14 +603,17 @@ fn load_parts<N: Nand>(
     let map = h.map();
     let total = h.total_pages();
     let mut done = 0;
-    for p in &h.parts {
+    for (k, p) in h.parts.iter().enumerate() {
         let mut sha = Sha256::new();
         let mut left = p.size as usize;
         let mut addr = p.addr;
-        let mut pages = map.cursor(p.first);
-        for _ in 0..p.pages {
+        let mut pages = map.cursor(p.first).peekable();
+        // The page after this part's last: the next part's first (none after the last part).
+        let after = h.parts.get(k + 1).and_then(|q| map.cursor(q.first).next());
+        for n in 0..p.pages {
             let page = pages.next().ok_or(OsError::Header)?;
-            read_ours(r, nand, page)?;
+            let next = if n + 1 < p.pages { pages.peek().copied() } else { after };
+            read_ours(r, nand, page, fast, next)?;
             let n = left.min(DATA);
             let t = progress.now();
             sha.update(&r.payload[..n]);
@@ -827,6 +854,51 @@ pub(crate) mod tests {
                 let b = page / 64;
                 assert!(in_region(b) && !bad.contains(&b), "read page {page}");
             }
+        }
+    }
+
+    /// The menu's load (`load_with`: the fast decode, the next page announced) gives `load`'s
+    /// result, and every page announced is the page read next (also across parts and bad blocks).
+    #[test]
+    fn the_menus_load_with_read_ahead_is_load() {
+        struct Ahead(Chip, Vec<(u32, u32)>, Option<u32>);
+        impl Nand for Ahead {
+            fn read_raw(&mut self, page: u32, raw: &mut [u8; crate::page::RAW]) -> bool {
+                if let Some(p) = self.2.take() {
+                    self.1.push((p, page));
+                }
+                self.0.read_raw(page, raw)
+            }
+            fn prefetch(&mut self, page: u32) {
+                self.2 = Some(page);
+            }
+        }
+        let mut fast = Box::new(Fast::EMPTY);
+        fast.fill(&reader().bch);
+        for bad in [&[][..], &[79, 80, 200][..]] {
+            let mut chip = Chip::default();
+            let os = put_os(&mut chip, bad);
+            // A few bit errors: the fast decode hands those pages to the full one.
+            let p = os.header.map().page(5).unwrap();
+            chip.pages.get_mut(&p).unwrap()[100] ^= 4;
+            let mut r = reader();
+            let h = find_header(&mut r, &mut chip).unwrap();
+            let mut a = Ahead(chip, Vec::new(), None);
+            let mut mem = Dram::default();
+            assert_eq!(load_with(&h, &mut r, Some(&fast), &mut a, &mut mem, &mut ()), Ok(UBOOT_ADDR + 0x1000));
+            for (p, d) in h.parts.iter().zip(&os.parts) {
+                assert_eq!(&mem.at(p.addr, d.len()), d, "{bad:?} {:?}", p.kind);
+            }
+            assert_eq!(a.1.len() as u32, h.stream_pages - 1, "every page but the first announced");
+            assert!(a.1.iter().all(|(said, read)| said == read), "{bad:?}: {:?}", a.1);
+            assert_eq!(a.2, None, "nothing announced after the last page");
+            // A damaged part: refused as by load.
+            let mut worse = h.clone();
+            worse.parts[2].sha256[0] ^= 1;
+            assert_eq!(
+                load_with(&worse, &mut r, Some(&fast), &mut a, &mut Dram::default(), &mut ()),
+                Err(OsError::Hash(Kind::Dtb))
+            );
         }
     }
 

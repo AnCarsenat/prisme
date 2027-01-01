@@ -66,6 +66,19 @@ first stage is unchanged (the same image bytes). The load's timing goes to the t
 (`trail::time`: the ARM clock, the load and its SHA-256 in ms, the menu's run; `read-crumbs.sh
 --trail` names them).
 
+**The USB loading mode, the white screen, the load's speed** (2026-12-31, after #113). The menu's
+"USB loading mode" first detaches the USB port if the ROM's serial downloader left it running
+(the menu came over USB): RS cleared for 500 ms, then the controller's and the PHY's resets
+(`src/usb.rs`, `hw::usb_detach`; a port that never ran is not touched). The hand-over leaves the
+panel **held in its hardware reset** (`display::panel::HOLD_RESET`, the reset pad and line kept
+as GPIO3_IO04, output, low) instead of a standby with its line floating; Linux's driver releases
+it at probe and pulses it in prepare. The load: the menu is built with its own profile
+(`[profile.menu]`, opt-level 3; the first stage stays "z"), SHA-256's rounds unrolled, a clean
+page decoded 32 bits at a time (`page::Fast`; any other page by `page::decode`), and the next
+page read by the DMA while the CPU works on the current one (`gpmi::Ahead`, `osimage::load_with`).
+QEMU (instruction counts, `-icount`): the load's CPU work 9 605 vs 17 594 units before, the
+hashing 5 246 vs 8 890.
+
 Tests: `cargo test -p prisme-g2-loader` (with the menu's golden images, `UPDATE_GOLDEN=1` to
 redraw); `tools/g2/install/tests/qemu-loader-test.sh` (the firmware
 on QEMU mcimx6ul-evk: HP's start across a bad block, every key, every fallback, the production

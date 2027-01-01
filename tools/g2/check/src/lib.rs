@@ -4534,6 +4534,19 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
             r.fail(format!("{tag}: WDOG1_WCR written otherwise than with WCR_RESET_NOW: `{l}`"));
         }
     }
+    // The menu's USB detach (prisme_g2_loader::usb): its two registers written only by
+    // `impl usb::Hw for UsbPort`, with the library's values (never another USB register).
+    let mut in_port = false;
+    for l in &code {
+        if l.starts_with("impl ") {
+            in_port = *l == "impl usb::Hw for UsbPort {";
+        }
+        for v in ["Reg::UsbOtg1Usbcmd", "Reg::Usbphy1CtrlSet"] {
+            if l.contains(v) && !l.starts_with(&format!("{v} =>")) && !in_port {
+                r.fail(format!("{tag}: {v} written outside the menu's USB detach (UsbPort): `{l}`"));
+            }
+        }
+    }
     let main_code: Vec<&str> = main.lines().map(str::trim).filter(|l| !l.starts_with("//")).collect();
     for (what, needle) in [("I2C", "I2C"), ("the fuses (OCOTP)", "OCOTP")] {
         if code.iter().chain(&main_code).any(|l| l.contains(needle)) {
@@ -4738,7 +4751,8 @@ pub fn check_loader_source(hw: &str, main: &str, regs: &str) -> Report {
 /// - every wait bounded (`wait`: `(0..TIMEOUT).any(`), no `loop` outside the tests;
 /// - nothing of the GPMI or the APBH touched unless their clocks are on and they are out of
 ///   reset (`running`, their CTRL0 read first), the clocks checked again before every page
-///   (`read_page`) and before `end`;
+///   (`read_page`, and the boot menu's read-ahead `start`, which must build the same chain) and
+///   before `end`;
 /// - CTRL1_SET only as [`LOADER_READER_CTRL1_SET`];
 /// - the trail's memory as [`LOADER_TRAIL_LINES`].
 pub fn check_loader_reader(reader: &str, trail: &str) -> Report {
@@ -4787,9 +4801,19 @@ pub fn check_loader_reader(reader: &str, trail: &str) -> Report {
             }
         }
     }
-    for want in LOADER_READER_CHAIN {
-        if !code.contains(want) {
-            r.fail(format!("{tag}: the chain's `{want}` not found (ECCCTRL 0; one raw page into the buffer)"));
+    // Both chain builders: the first stage's `read_page` and the menu's read-ahead `start`
+    // (`Ahead`), each with the whole chain and the clocks checked before the page.
+    for f in ["read_page", "start"] {
+        let b = body_of(f);
+        for want in LOADER_READER_CHAIN {
+            if !b.contains(want) {
+                r.fail(format!(
+                    "{tag}: {f}(): the chain's `{want}` not found (ECCCTRL 0; one raw page into the buffer)"
+                ));
+            }
+        }
+        if f == "start" && !b.iter().any(|l| l.starts_with("if !clocked(&mut self.regs) ||")) {
+            r.fail(format!("{tag}: start() does not check the clocks before the page"));
         }
     }
     if !body_of("wait").iter().any(|l| l.starts_with("if (0..TIMEOUT).any(")) {

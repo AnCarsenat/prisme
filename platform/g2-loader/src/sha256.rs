@@ -54,9 +54,10 @@ impl Sha256 {
         }
         let mut chunks = data.chunks_exact(64);
         for block in &mut chunks {
-            let mut b = [0u8; 64];
-            b.copy_from_slice(block);
-            compress(&mut self.h, &b);
+            // (Always 64 bytes: no copy.)
+            if let Ok(b) = <&[u8; 64]>::try_from(block) {
+                compress(&mut self.h, b);
+            }
         }
         let rest = chunks.remainder();
         self.buf[..rest.len()].copy_from_slice(rest);
@@ -79,35 +80,109 @@ impl Sha256 {
     }
 }
 
+/// Round `t` (a constant: every index below folds), the working variables named in their rotated
+/// order so that no value moves between rounds (`d += t1`, `h = t1 + t2`; round `t + 1` names
+/// them `h, a, b, c, d, e, f, g`). From round 16 on, the message schedule's word `t` is made in
+/// place in the 16-word window first.
+macro_rules! round {
+    ($w:ident, $a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $f:ident, $g:ident, $h:ident, $t:expr) => {
+        if $t >= 16 {
+            let w15 = $w[($t + 1) & 15];
+            let w2 = $w[($t + 14) & 15];
+            let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3);
+            let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10);
+            $w[$t & 15] = $w[$t & 15].wrapping_add(s0).wrapping_add($w[($t + 9) & 15]).wrapping_add(s1);
+        }
+        let t1 = $h
+            .wrapping_add($e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25))
+            .wrapping_add($g ^ ($e & ($f ^ $g)))
+            .wrapping_add(K[$t])
+            .wrapping_add($w[$t & 15]);
+        let t2 =
+            ($a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22)).wrapping_add(($a & $b) | ($c & ($a | $b)));
+        $d = $d.wrapping_add(t1);
+        $h = t1.wrapping_add(t2);
+    };
+}
+
+/// FIPS 180-4's compression of one block, its 64 rounds written out (constant indices, no moves
+/// between rounds, the message schedule in a 16-word window): the boot menu hashes all of Pr1sme
+/// with it (about 28 MB), so its speed is much of the load's (2026-12-31: about half of the 12 s;
+/// the loop form spent most of its time moving the eight working variables through the stack).
+/// The known answers and the backup tool's implementation hold it to the standard (below).
+#[allow(clippy::identity_op, clippy::erasing_op)]
 fn compress(h: &mut [u32; 8], block: &[u8; 64]) {
-    let mut w = [0u32; 64];
+    let mut w = [0u32; 16];
     for (i, c) in block.chunks_exact(4).enumerate() {
         w[i] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
     }
-    for i in 16..64 {
-        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-        w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-    }
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *h;
-    for i in 0..64 {
-        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-        let ch = (e & f) ^ (!e & g);
-        let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
-        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-        let maj = (a & b) ^ (a & c) ^ (b & c);
-        let t2 = s0.wrapping_add(maj);
-        hh = g;
-        g = f;
-        f = e;
-        e = d.wrapping_add(t1);
-        d = c;
-        c = b;
-        b = a;
-        a = t1.wrapping_add(t2);
-    }
-    for (x, v) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
-        *x = x.wrapping_add(v);
+    round!(w, a, b, c, d, e, f, g, hh, 0);
+    round!(w, hh, a, b, c, d, e, f, g, 1);
+    round!(w, g, hh, a, b, c, d, e, f, 2);
+    round!(w, f, g, hh, a, b, c, d, e, 3);
+    round!(w, e, f, g, hh, a, b, c, d, 4);
+    round!(w, d, e, f, g, hh, a, b, c, 5);
+    round!(w, c, d, e, f, g, hh, a, b, 6);
+    round!(w, b, c, d, e, f, g, hh, a, 7);
+    round!(w, a, b, c, d, e, f, g, hh, 8);
+    round!(w, hh, a, b, c, d, e, f, g, 9);
+    round!(w, g, hh, a, b, c, d, e, f, 10);
+    round!(w, f, g, hh, a, b, c, d, e, 11);
+    round!(w, e, f, g, hh, a, b, c, d, 12);
+    round!(w, d, e, f, g, hh, a, b, c, 13);
+    round!(w, c, d, e, f, g, hh, a, b, 14);
+    round!(w, b, c, d, e, f, g, hh, a, 15);
+    round!(w, a, b, c, d, e, f, g, hh, 16);
+    round!(w, hh, a, b, c, d, e, f, g, 17);
+    round!(w, g, hh, a, b, c, d, e, f, 18);
+    round!(w, f, g, hh, a, b, c, d, e, 19);
+    round!(w, e, f, g, hh, a, b, c, d, 20);
+    round!(w, d, e, f, g, hh, a, b, c, 21);
+    round!(w, c, d, e, f, g, hh, a, b, 22);
+    round!(w, b, c, d, e, f, g, hh, a, 23);
+    round!(w, a, b, c, d, e, f, g, hh, 24);
+    round!(w, hh, a, b, c, d, e, f, g, 25);
+    round!(w, g, hh, a, b, c, d, e, f, 26);
+    round!(w, f, g, hh, a, b, c, d, e, 27);
+    round!(w, e, f, g, hh, a, b, c, d, 28);
+    round!(w, d, e, f, g, hh, a, b, c, 29);
+    round!(w, c, d, e, f, g, hh, a, b, 30);
+    round!(w, b, c, d, e, f, g, hh, a, 31);
+    round!(w, a, b, c, d, e, f, g, hh, 32);
+    round!(w, hh, a, b, c, d, e, f, g, 33);
+    round!(w, g, hh, a, b, c, d, e, f, 34);
+    round!(w, f, g, hh, a, b, c, d, e, 35);
+    round!(w, e, f, g, hh, a, b, c, d, 36);
+    round!(w, d, e, f, g, hh, a, b, c, 37);
+    round!(w, c, d, e, f, g, hh, a, b, 38);
+    round!(w, b, c, d, e, f, g, hh, a, 39);
+    round!(w, a, b, c, d, e, f, g, hh, 40);
+    round!(w, hh, a, b, c, d, e, f, g, 41);
+    round!(w, g, hh, a, b, c, d, e, f, 42);
+    round!(w, f, g, hh, a, b, c, d, e, 43);
+    round!(w, e, f, g, hh, a, b, c, d, 44);
+    round!(w, d, e, f, g, hh, a, b, c, 45);
+    round!(w, c, d, e, f, g, hh, a, b, 46);
+    round!(w, b, c, d, e, f, g, hh, a, 47);
+    round!(w, a, b, c, d, e, f, g, hh, 48);
+    round!(w, hh, a, b, c, d, e, f, g, 49);
+    round!(w, g, hh, a, b, c, d, e, f, 50);
+    round!(w, f, g, hh, a, b, c, d, e, 51);
+    round!(w, e, f, g, hh, a, b, c, d, 52);
+    round!(w, d, e, f, g, hh, a, b, c, 53);
+    round!(w, c, d, e, f, g, hh, a, b, 54);
+    round!(w, b, c, d, e, f, g, hh, a, 55);
+    round!(w, a, b, c, d, e, f, g, hh, 56);
+    round!(w, hh, a, b, c, d, e, f, g, 57);
+    round!(w, g, hh, a, b, c, d, e, f, 58);
+    round!(w, f, g, hh, a, b, c, d, e, 59);
+    round!(w, e, f, g, hh, a, b, c, d, 60);
+    round!(w, d, e, f, g, hh, a, b, c, 61);
+    round!(w, c, d, e, f, g, hh, a, b, 62);
+    round!(w, b, c, d, e, f, g, hh, a, 63);
+    for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+        *x = x.wrapping_add(y);
     }
 }
 

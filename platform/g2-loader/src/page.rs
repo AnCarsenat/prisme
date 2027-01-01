@@ -234,6 +234,149 @@ pub fn decode(
     }
 }
 
+/// The boot menu's decoding of a clean page, about four times faster than [`decode`]'s on the
+/// Cortex-A7 (2026-12-31: the menu's load of Pr1sme, ~14 000 pages, was CPU-bound): each block's
+/// parity checked 32 data bits at a time (four 256-entry tables of the code's remainder, 8 KiB:
+/// "slicing by 4"; [`decode`] uses one table, a byte at a time, which the first stage's size
+/// needs), the stored parity read as one word, the payload gathered with one shift per byte.
+/// When every block's parity matches and the page is not all ones, the result is [`decode`]'s
+/// (`Status::Clean`, the same payload and metadata: the tests compare them); any other page goes
+/// to [`decode`] itself, which corrects it or says why not.
+pub struct Fast {
+    /// `tab[k][i]`: the register's change when byte `i` enters 8·k bits below the top of a 32-bit
+    /// window (left-aligned, as [`Bch`]'s).
+    tab: [[u64; 256]; 4],
+    /// The parity's length in bits, and its left-aligned mask.
+    deg: usize,
+    mask: u64,
+}
+
+impl Fast {
+    /// All zero: [`Fast::fill`] before use (a `static` in the firmware's `.bss`).
+    pub const EMPTY: Fast = Fast { tab: [[0; 256]; 4], deg: 0, mask: 0 };
+
+    /// The tables for `bch`'s code.
+    pub fn fill(&mut self, bch: &Bch) {
+        let g = bch.generator_aligned();
+        for (k, t) in self.tab.iter_mut().enumerate() {
+            for (i, e) in t.iter_mut().enumerate() {
+                let mut r = ((i as u64) << (8 * k)) << 32;
+                for _ in 0..32 {
+                    let top = r >> 63 == 1;
+                    r <<= 1;
+                    if top {
+                        r ^= g;
+                    }
+                }
+                *e = r;
+            }
+        }
+        self.deg = bch.ecc_bits();
+        self.mask = !0u64 << (64 - self.deg);
+    }
+
+    /// `data(x) · x^deg mod g(x)` for the bits `start .. start + len`, left-aligned, if `len` is
+    /// a multiple of 32 and the bytes are there (else `None`: the caller takes [`decode`]).
+    fn remainder(&self, buf: &[u8], start: usize, len: usize) -> Option<u64> {
+        if len % 32 != 0 || self.deg == 0 {
+            return None;
+        }
+        let k = start / 8;
+        let s = (start % 8) as u32;
+        let words = len / 32;
+        let b = buf.get(k..k + 4 * words + usize::from(s != 0))?;
+        let mut r = 0u64;
+        for j in 0..words {
+            let w = u32::from_le_bytes([b[4 * j], b[4 * j + 1], b[4 * j + 2], b[4 * j + 3]]);
+            // The stream's 32 bits from `start + 32·j`, its first bit in bit 31 (as the byte
+            // table's bit reversal).
+            let v = if s == 0 { w } else { (w >> s) | (u32::from(b[4 * j + 4]) << (32 - s)) }.reverse_bits();
+            let top = ((r >> 32) as u32) ^ v;
+            r = (r << 32)
+                ^ self.tab[3][(top >> 24) as usize]
+                ^ self.tab[2][((top >> 16) & 0xff) as usize]
+                ^ self.tab[1][((top >> 8) & 0xff) as usize]
+                ^ self.tab[0][(top & 0xff) as usize];
+        }
+        Some(r)
+    }
+
+    /// The stored parity at bit `at`, left-aligned (as [`Bch::stored`] before its shift).
+    fn stored(&self, buf: &[u8], at: usize) -> Option<u64> {
+        let k = at / 8;
+        let s = (at % 8) as u32;
+        let b = buf.get(k..k + 8 + usize::from(s != 0))?;
+        let mut x = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        if s != 0 {
+            x = (x >> s) | (u64::from(b[8]) << (64 - s));
+        }
+        Some(x.reverse_bits() & self.mask)
+    }
+
+    /// Whether the block at `start` (`len` data bits, then its parity) is clean.
+    pub fn clean(&self, buf: &[u8], start: usize, len: usize) -> bool {
+        match (self.remainder(buf, start, len), self.stored(buf, start + len)) {
+            (Some(r), Some(p)) => r == p,
+            _ => false,
+        }
+    }
+
+    /// [`decode`], faster for a clean page (the type's notes).
+    pub fn decode(
+        &self,
+        l: &Layout,
+        bch: &Bch,
+        raw: &mut [u8; RAW],
+        payload: &mut [u8; DATA],
+        meta: &mut [u8; META_MAX],
+    ) -> Status {
+        let p = bch.ecc_bits();
+        let mut pos = 0usize;
+        let mut ok = self.deg == p;
+        for k in 0..1 + l.nblocks {
+            let len = if k == 0 { (l.meta + l.data0) * 8 } else { l.datan * 8 };
+            ok = ok && self.clean(&raw[..], pos, len);
+            pos += len + p;
+        }
+        // (All ones: decode says erased.)
+        if !ok || (raw[0] == 0xff && zeros(&raw[..], 0, pos, 0) == 0) {
+            return decode(l, bch, raw, payload, meta);
+        }
+        gather_fast(&raw[..], 0, &mut meta[..l.meta]);
+        gather_fast(&raw[..], l.meta * 8, &mut payload[..l.data0]);
+        let mut q = (l.meta + l.data0) * 8 + p;
+        for i in 0..l.nblocks {
+            let at = l.data0 + i * l.datan;
+            gather_fast(&raw[..], q, &mut payload[at..at + l.datan]);
+            q += l.datan * 8 + p;
+        }
+        if let Some((byte, sbit)) = l.swap {
+            if l.meta > 0 && byte < DATA {
+                swap_bbm(&mut payload[..], &mut meta[..l.meta], byte, sbit);
+            }
+        }
+        Status::Clean
+    }
+}
+
+/// [`gather`] with one shift per byte (the bytes `from_bit / 8 ..` and one more).
+fn gather_fast(raw: &[u8], from_bit: usize, out: &mut [u8]) {
+    let k = from_bit / 8;
+    let s = (from_bit % 8) as u32;
+    if s == 0 {
+        out.copy_from_slice(&raw[k..k + out.len()]);
+        return;
+    }
+    match raw.get(k..k + out.len() + 1) {
+        Some(src) => {
+            for (o, w) in out.iter_mut().zip(src.windows(2)) {
+                *o = (w[0] >> s) | (w[1] << (8 - s));
+            }
+        }
+        None => gather(raw, from_bit, out),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +423,74 @@ mod tests {
             assert_eq!(&out[..], &payload[..]);
             assert_eq!(&m[..36], &meta[..]);
         }
+    }
+
+    /// The fast decode gives decode's result on every kind of page: clean (several patterns),
+    /// with bit errors (decode corrects them), erased (with and without flipped bits), all zeros,
+    /// uncorrectable, random bytes; its remainder and stored parity are the code's.
+    #[test]
+    fn the_fast_decode_is_decode() {
+        let bch = Bch::new(4).unwrap();
+        let mut fast = Box::new(Fast::EMPTY);
+        fast.fill(&bch);
+        let l = hp();
+        let mut pages: Vec<Vec<u8>> = Vec::new();
+        for seed in [1u8, 2, 7, 99, 200, 255] {
+            let (raw0, ..) = page(seed);
+            pages.push(raw0.clone());
+            let mut e = raw0.clone();
+            for b in [3usize, 600, 1200, 2104] {
+                e[b] ^= 1 << (seed % 8);
+            }
+            pages.push(e);
+            let mut u = raw0;
+            for b in [600usize, 650, 700, 750, 800] {
+                u[b] ^= 0x01;
+            }
+            pages.push(u);
+        }
+        pages.push(vec![0xff; RAW]);
+        let mut e = vec![0xffu8; RAW];
+        e[10] = 0xfe;
+        pages.push(e);
+        pages.push(vec![0; RAW]);
+        let mut x = 0x1234_5678u32;
+        pages.push(
+            (0..RAW)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    x as u8
+                })
+                .collect(),
+        );
+        for (n, pg) in pages.iter().enumerate() {
+            let mut a: [u8; RAW] = pg.clone().try_into().unwrap();
+            let mut b = a;
+            let (mut pa, mut pb) = ([0u8; DATA], [0u8; DATA]);
+            let (mut ma, mut mb) = ([0u8; META_MAX], [0u8; META_MAX]);
+            let sa = decode(&l, &bch, &mut a, &mut pa, &mut ma);
+            let sb = fast.decode(&l, &bch, &mut b, &mut pb, &mut mb);
+            assert_eq!(sa, sb, "page {n}");
+            assert_eq!(pa, pb, "page {n}: payload");
+            assert_eq!(ma, mb, "page {n}: metadata");
+            assert_eq!(a, b, "page {n}: the raw page as decode leaves it");
+        }
+        // The remainder and the stored parity of every block, at both bit offsets.
+        let (raw0, ..) = page(5);
+        let p = bch.ecc_bits();
+        let mut pos = 0;
+        for k in 0..4 {
+            let len = if k == 0 { 548 * 8 } else { 512 * 8 };
+            assert_eq!(fast.remainder(&raw0, pos, len).unwrap() >> (64 - p), bch.remainder(&raw0, pos, len));
+            assert_eq!(fast.stored(&raw0, pos + len).unwrap() >> (64 - p), bch.stored(&raw0, pos + len));
+            assert!(fast.clean(&raw0, pos, len), "block {k}");
+            pos += len + p;
+        }
+        assert_eq!(pos, l.bits());
+        // Not a multiple of 32 bits, or past the buffer: not claimed clean (decode decides).
+        assert!(fast.remainder(&raw0, 0, 8).is_none() && fast.stored(&raw0, RAW * 8 - 8).is_none());
     }
 
     #[test]

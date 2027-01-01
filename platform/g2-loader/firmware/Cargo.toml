@@ -61,3 +61,10 @@ panic = "abort"
 debug = false
 lto = true
 codegen-units = 1
+
+# The boot menu (p1ld-menu) only: its load of Pr1sme (every page's BCH check, SHA-256, the copy)
+# is CPU-bound, and it has room (budget 48 pages). The first stage stays "z" (release).
+# tools/g2/install/build-loader.sh: `cargo build --profile menu --bin p1ld-menu`.
+[profile.menu]
+inherits = "release"
+opt-level = 3

@@ -10,7 +10,8 @@
 //!       ├─ Pr1sme ─────────> Pr1sme from the NAND region (install-design §10): the header, every
 //!       │                    part loaded into DRAM and its SHA-256 checked, then U-Boot (as after a
 //!       │                    RAM boot); no Pr1sme there or any failure: USB loading mode
-//!       ├─ USB ────────────> USB loading mode (GPR9/GPR10, warm reset)
+//!       ├─ USB ────────────> USB loading mode (the USB port detached and reset if the ROM left it
+//!       │                    running, `usb_detach`; GPR9/GPR10, warm reset)
 //!       └─ Power off ──────> SNVS_LPCR DP_EN | TOP (still on, on USB power: says so, stays)
 //! ```
 //!
@@ -35,6 +36,7 @@ mod mmu;
 mod qemu;
 
 use core::arch::global_asm;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use hw::step;
 use prisme_g2_loader::boot::Reader;
@@ -42,7 +44,7 @@ use prisme_g2_loader::config::{self, Config};
 use prisme_g2_loader::keys;
 use prisme_g2_loader::menu::{self, Entry, Event, Menu};
 use prisme_g2_loader::osimage;
-use prisme_g2_loader::page::DATA;
+use prisme_g2_loader::page::{self, DATA};
 
 global_asm!(
     ".section .text._start",
@@ -126,8 +128,31 @@ extern "C" {
 /// NAND region is written with). The first stage loaded this menu and is still there.
 const FIRST_STAGE: usize = 0x0090_7000;
 
-/// The first stage's configuration block, as it left it.
+/// Whether the first stage loaded and started this menu: its breadcrumb's step at the menu's
+/// entry is `MENU_JUMP` (kept in `SRC_GPR3`), set by [`menu_main`] before anything else. Not when
+/// the ROM's serial downloader started it (a RAM test, try-loader.sh step 4): the on-chip RAM may
+/// then still hold an earlier first stage's image and configuration (the RAM test's own step 2),
+/// and the NAND controller is not as a NAND boot leaves it. The RAM test of #119 chose Pr1sme in
+/// exactly that state: the menu believed the stale configuration and hung on its first GPMI
+/// register access (the trail's last event GPMI_CTRL0 after step 19). Without the first stage
+/// the menu touches no NAND register at all: Pr1sme gives error 0x90 and the USB loading mode.
+static FROM_FIRST_STAGE: AtomicBool = AtomicBool::new(false);
+
+/// The first stage's configuration block, as it left it: only if the first stage started this
+/// menu ([`FROM_FIRST_STAGE`]) and not from a RAM-test configuration.
 fn first_stage_config() -> Result<Config, config::ConfigError> {
+    if !FROM_FIRST_STAGE.load(Ordering::Relaxed) {
+        return Err(config::ConfigError::Magic);
+    }
+    let cfg = first_stage_config_in_ocram()?;
+    if cfg.ram_test {
+        return Err(config::ConfigError::Magic);
+    }
+    Ok(cfg)
+}
+
+/// The configuration block in the first stage's image in the on-chip RAM.
+fn first_stage_config_in_ocram() -> Result<Config, config::ConfigError> {
     // SAFETY: the first stage's first page in the on-chip RAM (read only; nothing of the menu lives
     // there). A menu started on its own (a RAM test) finds no valid block: refused.
     let own: &[u8; DATA] = unsafe { &*(FIRST_STAGE as *const [u8; DATA]) };
@@ -210,6 +235,21 @@ mod timer {
 #[repr(C, align(64))]
 struct LineReader(Reader);
 
+/// The fast decoder's tables (`page::Fast`, 8 KiB in `.bss`), filled once for the code.
+struct FastCell(core::cell::UnsafeCell<page::Fast>);
+// SAFETY: one core, no interrupts (IRQ/FIQ masked): filled once by `fast_decoder`, read after.
+unsafe impl Sync for FastCell {}
+static FAST: FastCell = FastCell(core::cell::UnsafeCell::new(page::Fast::EMPTY));
+
+/// The fast decoder for `bch`'s code (the menu loads Pr1sme once: filled once).
+fn fast_decoder(bch: &prisme_g2_loader::bch::Bch) -> &'static page::Fast {
+    // SAFETY: see `FastCell`: the only writer, before any reader (one load per run).
+    unsafe {
+        (*FAST.0.get()).fill(bch);
+        &*FAST.0.get()
+    }
+}
+
 /// Reads the region: the header, then every part into DRAM, each checked. U-Boot's entry, or the
 /// breadcrumb's error code (`osimage::OsError::code`; 0x90 no configuration from the first stage,
 /// 0x91 its layout unusable, 0x2x the NAND controller).
@@ -222,8 +262,9 @@ fn os_load(fb: &mut [u32]) -> Result<u32, u32> {
     };
     let mut r = LineReader(r);
     let mut bar = Bar { fb, last: u32::MAX, timing: (0, 0) };
+    let fast = fast_decoder(&r.0.bch);
     let res = osimage::find_header(&mut r.0, &mut nand)
-        .and_then(|h| osimage::load(&h, &mut r.0, &mut nand, &mut hw::SocBus, &mut bar));
+        .and_then(|h| osimage::load_with(&h, &mut r.0, Some(fast), &mut nand, &mut hw::SocBus, &mut bar));
     platform::end(&mut nand);
     timer::record(bar.timing);
     res.map_err(osimage::OsError::code)
@@ -289,6 +330,7 @@ fn os_boot(fb: &mut [u32]) -> ! {
             hw::ms(if cfg!(feature = "qemu-test") { 10 } else { 4000 });
             hw::crumb_step(step::USB);
             hw::display_release();
+            hw::usb_detach();
             hw::usb_mode()
         }
     }
@@ -300,6 +342,7 @@ extern "C" fn menu_exception() -> ! {
     hw::crumb_step(step::EXCEPTION);
     platform::log("P1LD: menu: CPU exception: USB loading mode\n");
     hw::display_release();
+    hw::usb_detach();
     hw::usb_mode()
 }
 
@@ -317,6 +360,12 @@ fn wait_release() {
 extern "C" fn menu_main() -> ! {
     // SAFETY: the address of the vector table (32-byte aligned, .balign).
     cpu::set_vbar(unsafe { &menu_vectors as *const u8 as u32 });
+    // Who started this menu (before the menu's own steps overwrite the breadcrumb).
+    let entry_step = hw::crumb_read(hw::crumb::STEP);
+    FROM_FIRST_STAGE.store(
+        entry_step >> 16 == hw::crumb::MAGIC >> 16 && entry_step & 0xff == step::MENU_JUMP,
+        Ordering::Relaxed,
+    );
     timer::start();
     // V = 0: vectors at VBAR; then the flat map, the MMU and the caches on (mmu.rs).
     cpu::set_sctlr(cpu::sctlr() & !(1 << 13));
@@ -371,6 +420,7 @@ extern "C" fn menu_main() -> ! {
                         platform::log("P1LD: menu: USB loading mode\n");
                         hw::crumb_step(step::USB);
                         hw::display_release();
+                        hw::usb_detach();
                         hw::usb_mode()
                     }
                     Entry::PowerOff => {
@@ -394,17 +444,22 @@ extern "C" fn menu_main() -> ! {
 mod platform {
     use prisme_g2_loader::keys::Matrix;
 
-    use crate::hw::{self, CachedGpmi};
+    use prisme_g2_loader::gpmi::Ahead;
+
+    use crate::hw::{self, CachedHw};
 
     pub fn log(_: &str) {}
     pub fn keys() -> Matrix {
         crate::hw::keys_now().0
     }
-    /// The NAND reader, as the first stage left the controller (it ran after the ROM's NAND boot).
-    pub fn nand() -> Result<CachedGpmi, u32> {
-        hw::gpmi_begin_with(hw::CachedHw)
+    /// The NAND reader, as the first stage left the controller (it ran after the ROM's NAND boot),
+    /// with one page read ahead (`gpmi::Ahead`: the load's next page on the bus while the CPU
+    /// works on this one).
+    pub fn nand() -> Result<Ahead<CachedHw>, u32> {
+        hw::gpmi_begin_with(hw::CachedHw).map(Ahead::new)
     }
-    pub fn end(n: &mut CachedGpmi) {
+    /// No chain left running, then the controller put back.
+    pub fn end(n: &mut Ahead<CachedHw>) {
         n.end()
     }
 }
@@ -421,5 +476,6 @@ mod platform {
 fn panic(_: &core::panic::PanicInfo) -> ! {
     hw::crumb(hw::crumb::ERROR, 0xEF);
     hw::display_release();
+    hw::usb_detach();
     hw::usb_mode()
 }

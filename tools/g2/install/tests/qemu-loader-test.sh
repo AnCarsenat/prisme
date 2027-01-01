@@ -37,12 +37,14 @@ echo "== building the loader (test and production builds), the fake HP and the i
 FWT=${CARGO_TARGET_DIR:-$FW/target}
 FWT_FW=${PRISME_FW_TARGET_DIR:-$FWT-fw}
 (cd "$FW" && CARGO_TARGET_DIR=$FWT_FW cargo build -q --release --locked --features qemu-test) || exit 1
+(cd "$FW" && CARGO_TARGET_DIR=$FWT_FW cargo build -q --profile menu --locked --features qemu-test --bin p1ld-menu) || exit 1
 cp "$FWT_FW/armv7a-none-eabi/release/p1ld" "$D/p1ld-test.elf"
-cp "$FWT_FW/armv7a-none-eabi/release/p1ld-menu" "$D/menu-test.elf"
+cp "$FWT_FW/armv7a-none-eabi/menu/p1ld-menu" "$D/menu-test.elf"
 cp "$FWT_FW/armv7a-none-eabi/release/fake-hp" "$D/fake-hp.elf"
 (cd "$FW" && CARGO_TARGET_DIR=$FWT_FW cargo build -q --release --locked) || exit 1
+(cd "$FW" && CARGO_TARGET_DIR=$FWT_FW cargo build -q --profile menu --locked --bin p1ld-menu) || exit 1
 cp "$FWT_FW/armv7a-none-eabi/release/p1ld" "$D/p1ld-hw.elf"
-cp "$FWT_FW/armv7a-none-eabi/release/p1ld-menu" "$D/menu-hw.elf"
+cp "$FWT_FW/armv7a-none-eabi/menu/p1ld-menu" "$D/menu-hw.elf"
 # The RAM-test build (feature ramtest, what try-loader.sh sends), and the same with the QEMU
 # stand-ins (qemu-test, ramtest): their exception vectors record where (install-design §9.7).
 (cd "$FW" && CARGO_TARGET_DIR=$FWT_FW-rt cargo build -q --release --locked --features ramtest --bin p1ld) || exit 1
@@ -133,9 +135,9 @@ EOF
 # 0x8f000000, 300 KiB) to NAME.fb and QEMU's own screen to NAME.ppm, and the run ends there.
 run() {
     local name=$1 chipf=$2 img=$3 matrix=$4 stays=$5 flags=$6 script=${7:-} dump=${8:-0}
-    python3 -I - "$D" "$name" "$chipf" "$img" "$matrix" "$stays" "$flags" "$script" "$dump" "${IMG_AT:-0x00907000}" "${ENTRY:-0x009074c0}" "${QEMU_WAIT:-60}" "${TRAIL_IN:-}" <<'EOF'
+    python3 -I - "$D" "$name" "$chipf" "$img" "$matrix" "$stays" "$flags" "$script" "$dump" "${IMG_AT:-0x00907000}" "${ENTRY:-0x009074c0}" "${QEMU_WAIT:-60}" "${TRAIL_IN:-}" "${OCRAM_IN:-}" <<'EOF'
 import os, re, socket, struct, subprocess, sys, time
-d, name, chipf, img, matrix, stays, flags, script, dump, img_at, entry, wait, trail_in = sys.argv[1:14]
+d, name, chipf, img, matrix, stays, flags, script, dump, img_at, entry, wait, trail_in, ocram_in = sys.argv[1:15]
 wait = float(wait)
 paint = os.path.join(d, 'stack-paint.bin')
 if not os.path.exists(paint):
@@ -155,6 +157,9 @@ args = ['qemu-system-arm', '-M', 'mcimx6ul-evk', '-m', '512M', '-display', 'none
         '-device', 'loader,file=%s,addr=0x87f00000,force-raw=on' % mb]
 if chipf != '-':
     args += ['-device', 'loader,file=%s,addr=0x88000000,force-raw=on' % chipf]
+if ocram_in:
+    # A first stage's image left in the on-chip RAM by an earlier start (a RAM test's step 2).
+    args += ['-device', 'loader,file=%s,addr=0x00907000,force-raw=on' % ocram_in]
 if trail_in:
     # The on-chip RAM's trail as a previous start left it (the RESET after a stall keeps it).
     args += ['-device', 'loader,file=%s,addr=0x0090f800,force-raw=on' % trail_in]
@@ -419,6 +424,18 @@ IMG_AT=0x8e000000 ENTRY=0x8e000800 run mram - "$D/iA/menu.img" "$K3" 4 0 "" 1
     ok "started on its own, the menu draws the golden image too" || { bad "menu on its own: $(res mram state) $d"; console mram; }
 IMG_AT=0x8e000000 ENTRY=0x8e000800 run mram2 - "$D/iA/menu.img" "$K3" 4 0 "$S_DOWN,$S_DOWN,$S_ENTER"
 [ "$(res mram2 state)" = reset ] && [ "$(word mram2 1)" = 0x00000020 ] && ok "  and its USB loading mode" || { bad "menu on its own, USB"; console mram2; }
+# The RAM test of #119: a first stage's image (with its configuration) still in the on-chip RAM,
+# the NAND there, Pr1sme chosen: the menu was not started by the first stage (the breadcrumb's
+# step is not MENU_JUMP), so it touches no NAND and gives the USB loading mode, error 0x90.
+OCRAM_IN="$D/iA/loader-ramtest.img" IMG_AT=0x8e000000 ENTRY=0x8e000800 run mram3 "$D/iA.chip" "$D/iA/menu.img" "$K3" 4 0 "$S_2"
+[ "$(res mram3 state)" = reset ] && [ "$(word mram3 1)" = 0x00000020 ] && [ "$(word mram3 5)" = 0x00000090 ] &&
+    console mram3 | grep -q "Pr1sme not loaded from the NAND" &&
+    ok "  on its own with a first stage's image left in the on-chip RAM: Pr1sme touches no NAND, USB loading mode (error 0x90)" ||
+    { bad "menu on its own, Pr1sme: $(res mram3 state) $(res mram3 words)"; console mram3; }
+OCRAM_IN="$D/iA/loader.img" IMG_AT=0x8e000000 ENTRY=0x8e000800 run mram4 "$D/iA.chip" "$D/iA/menu.img" "$K3" 4 0 "$S_2"
+[ "$(res mram4 state)" = reset ] && [ "$(word mram4 5)" = 0x00000090 ] &&
+    ok "  the same with a production first stage's image there (not its start): error 0x90" ||
+    { bad "menu on its own, production image in OCRAM: $(res mram4 state) $(res mram4 words)"; console mram4; }
 
 echo "== the RAM test's image (try-loader.sh: the first stage over USB, the NAND as HP left it)"
 run r1 "$D/A/nand-raw.bin" "$D/iA/loader-ramtest.img" $NONE 0 0

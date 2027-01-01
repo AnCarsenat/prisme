@@ -262,6 +262,29 @@ pub fn arm_mhz(pll_arm: u32, ccsr: u32, cacrr: u32) -> u32 {
     src / ((cacrr & 7) + 1)
 }
 
+/// The USB port the ROM's serial downloader uses (USB OTG1) and its PHY, for the menu's USB
+/// loading mode only (`hw::usb_detach`, the menu's way to the ROM's serial downloader after the
+/// ROM itself left the port running, as when the menu came over USB: try-loader.sh step 4):
+/// - `CCM_CCGR6` (read only) CG0, the controller's clock gate (`usboh3`): nothing is read or
+///   written there with it off (the port then never ran since the power-on);
+/// - `USB_OTG1_USBCMD` (UOG1_USBCMD, i.MX6ULL reference manual): RS (bit 0) cleared, which
+///   drops the device's pull-up (the computer sees the device leave), then RST (bit 1), the
+///   controller's own reset (it clears itself);
+/// - `USBPHY1_CTRL_SET`: SFTRST (bit 31) then CLKGATE (bit 30), the PHY's reset value (Linux
+///   `mxs-phy`: `stmp_reset_block`, `mxs_phy_shutdown`), as at a power-on.
+pub const CCM_CCGR6: u32 = 0x020C_4080;
+pub const CCGR6_USBOH3: u32 = 3;
+pub const USB_OTG1_USBCMD: u32 = 0x0218_4140;
+pub const USBCMD_RS: u32 = 1 << 0;
+pub const USBCMD_RST: u32 = 1 << 1;
+pub const USBPHY1_CTRL_SET: u32 = 0x020C_9034;
+pub const USBPHY_CTRL_SFTRST: u32 = 1 << 31;
+pub const USBPHY_CTRL_CLKGATE: u32 = 1 << 30;
+/// How long the device stays detached (no pull-up) before the reset: far longer than a hub needs
+/// to see it leave (2.5 µs of SE0) and than its attach debounce (100 ms), so the computer ends
+/// the old session before the ROM attaches again.
+pub const USB_DETACH_MS: u32 = 500;
+
 /// The LCDIF.
 pub const LCDIF: u32 = 0x021C_8000;
 /// `SNVS_LPCR`: the only SNVS register the loader writes, for "Power off", OR-ed with
@@ -348,6 +371,17 @@ pub const MENU_WRITTEN: &[Reg] = &[
         width: 4,
         name: "SRC_GPR9",
         why: "the \"HP once\" marker before the menu's reset to HP; cleared (0) when the loader takes it",
+    },    Reg {
+        addr: USB_OTG1_USBCMD,
+        width: 4,
+        name: "USB_OTG1_USBCMD",
+        why: "the menu's USB loading mode, only if the controller is clocked and running (the ROM's serial downloader left it so): RS cleared (the device detached), then RST (its own reset)",
+    },
+    Reg {
+        addr: USBPHY1_CTRL_SET,
+        width: 4,
+        name: "USBPHY1_CTRL_SET",
+        why: "after that: SFTRST, then CLKGATE (the PHY's reset value, as at a power-on)",
     },
 ];
 
@@ -642,6 +676,24 @@ mod tests {
         for f in GPMI_FACTS[..5].iter() {
             assert!(block(*f).is_some(), "4 + RESET reads {f:#010x}: outside the NAND blocks");
         }
+    }
+
+    /// The menu's USB detach (`hw::usb_detach`): USB OTG1 (UOG1, 0x02184000) and USBPHY1
+    /// (0x020C9000) of the i.MX6ULL, as Linux's `imx6ul.dtsi` (`usb@2184000`, `usbphy@20c9000`).
+    #[test]
+    fn the_usb_port_is_otg1_and_its_phy() {
+        assert_eq!(USB_OTG1_USBCMD, 0x0218_4000 + 0x140);
+        assert_eq!(USBPHY1_CTRL_SET, 0x020C_9000 + 0x30 + 4);
+        assert_eq!(CCM_CCGR6, CCM_CCGR0 + 0x18);
+        assert_eq!((USBCMD_RS, USBCMD_RST), (1, 2));
+        assert_eq!(USBPHY_CTRL_SFTRST | USBPHY_CTRL_CLKGATE, 0xC000_0000);
+        // Neither is a DCD target (the menu's DCD never touches the port) nor in any other block
+        // the loader writes.
+        assert!(!crate::dcd::allowed(USB_OTG1_USBCMD, 4) && !crate::dcd::allowed(USBPHY1_CTRL_SET, 4));
+        assert!(MENU_WRITTEN.iter().any(|r| r.addr == USB_OTG1_USBCMD));
+        assert!(MENU_WRITTEN.iter().any(|r| r.addr == USBPHY1_CTRL_SET));
+        assert!(!WRITTEN.iter().any(|r| r.addr == USB_OTG1_USBCMD || r.addr == USBPHY1_CTRL_SET));
+        const { assert!(USB_DETACH_MS >= 200) };
     }
 
     #[test]

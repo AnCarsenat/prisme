@@ -26,14 +26,16 @@ ok() { echo "ok    $*"; }
 bad() { echo "FAIL  $*"; fails=$((fails + 1)); }
 FWT=${PRISME_FW_TARGET_DIR:-$FW/target}-osboot
 (cd "$FW" && CARGO_TARGET_DIR=$FWT cargo build -q --release --locked --features qemu-test) || exit 1
+(cd "$FW" && CARGO_TARGET_DIR=$FWT cargo build -q --profile menu --locked --features qemu-test --bin p1ld-menu) || exit 1
 R=$FWT/armv7a-none-eabi/release
+MENU=$FWT/armv7a-none-eabi/menu/p1ld-menu
 (cd "$ROOT" && cargo build -q --release --locked -p prisme-g2-install --bin prisme-g2-install -p prisme-g2-osinstall --bin prisme-g2-osinstall) || exit 1
 T=${CARGO_TARGET_DIR:-$ROOT/target}/release
 OBJCOPY=$(command -v llvm-objcopy || command -v arm-none-eabi-objcopy || command -v rust-objcopy) || { echo "needs an objcopy"; exit 2; }
 "$OBJCOPY" -O binary "$R/fake-uboot" "$D/fake-uboot.bin"
 "$T/prisme-g2-install" make-test-chip --out "$D/A" > /dev/null || { bad "make-test-chip A"; exit 1; }
 "$T/prisme-g2-install" make-test-chip --out "$D/B" --blocks 1024 > /dev/null || { bad "make-test-chip B"; exit 1; }
-"$T/prisme-g2-install" images --backup "$D/A" --loader "$R/p1ld" --menu "$R/p1ld-menu" --out "$D/iA" --chip-blocks 80 \
+"$T/prisme-g2-install" images --backup "$D/A" --loader "$R/p1ld" --menu "$MENU" --out "$D/iA" --chip-blocks 80 \
     --allow-test-loader --menu-on-reset srsr:0x80000000:0 --write-chip "$D/chip" > "$D/iA.txt" 2>&1 || { bad "images"; cat "$D/iA.txt"; exit 1; }
 "$T/prisme-g2-osinstall" make-test-kit --out "$D/kit" --code "$D/fake-uboot.bin" --rootfs-bytes 3000000 || exit 1
 "$T/prisme-g2-osinstall" images --backup "$D/B" --kit "$D/kit" --out "$D/os" --chip-blocks 1024 > "$D/os.txt" 2>&1 || { bad "os images"; cat "$D/os.txt"; exit 1; }
