@@ -2,7 +2,7 @@
 # The gauntlet: every check a change must pass before it may merge (AGENTS.md).
 # CI runs exactly this script, so a green local run predicts a green CI run.
 #
-#   tools/gauntlet.sh            the everyday stages (fmt clippy test arm deny secrets)
+#   tools/gauntlet.sh            the everyday stages (fmt clippy test arm wasm deny secrets)
 #   tools/gauntlet.sh --emu      also boot the bare-metal probe on QEMU's i.MX6UL board;
 #                                required for major changes (AGENTS.md)
 #   tools/gauntlet.sh fmt test   run only the named stages
@@ -52,6 +52,23 @@ stage_arm() {
     cargo test --workspace --locked --exclude prisme-sim --target "$ARM"
 }
 
+# The browser simulator (tools/websim) built for WebAssembly, linted: the host stages test its
+# logic, this catches what only the wasm32 build sees (cfgs, code unused there). The site's
+# build (pages.yml) links the .wasm itself.
+stage_wasm() {
+    has_workspace || return 0
+    local wasm=wasm32-unknown-unknown
+    if ! rustup target list --installed 2>/dev/null | grep -qx "$wasm"; then
+        if [ "$STRICT" = 1 ]; then
+            echo "missing Rust target: $wasm (strict mode)"
+            return 2
+        fi
+        echo "SKIPPED: Rust target $wasm not installed (rustup target add $wasm)"
+        return $SKIP
+    fi
+    cargo clippy --locked --target "$wasm" -p prisme-websim -- -D warnings
+}
+
 stage_deny() {
     has_workspace || return 0
     need cargo-deny || return $?
@@ -83,7 +100,7 @@ stage_secrets() {
     echo "no secrets found"
 }
 
-all=(fmt clippy test arm deny secrets)
+all=(fmt clippy test arm wasm deny secrets)
 stages=()
 emu=0
 for a in "$@"; do
