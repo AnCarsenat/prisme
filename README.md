@@ -96,8 +96,8 @@ may differ.
 | | |
 |---|---|
 | **Works in the simulator and on emulated ARM** | every app above; the tests run on the host and under `qemu-arm` in CI |
-| **Confirmed on one G2** | RAM boot over USB (U-Boot, Linux, USB console, keypad, touch, battery voltage, MicroPython); the display; the NAND loader's default start and USB loading mode; the read-only NAND backup and the HP restore proof |
-| **Implemented, being tested on hardware** | the Pr1sme-only NAND install and start with no key; files kept on the NAND (UBI/UBIFS, just landed); Off and wake; the boot menu (fixes in progress) |
+| **Confirmed on one G2** | RAM boot over USB (U-Boot, Linux, USB console, keypad, touch, battery voltage, MicroPython); the display; the NAND loader's default start and USB loading mode; the read-only NAND backup and the HP restore proof; Pr1sme alone in the NAND, started from RESET with no key (about 20 s); Off and quick wake |
+| **Implemented, being tested on hardware** | files kept on the NAND (UBI/UBIFS, a fix just landed); the boot menu (fixes in progress) |
 | **Not there yet** | battery charging (the PF1550 charger is not enabled); PrimeLink's one-command installer; signed releases |
 
 **Installing Pr1sme in the NAND erases HP's firmware and HP OS's storage** (your HP files, apps

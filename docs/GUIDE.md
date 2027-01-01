@@ -274,7 +274,10 @@ What to report about the screen: a photo, and which of these you see:
 | Completely dark, backlight off | the backlight did not start: `dmesg`, `ls /sys/class/backlight` |
 | No `fb0` (`pr1sme-session: no /dev/fb0` in the console) | the display driver did not probe: `dmesg` |
 
-### On and Off (to be confirmed)
+### On and Off
+
+**Confirmed on the owner's G2 (2027-01-01):** Off (Shift+On, suspend to RAM) and the quick wake
+with On work.
 
 The kit reads the **On** key through the chip's own ON/OFF button input (the SNVS), not through
 the power chip (PMIC), which stays untouched. As on HP OS:
@@ -403,7 +406,7 @@ folder (`g2-ramboot-*.log`: the whole console), and in particular:
   the touch controller) and the PF1550 registers;
 - the Linux part: `dmesg`, whether the keypad (`imx-keypad`) and touch (`Goodix`) appeared;
 - the screen (the table above), with a photo, and the output of `pr1sme-display --save`;
-- On and Off: the questions of [On and Off](#on-and-off-to-be-confirmed);
+- On and Off: the questions of [On and Off](#on-and-off);
 - the unit: serial number's first characters and date code from the back label, HP OS version.
 - if you tried `reboot -h` in the console (step 8): did HP OS start, or did `15a2:0080` come back?
 - if you tried `reboot` / `reboot -s` (step 9): did `15a2:0080` come back without the short (and
@@ -1036,7 +1039,9 @@ not this calculator's backup: stop. A block that went bad since the backup is sk
 
 ## Pr1sme alone in the NAND: install and boot
 
-**Untested on hardware.** Pr1sme written into the NAND, started without a computer. **HP's firmware
+**Works on the owner's G2 (2027-01-01):** installed, it starts from RESET with no key (the loading
+bar, then Pr1sme in about 20 s). Files kept on the NAND (below, #120) are still being tested on
+hardware. Pr1sme written into the NAND, started without a computer. **HP's firmware
 images and HP OS's storage are erased** (your HP files, apps, settings): nothing can start HP until
 `tools/g2/restore/restore-hp.sh` (above, proven on your G2) puts them back. Blocks 0..11 (the loader,
 the DBBT) are not touched. Blocks 512..4095 are Pr1sme's own storage: after a NAND boot your files
