@@ -678,6 +678,38 @@ mod tests {
     }
 
     #[test]
+    fn the_bracket_key_closes_an_open_bracket() {
+        // The owner's sequence: (), after it, Backspace, the bracket key.
+        let (mut e, mut s) = code("");
+        press(&mut e, &mut s, &[Key::Paren, Key::Right, Key::Backspace, Key::Paren]);
+        assert_eq!((e.text().as_str(), e.cursor()), ("()", (0, 2)));
+        // Nested pairs still nest; after a value the ) typed with the ( is stepped over.
+        let (mut e, mut s) = code("");
+        press(&mut e, &mut s, &[Key::Paren, Key::Paren, Key::D1, Key::Paren, Key::Paren]);
+        assert_eq!((e.text().as_str(), e.cursor()), ("((1))", (0, 5)));
+        // A bracket open on the line above (the statement goes on) is closed.
+        let (mut e, mut s) = code("x = f(1,\n      2");
+        press(&mut e, &mut s, &[Key::Down]);
+        end(&mut e, &mut s);
+        press(&mut e, &mut s, &[Key::Paren]);
+        assert_eq!(e.text(), "x = f(1,\n      2)");
+        // Brackets in strings and comments don't count.
+        let (mut e, mut s) = code("print(')' # )");
+        end(&mut e, &mut s);
+        press(&mut e, &mut s, &[Key::Paren]);
+        assert_eq!(e.text(), "print(')' # )()", "in a comment: a pair");
+        let (mut e, mut s) = code("print(')'");
+        end(&mut e, &mut s);
+        press(&mut e, &mut s, &[Key::Paren]);
+        assert_eq!(e.text(), "print(')')");
+        // Shift+bracket is still [].
+        let (mut e, mut s) = code("(");
+        end(&mut e, &mut s);
+        press(&mut e, &mut s, &[Key::Shift, Key::Paren]);
+        assert_eq!(e.text(), "([]");
+    }
+
+    #[test]
     fn indentation() {
         let (mut e, mut s) = code("def f(x):");
         end(&mut e, &mut s);

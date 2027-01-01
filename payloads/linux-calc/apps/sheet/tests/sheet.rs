@@ -74,6 +74,24 @@ fn typing_values_and_formulas() {
 }
 
 #[test]
+fn the_bracket_key_closes_an_open_bracket() {
+    let mut h = app();
+    // =(1), the bracket key steps over the ) (→ would point at a cell), Backspace deletes it,
+    // then the key again: the open ( is closed, not a new pair.
+    type_in(&mut h, "=(1");
+    h.press(Key::Paren);
+    assert_eq!(h.app.entry(), "=(1)");
+    h.keys(&[Key::Backspace, Key::Paren]);
+    assert_eq!(h.app.entry(), "=(1)", "closed, not =(1()");
+    h.keys(&[Key::Backspace, Key::Backspace, Key::Backspace]);
+    type_in(&mut h, "(1+2");
+    h.press(Key::Paren);
+    type_in(&mut h, "*3\n");
+    assert_eq!(h.app.sheet().src(p("A1")), "=(1+2)*3");
+    assert_eq!(value(&h, "A1"), Value::Num(9.0));
+}
+
+#[test]
 fn errors_cycles_and_a_bad_formula() {
     let mut h = app();
     type_in(&mut h, "=A1+1\n");
