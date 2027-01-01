@@ -13,9 +13,17 @@
 //! `#CYCLE!`.
 //!
 //! **Selection.** Shift+arrows grow it from where they started ([`cell::Selection`]); a tap
-//! on a column letter or a row number takes the whole column or row. Shift+Help cuts it,
-//! Shift+View copies it, the **cells** menu pastes (formulas copied move their references,
-//! as in other spreadsheets). The help line sums up a selection (count, sum, mean).
+//! on a column letter or a row number takes the whole column or row; Esc goes back to one
+//! cell. The help line sums up a selection (count, sum, mean).
+//!
+//! **Clipboard** (the system one, [`prisme_sdk::ui::clipboard`]): Shift+Help cuts the
+//! selection, Shift+View copies it, Shift+Menu pastes from the cursor cell (the **cells** menu
+//! does the same). What is copied goes to the other apps as its values, a tab between cells
+//! and a line per row; pasted back here it is the cells themselves (formulas copied move their
+//! references, as in other spreadsheets; a cut keeps them). Text copied elsewhere is typed in
+//! from the cursor, a cell per tab (or comma) and a row per line: Calc's `1+2` becomes a
+//! formula. While a cell is typed, the clipboard works on its line as in every text entry.
+//! Exam mode empties it, and the cells copied before.
 //!
 //! **Soft keys.** **cells** (fill down and right, copy, cut, paste, clear, insert and delete
 //! rows and columns), **format** (decimals, scientific, percent, column width), **data**
@@ -118,6 +126,11 @@ pub struct SheetApp {
     chart: Option<Chart>,
     kind: Kind,
     clip: Option<Clip>,
+    /// The text the last copy or cut put in the shared clipboard: while it is still there, a
+    /// paste pastes [`SheetApp::clip`] (the cells), else the clipboard's text.
+    shared: Option<String>,
+    /// Exam mode as last seen: the cells copied go when it starts or ends.
+    exam: bool,
     /// A message for the help line until the next key; true for an error.
     note: Option<(String, bool)>,
     /// What the formulas last read; `None` before the first event (the file is read with
@@ -178,6 +191,8 @@ impl SheetApp {
             chart: None,
             kind: Kind::Scatter,
             clip: None,
+            shared: None,
+            exam: false,
             note: None,
             seen: None,
         }
@@ -232,6 +247,12 @@ impl SheetApp {
     /// Work out again what reads the Home variables, lists, matrices or the angle mode when
     /// they changed (in another app, or before the first event).
     fn sync(&mut self, sys: &System) {
+        if sys.exam != self.exam {
+            // As the shared clipboard: nothing copied comes into an exam or out of it.
+            self.exam = sys.exam;
+            self.clip = None;
+            self.shared = None;
+        }
         let now = Seen::of(sys);
         match &self.seen {
             Some(s) if *s == now => return,
@@ -419,16 +440,7 @@ impl SheetApp {
             }
             return AppAction::Redraw;
         }
-        let shift = self.input.shift && self.input.alpha == Alpha::Off;
         match k {
-            Key::Help if shift => {
-                self.input.shift = false;
-                self.cut(sys);
-            }
-            Key::View if shift => {
-                self.input.shift = false;
-                self.copy();
-            }
             Key::Enter if self.input.plain() => {
                 let src = String::from(self.sheet.src(self.cursor()));
                 self.sel.go(self.cursor());
@@ -495,6 +507,19 @@ impl SheetApp {
         self.say(format!("Cut {}", r.name()), false);
     }
 
+    /// Copy or cut the selection, and its values into the shared clipboard (Shift+View,
+    /// Shift+Help, the cells menu).
+    fn copy_shared(&mut self, cut: bool, sys: &mut System) {
+        let text = self.selection_text(sys);
+        if cut {
+            self.cut(sys);
+        } else {
+            self.copy();
+        }
+        sys.clipboard = text.clone();
+        self.shared = Some(text);
+    }
+
     /// The selected values as text, a tab between cells and a line per row: what a shared
     /// clipboard takes from the sheet.
     pub fn selection_text(&self, sys: &System) -> String {
@@ -509,10 +534,21 @@ impl SheetApp {
         self.save();
     }
 
-    fn paste(&mut self, sys: &System) {
-        let Some(clip) = self.clip.clone() else {
-            self.say("Nothing to paste: Shift+View copies, Shift+Help cuts", true);
-            return;
+    /// Shift+Menu (or the cells menu's paste): the cells this sheet copied while their text is
+    /// still in the clipboard, else the clipboard's text, from the cursor. False: nothing.
+    fn paste(&mut self, sys: &System) -> bool {
+        let ours = sys.clipboard.is_empty() || self.shared.as_deref() == Some(sys.clipboard.as_str());
+        let clip = match self.clip.clone() {
+            Some(c) if ours => c,
+            _ if !sys.clipboard.is_empty() => {
+                let text = sys.clipboard.clone();
+                self.paste_text(&text, sys);
+                return true;
+            }
+            _ => {
+                self.say("Nothing to paste: Shift+View copies, Shift+Help cuts", true);
+                return false;
+            }
         };
         let r = self.sheet.paste(&clip, self.cursor(), sys);
         if clip.cut {
@@ -521,6 +557,7 @@ impl SheetApp {
         }
         self.sel = Selection { anchor: r.end, cursor: r.start };
         self.save();
+        true
     }
 
     // ---- menus ----
@@ -622,9 +659,12 @@ impl SheetApp {
             }
             (Menu::Cells, "fill-down") => self.sheet.fill_down(r, sys),
             (Menu::Cells, "fill-right") => self.sheet.fill_right(r, sys),
-            (Menu::Cells, "copy") => return self.copy(),
-            (Menu::Cells, "cut") => return self.cut(sys),
-            (Menu::Cells, "paste") => return self.paste(sys),
+            (Menu::Cells, "copy") => return self.copy_shared(false, sys),
+            (Menu::Cells, "cut") => return self.copy_shared(true, sys),
+            (Menu::Cells, "paste") => {
+                self.paste(sys);
+                return;
+            }
             (Menu::Cells, "clear") => self.sheet.clear(r, sys),
             (Menu::Cells, "ins-row") => self.sheet.insert_rows(r.start.row, r.rows(), sys),
             (Menu::Cells, "ins-col") => self.sheet.insert_cols(r.start.col, r.cols(), sys),
@@ -931,6 +971,24 @@ impl App for SheetApp {
 
     fn alpha(&self) -> Alpha {
         self.input.alpha
+    }
+
+    fn clip(&mut self, op: prisme_sdk::ui::clipboard::Clip, sys: &mut System) -> bool {
+        use prisme_sdk::ui::clipboard::Clip as Op;
+        self.sync(sys);
+        if self.menu.is_some() || self.chart.is_some() {
+            return false;
+        }
+        if self.editing {
+            self.point = None;
+            return self.input.clip(op, sys);
+        }
+        match op {
+            Op::Copy => self.copy_shared(false, sys),
+            Op::Cut => self.copy_shared(true, sys),
+            Op::Paste => return self.paste(sys),
+        }
+        true
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {

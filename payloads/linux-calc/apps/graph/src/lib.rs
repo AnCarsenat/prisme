@@ -15,6 +15,11 @@
 //! - **Num** — a table of the y = f(x) lines. ↑↓ or drag scroll, step+/step− change the step.
 //!
 //! The angle mode applies everywhere. Esc closes a menu, leaves trace or editing, then the app.
+//!
+//! **Clipboard** ([`prisme_ui::clipboard`]): in a Symb line being edited, Shift+arrows select,
+//! Shift+Help cuts, Shift+View copies, Shift+Menu pastes; on a Symb line chosen (not edited),
+//! Shift+View copies it and Shift+Menu edits it with the clipboard in its place. The setup
+//! form's fields too.
 
 #![no_std]
 
@@ -533,7 +538,7 @@ impl Graph {
                 inp.type_text(var);
                 return AppAction::Redraw;
             }
-            if key == Key::Esc {
+            if key == Key::Esc && !inp.selecting() {
                 self.edit = None;
                 return AppAction::Redraw;
             }
@@ -1434,6 +1439,37 @@ impl App for Graph {
         f.reset();
         self.apply_setup();
         true
+    }
+
+    fn clip(&mut self, op: prisme_ui::clipboard::Clip, sys: &mut System) -> bool {
+        use prisme_ui::clipboard::Clip;
+        if let Some((_, f)) = &mut self.setup {
+            return f.clip(op, sys);
+        }
+        if self.view != View::Symb {
+            return false;
+        }
+        if let Some(inp) = &mut self.edit {
+            return inp.clip(op, sys);
+        }
+        // A line chosen: copy it, or edit it with the clipboard in its place.
+        match op {
+            Clip::Paste if sys.clipboard.is_empty() => false,
+            Clip::Paste => {
+                let mut inp = TextInput::new();
+                inp.paste(&sys.clipboard);
+                self.edit = Some(inp);
+                true
+            }
+            Clip::Copy | Clip::Cut => {
+                let src = &self.funcs[self.sel].src;
+                if src.trim().is_empty() {
+                    return false;
+                }
+                sys.clipboard = src.clone();
+                true
+            }
+        }
     }
 
     fn alpha(&self) -> Alpha {

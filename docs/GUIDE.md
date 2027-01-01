@@ -241,6 +241,11 @@ console stays usable. In the console:
 does not stop. From the screen, **Settings > System > Restart Pr1sme** does the same (it asks
 first; not during an exam).
 
+**Cut, copy and paste** work in every text entry and between apps: Shift+← → select (then the
+arrows alone go on, Esc ends it), **Shift+Help** cuts, **Shift+View** copies, **Shift+Menu**
+pastes (with nothing to paste, Shift+Menu numbers the soft keys as before). Exam mode empties
+the clipboard. Details: [APPS.md](APPS.md#cut-copy-and-paste-shifthelp-shiftview-shiftmenu).
+
 **The first test on a G2 (2026-12-27, with the kit of PR #74)** showed the launcher, sharp, but
 shifted about one column to the left (the left column and the clock missing, a dark then a light
 band on the right), with the colours wrong (the cream paper lavender, the red marks blue) and a

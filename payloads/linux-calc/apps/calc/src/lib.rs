@@ -10,6 +10,11 @@
 //! Shift+Backspace empties the line, or, when it is empty or an entry is chosen, clears the
 //! history.
 //!
+//! **Clipboard** ([`prisme_ui::clipboard`]): Shift+arrows select on the entry line (Shift+↑↓:
+//! to its start or end, instead of browsing), Shift+Help cuts, Shift+View copies, Shift+Menu
+//! pastes; with a history entry chosen, Shift+View (or Shift+Help) copies it, its input or its
+//! result as chosen.
+//!
 //! **RPN** — a stack, level 1 at the bottom next to the input line, values right-aligned.
 //! Enter pushes (empty line: DUP). Operators and function keys act at once, pushing what is typed
 //! first (`3 Enter 4 +`, or `3 Enter 4` then `+`). Backspace on an empty line: DROP.
@@ -381,6 +386,8 @@ impl Calc {
                     self.rpn_apply(Op::Drop, sys);
                     return AppAction::Redraw;
                 }
+                // Esc ends a selection first.
+                Key::Esc if self.input.selecting() => {}
                 Key::Esc if self.input.text().is_empty() => return AppAction::Exit,
                 Key::Esc => {
                     self.input.clear();
@@ -550,19 +557,23 @@ impl Calc {
             }
             return AppAction::Redraw;
         }
+        // Shift+↑↓ (and ↑↓ while selecting) select on the line rather than browse.
+        let selects = !textbook && (self.input.shift || self.input.selecting());
         match key {
-            Key::Up if !self.history.is_empty() => {
+            Key::Up if !self.history.is_empty() && !selects => {
                 let last = self.history.len() - 1;
                 self.browse = Some((last, self.history[last].value.is_some()));
                 self.reveal(last, sys);
                 return AppAction::Redraw;
             }
-            Key::Up | Key::Down => return AppAction::None,
+            Key::Up | Key::Down if !selects => return AppAction::None,
             // Typing shows the newest entries again.
             Key::Shift | Key::Alpha => {}
             _ => self.scroll = 0,
         }
+        let selecting = if textbook { self.math.selecting() } else { self.input.selecting() };
         match key {
+            Key::Esc if selecting => {} // ends the selection
             Key::Esc if self.line_is_empty(textbook) => return AppAction::Exit,
             Key::Esc => {
                 self.set_line(textbook, "");
@@ -819,6 +830,34 @@ impl App for Calc {
             }
         }
         true
+    }
+
+    fn clip(&mut self, op: prisme_ui::clipboard::Clip, sys: &mut System) -> bool {
+        use prisme_ui::clipboard::Clip;
+        if self.vars_menu.is_some() || self.timeline.is_some() {
+            return false;
+        }
+        if sys.entry.is_rpn() {
+            return self.input.clip(op, sys);
+        }
+        // A history entry chosen: cut and copy take it (the history stays as it is).
+        if let (Some((i, result)), false) = (self.browse, op == Clip::Paste) {
+            let r = &self.history[i];
+            let text = match (result, r.value) {
+                (true, Some(v)) => prisme_math::format(v),
+                (true, None) => return false, // an error: nothing to copy
+                (false, _) => r.expr.clone(),
+            };
+            sys.clipboard = text;
+            return true;
+        }
+        let done = if sys.entry == Entry::Textbook { self.math.clip(op, sys) } else { self.input.clip(op, sys) };
+        if done && op == Clip::Paste {
+            self.browse = None;
+            self.scroll = 0;
+        }
+        self.update_completion();
+        done
     }
 
     fn alpha(&self) -> Alpha {

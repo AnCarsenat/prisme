@@ -259,6 +259,9 @@ pub struct System {
     pub matrices: [crate::data::Matrix; crate::data::COUNT],
     /// The lists L0..L9.
     pub lists: [alloc::vec::Vec<f64>; crate::data::COUNT],
+    /// What was cut or copied last, in every app ([`crate::clipboard`]); empty: nothing. In RAM
+    /// only; the launcher empties it when exam mode starts and when it ends.
+    pub clipboard: alloc::string::String,
 }
 
 impl Default for System {
@@ -282,6 +285,7 @@ impl Default for System {
             vars: [None; 26],
             matrices: Default::default(),
             lists: Default::default(),
+            clipboard: alloc::string::String::new(),
         }
     }
 }
@@ -298,7 +302,8 @@ impl System {
 
     /// Back to the default settings (angle, CAS, entry, theme, brightness, number format,
     /// display). Exam mode (and its note), the clock, the steady clock, the battery, the boot
-    /// source, the Home variables, the matrices and the lists are not settings and stay.
+    /// source, the Home variables, the matrices, the lists and the clipboard are not settings
+    /// and stay.
     pub fn reset_settings(&mut self) {
         let d = System::default();
         *self = System {
@@ -313,6 +318,7 @@ impl System {
             vars: self.vars,
             matrices: core::mem::take(&mut self.matrices),
             lists: core::mem::take(&mut self.lists),
+            clipboard: core::mem::take(&mut self.clipboard),
             ..d
         };
     }

@@ -39,6 +39,52 @@ the home screen, the Toolbox's lines). A PC keyboard (simulator, QEMU, USB) type
 as they are, whatever Shift and Alpha are, and leaves a lock on: from nothing pending `a` is
 Alpha, Vars and `A` is Shift, Alpha, Vars.
 
+## Cut, copy and paste (Shift+Help, Shift+View, Shift+Menu)
+
+One clipboard for every app, as text, in RAM (`crates/ui/src/clipboard.rs`). Shift first, as
+for every second function:
+
+| Keys | Does |
+|---|---|
+| **Shift+← →** | select a character at a time |
+| **Shift+↑ ↓** | select to the start / end of the line (the Editor: a line up / down) |
+| **Shift+Help** | cut |
+| **Shift+View** | copy |
+| **Shift+Menu** | paste, at the cursor, in place of the selection |
+
+- **A selection grows with the arrows alone** once Shift and an arrow started it (Shift lasts
+  one key on the Prime): Shift+←, ←, ← selects three characters. It ends when it is used:
+  typing or pasting replaces it, Backspace deletes it, cut and copy take it. **Esc** ends it and
+  leaves the cursor where the arrows put it (so Shift+↑, Esc is the start of the line; in the
+  Editor, Shift+→, Shift+→, Esc the end of the line: while selecting there, Shift+← → go to the
+  line's start or end and Shift+↑ ↓ a page). The selected text is shown on the selection colour.
+- **Nothing selected**: cut and copy take the whole line (the Editor: the current line).
+- **The history** (Calc, CAS): with an entry chosen (↑), Shift+View copies it, its input or its
+  result as chosen (Shift+Help too; the history stays).
+- **Textbook entry** selects in the row the cursor is in (the line, a numerator, an exponent),
+  a fraction or a root counting as one; it copies the one-line form (`(1)/(3)`), and a paste
+  builds the 2D form again, in Calc, the CAS or wherever, and types as is in a one-line entry.
+- **Everywhere**: Calc and the CAS (every entry mode, RPN too), Graph (a Symb line: edited, or
+  chosen: copy takes it, paste edits it with the clipboard), the Python shell and `input()`,
+  the Program app and the Editor (several lines, line breaks and all; each cut or paste is one
+  undo step), the built-in Shell's command line, Files' names, Matrices' cells, Solve, Stats,
+  the input forms (a number or text field chosen: copy takes its value, paste starts typing it).
+- **Sheet**: Shift+arrows select a range of cells (as before). Copy and cut give the other apps
+  the values, a tab between cells and a line per row; pasted back in the sheet they are the
+  cells themselves (formulas move their references). Text from elsewhere is typed in from the
+  cursor cell, a cell per tab or comma and a row per line (Calc's `6*7` becomes a formula). A
+  sheet range pasted in the Editor keeps its lines; in a one-line entry it is one line.
+- **Shell**: Shift+↑ ↓ keep scrolling back (they do not select there); Shift+← → select on the
+  command line. The real shell (terminal) only pastes, on one line (a pasted line break would
+  run a command): its command line is ash's own, where Shift+← → stay its start and end.
+- **Shift+Menu** pastes when there is something to paste and a text entry to paste into;
+  otherwise (an empty clipboard, the home screen, a plot, a running script) it presses the soft
+  keys from the keyboard, as below. A PC keyboard's Ctrl+1…6 always press a soft key.
+- **Exam mode** empties the clipboard when it starts (nothing copied before the exam comes in)
+  and when it ends (nothing copied during it goes out). It works as usual during the exam.
+- **A PC keyboard** (simulator, QEMU, USB): **Ctrl+X**, **Ctrl+C**, **Ctrl+V**, and
+  **Shift+arrows**. Cos moved to Ctrl+O and x t θ n to Ctrl+K.
+
 ## Soft keys from the keyboard (Shift+Menu)
 
 The six buttons along the bottom of the screen are touch buttons, as on HP OS. **Shift+Menu**
@@ -47,6 +93,9 @@ Library, the Toolbox (its tabs and OK), forms (cancel / OK), a full-screen plot 
 show while armed, as Menu shows them) and a running script (**stop**).
 
 - Shift+Menu arms them: each label gets its number, 1 to 6, and the help line says what to do.
+  In a text entry with something in the clipboard, Shift+Menu pastes instead
+  ([above](#cut-copy-and-paste-shifthelp-shiftview-shiftmenu)): tap the soft keys, or paste
+  nothing first (an empty clipboard: Shift+Menu numbers them).
 - **1**–**6** presses that key. Or **←** **→** choose one (empty slots are skipped) and
   **Enter** presses it.
 - **Esc** or **Menu** cancels. Any other key, or a touch, cancels and then does what it always
@@ -160,7 +209,7 @@ shell (`/etc/profile`) in the apps' home folder, which on disk is `/var/lib/pr1s
 - **Typing**: the keys type as in every text entry ([Shift and Alpha](#typing-shift-and-alpha):
   Alpha for small letters, Shift+Alpha for capitals; a key that types `()` leaves the cursor between them, → steps over `)`). Enter,
   Backspace (Shift: Delete), the arrows (history, line editing; Shift+← →: start and end of the
-  line). **Esc is Ctrl-C.**
+  line). **Esc is Ctrl-C.** Shift+Menu types the clipboard, on one line.
 - **Scrolling back**: the terminal keeps the last 1000 rows that went off the top of the
   screen. **Drag** the screen (down: older lines; a finger that moves less than 6 px still
   taps) or press **Shift+↑** / **Shift+↓** (a line). While scrolled back, **↑ ↓** alone go on a
@@ -395,8 +444,10 @@ typed, with a formula's value on the right.
   follow them when another app changes them; all of it follows the angle mode.
 - **Selection**: **Shift+arrows** grow it from where they started; **Esc** shrinks it back to
   the cursor. The help line sums it up: `n 5  sum 55  mean 11`. **Shift+View** copies it,
-  **Shift+Help** cuts it; **cells** > Paste puts it at the cursor (copied formulas move their
-  references, `$` parts stay; cut ones keep them).
+  **Shift+Help** cuts it; **Shift+Menu** (or **cells** > Paste) puts it at the cursor (copied
+  formulas move their references, `$` parts stay; cut ones keep them). The clipboard is the
+  system one ([above](#cut-copy-and-paste-shifthelp-shiftview-shiftmenu)): other apps get the
+  values as text (tab-separated rows), and text copied elsewhere is typed in from the cursor.
 - **cells**: fill down (the first row of the selection into the rows under it; one cell: the
   one above into it), fill right, copy, cut, paste, clear, insert rows above or columns left of
   the selection (as many as selected), delete them, select the column or the row. Inserting and

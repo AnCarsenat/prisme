@@ -9,8 +9,10 @@
 //! - **A PC keyboard** (QEMU, USB): any device that has the letter keys. It is read like the
 //!   simulator reads one (`tools/sim/src/keymap.rs`): what the key types — on a US layout,
 //!   since evdev reports positions — becomes the G2 keys that type it ([`Key::for_char`]),
-//!   Ctrl+letter is a function key, Ctrl+1..6 a soft key (Shift, Menu, digit), and the keys without a character (arrows, F1–F12, Esc…)
-//!   map as in [`G2_KEYPAD`]. Each press becomes taps (press, release) of G2 keys.
+//!   Ctrl+letter is a function key, Ctrl+X, C, V cut, copy and paste (Shift and Help, View,
+//!   Menu), Ctrl+1..6 a soft key ([`Event::Softkey`]), and the keys without a character
+//!   (arrows, F1–F12, Esc…) map as in [`G2_KEYPAD`], Shift+arrows with Shift (they select).
+//!   Each press becomes taps (press, release) of G2 keys.
 //!
 //! The G2 codes were chosen so that every one also means the same thing on a PC keyboard:
 //! F1–F12 are the simulator's function keys, F13–F23 (absent from PC keyboards) the G2's
@@ -229,11 +231,20 @@ fn us_char(code: u16) -> Option<(char, char)> {
     })
 }
 
-/// Ctrl+letter on a PC keyboard: the G2's function keys, as in the simulator.
-fn ctrl(c: char) -> Option<Key> {
-    Some(match c {
+/// Ctrl+letter on a PC keyboard: the G2's function keys, as in the simulator, and the
+/// clipboard (x, c, v: Shift and Help, View, Menu: cut, copy, paste).
+fn ctrl(c: char) -> Option<Vec<Key>> {
+    if let Some(k) = match c {
+        'x' => Some(Key::Help),
+        'c' => Some(Key::View),
+        'v' => Some(Key::Menu),
+        _ => None,
+    } {
+        return Some(vec![Key::Shift, k]);
+    }
+    Some(vec![match c {
         's' => Key::Sin,
-        'c' => Key::Cos,
+        'o' => Key::Cos,
         't' => Key::Tan,
         'l' => Key::Ln,
         'g' => Key::Log,
@@ -241,10 +252,10 @@ fn ctrl(c: char) -> Option<Key> {
         'q' => Key::Square,
         'n' => Key::Neg,
         'e' => Key::Eex,
-        'x' => Key::Xttn,
+        'k' => Key::Xttn,
         'a' => Key::AbC,
         _ => return None,
-    })
+    }])
 }
 
 /// How a keyboard's codes are read.
@@ -320,16 +331,20 @@ impl Keymap {
         }
         if let Some((plain, shifted)) = us_char(code) {
             if self.ctrl {
-                // Ctrl+1..6: soft key 1..6 (Shift, Menu, its number), as in the simulator.
-                if ('1'..='6').contains(&plain) {
-                    return taps([vec![Key::Shift, Key::Menu], Key::for_char(plain)].concat());
+                // Ctrl+1..6: soft key 1..6, as in the simulator.
+                if let Some(d) = plain.to_digit(10).filter(|d| (1..=6).contains(d)) {
+                    return vec![Event::Softkey(d as u8 - 1)];
                 }
-                return taps(ctrl(plain).into_iter().collect());
+                return taps(ctrl(plain).unwrap_or_default());
             }
             let c = if self.shift { shifted } else { plain };
             return if Key::for_char(c).is_empty() { Vec::new() } else { vec![Event::Char(c)] };
         }
-        taps(direct(code).into_iter().collect())
+        match direct(code) {
+            // Shift+arrows: Shift, then the arrow (a selection, in a text entry).
+            Some(k @ (Key::Left | Key::Right | Key::Up | Key::Down)) if self.shift => taps(vec![Key::Shift, k]),
+            k => taps(k.into_iter().collect()),
+        }
     }
 }
 
@@ -452,11 +467,23 @@ mod tests {
         assert_eq!(m.key(KEY_KPENTER, 1), taps(&[Key::Enter]));
         assert!(m.key(KEY_LEFTCTRL, 1).is_empty());
         assert_eq!(m.key(KEY_S, 1), taps(&[Key::Sin]));
-        assert_eq!(m.key(KEY_X, 1), taps(&[Key::Xttn]));
+        assert_eq!(m.key(KEY_O, 1), taps(&[Key::Cos]));
+        assert_eq!(m.key(KEY_K, 1), taps(&[Key::Xttn]));
         assert!(m.key(KEY_Z, 1).is_empty(), "Ctrl+z means nothing");
-        assert_eq!(m.key(KEY_1, 1), taps(&[Key::Shift, Key::Menu, Key::D1]), "soft key 1");
-        assert_eq!(m.key(KEY_6, 1), taps(&[Key::Shift, Key::Menu, Key::D6]));
+        assert_eq!(m.key(KEY_1, 1), [Event::Softkey(0)], "soft key 1");
+        assert_eq!(m.key(KEY_6, 1), [Event::Softkey(5)]);
+        assert!(m.key(KEY_7, 1).is_empty(), "no seventh soft key");
+        // The clipboard: cut, copy, paste.
+        assert_eq!(m.key(KEY_X, 1), taps(&[Key::Shift, Key::Help]));
+        assert_eq!(m.key(KEY_C, 1), taps(&[Key::Shift, Key::View]));
+        assert_eq!(m.key(KEY_V, 1), taps(&[Key::Shift, Key::Menu]));
         m.key(KEY_LEFTCTRL, 0);
+        // Shift+arrows select: Shift, then the arrow.
+        m.key(KEY_LEFTSHIFT, 1);
+        assert_eq!(m.key(KEY_LEFT, 1), taps(&[Key::Shift, Key::Left]));
+        assert_eq!(m.key(KEY_DOWN, 1), taps(&[Key::Shift, Key::Down]));
+        m.key(KEY_LEFTSHIFT, 0);
+        assert_eq!(m.key(KEY_LEFT, 1), taps(&[Key::Left]));
         assert_eq!(m.key(KEY_G, 1), [Event::Char('g')], "g (the letter on Sin) without Ctrl");
     }
 

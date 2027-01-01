@@ -15,6 +15,12 @@
 //! on every screen (an app, the Toolbox, a form, a full-screen plot, a running script): the
 //! labels get numbers, then **1–6** (or ←→ and Enter) presses one and Esc cancels.
 //!
+//! The clipboard ([`prisme_ui::clipboard`]): **Shift+Help** cuts, **Shift+View** copies,
+//! **Shift+Menu** pastes in the app's text entry ([`App::clip`]); Shift+Menu arms the soft
+//! keys only when there is nothing to paste or nowhere to paste it. A PC keyboard's Ctrl+1..6
+//! ([`Event::Softkey`]) press a soft key either way. Exam mode empties the clipboard as it
+//! starts and as it ends.
+//!
 //! Keyboard-first: arrows move, Enter opens the selected one, and the cells are numbered as the
 //! Toolbox numbers its lines ([`prisme_ui::menu`]): **1–9, 0, then A–E**; the key with that
 //! label opens the app (A–E are the Vars, Toolbox, Template, x t θ n and a b/c keys, no Alpha
@@ -761,6 +767,9 @@ impl Host {
             return;
         }
         self.was_exam = self.sys.exam;
+        // The clipboard is emptied as the exam starts (nothing copied before comes into it) and
+        // as it ends (nothing goes out of it).
+        self.sys.clipboard.clear();
         let data = self.sys.exam_cfg.data;
         if self.sys.exam {
             // Before anything else, a real shell goes (ADR-0016): it could read what the exam is
@@ -966,6 +975,17 @@ impl Host {
         } else {
             Some(own(self.home.softkeys()))
         }
+    }
+
+    /// Shift+Menu: number the soft keys for the keyboard (the app has forgotten its Shift).
+    fn arm_softkeys(&mut self) -> HostAction {
+        let Some(labels) = self.softkey_labels().filter(|l| l.iter().any(|s| !s.is_empty())) else {
+            return HostAction::Redraw;
+        };
+        // Start on the Toolbox's current tab, else on the first key there is.
+        let current = self.toolbox.as_ref().map(|tb| tb.tab()).filter(|&t| !labels[t].is_empty());
+        self.armed = Some(current.unwrap_or_else(|| labels.iter().position(|s| !s.is_empty()).unwrap_or(0)));
+        HostAction::Redraw
     }
 
     /// Press soft key `i` from the keyboard, as a tap on it would.
@@ -1204,6 +1224,9 @@ impl Host {
         if let Event::Char(c) = ev {
             return self.type_char(c);
         }
+        if let Event::Softkey(i) = ev {
+            return self.softkey_from_keyboard(i as usize);
+        }
         let armed = self.armed.is_some();
         // A pinch: the finger that came first ended without an Up (the device backend sends
         // none, so it taps nothing); a soft key it held is let go.
@@ -1218,6 +1241,21 @@ impl Host {
         if a == HostAction::None && (armed != self.armed.is_some() || released) {
             return HostAction::Redraw; // the numbers on the soft keys come or go, or one is let go
         }
+        a
+    }
+
+    /// A PC keyboard's Ctrl+1..6 ([`Event::Softkey`]): soft key `i`, as Shift+Menu then its
+    /// number presses it, on every screen that has it.
+    fn softkey_from_keyboard(&mut self, i: usize) -> HostAction {
+        if i >= 6 {
+            return HostAction::None;
+        }
+        if !self.softkey_labels().is_some_and(|l| !l[i].is_empty()) {
+            return HostAction::None;
+        }
+        self.armed = None;
+        let a = self.press_softkey(i);
+        self.sync();
         a
     }
 
@@ -1251,6 +1289,21 @@ impl Host {
         // Global keys first.
         if let Event::Key { key, pressed: true } = ev {
             match key {
+                // Shift+Help, Shift+View, Shift+Menu: cut, copy, paste in the app's text entry
+                // (prisme_ui::clipboard). Shift+Menu with nothing to paste, or nowhere to paste
+                // it, presses the soft keys (below).
+                Key::Help | Key::View | Key::Menu if self.shift && self.toolbox.is_none() && self.panel.is_none() => {
+                    let op = prisme_ui::clipboard::Clip::after_shift(key).unwrap_or(prisme_ui::clipboard::Clip::Copy);
+                    self.shift = false;
+                    if let Some(app) = &mut self.app {
+                        // The app saw Shift too: it forgets it first, then cuts, copies or pastes.
+                        app.cancel_shift(&mut self.sys);
+                        if app.clip(op, &mut self.sys) {
+                            return HostAction::Redraw;
+                        }
+                    }
+                    return if key == Key::Menu { self.arm_softkeys() } else { HostAction::Redraw };
+                }
                 // Shift+Menu: the soft keys from the keyboard, on every screen that has some.
                 Key::Menu if self.shift && self.softkey_labels().is_some_and(|l| l.iter().any(|s| !s.is_empty())) => {
                     self.shift = false;
@@ -1261,12 +1314,7 @@ impl Host {
                             app.cancel_shift(&mut self.sys);
                         }
                     }
-                    let labels = self.softkey_labels().unwrap_or_default();
-                    // Start on the Toolbox's current tab, else on the first key there is.
-                    let current = self.toolbox.as_ref().map(|tb| tb.tab()).filter(|&t| !labels[t].is_empty());
-                    self.armed =
-                        Some(current.unwrap_or_else(|| labels.iter().position(|s| !s.is_empty()).unwrap_or(0)));
-                    return HostAction::Redraw;
+                    return self.arm_softkeys();
                 }
                 // Shift+On: Off, as on HP OS: at once, a suspend to RAM that keeps everything.
                 Key::On if self.shift => {

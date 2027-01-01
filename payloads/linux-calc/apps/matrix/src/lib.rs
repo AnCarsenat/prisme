@@ -571,6 +571,11 @@ impl App for Matrices {
         })
     }
 
+    /// The clipboard on the cell being typed (prisme_ui::clipboard).
+    fn clip(&mut self, op: prisme_sdk::ui::clipboard::Clip, sys: &mut System) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.editing) && self.input.clip(op, sys)
+    }
+
     fn alpha(&self) -> Alpha {
         if self.editor.as_ref().is_some_and(|e| e.editing) {
             self.input.alpha

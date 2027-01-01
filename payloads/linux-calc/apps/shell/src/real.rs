@@ -15,6 +15,11 @@
 //! shell still running; it comes back as it was. When the shell ends (`exit`, Ctrl-D), Enter
 //! starts a new one.
 //!
+//! **Clipboard** ([`prisme_ui::clipboard`]): Shift+Menu types what was copied in the other
+//! apps into the shell, on one line (a pasted line break would run a command). The command
+//! line is ash's own, so there is no selection here: Shift+←→ stay its start and end, and
+//! Shift+Help and Shift+View do nothing.
+//!
 //! **Scrolling back** ([`crate::scroll`]): a drag, or Shift+↑↓, goes through the last
 //! [`SCROLLBACK`] rows that left the top of the screen; while scrolled back ↑↓ go a line and ←→ a
 //! page, Esc goes back to the bottom, and any other key or new output does too. A full-screen
@@ -452,6 +457,15 @@ impl App for RealShell {
 
     fn toolbox(&mut self, _: &System) -> Option<Toolbox> {
         Some(toolbox())
+    }
+
+    fn clip(&mut self, op: prisme_ui::clipboard::Clip, sys: &mut System) -> bool {
+        if op != prisme_ui::clipboard::Clip::Paste || sys.clipboard.is_empty() || self.pty.is_none() {
+            return false;
+        }
+        let line = prisme_ui::clipboard::one_line(&sys.clipboard);
+        self.send(line.as_bytes());
+        true
     }
 
     fn tick(&mut self, sys: &mut System) -> AppAction {
