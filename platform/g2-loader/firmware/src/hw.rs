@@ -24,7 +24,7 @@ use core::ptr::{read_volatile, write_volatile};
 use prisme_g2_loader::boot::Memory;
 use prisme_g2_loader::config::ResetSource;
 use prisme_g2_loader::dcd::{self, Bus};
-use prisme_g2_loader::display::{self, lcdif, panel};
+use prisme_g2_loader::display::{self, handover, lcdif, panel};
 use prisme_g2_loader::image::{DRAM_END, DRAM_START};
 use prisme_g2_loader::keys::{Matrix, COLS, ROWS};
 use prisme_g2_loader::regs;
@@ -82,6 +82,7 @@ pub enum Reg {
     PllVideoNum,
     PllVideoDenom,
     Misc2Clr,
+    Misc2Set,
     /// Pad `i` of `display::PADS`: its mux, its pad control.
     DisplayPadMux(usize),
     DisplayPadCtl(usize),
@@ -150,6 +151,7 @@ impl Reg {
             Reg::PllVideoNum => regs::ANALOG_PLL_VIDEO_NUM,
             Reg::PllVideoDenom => regs::ANALOG_PLL_VIDEO_DENOM,
             Reg::Misc2Clr => regs::ANALOG_MISC2_CLR,
+            Reg::Misc2Set => regs::ANALOG_MISC2_SET,
             Reg::DisplayPadMux(i) => regs::IOMUXC + display::PADS[i].0,
             Reg::DisplayPadCtl(i) => regs::IOMUXC + display::PADS[i].1,
             Reg::PwmPadMux => regs::IOMUXC + display::PWM_PAD.0,
@@ -273,6 +275,10 @@ pub mod step {
     pub const MENU_SHOWN: u32 = 17;
     /// 5 held: HP's image loaded, the jump not taken (USB loading mode instead).
     pub const DRY_RUN: u32 = 18;
+    /// The menu's "Pr1sme": reading the NAND region (install-design §10).
+    pub const OS_LOAD: u32 = 19;
+    /// Every part loaded and checked: jumping to U-Boot.
+    pub const OS_JUMP: u32 = 20;
 }
 
 /// Records one breadcrumb word.
@@ -523,6 +529,45 @@ impl Regs for Hw {
 /// The NAND reader.
 pub type Gpmi = reader::Gpmi<Hw>;
 
+/// [`Hw`] for the boot menu, which runs with its data cache on (`mmu.rs`): the same registers,
+/// and the DMA's memory kept coherent (the chain and command bytes cleaned before the DMA reads
+/// them; the page's buffer cleaned and invalidated before, invalidated after).
+pub struct CachedHw;
+
+impl Regs for CachedHw {
+    fn rd(&mut self, addr: u32) -> u32 {
+        Hw.rd(addr)
+    }
+    fn wr(&mut self, w: W, v: u32) {
+        Hw.wr(w, v)
+    }
+    fn barrier(&mut self) {
+        Hw.barrier()
+    }
+    fn dma_reads(&mut self, p: *const u8, len: usize) {
+        crate::cpu::clean_dcache(p as u32, len as u32);
+    }
+    fn dma_writes(&mut self, p: *const u8, len: usize, after: bool) {
+        if after {
+            crate::cpu::invalidate_dcache(p as u32, len as u32);
+        } else {
+            crate::cpu::clean_invalidate_dcache(p as u32, len as u32);
+        }
+    }
+    fn mark(&mut self, v: u32) {
+        mark(v);
+    }
+    fn seen(&mut self, v: u32) {
+        Hw.seen(v)
+    }
+    fn progress(&mut self, bytes: u32) {
+        Hw.progress(bytes)
+    }
+}
+
+/// The boot menu's NAND reader.
+pub type CachedGpmi = reader::Gpmi<CachedHw>;
+
 /// Whether the GPMI's clocks and its bus's (APBH) are on: only then are its registers read.
 fn gpmi_clocked() -> bool {
     reader::clocked(&mut Hw)
@@ -650,6 +695,12 @@ pub fn gpmi_evidence(stat: u32) {
 /// over USB: a RAM test) [`gpmi_start`] first. The state found is recorded in the breadcrumb's
 /// flags (`evidence::GPMI_*`); `Err`: the breadcrumb's code (0x20, 0x22..0x2A).
 pub fn gpmi_begin() -> Result<Gpmi, u32> {
+    gpmi_begin_with(Hw)
+}
+
+/// [`gpmi_begin`] with the registers `regs` (the menu's [`CachedHw`]).
+#[inline(always)]
+pub fn gpmi_begin_with<R: Regs>(regs: R) -> Result<reader::Gpmi<R>, u32> {
     use prisme_g2_loader::evidence::{GPMI_CLOCKED, GPMI_IN_RESET};
     let clocked = gpmi_clocked();
     if clocked {
@@ -669,7 +720,7 @@ pub fn gpmi_begin() -> Result<Gpmi, u32> {
             gpmi_start()?;
         }
     }
-    reader::Gpmi::open(Hw)
+    reader::Gpmi::open(regs)
 }
 
 // --- HP's DCD and image: the SoC bus, limited --------------------------------------------------------
@@ -908,6 +959,7 @@ fn lcdif_wait_clear(off: u32, bit: u32) -> bool {
 /// (reset and set-up), the LCDIF in 8-bit serial RGB, the panel on, the backlight on. The order
 /// of Linux's display start (panel prepare, controller, panel enable, backlight).
 pub fn display_on() {
+    DISPLAY_ON.store(true, core::sync::atomic::Ordering::Relaxed);
     // Pads, as the device tree.
     for (i, p) in display::PADS.iter().enumerate() {
         w32(Reg::DisplayPadCtl(i), p.3);
@@ -968,13 +1020,83 @@ pub fn display_on() {
     gpio_out(Reg::Gpio2Dr, regs::GPIO2_DR, display::gpio::BACKLIGHT_EN.1, true);
 }
 
-/// The display off before the loader resets the chip: backlight off, panel to standby
-/// (`display::panel::DISABLE`), the LCDIF stopped.
-pub fn display_off() {
-    gpio_out(Reg::Gpio2Dr, regs::GPIO2_DR, display::gpio::BACKLIGHT_EN.1, false);
-    w32(Reg::Pwm7Cr, 0);
-    panel_run(&display::panel::DISABLE);
-    w32(Reg::Lcdif(lcdif::CTRL + lcdif::CLR), lcdif::CTRL_RUN);
+/// Whether [`display_on`] ran (then [`display_release`] has something to hand back).
+static DISPLAY_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The display's registers as the menu found them ([`display_save`]).
+struct SavedCell(core::cell::UnsafeCell<Option<handover::Saved>>);
+// SAFETY: one core, no interrupts (IRQ/FIQ masked): written once at the menu's start, read after.
+unsafe impl Sync for SavedCell {}
+static SAVED: SavedCell = SavedCell(core::cell::UnsafeCell::new(None));
+
+/// The hand-over's registers (`display::handover::W`), each one of the list.
+struct DisplayHw;
+
+impl handover::Hw for DisplayHw {
+    fn rd(&mut self, addr: u32) -> u32 {
+        r32(addr)
+    }
+    fn wr(&mut self, w: handover::W, v: u32) {
+        use handover::W;
+        w32(
+            match w {
+                W::PllVideo => Reg::PllVideo,
+                W::PllVideoNum => Reg::PllVideoNum,
+                W::PllVideoDenom => Reg::PllVideoDenom,
+                W::Misc2Set => Reg::Misc2Set,
+                W::Misc2Clr => Reg::Misc2Clr,
+                W::Cscdr2 => Reg::CcmCscdr2,
+                W::Cbcmr => Reg::CcmCbcmr,
+                W::PadMux(i) => Reg::DisplayPadMux(i),
+                W::PadCtl(i) => Reg::DisplayPadCtl(i),
+                W::PwmPadMux => Reg::PwmPadMux,
+                W::PwmPadCtl => Reg::PwmPadCtl,
+                W::HsyncDaisy => Reg::HsyncDaisy,
+                W::Gpio2Dr => Reg::Gpio2Dr,
+                W::Gpio2Gdir => Reg::Gpio2Gdir,
+                W::Gpio3Dr => Reg::Gpio3Dr,
+                W::Gpio3Gdir => Reg::Gpio3Gdir,
+                W::Gpio4Gdir => Reg::Gpio4Gdir,
+                W::Pwm7Cr => Reg::Pwm7Cr,
+                W::Pwm7Sar => Reg::Pwm7Sar,
+                W::Pwm7Pr => Reg::Pwm7Pr,
+                W::Lcdif(off) => Reg::Lcdif(off),
+            },
+            v,
+        );
+    }
+    fn panel(&mut self, seq: &[panel::Step]) {
+        panel_run(seq);
+    }
+}
+
+/// At the menu's start, before [`display_on`]: the display's registers as found (read only).
+pub fn display_save() {
+    let s = handover::save(&mut DisplayHw);
+    // SAFETY: see `SavedCell` (written here only, before any reader).
+    unsafe { *SAVED.0.get() = Some(s) };
+}
+
+/// The display handed back before every way out of the menu (`display::handover`): backlight
+/// off, the panel to standby (the kernel driver's disable), the LCDIF stopped and in its reset,
+/// the clocks, PLL5, the pads, PWM7 and the GPIO lines as [`display_save`] found them. Nothing if
+/// the display was never turned on; at most once.
+pub fn display_release() {
+    if !DISPLAY_ON.swap(false, core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: see `SavedCell`.
+    match unsafe { *SAVED.0.get() } {
+        Some(s) => handover::release(&mut DisplayHw, &s, true),
+        // (Never: the menu saves first. Still the panel and the LCDIF off.)
+        None => {
+            gpio_out(Reg::Gpio2Dr, regs::GPIO2_DR, display::gpio::BACKLIGHT_EN.1, false);
+            w32(Reg::Pwm7Cr, 0);
+            panel_run(&display::panel::DISABLE);
+            w32(Reg::Lcdif(lcdif::CTRL + lcdif::CLR), lcdif::CTRL_RUN);
+            w32(Reg::Lcdif(lcdif::CTRL + lcdif::SET), lcdif::CTRL_SFTRST);
+        }
+    }
 }
 
 /// "Power off": the SNVS drops PMIC_ON_REQ (`SNVS_LPCR` |= DP_EN | TOP, as Pr1sme's Linux

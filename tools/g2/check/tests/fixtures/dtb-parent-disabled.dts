@@ -31,6 +31,9 @@
 		};
 		keypad@20b8000 {
 			compatible = "fsl,imx6ul-kpp", "fsl,imx21-kpp";
+			pr1sme,scan-period-us = <4000>;
+			pr1sme,stable-scans = <2>;
+			pr1sme,held-scan-period-us = <10000>;
 			nand-on-flash-bbt;
 		};
 	};

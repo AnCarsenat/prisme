@@ -140,6 +140,11 @@ impl Form {
         Form { fields, sel: 0, edit: None, list: None, error: None }
     }
 
+    /// The Alpha state of the text field being edited, if any ([`crate::App::alpha`]).
+    pub fn alpha(&self) -> crate::input::Alpha {
+        self.edit.as_ref().map(|e| e.alpha).unwrap_or_default()
+    }
+
     pub fn value(&self, label: &str) -> Option<&Value> {
         self.fields.iter().find(|f| f.label == label).map(|f| &f.value)
     }

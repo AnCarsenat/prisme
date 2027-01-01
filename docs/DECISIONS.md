@@ -268,8 +268,9 @@ make them relearn: same keys, same places for modes, same way to type letters.
   toggles for angle, CAS mode, entry and theme.
 - **Soft-key menu**: six touch buttons at the bottom of every app.
 - **Global keys**: On suspends, Apps/Home return to the home screen.
-- **Typing**: the Prime's rules — Alpha (one capital), Alpha Alpha (lock), Shift+Alpha (small
-  letters), Shift for second functions. The simulator sends PC letters as those same sequences.
+- **Typing**: NumWorks' rules (changed from the Prime's at the owner's request) — Alpha (one
+  small letter), Alpha Alpha (lock), Shift+Alpha or Alpha+Shift (capitals), Shift in a lock
+  switches case, Shift for second functions. The simulator sends PC letters as those same sequences.
 - **Entry modes**, a system setting as on the Prime: **Textbook** (default), **Algebraic**, **RPN**.
   The RPN stack is shown TI-style: values right-aligned, level 1 next to the input line.
 - **Shared engine** (`prisme-math`): one numeric evaluator and RPN stack for Calc and Shell, so

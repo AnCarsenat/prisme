@@ -369,6 +369,15 @@ impl App for Program {
         }
     }
 
+    fn alpha(&self) -> Alpha {
+        match &self.view {
+            View::NewName(t) => t.alpha,
+            View::Edit => self.editor.alpha(),
+            View::Run { .. } => self.runner.alpha(),
+            _ => Alpha::Off,
+        }
+    }
+
     fn softkeys(&self, sys: &System) -> [&str; 6] {
         match &self.view {
             View::Catalog => ["edit", "new", "run", "", "delete", ""],

@@ -36,6 +36,7 @@ console log; **H** for this unit.
 | RAM | 256 MiB (Linux: 244 MiB total after the kernel and its reservations) |
 | Console | U-Boot's CDC ACM, then Linux `g_serial` (`ttyGS0`, 0525:a4a7): works |
 | Keypad | `imx-keypad` (`event0`). Matrix positions confirmed with `evtest` for five keys: (row 2, col 5) = Vars (`KEY_F9`), (4, 4) = Apps (`KEY_F2`), (4, 3) = Home (`KEY_HOME`), (5, 4) = Up (`KEY_UP`), (7, 1) = Right (`KEY_RIGHT`): zephray's positions hold for these |
+| Keypad timing (2026-12-30, kit a149646) | **Fast taps lost in the kernel.** About 20 fast taps on Down: `/dev/input/event0` received 640 bytes (40 events, about 7 taps' worth: per tap `MSC_SCAN`, `EV_KEY`, `SYN` down and up). Mainline `imx_keypad` scans on a jiffies timer (10 ms at the kernel's `HZ=100`) and accepts a state only after 3 identical scans, press and release alike: a press, or a gap between two presses, shorter than about 30-40 ms never became stable and vanished. Fixed by `board/g2/linux/patches/0003` (high-resolution scan timer) and the G2 tree: **a scan every 4 ms, a state accepted after 2 identical scans (8 ms debounce), a rescan every 10 ms while a key is held** (a second key pressed then raises no interrupt; mainline: 60 ms). `dmesg` shows the values at boot (`imx-keypad …: scan every 4000 us, 2 stable scans, …`). Cost: about 60 µs per scan (8 columns), only while keys are pressed; no timer runs when the keypad is idle. To confirm: 20 fast taps should give 20 × 6 = 120 events (1920 bytes) |
 | Touch | Goodix on I2C2 0x14 (`event1`): `ID 5688, version: 0200` (GT5688). Reports about 0..320 × 0..240, with motion; orientation not checked yet. `Direct firmware load for goodix_5688_cfg.bin failed`: expected and wanted, the image ships no touch configuration, so Linux never rewrites the controller's |
 | Battery ADC | ADC1 channel 1: `in_voltage1_raw` = 3738 while a multimeter read **4.15 V** on the cell. At the assumed 3.3 V / 4095 scale that is 3.012 V at the pin, so the divider ratio is **1.378** (not 2). The G2 image sets `PRISME_BATTERY_RATIO=1.378` (`board/g2/rootfs-overlay/etc/default/pr1sme`). One point only: the reference voltage and the ratio are folded together |
 | RTC | SNVS RTC reads 1970 after the RAM boot: time is not kept (or HP OS does not set this clock) |
@@ -92,7 +93,7 @@ the same time; ratio = cell volts ÷ (raw × 3.3 / 4095). Put it on the kernel c
 | NAND layout, prinux | `mtdparts=gpmi-nand:4m(boot),8m(kernel),1m(dtb),1m(misc),-(rootfs)`. This is **prinux's own** layout, written by `flash_linux_to_nand.uu`, not HP's. Linux writes a flash BBT in the last blocks (Lefony reserves the last 256 KiB as `nand_bbt`). | H | [zuboot], [lefony] |
 | NAND layout, **stock HP** | **Not publicly documented.** Read from one unit's backup ("NAND layout of the stock G2" below): FCB × 4 in blocks 0..3, DBBT × 4 in blocks 4..7, boot image 1 in blocks 12..73, a different, smaller boot image 2 in blocks 74..76, BCH4 with 36 metadata bytes; HP OS's storage follows (not interpreted). The chip is a Hynix H27U4G8F2DTR-BC. | H (one unit, boot area), unknown (rest) | `tools/g2/layout` on the backup |
 | Display controller | **Ilitek ILI9322** driver IC. It is controlled over **bit-banged 3-wire SPI** (mode 3, 100 kHz): SCK GPIO4_IO21, CS GPIO4_IO22, MOSI GPIO4_IO23, reset GPIO3_IO04, **no MISO** (registers cannot be read back). | H | [zdts], [lefony] |
-| Display pixels | **LCDIF**, **8-bit serial RGB**: each pixel goes out as 3 transfers, so the physical horizontal count is 960 while the logical framebuffer is 320×240. Pixel clock 18 MHz, about 60.2 Hz. The Linux framebuffer was XRGB8888 at 1280-byte stride. zephray had to **patch mxsfb for "serial RGB mode"**; mainline DRM mxsfb probably lacks it. The panel supply is PF1550 **LDO1 3.3 V**, which must be enabled on a cold boot. **Pr1sme (milestone 2):** mainline DRM mxsfb indeed lacks the mode; Pr1sme's kernel patches add it (`MEDIA_BUS_FMT_RGB888_3X8`, zephray's register values) and a write-only ILI9322 panel driver with zephray's init sequence (`tools/image/external/board/g2/linux/patches`); LDO1 is left on by the PMIC (Linux does not touch the PMIC): the first test showed a picture (§0), the horizontal start moved to 241 dot clocks, to be confirmed; timing and picture tunable live (`pr1sme-display`). | H (timings, patch), M (mainline gap) | [zdts] commit "prime: modify mxsfb to support serial rgb mode" (2019-07-14), [lefony] |
+| Display pixels | **LCDIF**, **8-bit serial RGB**: each pixel goes out as 3 transfers, so the physical horizontal count is 960 while the logical framebuffer is 320×240. Pixel clock 18 MHz, about 60.2 Hz. The Linux framebuffer was XRGB8888 at 1280-byte stride. zephray had to **patch mxsfb for "serial RGB mode"**; mainline DRM mxsfb probably lacks it. The panel supply is PF1550 **LDO1 3.3 V**, which must be enabled on a cold boot. **Pr1sme (milestone 2):** mainline DRM mxsfb indeed lacks the mode; Pr1sme's kernel patches add it (`MEDIA_BUS_FMT_RGB888_3X8`, zephray's register values) and a write-only ILI9322 panel driver with zephray's init sequence (`tools/image/external/board/g2/linux/patches`); LDO1 is on after a PMIC power cycle but at its OTP default **1.8 V** (`LDO1_VOLT` 0x4c = 0x10, read on the owner's G2 on 2026-12-31; HP OS used to raise it to 3.3 V): with HP OS erased the panel stayed white. **Pr1sme's U-Boot board code sets LDO1 to 3.3 V** at every start (`LDO1_VOLT` bits 4..0 = 0x1f, `LDO1_CTRL` bit 0 on; read-modify-write, read back, only after the PF1550's device ID 0x7c; its console prints one `PMIC: LDO1 (panel) ...` line): the only PMIC register Pr1sme writes, approved by the owner on 2026-12-31 (`tools/g2/check`: `check_uboot_pmic`); Linux does not touch the PMIC: the first test showed a picture (§0), the horizontal start moved to 241 dot clocks, to be confirmed; timing and picture tunable live (`pr1sme-display`). | H (timings, patch), M (mainline gap) | [zdts] commit "prime: modify mxsfb to support serial rgb mode" (2019-07-14), [lefony] |
 | Backlight | PWM7 (pad CSI_VSYNC), enable GPIO2_IO21 | H | [zdts] |
 | Touch | **Goodix** on **I2C2 @ 0x14**, IRQ GPIO1_IO25 (falling edge), reset GPIO1_IO24. The DT says `goodix,gt928`, but a live unit reported product **5688** fw 0200, so the silicon is **GT5688**. Mainline `goodix.c` supports `"5688"` and `goodix,gt5688`. The newer port added an optional Ilitek at 0x26 for another variant, so **touch controllers differ between production lots**. | H (one unit), M (variants) | [zdts], [lefony], [mainline], [raymii] snippet |
 | Keyboard | **i.MX KPP** keypad controller at `0x020b8000`, 8×8 matrix with **50 keys populated**. Rows ROW1–7 and columns COL0–7 are on ENET1/ENET2 pads; the full pin list is in [zdts] `pinctrl_kpp_1`. A decoded keymap is in [lefony] `reference/keypad-matrix.csv`. **ON is not in the matrix**: it reaches the SoC's **ONOFF** pad, read through the SNVS (`SNVS_HPSR` BTN), and probably the PF1550's ONKEY pin too (zephray used the PF1550 on-key). §1.4. | H (matrix), M (ONOFF) | [zdts], [lefony] |
@@ -172,7 +173,7 @@ power-off request, in the SNVS (secure non-volatile storage, `0x020cc000`, the R
   (bit 18, write-1-to-clear: its own interrupt flag); at each button interrupt, `SNVS_LPSR` = SPO
   again. It reads `SNVS_HPVIDR1` (version), `SNVS_HPSR` (BTN), `SNVS_LPSR`. No
   `power-off-time-sec` (it would rewrite LPCR's BTN_PRESS_TIME).
-- **Off** (Shift+On, the idle power-off): `syscon-poweroff` on the SNVS (mainline
+- **Power off** (Settings > System, the battery guard of a sleeping Off; §1.5): `syscon-poweroff` on the SNVS (mainline
   `drivers/power/reset/syscon-poweroff.c`): at power-off only, `SNVS_LPCR` |= DP_EN|TOP (mask and
   value 0x60, read-modify-write), then 1 s of waiting and "Unable to poweroff system" if the
   power is still there. Not zephray's vendor value 0x61, which would also rewrite LPCR bit 0.
@@ -191,6 +192,60 @@ power-off request, in the SNVS (secure non-volatile storage, `0x020cc000`, the R
 **Open** (§ Open questions, 10): does On arrive (the `snvs-pwrkey` input device and its
 interrupt), does Off cut the power, and does On start the calculator again afterwards (if not:
 the USB cable, RESET, or, last, the battery connector).
+
+### 1.5 Off: suspend to RAM (Pr1sme: `mem`, the On key and the SNVS RTC wake it)
+
+Off (Shift+On, the 15-minute idle timer) is a suspend to RAM: `mem` into `/sys/power/state`
+(`PRISME_OFF=mem`, the G2 image's default). What the kernel does on the i.MX6ULL (mainline
+`arch/arm/mach-imx/pm-imx6.c`, `suspend-imx6.S`, Linux 6.18):
+
+| Step | Detail | Conf. |
+|---|---|---|
+| drivers | every driver's suspend: DRM `mxsfb` (`drm_mode_config_helper_suspend`: the panel's disable, display off and power off (ILI9322 register 0x05 = 0), then unprepare; LCDIF stopped), `pwm-backlight` off, Goodix (the GT5688's sleep command), `imx_keypad` (its clock off; a wake source only with `PRISME_WAKE=keys`), the USB gadget, the ADC. Resume: the panel is reset and set up again (prepare: reset, VCOM, gamma; enable: power on, display on: about 0.3 s) | H (code), unproven on a G2 |
+| platform | `imx6q_pm_enter(PM_SUSPEND_MEM)`: CCM low-power mode STOP with the ARM powered down (GPC), `CLPCR` VSTBY (PMIC_STBY_REQ asserted: the PF1550 goes to its standby, its rails at their OTP standby values) and SBYOS (24 MHz oscillator off); the DDR into self-refresh from code copied into OCRAM (`mmio-sram`, `CONFIG_SRAM`); the MMDC pads to low power. No PMIC register is written | H (code) |
+| wake | the GPC unmasks only the wake-up interrupts: the SNVS power key (`wakeup-source` in `imx6ul.dtsi`, interrupt 4) and the SNVS RTC alarm (`rtc-snvs`, wake IRQ). The ARM core comes back through the boot ROM's warm-reset path to the resume address in `SRC_GPR1` | H (code), M (the ROM path on HP's fused G2) |
+| `standby` | `PRISME_OFF=standby`: STOP with the ARM core powered (no ROM path), no VSTBY, the oscillator on: no PMIC standby. Draws more, avoids the two unknowns below | H (code) |
+
+The two unknowns, to test on a unit: what the PF1550's OTP does in standby (if it dropped the
+DDR rail the RAM would be lost: no wake, RESET needed), and whether the boot ROM on a G2 takes
+the warm-reset path. Neither can damage anything: the worst case is a calculator that does not
+wake and needs RESET (RAM lost, as a power-off).
+
+Pr1sme's side (`crates/hal-linux/src/sleep.rs`): files synced, backlight off, the RTC alarm set
+for the next battery check (`/sys/class/rtc/rtc0/wakealarm`: `+3600`), `mem` written. After the
+write returns: the alarm cleared; a wake-up at the alarm's time with no key is a battery check
+(the screen stays dark: suspend again, or a real power-off at 5 % or after 72 h asleep, the
+alarm cleared first since the SNVS alarm can power the chip back on); anything else is the user:
+the waking key dropped, the screen redrawn. `CLOCK_BOOTTIME` measures the sleep (the kernel adds
+the suspended time from the RTC).
+
+**Suspend current**: not measurable here (no meter on the cell). Estimate only: DDR3 self-refresh
+(256 MiB) a few mA, the SoC in DSM well under 1 mA, plus the PF1550's standby quiescent current
+and whatever the board keeps powered (the panel's LDO1 is always on): of the order of 5–15 mA,
+so days to a couple of weeks on the G2's cell. The hourly checks (about a second awake each) and
+the 72-hour limit are what protect it until a measurement exists.
+
+**Tests on a unit** (USB console, `cat /var/log/pr1sme.log` for the `off:` lines):
+
+1. Drivers only, no sleep: `echo devices > /sys/power/pm_test; echo mem > /sys/power/state`: the
+   screen goes off and comes back about 5 s later with the picture right (the panel set up
+   again), touch and keys still working. `echo none > /sys/power/pm_test` after. Then
+   `echo core > /sys/power/pm_test` the same way (every step but the platform's last).
+2. The real sleep from the console: `echo +20 > /sys/class/rtc/rtc0/wakealarm; echo mem >
+   /sys/power/state`: the USB console drops; after 20 s the calculator should wake by itself
+   (screen back, console back: `dmesg | tail -30`, `cat /sys/power/pm_wakeup_irq`). If it does
+   not: press On; then RESET. Report which.
+3. Shift+On: the screen goes dark at once; On wakes it in about a second with the same screen;
+   the On press does not type anything. Repeat with an app open, with a Python script running,
+   in exam mode (Settings > Exam: still on after the wake, the same time left).
+4. Keys do not wake it (`PRISME_WAKE=on`); a touch does not either.
+5. The battery check: `PRISME_OFF_CHECK=2` on the kernel command line, Shift+On, wait 5
+   minutes: the log has `off: battery check after 2 min asleep (NN%): asleep again` twice, the
+   screen stayed dark. With `PRISME_OFF_MAX=0.05` (3 minutes): `off: asleep 0 h: powering off`
+   and the calculator powers off (On then starts the NAND's system).
+6. The current, if a meter can be put in series with the cell: running, screen off (On), Off.
+7. If step 2 fails: the same with `standby`; then report, and use `PRISME_OFF=standby` or
+   `blank` meanwhile.
 
 ---
 
@@ -255,7 +310,7 @@ the USB cable, RESET, or, last, the battery connector).
 | Fuse (OCOTP) writes | **Permanent brick or lock** | **No** | Exclude every fuse-writing path from builds (U-Boot `CONFIG_CMD_FUSE=n`, no nvmem write). |
 | Battery: charger left in mode 1 | No | Yes | Under our OS with USB plugged in, the **battery does not charge** unless `CHG_OPER=BAT_ON` is set. A user may think it charged. |
 | Battery: no suspend | No | Yes | prinux has no standby. A RAM-booted OS left on drains the cell. Deep discharge of Li-ion can trigger protection ("coma"); recovery is unknown. **Add an idle auto power-off** (PF1550 power-off) in the first payload. |
-| Battery-cold vs warm boot | No | Yes | LDO1 (panel 3.3 V) may be left on by the previous OS on a warm boot and hide missing init. Test from a cold start. |
+| Battery-cold vs warm boot | No | Yes | LDO1 (panel 3.3 V) may be left at 3.3 V by the previous OS and hide missing init: after a PMIC power cycle it is 1.8 V (seen 2026-12-31; U-Boot now sets 3.3 V). Test from a cold start. |
 | Wrong pad shorted | **Hardware damage** | No | Pad-short is a human, gated step with a photo guide. Never short with the unit on USB and battery out without checking. |
 | Exam mode / integrity | — | — | Nothing here touches HP exam mode. Our payload must not claim to be HP or emulate HP exam LEDs (ADR-0009). |
 

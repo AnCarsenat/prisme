@@ -1,4 +1,4 @@
-use prisme_hal::{Event, Key, TouchPhase};
+use prisme_hal::{BootSource, Event, Key, TouchPhase};
 use prisme_sysapps::{About, Files, Settings};
 use prisme_ui::{Angle, App, AppAction, CasMode, Entry, System};
 
@@ -157,9 +157,55 @@ fn exam_mode_asks_on_the_way_in_and_out() {
 #[test]
 fn about_names_the_engine_and_licence() {
     let a = About::new("Giac 2.1.0");
-    assert!(a.lines().iter().any(|l| l.contains("Giac 2.1.0")));
-    assert!(a.lines().iter().any(|l| l.contains("GPL-3.0")));
-    assert!(a.lines().iter().any(|l| l.contains("Not affiliated")));
+    let lines = a.lines(&System::default());
+    assert!(lines.iter().any(|l| l.contains("Giac 2.1.0")));
+    assert!(lines.iter().any(|l| l.contains("GPL-3.0")));
+    assert!(lines.iter().any(|l| l.contains("Not affiliated")));
+}
+
+#[test]
+fn about_says_where_pr1sme_runs_from() {
+    let a = About::new("none");
+    let at = |boot| a.lines(&System { boot, ..System::default() });
+    assert!(at(BootSource::Ram).iter().any(|l| l == "Runs from RAM, next to HP OS."));
+    assert!(at(BootSource::Nand).iter().any(|l| l == "Installed in the NAND, in place of HP OS."));
+    assert!(!at(BootSource::Nand).iter().any(|l| l.contains("next to HP OS")), "HP OS is erased");
+    assert!(!at(BootSource::Unknown).iter().any(|l| l.contains("HP OS")));
+}
+
+/// After a NAND boot HP's firmware is erased: Restart to HP OS is information, not a choice;
+/// Restart Pr1sme and USB loading mode stay.
+#[test]
+fn restart_to_hp_os_is_not_offered_after_a_nand_boot() {
+    let enter = Event::Key { key: Key::Enter, pressed: true };
+    let nand = || System { boot: BootSource::Nand, ..System::default() };
+    let (mut app, mut s) = (settings(), nand());
+    press(&mut app, &mut s, &[Key::D3]);
+    for k in [Key::Down, Key::Down, Key::Enter, Key::Enter, Key::Up, Key::Enter, Key::Enter] {
+        assert_ne!(app.handle(Event::Key { key: k, pressed: true }, &mut s), AppAction::RestartToHpOs);
+    }
+    // The two other restarts are still choices: Restart Pr1sme, then USB loading mode.
+    let (mut app, mut s) = (settings(), nand());
+    press(&mut app, &mut s, &[Key::D3, Key::Down]);
+    app.handle(enter, &mut s);
+    assert_eq!(app.handle(enter, &mut s), AppAction::RestartPr1sme);
+    let (mut app, mut s) = (settings(), nand());
+    press(&mut app, &mut s, &[Key::D3, Key::Down, Key::Down]); // the HP OS row is skipped
+    app.handle(enter, &mut s);
+    assert_eq!(app.handle(enter, &mut s), AppAction::RestartToUsbLoading);
+    // Asked on a RAM boot, answered after a NAND boot (cannot happen, but refused): a message.
+    let (mut app, mut s) = (settings(), System { boot: BootSource::Ram, ..System::default() });
+    press(&mut app, &mut s, &[Key::D3, Key::Down, Key::Down, Key::Enter]);
+    s.boot = BootSource::Nand;
+    assert_eq!(app.handle(enter, &mut s), AppAction::Redraw);
+    // A NAND boot in an exam: still not offered, and the exam goes on.
+    let (mut app, mut s) = (settings(), System { exam: true, ..nand() });
+    press(&mut app, &mut s, &[Key::D3]);
+    for k in [Key::Down, Key::Enter, Key::Enter, Key::Down, Key::Enter, Key::Enter] {
+        let a = app.handle(Event::Key { key: k, pressed: true }, &mut s);
+        assert!(!matches!(a, AppAction::RestartPr1sme | AppAction::RestartToHpOs | AppAction::RestartToUsbLoading));
+    }
+    assert!(s.exam);
 }
 
 #[test]
@@ -180,12 +226,8 @@ fn files_new_folder_rename_delete() {
     let fs = prisme_fs::shared();
     let (mut f, mut s) = (Files::new(fs.clone()), System::default());
     f.softkey(2, &mut s); // new folder
-                          // "lab": Shift Alpha twice locks small letters; L = x², A = Vars, B = Toolbox.
-    press(
-        &mut f,
-        &mut s,
-        &[Key::Shift, Key::Alpha, Key::Shift, Key::Alpha, Key::Square, Key::Vars, Key::Toolbox, Key::Enter],
-    );
+                          // "lab": Alpha twice locks small letters; L = x², A = Vars, B = Toolbox.
+    press(&mut f, &mut s, &[Key::Alpha, Key::Alpha, Key::Square, Key::Vars, Key::Toolbox, Key::Enter]);
     assert!(fs.borrow().is_dir("/home/user/lab"));
     // Rename notes.txt to n.
     let i = f.names().iter().position(|n| n == "notes.txt").unwrap();
@@ -197,7 +239,7 @@ fn files_new_folder_rename_delete() {
     for _ in 0..12 {
         press(&mut f, &mut s, &[Key::Shift, Key::Backspace]);
     }
-    press(&mut f, &mut s, &[Key::Shift, Key::Alpha, Key::Paren, Key::Enter]);
+    press(&mut f, &mut s, &[Key::Alpha, Key::Paren, Key::Enter]);
     assert!(fs.borrow().exists("/home/user/n") && !fs.borrow().exists("/home/user/notes.txt"));
     // Delete asks first; Esc keeps the file.
     f.softkey(4, &mut s);
@@ -222,8 +264,8 @@ fn editor_types_lines_and_saves_to_the_shared_files() {
     press(&mut e, &mut s, &[Key::Left, Key::Backspace]);
     assert_eq!(e.text(), "1+23", "backspace at a line start joins the lines");
     e.softkey(1, &mut s); // save: no name yet, asks for one
-                          // "m": Shift, Alpha, M (the +/- key).
-    press(&mut e, &mut s, &[Key::Shift, Key::Alpha, Key::Neg, Key::Enter]);
+                          // "m": Alpha, M (the +/- key).
+    press(&mut e, &mut s, &[Key::Alpha, Key::Neg, Key::Enter]);
     assert_eq!(fs.borrow().read("/home/user/m").unwrap(), "1+23\n");
     assert!(!e.is_dirty());
     assert_eq!(e.path(), Some("/home/user/m"));

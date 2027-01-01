@@ -14,7 +14,7 @@ confirmed), and `pr1sme-display` tunes it live.
 | `uboot/0002-…patch` | `CONFIG_PRISME_READONLY`: U-Boot without `mw`, `mm`, `nm`, `cp`, `i2c mw/mm/nm/write`, nor their help text |
 | `linux/imx6ull-hp-prime-g2.dts` | Linux 6.18 device tree |
 | `linux/linux.fragment` | the G2 kernel options (safety, size, G2 drivers), after `board/common/linux.fragment` |
-| `linux/patches/` | Linux patches: DRM `mxsfb` 8-bit serial RGB, the `panel-hp-prime-g2` driver ([README](linux/patches/README.md)); applied to the QEMU kernel too |
+| `linux/patches/` | Linux patches: DRM `mxsfb` 8-bit serial RGB, the `panel-hp-prime-g2` driver, `imx_keypad`'s high-resolution scan timing ([README](linux/patches/README.md)); applied to the QEMU kernel too |
 | `rootfs-overlay/etc/inittab` | the root shell on the USB serial port (`ttyGS0`) |
 | `rootfs-overlay/etc/default/pr1sme` | pr1sme's G2 settings (battery ratio 1.378), read by `pr1sme-session` |
 | `rootfs-overlay/usr/sbin/pr1sme-display` | live display tuning (root): timing, colour order, panel VCOM/contrast/brightness/gamma; `--save` for the next kit ([GUIDE](../../../../../docs/GUIDE.md#tuning-the-display)) |
@@ -54,7 +54,7 @@ confirmed), and `pr1sme-display` tunes it live.
 |---|---|
 | DRAM (256 MiB DDR3) | zephray's DCD, run by the ROM |
 | Console | USB serial: U-Boot's CDC ACM, then Linux `g_serial` (`ttyGS0`); UART1 too (no known pads) |
-| Keypad (i.MX KPP, 50 keys) | `imx-keypad` with Pr1sme's codes (`crates/hal-linux/src/keymap.rs`). Which key sits at each matrix position is read from zephray's comments (the alpha legends); confirm with `evtest` / `hexdump /dev/input/event*` |
+| Keypad (i.MX KPP, 50 keys) | `imx-keypad` with Pr1sme's codes (`crates/hal-linux/src/keymap.rs`). Which key sits at each matrix position is read from zephray's comments (the alpha legends); confirm with `evtest` / `hexdump /dev/input/event*`. Scan every 4 ms, 8 ms debounce, 10 ms rescan while held (`linux/patches/0003`, the tree's `pr1sme,*` properties; mainline's 30-40 ms lost fast taps) |
 | Touch | Goodix `gt5688` on I2C2 0x14 (other lots may carry another controller) |
 | Battery voltage | ADC1 channel 1 through IIO (reference assumed 3.3 V); divider ratio 1.378, calibrated on one unit (`rootfs-overlay/etc/default/pr1sme`, `docs/HARDWARE.md` §0) |
 | RTC | SNVS |
@@ -62,7 +62,8 @@ confirmed), and `pr1sme-display` tunes it live.
 | On key, Off | the SNVS's own: `snvs-pwrkey` (On, `KEY_POWER`; writes `SNVS_LPCR` DP_EN and `SNVS_LPSR` SPO) and `syscon-poweroff` (Off: `SNVS_LPCR` DP_EN\|TOP, which drops PMIC_ON_REQ); no PMIC driver. To be confirmed on hardware (`docs/HARDWARE.md` §1.4); `tools/g2/check` allows exactly these two nodes |
 | Charger (PF1550) | **off** (see rule 4); after review |
 | Backlight (PWM7) | `pwm-backlight`, 200 Hz, enable GPIO2_IO21, 256 levels, half at boot; switched with the panel |
-| LED, suspend, cpufreq | off |
+| Suspend to RAM | **on, to be proven on a unit** (`docs/HARDWARE.md` §1.5): Off (Shift+On) writes `mem` (`/etc/default/pr1sme`: `PRISME_OFF=mem`); wake: the SNVS power key, the SNVS RTC alarm (hourly battery checks) |
+| LED, cpufreq | off |
 | Network | none (no IP in the kernel; the ifupdown scripts are left out of the image) |
 
 Sizes (2026-12-24 build): `zImage` 3.6 MiB, gzip (the generic i.MX kernel: 11 MiB), DTB

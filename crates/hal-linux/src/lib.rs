@@ -11,9 +11,10 @@
 //! | battery | `/sys/class/power_supply` (gauge, charger status) or an IIO ADC voltage ([`sysfs`]) |
 //! | clock | `localtime_r` (`TZ`, else `/etc/localtime`) |
 //! | millis | `CLOCK_MONOTONIC` (through `std::time::Instant`), from the backend's creation |
-//! | off | blank and wait for a key, or suspend to RAM (`/sys/power/state`), opt-in |
-//! | idle | after N idle minutes, a command (`pr1sme-poweroff`): a RAM-booted G2 must not drain its cell |
-//! | power-off | Off (Shift+On): `sync`, then `pr1sme-poweroff` (the kernel's power-off); the screen off if it returns |
+//! | screen off | the On key: backlight off, wait for a key or a touch |
+//! | off | Shift+On: suspend to RAM (`/sys/power/state`, opt-in: `PRISME_OFF=mem`), woken by the On key; the RTC's `wakealarm` for the battery checks ([`sleep`]); the screen off if refused |
+//! | idle | after N idle minutes, Off (as Shift+On); without a suspend, a command (`pr1sme-poweroff`): a RAM-booted G2 must not drain its cell; held while an inhibit file exists (a NAND kit's long job) |
+//! | power-off | Settings > System > Power off, a long Off, a low battery while off: `sync`, then `pr1sme-poweroff` (the kernel's power-off); Off if it returns |
 //! | terminal | a login shell on a pseudo-terminal (`openpty`, [`pty`]), for the Shell app, once [`Device::enable_terminal`] |
 //!
 //! It is its own crate, not a `prisme-hal` feature, so `prisme-hal` stays `no_std` with no
@@ -33,6 +34,9 @@ pub mod keymap;
 pub mod logfwd;
 #[cfg(target_os = "linux")]
 pub mod pty;
+#[cfg(target_os = "linux")]
+pub mod reader;
+pub mod sleep;
 #[cfg(target_os = "linux")]
 mod sys;
 pub mod sysfs;
@@ -70,14 +74,36 @@ pub fn write_line(w: &mut impl std::io::Write, line: &str) {
 /// without one, so the caller blanks the screen instead; never returns 0.
 pub const POWEROFF_CMD: &str = "pr1sme-poweroff";
 
-/// What "off" (the On key, ADR-0003) does.
+/// The default idle inhibit file ([`Config::idle_inhibit`]): in `/run` (a tmpfs), so a reboot
+/// clears it. The NAND kits' `/etc/inittab` creates it; `tools/g2/check` refuses a kit without.
+pub const IDLE_INHIBIT: &str = "/run/pr1sme-idle-inhibit";
+
+/// What Off (Shift+On, the idle timer; ADR-0003) does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OffMode {
-    /// Backlight off, wait for a key or a touch. Safe everywhere; draws power.
+    /// Backlight off, wait for a key or a touch, as the On key. Safe everywhere; draws power.
     Blank,
-    /// Suspend to RAM (`mem` into `/sys/power/state`), blanking instead if refused. Only once
-    /// suspend and wake-up are proven on the board.
+    /// Suspend to RAM (`mem` into `/sys/power/state`; on the i.MX6: DDR in self-refresh, the
+    /// ARM core powered down, the PMIC's standby), blanking instead if refused. The G2's
+    /// default (board/g2's `/etc/default/pr1sme`).
     Mem,
+    /// `standby` (the i.MX6: the ARM core stopped but powered, the oscillator on, no PMIC
+    /// standby): lighter, wakes faster, draws more. A fallback if `mem` misbehaves on a board.
+    Standby,
+    /// `freeze` (suspend-to-idle): the CPU idles, every device suspended; works anywhere.
+    Freeze,
+}
+
+impl OffMode {
+    /// What goes into `/sys/power/state`; `None`: no suspend, the screen off.
+    pub fn state(self) -> Option<&'static str> {
+        match self {
+            OffMode::Blank => None,
+            OffMode::Mem => Some("mem"),
+            OffMode::Standby => Some("standby"),
+            OffMode::Freeze => Some("freeze"),
+        }
+    }
 }
 
 /// Backend settings.
@@ -91,14 +117,27 @@ pub struct Config {
     pub touch: Calibration,
     pub battery: BatteryConfig,
     pub off: OffMode,
-    /// Idle time before [`Config::idle_cmd`] runs; `None`: never.
+    /// When a sleeping Off powers off for real ([`sleep::Guard`]).
+    pub guard: sleep::Guard,
+    /// The keypad wakes an Off too, not only the On key (`PRISME_WAKE=keys`).
+    pub wake_keys: bool,
+    /// Idle time before Off (a suspend, as Shift+On) or, without a suspend, before
+    /// [`Config::idle_cmd`] runs; `None`: never.
     pub idle_off: Option<Duration>,
+    /// The idle power-off when there is no suspend ([`OffMode::Blank`], or the kernel refused).
     pub idle_cmd: String,
-    /// Off (Shift+On, confirmed): run with `/bin/sh -c` after a `sync`; it does not return when
-    /// the power goes. If it does, the screen goes off instead ([`Platform::power_off`]).
+    /// While this file exists the idle command never runs: the timer starts over instead. The
+    /// NAND kits (install, restore, backup) create it at boot: their long jobs are driven from
+    /// the computer and nobody presses a key on the calculator meanwhile. `None`: no inhibit.
+    pub idle_inhibit: Option<PathBuf>,
+    /// Power off (Settings > System, confirmed; the battery guard of a sleeping Off): run with
+    /// `/bin/sh -c` after a `sync`; it does not return when the power goes. If it does, Off (a
+    /// suspend) instead ([`Platform::power_off`]).
     pub poweroff_cmd: String,
     /// Log each frame's timings ([`Device`]'s trace): `PRISME_TRACE=1`, or SIGUSR1 at any time.
     pub trace: bool,
+    /// Where Pr1sme was started from ([`boot_source`]): `PRISME_BOOT` and `PRISME_BOARD`.
+    pub boot: prisme_hal::BootSource,
 }
 
 impl Default for Config {
@@ -108,9 +147,17 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Settings from the process environment ([`Config::from_vars`]).
+    /// Settings from the process environment ([`Config::from_vars`]). `PRISME_BOOT` and
+    /// `PRISME_BOARD` come from U-Boot's kernel command line: the kernel hands them to init as
+    /// variables, and they are also read from `/proc/cmdline` when the environment lacks them
+    /// (a shell or a script that did not pass them on).
     pub fn from_env() -> Config {
-        Config::from_vars(|k| std::env::var(k).ok())
+        let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+        Config::from_vars(|k| {
+            std::env::var(k)
+                .ok()
+                .or_else(|| matches!(k, "PRISME_BOOT" | "PRISME_BOARD").then(|| cmdline_var(&cmdline, k)).flatten())
+        })
     }
 
     /// Settings from variables (`get(name)`), each with a default:
@@ -126,11 +173,18 @@ impl Config {
     /// | `PRISME_BATTERY_ADC` | first `iio:device*/in_voltage1_raw` | IIO raw voltage file |
     /// | `PRISME_BATTERY_RATIO` | `2` | cell voltage / ADC voltage (provisional) |
     /// | `PRISME_BATTERY_CURVE` | [`Curve::DEFAULT`] | `mV:%` points (provisional) |
-    /// | `PRISME_OFF` | `blank` | `blank` or `mem` (suspend to RAM) |
-    /// | `PRISME_IDLE_OFF` | `15` | idle minutes before `PRISME_IDLE_OFF_CMD`; `0`: never |
-    /// | `PRISME_IDLE_OFF_CMD` | `pr1sme-poweroff` | run with `/bin/sh -c` |
-    /// | `PRISME_POWEROFF_CMD` | `pr1sme-poweroff` | Off (Shift+On), run with `/bin/sh -c` |
+    /// | `PRISME_OFF` | `blank` | Off (Shift+On): `blank`, `mem` (suspend to RAM), `standby` or `freeze` |
+    /// | `PRISME_OFF_MAX` | `72` | hours asleep before a real power-off; `0`: never ([`sleep::Guard`]) |
+    /// | `PRISME_OFF_CHECK` | `60` | minutes between the battery checks while asleep (at least 1) |
+    /// | `PRISME_LOW_BATTERY` | `5` | percent at which a check powers off; `0`: never |
+    /// | `PRISME_WAKE` | `on` | what wakes an Off: `on` (the On key) or `keys` (the keypad too) |
+    /// | `PRISME_IDLE_OFF` | `15` | idle minutes before Off (or, with no suspend, `PRISME_IDLE_OFF_CMD`); `0`: never |
+    /// | `PRISME_IDLE_OFF_CMD` | `pr1sme-poweroff` | run with `/bin/sh -c` when there is no suspend |
+    /// | `PRISME_IDLE_INHIBIT` | [`IDLE_INHIBIT`] | no idle Off or power-off while this file exists; `none`: no inhibit |
+    /// | `PRISME_POWEROFF_CMD` | `pr1sme-poweroff` | Power off (Settings, the battery guard), run with `/bin/sh -c` |
     /// | `PRISME_TRACE` | — | `1`: log each frame's timings (also toggled by SIGUSR1) |
+    /// | `PRISME_BOOT` | — | `nand`: started from the NAND (U-Boot's `pr1sme_nand`), see [`boot_source`] |
+    /// | `PRISME_BOARD` | — | `g2`: the G2's U-Boot (both boots), see [`boot_source`] |
     pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Config {
         let path = |k: &str, d: &str| PathBuf::from(get(k).unwrap_or_else(|| d.into()));
         let tty = match get("PRISME_TTY").as_deref() {
@@ -138,7 +192,11 @@ impl Config {
             Some(p) => Some(PathBuf::from(p)),
             None => Some(PathBuf::from("/dev/tty0")),
         };
-        let minutes: f32 = get("PRISME_IDLE_OFF").and_then(|s| s.trim().parse().ok()).unwrap_or(15.0);
+        let num = |k: &str, d: f32| get(k).and_then(|s| s.trim().parse::<f32>().ok()).unwrap_or(d);
+        let minutes = num("PRISME_IDLE_OFF", 15.0);
+        // Not a positive, finite time (0, negative, NaN, inf): never.
+        let positive = |secs: f32| Duration::try_from_secs_f32(secs).ok().filter(|d| !d.is_zero());
+        let low = num("PRISME_LOW_BATTERY", 5.0);
         Config {
             fb: path("PRISME_FB", "/dev/fb0"),
             input: path("PRISME_INPUT", "/dev/input"),
@@ -151,13 +209,54 @@ impl Config {
                 ratio: get("PRISME_BATTERY_RATIO").and_then(|s| s.trim().parse().ok()),
                 curve: get("PRISME_BATTERY_CURVE").and_then(|s| Curve::parse(&s)),
             },
-            off: if get("PRISME_OFF").as_deref() == Some("mem") { OffMode::Mem } else { OffMode::Blank },
-            idle_off: (minutes > 0.0).then(|| Duration::from_secs_f32(minutes * 60.0)),
+            off: match get("PRISME_OFF").as_deref().map(str::trim) {
+                Some("mem") => OffMode::Mem,
+                Some("standby") => OffMode::Standby,
+                Some("freeze") => OffMode::Freeze,
+                _ => OffMode::Blank,
+            },
+            guard: sleep::Guard {
+                max: positive(num("PRISME_OFF_MAX", 72.0) * 3600.0),
+                check: positive(num("PRISME_OFF_CHECK", 60.0) * 60.0)
+                    .unwrap_or(Duration::from_secs(3600))
+                    .max(sleep::MIN_ALARM),
+                low_battery: if low.is_finite() { low.clamp(0.0, 100.0) as u8 } else { 5 },
+            },
+            wake_keys: get("PRISME_WAKE").is_some_and(|v| v.trim() == "keys"),
+            idle_off: positive(minutes * 60.0),
             idle_cmd: get("PRISME_IDLE_OFF_CMD").unwrap_or_else(|| POWEROFF_CMD.into()),
+            idle_inhibit: match get("PRISME_IDLE_INHIBIT").as_deref() {
+                Some("none") | Some("") => None,
+                Some(p) => Some(PathBuf::from(p)),
+                None => Some(PathBuf::from(IDLE_INHIBIT)),
+            },
             poweroff_cmd: get("PRISME_POWEROFF_CMD").unwrap_or_else(|| POWEROFF_CMD.into()),
             trace: get("PRISME_TRACE").is_some_and(|v| !matches!(v.trim(), "" | "0" | "off")),
+            boot: boot_source(get("PRISME_BOOT").as_deref(), get("PRISME_BOARD").as_deref()),
         }
     }
+}
+
+/// Where Pr1sme was started from, from U-Boot's kernel command line. The G2's U-Boot always
+/// passes `PRISME_BOARD=g2`; its NAND boot (`pr1sme_nand`, after the loader's menu) adds
+/// `PRISME_BOOT=nand`, the RAM boot adds nothing. Anything else (QEMU): not known.
+pub fn boot_source(boot: Option<&str>, board: Option<&str>) -> prisme_hal::BootSource {
+    use prisme_hal::BootSource;
+    match (boot.map(str::trim), board.map(str::trim)) {
+        (Some("nand"), _) => BootSource::Nand,
+        (Some("ram"), _) | (None | Some(""), Some("g2")) => BootSource::Ram,
+        _ => BootSource::Unknown,
+    }
+}
+
+/// The value of `name=value` on a kernel command line (`/proc/cmdline`), the last one winning
+/// as for the kernel.
+pub fn cmdline_var(cmdline: &str, name: &str) -> Option<String> {
+    cmdline
+        .split_ascii_whitespace()
+        .filter_map(|w| w.strip_prefix(name)?.strip_prefix('='))
+        .next_back()
+        .map(String::from)
 }
 
 /// The idle power-off timer: input restarts it; it fires once per idle period.
@@ -188,12 +287,37 @@ impl Idle {
         self.fired = true;
     }
 
+    /// [`Idle::due`], then [`Idle::fire`]; but when `inhibited()` (asked only when due) the
+    /// period starts over instead, as after input: a hold that ends gives a full idle period.
+    pub fn check(&mut self, now: Instant, inhibited: impl FnOnce() -> bool) -> IdleCheck {
+        if !self.due(now) {
+            return IdleCheck::Wait;
+        }
+        if inhibited() {
+            self.since = now;
+            return IdleCheck::Held;
+        }
+        self.fire();
+        IdleCheck::Fire
+    }
+
     /// Milliseconds until [`Idle::due`], to bound a wait; `None` when it will not fire.
     pub fn remaining_ms(&self, now: Instant) -> Option<u32> {
         let l = self.limit.filter(|_| !self.fired)?;
         let left = l.saturating_sub(now.duration_since(self.since));
         Some(left.as_millis().min(u32::MAX as u128) as u32)
     }
+}
+
+/// What [`Idle::check`] decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdleCheck {
+    /// Not idle long enough (or already fired this period, or no limit).
+    Wait,
+    /// Idle long enough, but the inhibit holds it: the period started over.
+    Held,
+    /// Run the idle command now.
+    Fire,
 }
 
 /// The earlier of two optional times.
@@ -213,6 +337,23 @@ pub fn min_wait(a: Option<u32>, b: Option<u32>) -> Option<u32> {
         (a, None) => a,
         (None, b) => b,
     }
+}
+
+/// Whether `queued` (what came while the screen was off) wakes it: `Some` on a key press (or a
+/// PC keyboard character) or a
+/// touch, with `true` when that touch is still down (its Up is still to come, and must not tap).
+pub fn wake_up<'a>(queued: impl IntoIterator<Item = &'a prisme_hal::Event>) -> Option<bool> {
+    use prisme_hal::{Event, TouchPhase};
+    let mut woke = None;
+    for e in queued {
+        match e {
+            Event::Key { pressed: true, .. } | Event::Char(_) => woke = Some(woke.unwrap_or(false)),
+            Event::Touch { phase: TouchPhase::Down, .. } => woke = Some(true),
+            Event::Touch { phase: TouchPhase::Up, .. } if woke == Some(true) => woke = Some(false),
+            _ => {}
+        }
+    }
+    woke
 }
 
 /// Frame timings for PRISME_TRACE, in microseconds of `CLOCK_MONOTONIC`: when input came (the
@@ -288,18 +429,16 @@ pub use sys::{catch_termination, detach_stdin, sync_files, terminated};
 #[cfg(target_os = "linux")]
 mod device {
     use super::*;
-    use crate::evdev::{scan, InputDevice};
+    use crate::evdev::scan;
     use crate::fbdev::Display;
+    use crate::reader::{Reader, Taken};
     use crate::sysfs::{Backlight, BatteryReader};
     use std::cell::Cell;
     use std::collections::VecDeque;
     use std::io;
-    use std::os::fd::AsRawFd;
 
-    use prisme_hal::{Battery, Clock, Event, Framebuffer, Platform, TouchPhase};
+    use prisme_hal::{Battery, BootSource, Clock, Event, Framebuffer, Platform, TouchPhase};
 
-    /// With no input device, look again this often (a USB keyboard plugged in late).
-    const RESCAN: Duration = Duration::from_secs(2);
     const BATTERY_EVERY: Duration = Duration::from_secs(10);
 
     /// The calculator on Linux: framebuffer, evdev, sysfs.
@@ -307,9 +446,12 @@ mod device {
         fb: Framebuffer,
         display: Display,
         _console: Option<sys::GraphicsConsole>,
-        inputs: Vec<InputDevice>,
+        /// The thread reading the input devices (`reader`): nothing typed is lost while the
+        /// launcher is busy.
+        input: Option<Reader>,
         queue: VecDeque<Event>,
-        last_scan: Instant,
+        /// After waking from off with a touch: the rest of that touch (to its Up) is not a tap.
+        mute_touch: bool,
         backlight: Option<Backlight>,
         /// Level the launcher asked for, restored after an idle blank.
         level: u8,
@@ -318,7 +460,10 @@ mod device {
         battery_cache: Cell<Option<(Instant, Option<Battery>)>>,
         idle: Idle,
         cfg: Config,
-        warned_suspend: bool,
+        /// The RTC's `wakealarm` (sysfs), for the battery checks of a sleeping Off.
+        rtc: Option<PathBuf>,
+        /// After a wake-up from Off: the waking key does nothing ([`sleep::WakeMute`]).
+        wake_mute: sleep::WakeMute,
         /// Start of [`Platform::millis`].
         started: Instant,
         /// The Shell app's real shell, once enabled.
@@ -342,6 +487,7 @@ mod device {
                 l.line_length
             );
             log!("{}", crate::sysfs::cpu_report(&cfg.sys));
+            log!("boot source: {:?}", cfg.boot);
             sys::catch_trace_toggle();
             if cfg.trace {
                 log!("trace on (PRISME_TRACE): one line per frame; SIGUSR1 switches it off");
@@ -367,24 +513,169 @@ mod device {
                 fb: Framebuffer::new(),
                 display,
                 _console: console,
-                inputs: Vec::new(),
+                input: None,
                 queue: VecDeque::new(),
-                last_scan: Instant::now(),
+                mute_touch: false,
                 backlight,
                 level: 255,
                 idle_blanked: false,
                 battery,
                 battery_cache: Cell::new(None),
                 idle: Idle::new(cfg.idle_off, Instant::now()),
+                rtc: None,
+                wake_mute: sleep::WakeMute::default(),
                 cfg,
-                warned_suspend: false,
                 started: Instant::now(),
                 shell: None,
                 trace: Trace::default(),
             };
             d.trace.returned(sys::monotonic_us());
-            d.rescan();
+            d.start_input();
+            d.set_up_off();
             Ok(d)
+        }
+
+        /// Off's wake sources: the On key always (the SNVS power key is a wake-up source in
+        /// imx6ul.dtsi), the keypad only with `PRISME_WAKE=keys` (its driver makes it one by
+        /// default: switched in sysfs, `power/wakeup`); the RTC alarm for the battery checks.
+        fn set_up_off(&mut self) {
+            let Some(state) = self.cfg.off.state() else {
+                log!("off: the screen off (PRISME_OFF=blank)");
+                return;
+            };
+            let offered = std::fs::read_to_string(self.cfg.sys.join("power/state")).unwrap_or_default();
+            if offered.split_whitespace().any(|w| w == state) {
+                log!("off: suspend ({state}); offered: {}", offered.trim());
+            } else {
+                log!("off: the kernel does not offer {state} ({:?}): Off will turn the screen off", offered.trim());
+            }
+            let wakeup = if self.cfg.wake_keys { "enabled" } else { "disabled" };
+            let keypads = self.cfg.sys.join("bus/platform/drivers/imx-keypad");
+            for dev in std::fs::read_dir(&keypads).into_iter().flatten().flatten() {
+                let f = dev.path().join("power/wakeup");
+                if f.exists() {
+                    match std::fs::write(&f, wakeup) {
+                        Ok(()) => log!("off: keypad wake-up {wakeup} ({})", f.display()),
+                        Err(e) => log!("off: keypad wake-up: {}: {e}", f.display()),
+                    }
+                }
+            }
+            let alarm = self.cfg.sys.join("class/rtc/rtc0/wakealarm");
+            if alarm.exists() {
+                let g = self.cfg.guard;
+                log!(
+                    "off: battery checks every {} min (power-off at {}%), power-off after {} h asleep",
+                    g.check.as_secs() / 60,
+                    g.low_battery,
+                    g.max.map_or("never".into(), |m| format!("{:.1}", m.as_secs_f32() / 3600.0))
+                );
+                self.rtc = Some(alarm);
+            } else {
+                log!("off: no RTC wake alarm ({}): no battery checks while off", alarm.display());
+            }
+        }
+
+        /// Set the RTC wake alarm `d` from now, or clear it (`None`). Always cleared first: the
+        /// kernel refuses a new alarm over a pending one, and before any power-off (the SNVS
+        /// alarm would turn the calculator back on).
+        fn set_alarm(&self, d: Option<Duration>) {
+            let Some(f) = &self.rtc else { return };
+            if let Err(e) = std::fs::write(f, "0") {
+                log!("off: cannot clear the RTC alarm: {e}");
+            }
+            if let Some(d) = d {
+                if let Err(e) = std::fs::write(f, format!("+{}", d.as_secs())) {
+                    log!("off: cannot set the RTC alarm: {e}");
+                }
+            }
+        }
+
+        fn now_ms(&self) -> u64 {
+            self.started.elapsed().as_millis() as u64
+        }
+
+        /// Off: suspend to RAM until the user wakes the calculator, the battery checks in
+        /// between ([`sleep`]): each alarm reads the battery and suspends again, or powers off
+        /// for real. Files are synced first (the battery may run out while asleep). `false`:
+        /// no suspend (not configured, or refused); nothing slept.
+        fn sleep(&mut self) -> bool {
+            let Some(state) = self.cfg.off.state() else { return false };
+            // A NAND kit's long job (its inittab creates the inhibit file, tools/g2/check
+            // requires it) is driven from the computer over USB: never suspend under it.
+            if let Some(hold) = self.cfg.idle_inhibit.as_deref().filter(|p| p.exists()) {
+                log!("off: no suspend while {} exists (a long job): the screen off instead", hold.display());
+                return false;
+            }
+            let path = self.cfg.sys.join("power/state");
+            sync_files();
+            self.write_backlight(0);
+            let g = self.cfg.guard;
+            let mut off = sleep::Off::default();
+            loop {
+                let alarm = off.alarm(&g, self.rtc.is_some(), self.battery.is_some());
+                self.set_alarm(alarm);
+                log!(
+                    "off: suspending ({state}){}",
+                    alarm.map_or(String::new(), |a| format!(", RTC alarm in {} min", a.as_secs() / 60))
+                );
+                let t0 = sys::boottime_us();
+                let r = std::fs::write(&path, state);
+                let slept = Duration::from_micros(sys::boottime_us().saturating_sub(t0));
+                self.set_alarm(None);
+                // EBUSY: a wake-up event during the suspend (On pressed again): awake.
+                let busy = match r {
+                    Ok(()) => false,
+                    Err(e) if e.raw_os_error() == Some(libc::EBUSY) => true,
+                    Err(e) => {
+                        log!("off: suspend refused ({}: {e})", path.display());
+                        if off.slept().is_zero() {
+                            return false;
+                        }
+                        break;
+                    }
+                };
+                // Whatever came before the sleep is old; what comes now is the waking key.
+                self.queue.clear();
+                self.wake_mute.start(self.now_ms());
+                let _ = self.pump(Some(0));
+                let mut wake = sleep::classify(slept, alarm, busy || self.wake_mute.pressed());
+                if wake == sleep::Wake::Alarm {
+                    // The power key's event comes after its debounce: wait a little for it.
+                    let _ = self.pump(Some(300));
+                    if self.wake_mute.pressed() {
+                        wake = sleep::Wake::User;
+                    }
+                }
+                let battery = match wake {
+                    sleep::Wake::Alarm => self.battery.as_ref().and_then(|b| b.read()),
+                    sleep::Wake::User => None,
+                };
+                match off.woke(&g, slept, wake, battery) {
+                    sleep::Next::Wake => break,
+                    sleep::Next::Sleep => log!(
+                        "off: battery check after {} min asleep ({}): asleep again",
+                        off.slept().as_secs() / 60,
+                        battery.map_or("no reading".into(), |b| format!("{}%", b.percent))
+                    ),
+                    sleep::Next::PowerOff(why) => {
+                        match why {
+                            sleep::Why::Long(t) => log!("off: asleep {} h: powering off", t.as_secs() / 3600),
+                            sleep::Why::LowBattery(p) => log!("off: battery at {p}%: powering off"),
+                        }
+                        // Returns only if the power was not cut: asleep again (the next check
+                        // tries again).
+                        self.power_off();
+                    }
+                }
+                self.queue.clear();
+            }
+            log!("off: awake after {} s asleep", off.slept().as_secs());
+            self.queue.clear();
+            self.battery_cache.set(None);
+            self.idle.input(Instant::now());
+            // The display was off: write the next frame whole.
+            self.display.invalidate();
+            true
         }
 
         /// Let the Shell app run a real login shell (`$SHELL -l`, else `/bin/sh -l`) on a
@@ -396,47 +687,57 @@ mod device {
             self.shell = Some(cfg);
         }
 
-        fn rescan(&mut self) {
-            self.inputs = scan(&self.cfg.input, self.cfg.touch);
-            self.last_scan = Instant::now();
-            if self.inputs.is_empty() {
-                log!("no keyboard or touchscreen in {} (retrying)", self.cfg.input.display());
-            }
-            for i in &self.inputs {
-                log!("input {}", i.describe());
+        /// Open the input devices and start the thread that reads them.
+        fn start_input(&mut self) {
+            let (dir, cal) = (self.cfg.input.clone(), self.cfg.touch);
+            let scan_logged = move || {
+                let inputs = scan(&dir, cal);
+                if inputs.is_empty() {
+                    log!("no keyboard or touchscreen in {} (retrying)", dir.display());
+                }
+                for i in &inputs {
+                    log!("input {}", i.describe());
+                }
+                inputs
+            };
+            let first = scan_logged.clone();
+            match Reader::spawn(first(), scan_logged) {
+                Ok(r) => self.input = Some(r),
+                Err(e) => log!("input: cannot start the reader: {e}"),
             }
         }
 
         /// Wait up to `wait` ms for input and queue what came. `Err(Interrupted)` on a signal.
         fn pump(&mut self, wait: Option<u32>) -> io::Result<()> {
-            if self.inputs.is_empty() && self.last_scan.elapsed() >= RESCAN {
-                self.rescan();
-            }
-            let wait = if self.inputs.is_empty() { min_wait(wait, Some(RESCAN.as_millis() as u32)) } else { wait };
-            let fds: Vec<_> = self.inputs.iter().map(|i| i.file.as_raw_fd()).collect();
-            let ready = sys::poll(&fds, wait)?;
-            let mut out = Vec::new();
-            let mut gone = Vec::new();
-            let mut oldest: Option<u64> = None;
-            for i in ready {
-                match self.inputs[i].read_events(&mut out) {
-                    Ok(t) => oldest = min_wait_u64(oldest, t),
-                    Err(e) => {
-                        log!("input {} gone: {e}", self.inputs[i].path.display());
-                        gone.push(i);
-                    }
+            let Some(r) = &self.input else {
+                std::thread::sleep(Duration::from_millis(wait.unwrap_or(1000).min(1000) as u64));
+                return Ok(());
+            };
+            let fd = r.fd();
+            sys::poll(&[fd], wait)?;
+            let mut got = VecDeque::new();
+            let Taken { events, stamp } = r.take(&mut got);
+            if self.tracing() {
+                if let Some((kernel, read)) = stamp {
+                    self.trace.read(kernel, read, events);
                 }
             }
-            if self.tracing() {
-                self.trace.read(oldest, sys::monotonic_us(), out.len());
-            }
-            for i in gone.into_iter().rev() {
-                self.inputs.remove(i);
-            }
-            if !out.is_empty() {
+            if events > 0 {
                 self.input_seen();
             }
-            self.queue.extend(out);
+            let now = self.now_ms();
+            for e in got {
+                if !self.wake_mute.keep(&e, now) {
+                    continue;
+                }
+                if self.mute_touch {
+                    if let Event::Touch { phase, .. } = e {
+                        self.mute_touch = phase != TouchPhase::Up;
+                        continue;
+                    }
+                }
+                self.queue.push_back(e);
+            }
             Ok(())
         }
 
@@ -452,11 +753,26 @@ mod device {
             }
         }
 
-        fn check_idle(&mut self) {
-            if !self.idle.due(Instant::now()) {
-                return;
+        /// The idle timer: Off (a suspend, as Shift+On) when due, or without a suspend the idle
+        /// command (a power-off). `true`: it slept, and has woken up (the screen is on).
+        fn check_idle(&mut self) -> bool {
+            let inhibit = self.cfg.idle_inhibit.as_deref();
+            match self.idle.check(Instant::now(), || inhibit.is_some_and(|p| p.exists())) {
+                IdleCheck::Wait => return false,
+                IdleCheck::Held => {
+                    log!("idle: Off held ({} exists)", inhibit.map(|p| p.display().to_string()).unwrap_or_default());
+                    return false;
+                }
+                IdleCheck::Fire => {}
             }
-            self.idle.fire();
+            if self.cfg.off.state().is_some() {
+                log!("idle: Off (suspend)");
+                if self.sleep() {
+                    self.idle_blanked = false;
+                    self.write_backlight(self.level);
+                    return true;
+                }
+            }
             log!("idle: running {:?}", self.cfg.idle_cmd);
             self.write_backlight(0);
             self.idle_blanked = true;
@@ -470,6 +786,7 @@ mod device {
                 Ok(s) => log!("idle command failed: {s}"),
                 Err(e) => log!("idle command failed: {e}"),
             }
+            false
         }
 
         fn write_backlight(&self, level: u8) {
@@ -519,21 +836,26 @@ mod device {
             }
         }
 
-        /// Off without suspend: wait for a key press or a touch, then drop what was queued.
+        /// Off without suspend: wait for a key press or a touch, then drop what was queued. The
+        /// key or touch that wakes the screen does nothing else (by design: in the dark, a key
+        /// is pressed to see the screen, not to type); a waking touch is muted up to its lift,
+        /// or its Up would tap whatever is under the finger (a soft key, RAD/DEG).
         fn blank_until_input(&mut self) {
             self.queue.clear();
             loop {
                 if sys::terminated() {
                     return;
                 }
-                self.check_idle();
+                if self.check_idle() {
+                    self.queue.clear();
+                    return; // woken from the idle Off
+                }
                 let wait = self.idle.remaining_ms(Instant::now());
                 let _ = self.pump(wait);
-                let woke = self.queue.iter().any(|e| {
-                    matches!(e, Event::Key { pressed: true, .. } | Event::Touch { phase: TouchPhase::Down, .. })
-                });
+                let woke = wake_up(&self.queue);
                 self.queue.clear();
-                if woke {
+                if let Some(mute_touch) = woke {
+                    self.mute_touch = mute_touch;
                     return;
                 }
             }
@@ -568,7 +890,13 @@ mod device {
             self.write_backlight(level);
         }
 
+        fn boot_source(&self) -> BootSource {
+            self.cfg.boot
+        }
+
         fn power_off(&mut self) -> bool {
+            // A pending RTC alarm would turn the calculator back on.
+            self.set_alarm(None);
             sync_files();
             self.write_backlight(0);
             log!("off: files synced; running {:?}", self.cfg.poweroff_cmd);
@@ -589,25 +917,16 @@ mod device {
         }
 
         fn suspend(&mut self) {
-            if self.cfg.off == OffMode::Mem {
-                let state = self.cfg.sys.join("power/state");
-                match std::fs::write(&state, "mem") {
-                    Ok(()) => {
-                        // Resumed. Drop the key that woke us and anything else pending.
-                        let _ = self.pump(Some(0));
-                        self.queue.clear();
-                        self.idle.input(Instant::now());
-                        // The display was off: write the next frame whole.
-                        self.display.invalidate();
-                        return;
-                    }
-                    Err(e) if !self.warned_suspend => {
-                        self.warned_suspend = true;
-                        log!("suspend refused ({}: {e}); blanking instead", state.display());
-                    }
-                    Err(_) => {}
-                }
+            if self.sleep() {
+                return;
             }
+            if self.cfg.off.state().is_some() {
+                log!("off: no suspend: the screen off instead (a key wakes it)");
+            }
+            self.screen_off();
+        }
+
+        fn screen_off(&mut self) {
             self.blank_until_input();
             self.idle.input(Instant::now());
             self.display.invalidate();
@@ -655,11 +974,42 @@ mod tests {
         assert_eq!(c.fb, PathBuf::from("/dev/fb0"));
         assert_eq!(c.input, PathBuf::from("/dev/input"));
         assert_eq!(c.tty, Some(PathBuf::from("/dev/tty0")));
-        assert_eq!(c.off, OffMode::Blank, "suspend is opt-in until proven on the G2");
+        assert_eq!(c.off, OffMode::Blank, "suspend is opt-in: the G2's image sets PRISME_OFF=mem");
+        assert_eq!(c.guard, sleep::Guard::default());
+        assert_eq!(c.guard.max, Some(Duration::from_secs(72 * 3600)));
+        assert_eq!(c.guard.check, Duration::from_secs(3600));
+        assert_eq!(c.guard.low_battery, 5);
+        assert!(!c.wake_keys, "the On key alone wakes an Off, as on HP OS");
         assert_eq!(c.idle_off, Some(Duration::from_secs(15 * 60)));
         assert_eq!(c.idle_cmd, "pr1sme-poweroff", "the image's power-off: the kernel's, or the screen off");
         assert_eq!(c.poweroff_cmd, "pr1sme-poweroff");
+        assert_eq!(c.idle_inhibit, Some(PathBuf::from("/run/pr1sme-idle-inhibit")));
         assert!(!c.battery.off);
+        assert_eq!(c.boot, prisme_hal::BootSource::Unknown, "no U-Boot said where it booted from");
+    }
+
+    #[test]
+    fn boot_source_from_the_kernel_command_line() {
+        use prisme_hal::BootSource;
+        // U-Boot's bootargs (tools/image/external/board/g2/uboot): the RAM boot, then pr1sme_nand.
+        let ram = "console=ttymxc0,115200 console=ttyGS0,115200 PRISME_BOARD=g2";
+        let nand = "console=ttymxc0,115200 console=ttyGS0,115200 PRISME_BOARD=g2 PRISME_BOOT=nand";
+        let from = |line: &str| {
+            let line = line.to_string();
+            Config::from_vars(move |k| cmdline_var(&line, k)).boot
+        };
+        assert_eq!(from(ram), BootSource::Ram);
+        assert_eq!(from(nand), BootSource::Nand);
+        assert_eq!(from("console=ttyAMA0 root=/dev/vda"), BootSource::Unknown, "QEMU: no PRISME_BOARD");
+        assert_eq!(boot_source(Some("nand"), None), BootSource::Nand);
+        assert_eq!(boot_source(Some("usb"), Some("g2")), BootSource::Unknown, "a value it does not know");
+        assert_eq!(cmdline_var("A=1 PRISME_BOOTX=2 PRISME_BOOT=nand", "PRISME_BOOT").as_deref(), Some("nand"));
+        assert_eq!(
+            cmdline_var("PRISME_BOOT=ram PRISME_BOOT=nand", "PRISME_BOOT").as_deref(),
+            Some("nand"),
+            "last wins"
+        );
+        assert_eq!(cmdline_var("PRISME_BOOT", "PRISME_BOOT"), None);
     }
 
     #[test]
@@ -689,6 +1039,83 @@ mod tests {
         assert_eq!(c.poweroff_cmd, "echo off");
         let half = Config::from_vars(|k| (k == "PRISME_IDLE_OFF").then(|| "0.5".into()));
         assert_eq!(half.idle_off, Some(Duration::from_secs(30)));
+        assert_eq!(c.idle_inhibit, Some(PathBuf::from(IDLE_INHIBIT)));
+        for v in ["none", ""] {
+            let c = Config::from_vars(|k| (k == "PRISME_IDLE_INHIBIT").then(|| v.into()));
+            assert_eq!(c.idle_inhibit, None, "{v:?}");
+        }
+        let c = Config::from_vars(|k| (k == "PRISME_IDLE_INHIBIT").then(|| "/tmp/hold".into()));
+        assert_eq!(c.idle_inhibit, Some(PathBuf::from("/tmp/hold")));
+    }
+
+    #[test]
+    fn off_settings_from_variables() {
+        let one = |k: &'static str, v: &'static str| Config::from_vars(move |n| (n == k).then(|| v.into()));
+        for (v, mode) in [
+            ("mem", OffMode::Mem),
+            ("standby", OffMode::Standby),
+            ("freeze", OffMode::Freeze),
+            ("blank", OffMode::Blank),
+            ("junk", OffMode::Blank),
+        ] {
+            assert_eq!(one("PRISME_OFF", v).off, mode, "{v}");
+        }
+        assert_eq!(OffMode::Mem.state(), Some("mem"));
+        assert_eq!(OffMode::Standby.state(), Some("standby"));
+        assert_eq!(OffMode::Freeze.state(), Some("freeze"));
+        assert_eq!(OffMode::Blank.state(), None);
+        assert_eq!(one("PRISME_OFF_MAX", "0").guard.max, None, "never");
+        assert_eq!(one("PRISME_OFF_MAX", "inf").guard.max, None);
+        assert_eq!(one("PRISME_OFF_MAX", "0.5").guard.max, Some(Duration::from_secs(1800)));
+        assert_eq!(one("PRISME_OFF_CHECK", "15").guard.check, Duration::from_secs(900));
+        assert_eq!(one("PRISME_OFF_CHECK", "0").guard.check, Duration::from_secs(3600), "0: the default");
+        assert_eq!(one("PRISME_OFF_CHECK", "0.1").guard.check, sleep::MIN_ALARM, "at least a minute");
+        assert_eq!(one("PRISME_LOW_BATTERY", "0").guard.low_battery, 0);
+        assert_eq!(one("PRISME_LOW_BATTERY", "250").guard.low_battery, 100);
+        assert_eq!(one("PRISME_LOW_BATTERY", "NaN").guard.low_battery, 5);
+        assert!(one("PRISME_WAKE", "keys").wake_keys);
+        assert!(!one("PRISME_WAKE", "on").wake_keys);
+    }
+
+    /// 0 and anything that is not a positive, finite time: no idle power-off, and no panic
+    /// (`Duration::from_secs_f32` panics on infinity); unparsable: the default.
+    #[test]
+    fn idle_minutes_that_mean_never() {
+        let idle = |v: &str| Config::from_vars(|k| (k == "PRISME_IDLE_OFF").then(|| v.into())).idle_off;
+        for v in ["0", " 0 ", "0.0", "-5", "NaN", "inf", "-inf", "1e40"] {
+            assert_eq!(idle(v), None, "{v:?}");
+        }
+        assert_eq!(idle("junk"), Some(Duration::from_secs(15 * 60)));
+        assert_eq!(idle("1"), Some(Duration::from_secs(60)));
+    }
+
+    /// A NAND kit's long job: the inhibit holds the power-off for as long as it exists, and the
+    /// file is looked at only when the timer is due; once it goes, a full period, then off.
+    #[test]
+    fn idle_inhibit_holds_the_power_off() {
+        let s = Duration::from_secs;
+        let t0 = Instant::now();
+        let mut idle = Idle::new(Some(s(60)), t0);
+        let asked = std::cell::Cell::new(0);
+        let held = || {
+            asked.set(asked.get() + 1);
+            true
+        };
+        assert_eq!(idle.check(t0 + s(59), held), IdleCheck::Wait);
+        assert_eq!(asked.get(), 0, "not due: the file is not looked at");
+        for k in 1..=100 {
+            // An hour and a half of writing, checked every minute: never off.
+            assert_eq!(idle.check(t0 + s(60 * k), held), IdleCheck::Held, "minute {k}");
+        }
+        assert_eq!(asked.get(), 100);
+        assert_eq!(idle.remaining_ms(t0 + s(6000)), Some(60_000), "held: a new period");
+        // The job is over (file gone): off after a full idle period, once.
+        assert_eq!(idle.check(t0 + s(6059), || false), IdleCheck::Wait);
+        assert_eq!(idle.check(t0 + s(6060), || false), IdleCheck::Fire);
+        assert_eq!(idle.check(t0 + s(6200), || false), IdleCheck::Wait, "once per period");
+        // No limit: never, whatever the inhibit.
+        let mut never = Idle::new(None, t0);
+        assert_eq!(never.check(t0 + s(1 << 20), || false), IdleCheck::Wait);
     }
 
     #[test]
@@ -733,6 +1160,20 @@ mod tests {
         assert!(Config::from_vars(|k| (k == "PRISME_TRACE").then(|| "1".into())).trace);
         assert!(!Config::from_vars(|k| (k == "PRISME_TRACE").then(|| "0".into())).trace);
         assert!(!Config::default().trace);
+    }
+
+    /// Leaked input: a tap that woke the blanked screen ended with an Up after the wake, which
+    /// pressed the soft key (or toggled RAD/DEG) under the finger.
+    #[test]
+    fn a_waking_touch_is_muted_to_its_lift() {
+        use prisme_hal::{Event, Key, TouchPhase};
+        let t = |phase| Event::Touch { x: 300, y: 230, phase };
+        assert_eq!(wake_up(&[t(TouchPhase::Down)]), Some(true), "its Up is still to come: muted");
+        assert_eq!(wake_up(&[t(TouchPhase::Down), t(TouchPhase::Up)]), Some(false), "already lifted");
+        assert_eq!(wake_up(&[Event::Key { key: Key::D1, pressed: true }]), Some(false));
+        assert_eq!(wake_up(&[Event::Char('a')]), Some(false), "a PC keyboard's character");
+        assert_eq!(wake_up(&[Event::Key { key: Key::On, pressed: false }]), None, "On's own release");
+        assert_eq!(wake_up(&[]), None);
     }
 
     #[test]

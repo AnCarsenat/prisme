@@ -197,6 +197,17 @@ CONFIG_RTC_DRV_SNVS=y
 CONFIG_GPIOLIB=y
 CONFIG_GPIO_MXC=y
 
+# --- Off: suspend to RAM ------------------------------------------------------------------
+# Off (Shift+On) writes "mem" to /sys/power/state (pm-imx6.c: DDR in self-refresh from OCRAM
+# code, the ARM core powered down by the GPC, PMIC_STBY_REQ to the PF1550: no PMIC write).
+# OCRAM is the "mmio-sram" pool (SRAM); the wake sources are the SNVS power key (wakeup-source
+# in imx6ul.dtsi) and the SNVS RTC alarm (the battery checks). PM_DEBUG keeps
+# /sys/power/pm_test for the first tests on a unit (docs/HARDWARE.md, "Off").
+CONFIG_SUSPEND=y
+CONFIG_PM_SLEEP=y
+CONFIG_PM_DEBUG=y
+CONFIG_SRAM=y
+
 # --- Display (milestone 2) ----------------------------------------------------------------
 # LCDIF (DRM mxsfb, with board/g2/linux/patches/0001: 8-bit serial RGB) and the ILI9322 panel
 # (patches/0002: panel-hp-prime-g2, write-only, a fixed register list without the panel's OTP

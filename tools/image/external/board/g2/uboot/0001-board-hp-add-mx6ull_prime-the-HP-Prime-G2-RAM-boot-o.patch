@@ -9,6 +9,18 @@ the i.MX ROM serial downloader. DCD from zephray/uboot (GPL-2.0+, commit
 83c84d5e5b7a), pin data from zephray/linux-imx-pne (commit 371433a62906).
 Console on UART1 and USB CDC ACM; environment in RAM only; no NAND, MMC,
 SPI flash, fuse, DFU, fastboot, SDP or bmode commands.
+
+Pr1sme in the NAND: when the boot menu (platform/g2-loader) loaded U-Boot,
+Linux, the device tree and the initramfs from the NAND region into RAM, it
+leaves "P1NB" and its complement in SRC_GPR7/GPR8 (only read here);
+board_late_init then boots Linux at once (pr1sme_nand), without the USB
+console a RAM boot waits for. U-Boot still has no NAND driver.
+
+The panel's 3.3 V (PF1550 LDO1): board_late_init sets LDO1_VOLT to 3.3 V
+and LDO1_CTRL's enable if they read otherwise (read-modify-write, read
+back, only if the chip's device ID is the PF1550's 0x7c), the only PMIC
+write, approved by the owner on 2026-12-31: after a PMIC power cycle LDO1
+comes back at 1.8 V and, with HP OS gone, the panel stayed white.
 ---
  arch/arm/dts/Makefile                        |   1 +
  arch/arm/dts/imx6ull-hp-prime-g2-u-boot.dtsi |  11 ++
@@ -17,9 +29,9 @@ SPI flash, fuse, DFU, fastboot, SDP or bmode commands.
  board/hp/mx6ull_prime/Kconfig                |  15 +++
  board/hp/mx6ull_prime/Makefile               |   3 +
  board/hp/mx6ull_prime/imximage.cfg           | 103 +++++++++++++++++++
- board/hp/mx6ull_prime/mx6ull_prime.c         |  44 ++++++++
- board/hp/mx6ull_prime/mx6ull_prime.env       |  41 ++++++++
- configs/mx6ull_prime_defconfig               |  82 +++++++++++++++
+ board/hp/mx6ull_prime/mx6ull_prime.c         |  72 ++++++++++++
+ board/hp/mx6ull_prime/mx6ull_prime.env       |  46 ++++++++
+ configs/mx6ull_prime_defconfig               |  83 +++++++++++++++
  include/configs/mx6ull_prime.h               |  26 +++++
  11 files changed, 417 insertions(+)
  create mode 100644 arch/arm/dts/imx6ull-hp-prime-g2-u-boot.dtsi
@@ -320,7 +332,7 @@ new file mode 100644
 index 00000000..e5a996c9
 --- /dev/null
 +++ b/board/hp/mx6ull_prime/mx6ull_prime.c
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,163 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * HP Prime G2 calculator (i.MX6ULL, 256 MiB DDR3), RAM boot only.
@@ -330,9 +342,12 @@ index 00000000..e5a996c9
 + * https://github.com/zephray/uboot, commit 83c84d5e5b7a). Pin setup comes
 + * from the device tree; this file only sizes the DRAM and names the board.
 + *
-+ * Nothing here writes the NAND, the fuses or the PMIC (Pr1sme safety rules).
++ * Nothing here writes the NAND or the fuses (Pr1sme safety rules). Of the
++ * PMIC one bit only, by the owner's decision (2026-12-31): LDO1's enable
++ * (pr1sme_panel_power below).
 + */
 +
++#include <i2c.h>
 +#include <init.h>
 +#include <asm/arch/clock.h>
 +#include <asm/arch/imx-regs.h>
@@ -340,6 +355,8 @@ index 00000000..e5a996c9
 +#include <asm/global_data.h>
 +#include <asm/io.h>
 +#include <config.h>
++#include <env.h>
++#include <linux/delay.h>
 +#include <linux/sizes.h>
 +
 +DECLARE_GLOBAL_DATA_PTR;
@@ -365,12 +382,126 @@ index 00000000..e5a996c9
 +
 +	return 0;
 +}
++
++/*
++ * Pr1sme in the NAND (docs/pr1sme/install-design.md section 10): the boot
++ * menu (platform/g2-loader) loaded this U-Boot, the kernel, the device tree
++ * and the root filesystem from the NAND region into RAM at the addresses of
++ * the RAM boot, checked each (SHA-256), and left "P1NB" and its complement
++ * in SRC_GPR7 and SRC_GPR8 before jumping here. No computer is there to open
++ * the USB console: boot Linux from RAM at once (pr1sme_nand). The two
++ * registers are only read (the next reset goes through the loader, which
++ * clears them); a RAM boot never finds them so.
++ */
++#define PR1SME_SRC_GPR7		(SRC_BASE_ADDR + 0x38)
++#define PR1SME_SRC_GPR8		(SRC_BASE_ADDR + 0x3c)
++#define PR1SME_NAND_BOOT	0x424e3150
++
++/*
++ * The panel's 3.3 V: PF1550 LDO1, I2C1 (U-Boot bus 0) at 0x08. HP OS set it
++ * to 3.3 V; after the PMIC's own power cycle (a power-off) it comes back at
++ * its OTP default, 1.8 V on the owner's G2 (LDO1_VOLT 0x10, read 2026-12-31),
++ * and with HP's firmware gone nothing raised it: the panel stayed white
++ * (backlight on, the LCD under-powered) whatever Linux sent it. The only PMIC
++ * write Pr1sme makes, approved by the owner (2026-12-31): LDO1_VOLT (0x4c)
++ * bits 4..0 to 0x1f (3.3 V) if they read otherwise, and LDO1_CTRL (0x4d)
++ * bit 0 (enable) set if clear, the other bits kept (read-modify-write), each
++ * read back; only if the chip answers with the PF1550's device ID (0x7c).
++ * Registers and bits: Linux include/linux/mfd/pf1550.h and
++ * drivers/regulator/pf1550-regulator.c (vsel_mask 0x1f, enable_mask 0x1,
++ * pf1550_ldo13_volts[31] = 3300000). Nothing else of the PMIC is written: no
++ * charger, no other rail, no OTP. Idempotent: once LDO1 is on at 3.3 V
++ * nothing is written. Runs at every U-Boot start, RAM boot and NAND boot
++ * alike, before Linux sets the panel up. One console line says what it found.
++ */
++#define PF1550_I2C_BUS		0
++#define PF1550_ADDR		0x08
++#define PF1550_DEVICE_ID	0x00
++#define PF1550_ID		0x7c
++#define PF1550_LDO1_VOLT	0x4c
++#define PF1550_LDO1_CTRL	0x4d
++#define PF1550_LDO1_VSEL_MASK	0x1f
++#define PF1550_LDO1_VSEL_3V3	0x1f
++#define PF1550_LDO1_EN		0x01
++
++/*
++ * One field of an LDO1 register to `want`: 0 as found, 1 written and read
++ * back, < 0 failed. The value read first in *was.
++ */
++static int pr1sme_ldo1_set(struct udevice *dev, uint reg, u8 mask, u8 want,
++			   int *was)
++{
++	int v = dm_i2c_reg_read(dev, reg);
++
++	*was = v;
++	if (v < 0)
++		return v;
++	if ((v & mask) == want)
++		return 0;
++	if (dm_i2c_reg_write(dev, reg, (v & ~mask) | want))
++		return -EIO;
++	v = dm_i2c_reg_read(dev, reg);
++	if (v < 0 || (v & mask) != want)
++		return -EIO;
++	return 1;
++}
++
++static void pr1sme_panel_power(void)
++{
++	struct udevice *dev;
++	int id, volt, ctrl, vset, cset;
++
++	if (i2c_get_chip_for_busnum(PF1550_I2C_BUS, PF1550_ADDR, 1, &dev)) {
++		puts("PMIC: no PF1550 on I2C1: the panel's LDO1 left as it is\n");
++		return;
++	}
++	id = dm_i2c_reg_read(dev, PF1550_DEVICE_ID);
++	if (id != PF1550_ID) {
++		printf("PMIC: device ID 0x%02x, not the PF1550's 0x%02x: LDO1 left as it is\n",
++		       id, PF1550_ID);
++		return;
++	}
++	vset = pr1sme_ldo1_set(dev, PF1550_LDO1_VOLT, PF1550_LDO1_VSEL_MASK,
++			       PF1550_LDO1_VSEL_3V3, &volt);
++	if (vset < 0) {
++		printf("PMIC: LDO1 (panel) voltage not set to 3.3 V (LDO1_VOLT was 0x%02x): LDO1 left as it is\n",
++		       volt);
++		return;
++	}
++	cset = pr1sme_ldo1_set(dev, PF1550_LDO1_CTRL, PF1550_LDO1_EN,
++			       PF1550_LDO1_EN, &ctrl);
++	if (cset < 0)
++		printf("PMIC: LDO1 (panel) at 3.3 V but not turned on (LDO1_CTRL was 0x%02x)\n",
++		       ctrl);
++	else if (vset || cset)
++		printf("PMIC: LDO1 (panel) set to 3.3 V, on (LDO1_VOLT was 0x%02x, LDO1_CTRL 0x%02x)\n",
++		       volt, ctrl);
++	else
++		puts("PMIC: LDO1 (panel) already on at 3.3 V\n");
++	if (vset > 0 || cset > 0)
++		mdelay(10);
++}
++
++int board_late_init(void)
++{
++	pr1sme_panel_power();
++
++	if (readl(PR1SME_SRC_GPR7) == PR1SME_NAND_BOOT &&
++	    readl(PR1SME_SRC_GPR8) == (u32)~PR1SME_NAND_BOOT) {
++		env_set("pr1sme_from", "nand");
++		env_set("preboot", NULL);
++		env_set("bootdelay", "-2");
++		env_set("bootcmd", "run pr1sme_nand");
++	}
++
++	return 0;
++}
 diff --git a/board/hp/mx6ull_prime/mx6ull_prime.env b/board/hp/mx6ull_prime/mx6ull_prime.env
 new file mode 100644
 index 00000000..304b459f
 --- /dev/null
 +++ b/board/hp/mx6ull_prime/mx6ull_prime.env
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,46 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * HP Prime G2, Pr1sme RAM boot. The environment lives in RAM only
@@ -390,8 +521,8 @@ index 00000000..304b459f
 +pr1sme_console=setenv stdin serial,usbacm; setenv stdout serial,usbacm;
 +	setenv stderr serial,usbacm
 +pr1sme_banner=echo; echo "Pr1sme for the HP Prime G2: RAM boot.";
-+	echo "Nothing is written to the NAND, the fuses or the PMIC.";
-+	echo "Power off or press RESET to return to HP OS."; echo
++	echo "Nothing is written to the NAND or the fuses; of the PMIC only LDO1 (panel) to 3.3 V.";
++	echo "Power off or press RESET to leave: the NAND starts HP OS, or Pr1sme if installed."; echo
 +
 +/* Read-only diagnostics: hab_status, fuse shadows, boot mode, I2C, PMIC, keypad. */
 +pr1sme_diag=echo "== Pr1sme G2 diagnostics (read-only) =="; version;
@@ -412,12 +543,17 @@ index 00000000..304b459f
 +
 +/* Boot the kernel, device tree and initramfs that ramboot.uu put in RAM. */
 +pr1sme_linux=echo "== booting Linux from RAM"; bootz ${kernel_addr_r} ${ramdisk_addr_r} ${fdt_addr_r}
++
++/* Pr1sme from the NAND (board_late_init): no USB console to wait for. */
++pr1sme_nand=echo "== Pr1sme from the NAND: booting Linux from RAM";
++	setenv bootargs ${bootargs} PRISME_BOOT=nand; run pr1sme_linux;
++	echo "bootz failed: the USB console"; run pr1sme_console; run pr1sme_banner
 diff --git a/configs/mx6ull_prime_defconfig b/configs/mx6ull_prime_defconfig
 new file mode 100644
 index 00000000..6f83369a
 --- /dev/null
 +++ b/configs/mx6ull_prime_defconfig
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,83 @@
 +CONFIG_ARM=y
 +CONFIG_ARCH_MX6=y
 +CONFIG_TEXT_BASE=0x87800000
@@ -431,6 +567,7 @@ index 00000000..6f83369a
 +CONFIG_IMX_HAB=y
 +CONFIG_SUPPORT_RAW_INITRD=y
 +CONFIG_BOOTDELAY=5
++CONFIG_BOARD_LATE_INIT=y
 +CONFIG_USE_BOOTCOMMAND=y
 +CONFIG_BOOTCOMMAND="run pr1sme_diag; run pr1sme_linux"
 +CONFIG_USE_PREBOOT=y

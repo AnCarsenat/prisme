@@ -63,7 +63,7 @@ fn a_bad_expression_keeps_the_entry_open() {
 fn home_variables_and_angle_work_in_cells() {
     let mut h = app();
     h.sys.vars[0] = Some(4.0);
-    h.keys(&[Key::Alpha, Key::Vars, Key::Multiply, Key::D2, Key::Enter]);
+    h.keys(&[Key::Shift, Key::Alpha, Key::Vars, Key::Multiply, Key::D2, Key::Enter]);
     assert_eq!(h.app.column(0), [8.0]);
 }
 
@@ -184,6 +184,17 @@ fn save_and_load_csv() {
     h.tap_softkey(">Data");
     h.press(Key::D6);
     assert_eq!((h.app.column(0), h.app.column(2)), (&[1.5, 2.0][..], &[7.0][..]));
+}
+
+#[test]
+fn a_shared_list_loads_into_a_column() {
+    let fs = prisme_sdk::fs::shared();
+    let mut h = Harness::new(Stats::new(fs));
+    h.sys.lists[2] = vec![4.0, 5.0, 6.0];
+    // >Data: sort ×2, clear ×2, save, then L2 (no CSV file yet).
+    h.tap_softkey(">Data");
+    h.press(Key::D6);
+    assert_eq!(h.app.column(0), [4.0, 5.0, 6.0]);
 }
 
 #[test]

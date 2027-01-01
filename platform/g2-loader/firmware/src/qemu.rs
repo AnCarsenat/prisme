@@ -14,6 +14,9 @@
 //!   never returns), the chip's pages; then the boot menu's key script (phase 4b): a count, then one
 //!   word per key (column in bits 0..7, row in bits 8..15), each up for 3 scans then down for 3,
 //!   after the first matrix's `stays` scans; all keys up after the script;
+//! - the NAND region of Pr1sme (install-design §10, blocks 3840..4095): when mailbox word 40 is
+//!   `"REGN"`, region page `k` (chip page `3840·64 + k`) is at [`REGION_BASE`] + 2112·k for the
+//!   word 41 pages given (above the G2's 256 MiB: QEMU's board has 512 MiB), erased beyond;
 //! - progress lines on UART1.
 //!
 //! The SRC, the watchdog, the DCD and the copy are the real code (QEMU models the SRC and the
@@ -32,6 +35,8 @@ use prisme_g2_loader::page::RAW;
 pub static P1LD_QEMU_TEST: [u8; 16] = *b"P1LD-QEMU-TEST!!";
 
 pub const NAND_BASE: usize = 0x8800_0000;
+/// The region's pages in the test (above the G2's DRAM, so nothing loaded can overwrite them).
+pub const REGION_BASE: usize = 0x9000_0000;
 pub const MAILBOX: usize = 0x87F0_0000;
 const UART1: usize = 0x0202_0000;
 
@@ -114,6 +119,7 @@ fn keys_matrix() -> Matrix {
 
 pub struct RamNand {
     pages: u32,
+    region_pages: u32,
     flags: u32,
     fault: u32,
 }
@@ -137,11 +143,20 @@ impl Nand for RamNand {
         if self.fault != 0 {
             return false;
         }
-        if page >= self.pages || self.flags & 0x80 != 0 {
-            raw.fill(0xff);
-            return true;
-        }
-        let at = NAND_BASE + page as usize * RAW;
+        let region = prisme_g2_loader::osimage::REGION_FIRST * prisme_g2_loader::osimage::PPB;
+        let at = if page >= region && self.region_pages != 0 {
+            if page - region >= self.region_pages {
+                raw.fill(0xff);
+                return true;
+            }
+            REGION_BASE + (page - region) as usize * RAW
+        } else {
+            if page >= self.pages || self.flags & 0x80 != 0 {
+                raw.fill(0xff);
+                return true;
+            }
+            NAND_BASE + page as usize * RAW
+        };
         let x = if self.flags & 0x40 != 0 { 0x5a } else { 0 };
         for (i, b) in raw.iter_mut().enumerate() {
             // SAFETY: the test's NAND image in DRAM.
@@ -157,7 +172,13 @@ impl Nand for RamNand {
 
 pub fn nand() -> Result<RamNand, u32> {
     let ok = mb(0) == u32::from_le_bytes(*b"KEYS");
-    Ok(RamNand { pages: if ok { mb(5) } else { 0 }, flags: if ok { mb(4) } else { 0 }, fault: 0 })
+    let region = ok && mb(40) == u32::from_le_bytes(*b"REGN");
+    Ok(RamNand {
+        pages: if ok { mb(5) } else { 0 },
+        region_pages: if region { mb(41) } else { 0 },
+        flags: if ok { mb(4) } else { 0 },
+        fault: 0,
+    })
 }
 
 /// The "GPMI_STAT" of the stand-in: its last fault.

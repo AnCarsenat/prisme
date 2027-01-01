@@ -6,16 +6,19 @@
 //! The launcher hosts apps the HP Prime way: the **top bar** stays on every screen (tap RAD/DEG or
 //! EXACT/APPROX to switch them, tap the time or battery for the status panel), apps get a
 //! **soft-key menu** of six touch buttons at the bottom, and global keys work everywhere:
-//! **On** turns the screen off (a key wakes it), **Shift+On** turns the calculator off (as on HP
-//! OS, after a question: [`OFF_QUESTION`]), **Apps** or **Home** go back to the home screen,
+//! **On** turns the screen off (a key wakes it), **Shift+On** is Off, as on HP OS: at once, a
+//! suspend to RAM that keeps everything (apps, files, exam mode; the On key wakes it), **Apps**
+//! or **Home** go back to the home screen,
 //! **Shift+Home** opens the status panel (date, time, battery; angle, CAS mode, entry, theme).
 //!
 //! The soft keys are touch buttons, as on HP OS; **Shift+Menu** reaches them from the keyboard
 //! on every screen (an app, the Toolbox, a form, a full-screen plot, a running script): the
 //! labels get numbers, then **1–6** (or ←→ and Enter) presses one and Esc cancels.
 //!
-//! Keyboard-first: arrows move, **digits 1–9 then 0 open an app** (as menus number them), Enter opens the selected one,
-//! Alpha + letter jumps to the app starting with that letter.
+//! Keyboard-first: arrows move, Enter opens the selected one, and the cells are numbered as the
+//! Toolbox numbers its lines ([`prisme_ui::menu`]): **1–9, 0, then A–E**; the key with that
+//! label opens the app (A–E are the Vars, Toolbox, Template, x t θ n and a b/c keys, no Alpha
+//! needed). Alpha + letter selects the first app whose name starts with that letter.
 
 #![no_std]
 
@@ -29,11 +32,13 @@ use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Alignment, Baseline, TextStyleBuilder};
-use prisme_hal::{Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
+use prisme_hal::{BootSource, Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
 use prisme_ui::font::{BODY, LABEL};
+use prisme_ui::input::Alpha;
 use prisme_ui::panel::{Panel, PanelAction};
 use prisme_ui::procs::{Proc, SharedProcs, LAUNCHER_PID};
 use prisme_ui::system::ExamData;
+pub use prisme_ui::system::{off_question, OFF_QUESTION_NAND, OFF_QUESTION_RAM, OFF_QUESTION_UNKNOWN};
 
 pub mod exam_files;
 pub use exam_files::{EXAM_STORE, EXAM_STORES, EXAM_TRASH, HOME};
@@ -59,6 +64,7 @@ pub enum AppId {
     Matrix,
     Solve,
     Stats,
+    Sheet,
     /// A custom app installed in `/home/user/apps` ([`prisme_external`]): its folder's
     /// [`prisme_external::id_of`].
     Custom(u32),
@@ -71,7 +77,7 @@ struct AppInfo {
     icon: icons::Bitmap,
 }
 
-const APPS: [AppInfo; 13] = [
+const APPS: [AppInfo; 14] = [
     AppInfo { id: AppId::Cas, name: "CAS", about: "symbolic algebra", icon: icons::CAS },
     AppInfo { id: AppId::Calc, name: "Calc", about: "textbook, algebraic or RPN", icon: icons::CALC },
     AppInfo { id: AppId::Graph, name: "Graph", about: "functions and plots", icon: icons::GRAPH },
@@ -85,6 +91,7 @@ const APPS: [AppInfo; 13] = [
     AppInfo { id: AppId::Matrix, name: "Matrices", about: "matrices M0-M9, lists L0-L9", icon: icons::MATRIX },
     AppInfo { id: AppId::Solve, name: "Solve", about: "equations and linear systems", icon: icons::SOLVE },
     AppInfo { id: AppId::Stats, name: "Stats", about: "1Var and 2Var statistics", icon: icons::STATS },
+    AppInfo { id: AppId::Sheet, name: "Sheet", about: "spreadsheet and charts", icon: icons::SHEET },
 ];
 
 // Layout. The grid fills the width exactly: 5 × 64 = 320.
@@ -104,7 +111,8 @@ pub enum Action {
     Launch(AppId),
     /// Back to its first-use state: the host drops what the app kept (HP OS: Reset).
     Reset(AppId),
-    Suspend,
+    /// The On key: the screen off.
+    ScreenOff,
 }
 
 /// Order of the Application Library (HP OS: Sort).
@@ -141,8 +149,10 @@ impl Sort {
 pub struct Launcher {
     /// Position in [`Self::order`].
     selected: usize,
-    /// Alpha was pressed: the next key is a letter and jumps to the app starting with it.
+    /// Alpha was pressed: the next key is a letter and selects the app starting with it.
     alpha: bool,
+    /// The cell labels' keys, as the Toolbox picks its lines.
+    keys: prisme_ui::menu::MenuKeys,
     sort: Sort,
     /// Apps by last use, most recent first.
     recent: Vec<AppId>,
@@ -157,6 +167,7 @@ impl Default for Launcher {
         Self {
             selected: 0,
             alpha: false,
+            keys: Default::default(),
             sort: Sort::Fixed,
             recent: Vec::new(),
             asking_reset: false,
@@ -347,12 +358,11 @@ impl Launcher {
                 .find(|&j| j < n)
                 .unwrap_or(i),
             Key::Enter => return self.launch(i),
-            Key::On => return Action::Suspend,
+            Key::On => return Action::ScreenOff,
+            // 1-9, 0, then the letters A-E, as the Toolbox numbers its lines.
             k => {
-                return match k.digit() {
-                    // 1-9, then 0 for the tenth, as menus number their lines.
-                    Some(0) if n >= 10 => self.launch(9),
-                    Some(d) if (1..=n as u8).contains(&d) => self.launch(d as usize - 1),
+                return match self.keys.key(k) {
+                    prisme_ui::menu::MenuKey::Pick(p) if p < n => self.launch(p),
                     _ => Action::None,
                 };
             }
@@ -386,14 +396,9 @@ impl Launcher {
                     .into_styled(PrimitiveStyle::with_fill(t.sel))
                     .draw(fb);
             }
-            // Digits 1-9 then 0 open the first ten; the others have no digit.
-            if i < 10 {
-                prisme_ui::text(
-                    fb,
-                    &format!("{}", (i + 1) % 10),
-                    at + Point::new(5, 3),
-                    MonoTextStyle::new(LABEL, muted),
-                );
+            // The key that opens it: 1-9, 0, then A-E, as the Toolbox numbers its lines.
+            if let Some(c) = prisme_ui::menu::label(i) {
+                prisme_ui::text(fb, &format!("{c}"), at + Point::new(5, 3), MonoTextStyle::new(LABEL, muted));
             }
             let icon_at = at + Point::new((CELL - 12) / 2, 19);
             match APPS.get(j) {
@@ -420,22 +425,36 @@ impl Launcher {
             let _ = Line::new(Point::new(0, y), Point::new(WIDTH as i32 - 1, y)).into_styled(hair).draw(fb);
         }
 
-        // Bottom line: what the selection is, and how to open things.
+        // Bottom line: what the selection is, and the keys that open apps.
         let j = order[self.selected];
         let y = GRID_BOTTOM + 6;
-        let x = prisme_ui::text(fb, self.name_at(j), Point::new(6, y), MonoTextStyle::new(BODY, t.ink));
-        if !self.asking_reset {
-            let about = MonoTextStyle::new(LABEL, t.muted);
-            prisme_ui::text(fb, self.about_at(j), Point::new(x + 6, y), about);
-        }
         let hint = if self.asking_reset {
             format!("Reset {}? Its data is lost.", self.name_at(j))
         } else {
-            format!("{}, 1-9 0 open", self.sort.name())
+            let keys = match order.len().checked_sub(1).and_then(prisme_ui::menu::label) {
+                Some(c) if order.len() > 10 => format!("1-9 0 A-{c}"),
+                _ => "1-9 0".into(),
+            };
+            format!("{}, {keys}", self.sort.name())
         };
         let ink = if self.asking_reset { t.accent } else { t.muted };
         let st = MonoTextStyle::new(LABEL, ink);
-        prisme_ui::text(fb, &hint, Point::new(WIDTH as i32 - 6 - prisme_ui::text_width(&hint, st), y), st);
+        let hint_x = WIDTH as i32 - 6 - prisme_ui::text_width(&hint, st);
+        prisme_ui::text(fb, &hint, Point::new(hint_x, y), st);
+        let x = prisme_ui::text(fb, self.name_at(j), Point::new(6, y), MonoTextStyle::new(BODY, t.ink));
+        if !self.asking_reset {
+            // The description, cut short where the hint begins (a custom app's can be long).
+            let about = MonoTextStyle::new(LABEL, t.muted);
+            let room = hint_x - 8 - (x + 6);
+            let mut s = alloc::string::String::from(self.about_at(j));
+            if prisme_ui::text_width(&s, about) > room {
+                while !s.is_empty() && prisme_ui::text_width(&s, about) + prisme_ui::text_width("..", about) > room {
+                    s.pop();
+                }
+                s.push_str("..");
+            }
+            prisme_ui::text(fb, &s, Point::new(x + 6, y), about);
+        }
         softkeys::draw(fb, &t, &self.softkeys(), None);
     }
 }
@@ -531,6 +550,7 @@ pub fn open(id: AppId, fs: &prisme_fs::SharedFs, procs: &SharedProcs) -> Box<dyn
         AppId::Matrix => Box::new(prisme_matrix::Matrices::new()),
         AppId::Solve => Box::new(prisme_solve::Solve::new()),
         AppId::Stats => Box::new(prisme_stats::Stats::new(fs.clone())),
+        AppId::Sheet => Box::new(prisme_sheet::SheetApp::new(fs.clone())),
         // Opened by the host, which has the list of custom apps ([`Host::open`]).
         AppId::Custom(_) => Box::new(Placeholder(info(AppId::About), "custom apps open from the home screen")),
     }
@@ -559,6 +579,9 @@ pub struct Host {
     next_pid: u32,
     /// Exam mode as of the last event, to notice it starting and ending.
     was_exam: bool,
+    /// When the custom apps were last looked for ([`System::millis`]), while on the home
+    /// screen; `None`: look on the next event.
+    custom_at: Option<u64>,
     /// The Home variables from before an exam that hides them.
     hidden_vars: Option<[Option<f64>; 26]>,
     /// The matrices and lists from before an exam that hides them (with the Home variables).
@@ -572,17 +595,9 @@ pub struct Host {
     restart: Option<Ended>,
     /// The platform can start a real shell: the Shell app is then a terminal, outside exams.
     terminal: Option<prisme_hal::PtySpawn>,
-    /// Shift+On asked "Turn the calculator off?" and waits for the answer.
-    off_ask: bool,
     /// Custom app folders already logged as not valid (each is logged once).
     bad_apps: Vec<alloc::string::String>,
 }
-
-/// The question Shift+On asks before turning the calculator off. Pr1sme runs from RAM: a real
-/// power-off loses it and its files, and the next power-on starts HP OS from the calculator's
-/// own storage (docs/GUIDE.md).
-pub const OFF_QUESTION: &str = "Turn the calculator off? Pr1sme runs from RAM: it and its files are lost, \
-     and the next On starts HP OS.";
 
 /// The matrices M0..M9 and lists L0..L9 set aside by an exam.
 type HiddenData = ([prisme_ui::data::Matrix; prisme_ui::data::COUNT], [Vec<f64>; prisme_ui::data::COUNT]);
@@ -598,6 +613,9 @@ struct Kept {
 pub enum HostAction {
     None,
     Redraw,
+    /// The On key: the screen off until a key ([`Platform::screen_off`]).
+    ScreenOff,
+    /// Off (Shift+On): suspend to RAM, everything kept ([`Platform::suspend`]).
     Suspend,
     /// Close Pr1sme and start it again (the calculator stays on): the run loop returns
     /// [`Ended::RestartPr1sme`].
@@ -608,8 +626,8 @@ pub enum HostAction {
     /// Close Pr1sme and restart the chip into the boot ROM's USB loading mode: the run loop
     /// returns [`Ended::RestartToUsbLoading`].
     RestartToUsbLoading,
-    /// Turn the calculator off for real (Shift+On, confirmed): [`Platform::power_off`]; if the
-    /// machine is still on afterwards, the screen goes off instead, as for On.
+    /// Turn the calculator off for real (Settings > System > Power off, confirmed there):
+    /// [`Platform::power_off`]; if the machine is still on afterwards, Off (suspend) instead.
     PowerOff,
 }
 
@@ -654,13 +672,13 @@ impl Host {
             background: Vec::new(),
             next_pid: LAUNCHER_PID + 1,
             was_exam: false,
+            custom_at: None,
             hidden_vars: None,
             hidden_data: None,
             procs: prisme_ui::procs::shared(),
             log: Vec::new(),
             restart: None,
             terminal: None,
-            off_ask: false,
             bad_apps: Vec::new(),
         };
         if !h.sys.exam {
@@ -838,8 +856,19 @@ impl Host {
         // The custom apps: looked for on the home screen and whenever exam mode changes; none
         // during an exam (their files are hidden or erased with the home folder, and an app
         // still listed would be refused anyway).
-        if self.app.is_none() || was_exam != self.was_exam {
+        // On the home screen at most once a second (each look reads the apps folder and every
+        // manifest, and the home screen sees two per key: its tick and the key), at once when
+        // coming back to it.
+        let due = match (self.custom_at, self.sys.millis) {
+            (Some(at), Some(now)) => now.saturating_sub(at) >= CUSTOM_APPS_EVERY_MS,
+            _ => true,
+        };
+        if self.app.is_some() {
+            self.custom_at = None;
+        }
+        if (self.app.is_none() && due) || was_exam != self.was_exam {
             self.refresh_custom();
+            self.custom_at = self.sys.millis;
         }
         let kill = core::mem::take(&mut self.procs.borrow_mut().kill);
         self.background.retain(|k| !kill.contains(&k.pid));
@@ -909,44 +938,6 @@ impl Host {
     /// Name of the open app, `None` on the home screen.
     pub fn app_name(&self) -> Option<&str> {
         self.app.as_ref().map(|a| a.name())
-    }
-
-    /// Shift+On's question ([`OFF_QUESTION`]) is on screen.
-    pub fn off_asked(&self) -> bool {
-        self.off_ask
-    }
-
-    /// An event while Shift+On's question is on screen: Enter, the OK soft key or Shift+On
-    /// again turns the calculator off; Esc, On or the cancel soft key keeps it on; anything
-    /// else waits. Allowed during an exam, as on HP OS: the power-off ends Pr1sme and the exam
-    /// with it (nothing of it survives: Pr1sme and its files are in RAM).
-    fn off_event(&mut self, ev: Event) -> HostAction {
-        let yes = match ev {
-            Event::Key { key: Key::Enter, pressed: true } => true,
-            Event::Key { key: Key::On, pressed: true } if self.shift => true,
-            Event::Key { key: Key::Shift, pressed: true } => {
-                self.shift = !self.shift;
-                return HostAction::None;
-            }
-            Event::Key { key: Key::Esc | Key::On, pressed: true } => false,
-            Event::Touch { x, y, phase: TouchPhase::Up } => match softkeys::hit(x, y) {
-                Some(5) => true,
-                Some(4) => false,
-                _ => return HostAction::None,
-            },
-            _ => return HostAction::None,
-        };
-        self.off_ask = false;
-        self.shift = false;
-        if !yes {
-            return HostAction::Redraw;
-        }
-        self.log.push(if self.sys.exam {
-            "off: power-off requested during an exam (it ends with Pr1sme)".into()
-        } else {
-            "off: power-off requested".into()
-        });
-        HostAction::PowerOff
     }
 
     pub fn panel_open(&self) -> bool {
@@ -1141,30 +1132,6 @@ impl Host {
         if let Some(p) = &self.panel {
             p.draw(fb, &self.sys);
         }
-        if self.off_ask {
-            self.draw_off_question(fb);
-        }
-    }
-
-    /// Shift+On's question: a framed box over the screen, and the cancel and OK soft keys.
-    fn draw_off_question(&self, fb: &mut Framebuffer) {
-        let t = self.sys.theme;
-        let lines = prisme_ui::font::wrap(OFF_QUESTION, WIDTH as i32 - 36);
-        let row = prisme_ui::font::LROW;
-        let h = lines.len() as i32 * row + 2 * row + 12;
-        let y = (HEIGHT as i32 - prisme_ui::SOFT_H - h) / 2;
-        let r = Rectangle::new(Point::new(10, y), Size::new(WIDTH - 20, h as u32));
-        let _ = r.into_styled(PrimitiveStyle::with_fill(t.paper)).draw(fb);
-        let _ = r.into_styled(PrimitiveStyle::with_stroke(t.ink, 1)).draw(fb);
-        let title = MonoTextStyle::new(LABEL, t.accent);
-        prisme_ui::text(fb, "Off", Point::new(18, y + 6), title);
-        let st = MonoTextStyle::new(LABEL, t.ink);
-        for (k, l) in lines.iter().enumerate() {
-            prisme_ui::text(fb, l, Point::new(18, y + 6 + (k as i32 + 1) * row), st);
-        }
-        let hint = MonoTextStyle::new(LABEL, t.muted);
-        prisme_ui::text(fb, "Enter: off    Esc: cancel", Point::new(18, y + 6 + (lines.len() as i32 + 1) * row), hint);
-        softkeys::draw(fb, &t, &["", "", "", "", "cancel", "OK"], None);
     }
 
     fn app_action(&mut self, a: AppAction) -> HostAction {
@@ -1199,6 +1166,12 @@ impl Host {
                 self.log.push("restart to HP OS refused: exam mode is on".into());
                 HostAction::Redraw
             }
+            // Started from the NAND: HP's firmware was erased to install Pr1sme, there is no HP
+            // OS to restart into. Settings does not offer it then; this guards any other app.
+            AppAction::RestartToHpOs if self.sys.boot == BootSource::Nand => {
+                self.log.push("restart to HP OS refused: Pr1sme is installed in the NAND, HP OS is erased".into());
+                HostAction::Redraw
+            }
             AppAction::RestartToHpOs => {
                 self.restart = Some(Ended::RestartToHpOs);
                 self.log.push("restart to HP OS requested".into());
@@ -1214,10 +1187,23 @@ impl Host {
                 self.log.push("restart into USB loading mode requested".into());
                 HostAction::RestartToUsbLoading
             }
+            // Allowed during an exam, as on HP OS: the power-off ends Pr1sme and the exam with
+            // it (nothing of it survives: exam mode and the files are in RAM, whatever the boot).
+            AppAction::PowerOff => {
+                self.log.push(if self.sys.exam {
+                    "off: power-off requested during an exam (it ends with Pr1sme)".into()
+                } else {
+                    "off: power-off requested".into()
+                });
+                HostAction::PowerOff
+            }
         }
     }
 
     pub fn handle(&mut self, ev: Event) -> HostAction {
+        if let Event::Char(c) = ev {
+            return self.type_char(c);
+        }
         let armed = self.armed.is_some();
         // A pinch: the finger that came first ended without an Up (the device backend sends
         // none, so it taps nothing); a soft key it held is let go.
@@ -1235,10 +1221,29 @@ impl Host {
         a
     }
 
-    fn handle_event(&mut self, ev: Event) -> HostAction {
-        if self.off_ask {
-            return self.off_event(ev);
+    /// A PC keyboard's character: the G2 keys that type it from the current Shift and Alpha of
+    /// the text entry the keys go to, so an Alpha lock stays on (the app's state when an app
+    /// gets the keys, nothing pending otherwise).
+    fn type_char(&mut self, c: char) -> HostAction {
+        let to_app = self.toolbox.is_none() && self.panel.is_none() && self.armed.is_none();
+        let alpha = match &self.app {
+            Some(app) if to_app => app.alpha(),
+            _ => Alpha::Off,
+        };
+        let mut action = HostAction::None;
+        for key in prisme_ui::input::keys_for_char(c, alpha, self.shift) {
+            for pressed in [true, false] {
+                // The strongest wins: Redraw over None, anything else (Suspend...) over Redraw.
+                let a = self.handle(Event::Key { key, pressed });
+                if matches!(action, HostAction::None | HostAction::Redraw) && a != HostAction::None {
+                    action = a;
+                }
+            }
         }
+        action
+    }
+
+    fn handle_event(&mut self, ev: Event) -> HostAction {
         if let Some(a) = self.armed_event(ev) {
             return a;
         }
@@ -1263,7 +1268,7 @@ impl Host {
                         Some(current.unwrap_or_else(|| labels.iter().position(|s| !s.is_empty()).unwrap_or(0)));
                     return HostAction::Redraw;
                 }
-                // Shift+On: Off, as on HP OS, after a question (Pr1sme and its files are in RAM).
+                // Shift+On: Off, as on HP OS: at once, a suspend to RAM that keeps everything.
                 Key::On if self.shift => {
                     self.shift = false;
                     if self.toolbox.is_none() {
@@ -1273,8 +1278,12 @@ impl Host {
                     }
                     self.armed = None;
                     self.pressed_softkey = None;
-                    self.off_ask = true;
-                    return HostAction::Redraw;
+                    self.log.push(if self.sys.exam {
+                        "off: suspend (Shift+On) during an exam: it is still on after the wake".into()
+                    } else {
+                        "off: suspend (Shift+On)".into()
+                    });
+                    return HostAction::Suspend;
                 }
                 // On stops a running script, as on HP's Python; otherwise it turns the screen off.
                 Key::On => {
@@ -1282,7 +1291,7 @@ impl Host {
                         Some(app) if app.busy() => app.interrupt(&mut self.sys),
                         _ => false,
                     };
-                    return if stopped { HostAction::Redraw } else { HostAction::Suspend };
+                    return if stopped { HostAction::Redraw } else { HostAction::ScreenOff };
                 }
                 // As on HP OS: Shift+Home = settings, Home = the Home view (the calculator),
                 // CAS = the CAS, Apps = the Application Library, Shift+Esc = Clear.
@@ -1318,6 +1327,15 @@ impl Host {
                     self.leave();
                     self.shift = false;
                     return HostAction::Redraw;
+                }
+                // With Alpha on in the app's text entry, Shift picks the letters' case (as on
+                // NumWorks): no Shift combination starts.
+                Key::Shift
+                    if self.toolbox.is_none()
+                        && self.panel.is_none()
+                        && self.app.as_ref().is_some_and(|a| a.alpha() != Alpha::Off) =>
+                {
+                    self.shift = false
                 }
                 Key::Shift => self.shift = !self.shift,
                 _ => self.shift = false,
@@ -1420,7 +1438,7 @@ impl Host {
                     self.background.retain(|k| k.id != id);
                     HostAction::Redraw
                 }
-                Action::Suspend => HostAction::Suspend,
+                Action::ScreenOff => HostAction::ScreenOff,
             },
         }
     }
@@ -1445,7 +1463,7 @@ pub fn run_with_fs<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs
 
 /// [`run_with_fs`], giving `log` the host's log lines (exam mode and your files).
 pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs, log: &mut dyn FnMut(&str)) -> Ended {
-    let mut host = Host::with_fs(System { theme, ..System::default() }, fs);
+    let mut host = Host::with_fs(System { theme, boot: p.boot_source(), ..System::default() }, fs);
     host.set_terminal(p.terminal());
     let mut dirty = true;
     let mut shown_minute = None;
@@ -1498,6 +1516,13 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
             match action {
                 HostAction::None => {}
                 HostAction::Redraw => dirty = true,
+                HostAction::ScreenOff => {
+                    p.set_backlight(0);
+                    p.screen_off();
+                    p.set_backlight(host.sys.backlight());
+                    dirty = true;
+                    break;
+                }
                 HostAction::Suspend => {
                     p.set_backlight(0);
                     p.suspend();
@@ -1507,9 +1532,9 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
                 }
                 HostAction::PowerOff => {
                     p.set_backlight(0);
-                    // Returns only if the machine is still on: then the screen goes off, as for On.
+                    // Returns only if the machine is still on: then Off (a suspend), as Shift+On.
                     if !p.power_off() {
-                        log("off: the calculator is still on; screen off instead (a key wakes it)");
+                        log("off: the calculator is still on; Off (suspend) instead (On wakes it)");
                         p.suspend();
                     }
                     p.set_backlight(host.sys.backlight());
@@ -1536,6 +1561,9 @@ pub fn run_logged<P: Platform>(p: &mut P, theme: Theme, fs: prisme_fs::SharedFs,
     }
     Ended::Closed
 }
+
+/// How often the home screen looks for custom apps installed meanwhile (milliseconds).
+pub const CUSTOM_APPS_EVERY_MS: u64 = 1000;
 
 /// The most moves handled between two frames: the screen still follows a flood of input.
 pub const MAX_EVENTS_PER_FRAME: usize = 64;

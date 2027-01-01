@@ -6,7 +6,7 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::vec::Vec;
 
-use crate::{Battery, Clock, Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
+use crate::{Battery, BootSource, Clock, Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
 
 /// A [`Platform`] with no display: events come from a script, frames are kept in memory.
 #[derive(Debug, Default)]
@@ -16,8 +16,10 @@ pub struct Headless {
     script: VecDeque<Event>,
     /// Number of [`Platform::present`] calls.
     pub presents: usize,
-    /// Number of [`Platform::suspend`] calls.
+    /// Number of [`Platform::suspend`] calls (Off).
     pub suspends: usize,
+    /// Number of [`Platform::screen_off`] calls (the On key).
+    pub screen_offs: usize,
     /// Number of [`Platform::power_off`] calls (each returns `false`: the machine stays on).
     pub power_offs: usize,
     /// Last backlight level set.
@@ -28,6 +30,8 @@ pub struct Headless {
     pub clock: Option<Clock>,
     /// Steady time to report, in milliseconds (fixed unless a test moves it).
     pub millis: Option<u64>,
+    /// Boot source to report ([`Platform::boot_source`]; default: not known).
+    pub boot: BootSource,
 }
 
 impl Headless {
@@ -108,9 +112,17 @@ impl Platform for Headless {
         self.suspends += 1;
     }
 
+    fn screen_off(&mut self) {
+        self.screen_offs += 1;
+    }
+
     fn power_off(&mut self) -> bool {
         self.power_offs += 1;
         false
+    }
+
+    fn boot_source(&self) -> BootSource {
+        self.boot
     }
 
     fn battery(&self) -> Option<Battery> {

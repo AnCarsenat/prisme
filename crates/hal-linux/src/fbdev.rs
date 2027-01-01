@@ -194,7 +194,7 @@ impl Blitter {
             let (a, b) = match &self.shown {
                 Some(prev) => {
                     let old = &prev[y * WIDTH as usize..][..w];
-                    if old == row {
+                    if same(old, row) {
                         continue;
                     }
                     let a = row.iter().zip(old).position(|(n, o)| n != o).unwrap_or(0);
@@ -232,6 +232,18 @@ impl Blitter {
         }
         written
     }
+}
+
+/// Whether two rows of pixels are equal. Not `==`, which calls `memcmp`, and musl's (the
+/// device's libc) compares byte by byte: that made the unchanged rows of every frame cost
+/// about as much as converting the whole frame.
+fn same(a: &[u16], b: &[u16]) -> bool {
+    // Branch-free over the row (a row is 320 pixels: no early exit is worth its branches).
+    // Two pixels per step, as one 32-bit word.
+    let word = |c: &[u16]| c[0] as u32 | (c[1] as u32) << 16;
+    let (pa, pb) = (a.chunks_exact(2), b.chunks_exact(2));
+    let tail = pa.remainder() == pb.remainder();
+    a.len() == b.len() && tail && pa.zip(pb).fold(0u32, |d, (x, y)| d | (word(x) ^ word(y))) == 0
 }
 
 #[cfg(target_os = "linux")]
@@ -304,6 +316,19 @@ mod tests {
     fn var(bpp: u32, r: (u32, u32), g: (u32, u32), b: (u32, u32)) -> VarInfo {
         let bf = |(offset, length)| Bitfield { offset, length, msb_right: 0 };
         VarInfo { bits_per_pixel: bpp, red: bf(r), green: bf(g), blue: bf(b), ..VarInfo::default() }
+    }
+
+    #[test]
+    fn rows_compare_without_memcmp() {
+        let a: Vec<u16> = (0..320).collect();
+        let mut b = a.clone();
+        assert!(same(&a, &b));
+        for i in [0, 7, 8, 315, 319] {
+            b[i] ^= 1;
+            assert!(!same(&a, &b), "a change at {i}");
+            b[i] ^= 1;
+        }
+        assert!(same(&a[..13], &b[..13]) && !same(&a[..13], &b[..12]));
     }
 
     #[test]

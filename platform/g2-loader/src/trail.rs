@@ -62,6 +62,35 @@ pub const PAGE_TAG: u32 = 0xA000_0000;
 /// controller already set up (`MMDC_MDCTL` SDE_0: a warm reset after Linux, HP or a DCD).
 pub const ENTRY_TAG: u32 = 0xB000_0000;
 
+/// The boot menu's timing of a Pr1sme start (the white screen and the slow start of 2026-12-31):
+/// [`TIME_TAG`] | the kind in bits 27..24 ([`time`]) | the value in bits 23..0. Recorded just
+/// before the jump to U-Boot (or the USB loading mode after a failed load), read with
+/// `read-crumbs.sh --trail` (`crumbs.py` names them).
+pub const TIME_TAG: u32 = 0xC000_0000;
+
+/// The kinds of [`TIME_TAG`] events.
+pub mod time {
+    /// The ARM core's clock in MHz, as the CCM says (the ticks' rate is a 64th of it).
+    pub const ARM_MHZ: u32 = 0;
+    /// Pr1sme's load (every page read, decoded, copied, hashed), in milliseconds.
+    pub const LOAD_MS: u32 = 1;
+    /// Of which SHA-256, in milliseconds.
+    pub const HASH_MS: u32 = 2;
+    /// The menu's start to the jump, in milliseconds.
+    pub const MENU_MS: u32 = 3;
+}
+
+/// One timing event ([`TIME_TAG`]; the value saturates at 2^24 - 1).
+pub fn time_event(kind: u32, value: u32) -> u32 {
+    TIME_TAG | ((kind & 0xf) << 24) | value.min(0x00FF_FFFF)
+}
+
+/// Milliseconds of `ticks` of the cycle counter counting every 64th cycle of an `mhz` clock.
+pub fn ms_of(ticks: u32, mhz: u32) -> u32 {
+    let per_ms = (mhz.max(1) * 1000) / 64;
+    ticks / per_ms.max(1)
+}
+
 /// The entry event ([`ENTRY_TAG`]).
 pub fn entry_event(srsr: u32, gpr10: u32, mmdc_live: bool) -> u32 {
     ENTRY_TAG
@@ -164,5 +193,17 @@ mod tests {
         shown[0] = SHOWN;
         assert_eq!(summary(|k| shown[k as usize]), None);
         assert_eq!(summary(|_| 0), None);
+    }
+
+    #[test]
+    fn the_timing_events() {
+        assert_eq!(time_event(time::LOAD_MS, 2500), 0xC100_09C4);
+        assert_eq!(time_event(time::ARM_MHZ, 396), 0xC000_018C);
+        assert_eq!(time_event(time::HASH_MS, u32::MAX), 0xC2FF_FFFF);
+        // 396 MHz: 6187 ticks a millisecond.
+        assert_eq!(ms_of(6187 * 1500, 396), 1500);
+        assert_eq!(ms_of(1000, 1), 66);
+        // Not a page, an entry, a step, a register or DRAM.
+        const { assert!(TIME_TAG >> 28 == 0xC && TIME_TAG != PAGE_TAG && TIME_TAG != ENTRY_TAG) };
     }
 }

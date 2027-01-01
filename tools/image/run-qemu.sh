@@ -27,9 +27,12 @@
 # before the reset, and the image boots again (QEMU has no boot ROM to enter Serial Download
 # mode). Last, the console's reboot: --help, refused options, `reboot` (= -s) and `reboot -h`
 # both restart the machine, only the first through the override; then the same two typed in
-# the Shell app's real shell. Last, Off (Shift+On): it asks; Esc cancels; without the SNVS
-# power-off driver (unbound from the serial shell) pr1sme stays on with the screen off and a
-# key wakes it; with it, Enter powers the machine off (SNVS_LPCR DP_EN|TOP) and QEMU exits.
+# the Shell app's real shell. Then Off (Shift+On): a suspend to RAM at once, no question
+# (PRISME_OFF=mem; QEMU cannot wake a suspended i.MX6UL, so /sys/power/pm_test is "core": the
+# kernel suspends every driver, the display's too, and resumes by itself); pr1sme is the same
+# process after it and still answers keys. Last, Settings > System > Power off: it asks; Esc
+# cancels; without the SNVS power-off driver (unbound from the serial shell) pr1sme stays on and
+# suspends instead; with it, Enter powers the machine off (SNVS_LPCR DP_EN|TOP) and QEMU exits.
 # With the Doom bundle in the image (PRISME_APPS=doom), it also installs it, opens it, checks
 # it is confined, plays and quits it (see below). PRISME_SMOKE_TIMEOUT
 # (seconds, default 180) bounds each wait; PRISME_SCREENSHOT=file.png keeps a screenshot of the
@@ -41,10 +44,14 @@ for f in zImage imx6ul-14x14-evk.dtb rootfs.cpio.gz; do
     [ -f "$I/$f" ] || { echo "run-qemu: $I/$f missing; run tools/image/build.sh first" >&2; exit 1; }
 done
 
-# PRISME_IDLE_OFF=0: no idle power-off in the emulator (init passes it on to pr1sme).
+# PRISME_IDLE_OFF=0: no idle power-off in the emulator (init passes it on to pr1sme). The smoke
+# test's Off is a suspend (PRISME_OFF=mem; the kernel's pm_test resumes it, below); not in the
+# interactive runs: nothing wakes a suspended QEMU board, Off there turns the screen off.
+APPEND="console=ttymxc0,115200 quiet PRISME_IDLE_OFF=0"
+if [ "${1:-}" = --smoke ]; then APPEND="$APPEND PRISME_OFF=mem"; fi
 QEMU=(qemu-system-arm -M mcimx6ul-evk -m 256M
     -kernel "$I/zImage" -dtb "$I/imx6ul-14x14-evk.dtb" -initrd "$I/rootfs.cpio.gz"
-    -append "console=ttymxc0,115200 quiet PRISME_IDLE_OFF=0"
+    -append "$APPEND"
     -device usb-kbd,bus=usb-bus.1 -device usb-tablet,bus=usb-bus.0)
 
 case "${1:-}" in
@@ -374,51 +381,75 @@ wait_for "pr1sme: started" 9
 [ "$(grep -c "pr1sme-reboot-usb: restarting" "$LOG" || true)" = 3 ] || fail "reboot -h from the Shell app set the USB loading mode"
 echo "run-qemu: reboot and reboot -h work from the Shell app's real shell"
 
-# Off (Shift+On; the PC keyboard's Tab is Shift and Pause is On), first without a power-off
-# driver: the serial shell unbinds the SNVS power-off, pr1sme-poweroff finds none and exits 3,
-# and pr1sme stays (screen off, a key wakes it). Then with it: the kernel sets SNVS_LPCR
-# DP_EN|TOP, QEMU's SNVS model powers the machine off and QEMU exits.
+# Off (Shift+On; the PC keyboard's Tab is Shift and Pause is On): a suspend to RAM at once, no
+# question. QEMU cannot wake a suspended board: with pm_test "core" the kernel runs the whole
+# suspend (freezes the processes, suspends every device, the display's too, down to the
+# platform's last step) and resumes by itself. pr1sme must come back as the same process, with
+# the screen drawn and keys answered. ("quiet": the kernel's PM lines are read with dmesg.)
 send ""
 sleep 1
+send "echo core > /sys/power/pm_test && echo PMTEST-\$((40+2)) \$(pidof pr1sme | wc -w)"
+wait_for "^PMTEST-42"
+monitor "sendkey tab"
+monitor "sendkey pause"
+wait_for "pr1sme: off: suspend (Shift+On)"
+wait_for "pr1sme: off: suspending (mem)"
+wait_for "pr1sme: off: awake after"
+grep -q "pr1sme: off: suspend refused" "$LOG" && fail "the kernel refused the suspend"
+send "dmesg | grep -q 'PM: suspend exit' && echo RESUMED-\$((40+2))"
+wait_for "^RESUMED-42"
+sleep 2
+screen "$D/g.ppm" > /dev/null
+colours=$(screen "$D/g.ppm")
+[ "$colours" -ge 3 ] || fail "the screen shows $colours colour(s) after the wake"
+monitor "sendkey right"
+sleep 2
+screen "$D/h.ppm" > /dev/null
+cmp -s "$D/g.ppm.panel" "$D/h.ppm.panel" && fail "pr1sme does not answer keys after the wake"
+[ "$(grep -c "pr1sme: started" "$LOG" || true)" = 9 ] || fail "pr1sme restarted across the suspend"
+echo "run-qemu: Shift+On suspends at once (pm_test core) and pr1sme wakes as it was"
+
+# Power off: Settings > System > Power off (Shift+Home, 3, Up: the last row, Enter), then the
+# question (Enter: off, Esc: keep on). First without a power-off driver: the serial shell unbinds
+# the SNVS power-off, pr1sme-poweroff finds none and exits 3, and pr1sme stays on and suspends
+# instead (pm_test still "core": it resumes). Then with it: the kernel sets SNVS_LPCR
+# DP_EN|TOP, QEMU's SNVS model powers the machine off and QEMU exits.
 send "cd /sys/bus/platform/drivers/syscon-poweroff && ls | grep poweroff > /tmp/po && cat /tmp/po > unbind && ! ls | grep -q poweroff && echo UNBOUND-\$(cat /tmp/po | wc -l); cd /"
 wait_for "^UNBOUND-1"
 sleep 1
 screen "$D/e.ppm" > /dev/null
-monitor "sendkey tab"
-monitor "sendkey pause"
+for k in tab home 3 up ret; do monitor "sendkey $k"; done
 sleep 2
 screen "$D/f.ppm" > /dev/null
-cmp -s "$D/e.ppm.panel" "$D/f.ppm.panel" && fail "Shift+On did not ask before turning off"
-grep -q "pr1sme: off: power-off requested" "$LOG" && fail "Shift+On turned off without asking"
+cmp -s "$D/e.ppm.panel" "$D/f.ppm.panel" && fail "Settings > Power off did not ask"
+grep -q "pr1sme: off: power-off requested" "$LOG" && fail "Power off turned off without asking"
 monitor "sendkey esc"
 sleep 1
 grep -q "pr1sme: off: power-off requested" "$LOG" && fail "Esc did not cancel the power-off"
-monitor "sendkey tab"
-monitor "sendkey pause"
+monitor "sendkey ret"
 monitor "sendkey ret"
 wait_for "pr1sme: off: power-off requested"
 wait_for "pr1sme-poweroff: no power-off driver"
-wait_for "pr1sme: off: the calculator is still on; screen off instead"
-monitor "sendkey right"   # wakes the screen
+wait_for "pr1sme: off: the calculator is still on; Off (suspend) instead"
+wait_for "pr1sme: off: awake after" 2
 sleep 2
 [ "$(grep -c "pr1sme: started" "$LOG" || true)" = 9 ] || fail "pr1sme restarted after the failed power-off"
 send "pidof pr1sme > /dev/null && echo STILL-ON-\$((40+2))"
 wait_for "^STILL-ON-42"
-echo "run-qemu: Shift+On asks first; without a power-off driver pr1sme stays on (screen off, a key wakes it)"
+echo "run-qemu: Power off asks first; without a power-off driver pr1sme stays on and suspends instead"
 send "cat /tmp/po > /sys/bus/platform/drivers/syscon-poweroff/bind && echo BOUND-\$((40+2))"
 wait_for "^BOUND-42"
-monitor "sendkey tab"
-monitor "sendkey pause"
+monitor "sendkey ret"
 monitor "sendkey ret"
 wait_for "pr1sme-poweroff: files synced; powering off"
 start=$(date +%s)
 while kill -0 "$QPID" 2>/dev/null; do
-    [ $(( $(date +%s) - start )) -lt "$TIMEOUT" ] || fail "QEMU still running ${TIMEOUT}s after Shift+On, Enter"
+    [ $(( $(date +%s) - start )) -lt "$TIMEOUT" ] || fail "QEMU still running ${TIMEOUT}s after Power off, Enter"
     sleep 0.5
 done
 grep -a -q "reboot: Power down" "$LOG" || fail "QEMU exited without the kernel's power-off"
 grep -a -q "pr1sme-poweroff: still running" "$LOG" && fail "the power-off did not cut the power"
-echo "run-qemu: Shift+On, Enter: the SNVS power-off turned the machine off (QEMU exited)"
+echo "run-qemu: Power off, Enter: the SNVS power-off turned the machine off (QEMU exited)"
 grep -a -E "pr1sme: off:|pr1sme-poweroff:|reboot: Power down" "$LOG" | tr -d '\r' | sed 's/^/  /'
 
 echo "----- console (tail) -----"

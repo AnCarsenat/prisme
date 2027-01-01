@@ -192,7 +192,7 @@ impl Key {
     }
 
     /// The G2 keys to tap to type `c`, the way a user would on the calculator: a small letter
-    /// is Shift, Alpha, key; a capital is Alpha, key. Empty when no G2 key types it. Used by
+    /// is Alpha, key; a capital is Shift, Alpha, key (NumWorks' order). Empty when no G2 key types it. Used by
     /// backends whose keyboard produces characters (the simulator, a PC keyboard on the device).
     pub fn for_char(c: char) -> Vec<Key> {
         let one = |k| vec![k];
@@ -222,8 +222,8 @@ impl Key {
             '=' => vec![Key::Shift, Key::Dot],
             '<' => vec![Key::Shift, Key::D4],
             '>' => vec![Key::Shift, Key::D5],
-            c if c.is_ascii_lowercase() => vec![Key::Shift, Key::Alpha, Key::for_alpha(c).expect("letter")],
-            c if c.is_ascii_uppercase() => vec![Key::Alpha, Key::for_alpha(c).expect("letter")],
+            c if c.is_ascii_lowercase() => vec![Key::Alpha, Key::for_alpha(c).expect("letter")],
+            c if c.is_ascii_uppercase() => vec![Key::Shift, Key::Alpha, Key::for_alpha(c).expect("letter")],
             // Other Alpha legends: # : " _ ;
             c => match Key::for_alpha(c) {
                 Some(k) => vec![Key::Alpha, k],
@@ -262,8 +262,8 @@ mod tests {
         for c in '0'..='9' {
             assert_eq!(Key::for_char(c)[0].digit(), c.to_digit(10).map(|d| d as u8));
         }
-        assert_eq!(Key::for_char('a'), [Key::Shift, Key::Alpha, Key::Vars]);
-        assert_eq!(Key::for_char('A'), [Key::Alpha, Key::Vars]);
+        assert_eq!(Key::for_char('a'), [Key::Alpha, Key::Vars]);
+        assert_eq!(Key::for_char('A'), [Key::Shift, Key::Alpha, Key::Vars]);
         assert_eq!(Key::for_char('='), [Key::Shift, Key::Dot]);
         assert_eq!(Key::for_char(';'), [Key::Alpha, Key::Plus]);
         assert!(Key::for_char('é').is_empty());

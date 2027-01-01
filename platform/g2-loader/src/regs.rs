@@ -220,6 +220,9 @@ pub const ANALOG_PLL_VIDEO_NUM: u32 = 0x020C_80B0;
 pub const ANALOG_PLL_VIDEO_DENOM: u32 = 0x020C_80C0;
 pub const ANALOG_MISC2: u32 = 0x020C_8170;
 pub const ANALOG_MISC2_CLR: u32 = 0x020C_8178;
+/// MISC2's set alias: VIDEO_DIV put back as found when the menu hands the display over
+/// (`display::handover`).
+pub const ANALOG_MISC2_SET: u32 = 0x020C_8174;
 /// GPIO data and direction registers of banks 2, 3, 4 (backlight enable, panel reset, the
 /// panel's SPI lines); always read-modify-write of the one bit.
 pub const GPIO2_DR: u32 = 0x020A_0000;
@@ -232,6 +235,33 @@ pub const GPIO4_GDIR: u32 = 0x020A_8004;
 pub const PWM7_PWMCR: u32 = 0x020F_8000;
 pub const PWM7_PWMSAR: u32 = 0x020F_800C;
 pub const PWM7_PWMPR: u32 = 0x020F_8010;
+/// Read only, for the menu's timing (`trail::time`): the ARM PLL (PLL1), the CCM's clock switch
+/// (CCSR) and the ARM divider (CACRR).
+pub const ANALOG_PLL_ARM: u32 = 0x020C_8000;
+pub const CCM_CCSR: u32 = 0x020C_400C;
+pub const CCM_CACRR: u32 = 0x020C_4010;
+
+/// The ARM core's clock in MHz from those three registers (i.MX6ULL reference manual, CCM clock
+/// tree): PLL1 (24 MHz × DIV_SELECT / 2, or 24 MHz bypassed) when CCSR PLL1_SW_CLK_SEL is 0, else
+/// the step clock (CCSR STEP_SEL: 24 MHz, or the secondary clock: PLL2 528 MHz or its PFD2
+/// 396 MHz, SECONDARY_CLK_SEL), then /(ARM_PODF + 1).
+pub fn arm_mhz(pll_arm: u32, ccsr: u32, cacrr: u32) -> u32 {
+    let src = if ccsr & (1 << 2) == 0 {
+        if pll_arm & (1 << 16) != 0 {
+            24
+        } else {
+            12 * (pll_arm & 0x7f)
+        }
+    } else if ccsr & (1 << 8) == 0 {
+        24
+    } else if ccsr & (1 << 3) != 0 {
+        528
+    } else {
+        396
+    };
+    src / ((cacrr & 7) + 1)
+}
+
 /// The LCDIF.
 pub const LCDIF: u32 = 0x021C_8000;
 /// `SNVS_LPCR`: the only SNVS register the loader writes, for "Power off", OR-ed with
@@ -289,6 +319,12 @@ pub const MENU_WRITTEN: &[Reg] = &[
         width: 4,
         name: "CCM_ANALOG_MISC2_CLR",
         why: "VIDEO_DIV (bits 30..31) to /1, only if it is /2 or /4",
+    },
+    Reg {
+        addr: ANALOG_MISC2_SET,
+        width: 4,
+        name: "CCM_ANALOG_MISC2_SET",
+        why: "VIDEO_DIV (bits 30..31) back as found at the menu's start, at the hand-over",
     },
     Reg {
         addr: IOMUXC,
@@ -606,5 +642,17 @@ mod tests {
         for f in GPMI_FACTS[..5].iter() {
             assert!(block(*f).is_some(), "4 + RESET reads {f:#010x}: outside the NAND blocks");
         }
+    }
+
+    #[test]
+    fn the_arm_clock() {
+        // PLL1 at 792 MHz (DIV_SELECT 66), /2: 396 MHz (the ROM's); 66 /1: 792; bypassed: 24.
+        assert_eq!(arm_mhz(66 | (1 << 13), 0, 1), 396);
+        assert_eq!(arm_mhz(66 | (1 << 13), 0, 0), 792);
+        assert_eq!(arm_mhz(66 | (1 << 16), 0, 0), 24);
+        // The step clock: 24 MHz, PLL2's PFD2 (396), PLL2 (528).
+        assert_eq!(arm_mhz(0, 1 << 2, 0), 24);
+        assert_eq!(arm_mhz(0, (1 << 2) | (1 << 8), 0), 396);
+        assert_eq!(arm_mhz(0, (1 << 2) | (1 << 8) | (1 << 3), 1), 264);
     }
 }

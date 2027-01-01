@@ -78,6 +78,7 @@ fn answer(line: &str) -> String {
         )
         .into(),
         "echo PRISME-42" => "PRISME-42\r\n".into(),
+        "seq 40" => (1..=40).map(|i| format!("{i}\r\n")).collect(),
         "exit" => String::new(),
         "" => String::new(),
         other => format!("sh: {}: not found\r\n", other.split(' ').next().unwrap_or("")),
@@ -393,7 +394,8 @@ fn golden_session(theme: Theme, file: &str) {
         settle(&mut h);
     }
     type_text(&mut h, "micropytho");
-    h.handle(key(Key::Alpha)); // capitals for the next key: "A" shows at the bottom right
+    h.handle(key(Key::Shift)); // Shift, Alpha: a capital for the next key: "A" at the bottom right
+    h.handle(key(Key::Alpha));
     settle(&mut h);
     golden(&h, file);
 }
@@ -406,6 +408,32 @@ fn golden_real_shell_light() {
 #[test]
 fn golden_real_shell_dark() {
     golden_session(DARK, "realshell-dark.png");
+}
+
+/// Scrolled back after `seq 40`, by a drag and Shift+↑: the top bar says how far.
+#[test]
+fn golden_real_shell_scrolled_back() {
+    let (spawn, _) = scripted();
+    let mut h = host(LIGHT);
+    h.set_terminal(Some(spawn));
+    h.open(AppId::Shell);
+    for cmd in ["ls -l", "seq 40"] {
+        type_text(&mut h, cmd);
+        h.handle(key(Key::Enter));
+        settle(&mut h);
+    }
+    // A drag down by 15 rows of 11 px, then Shift+↑ and ↑ (two more), ← (a page: the top).
+    h.handle(Event::Touch { x: 150, y: 30, phase: prisme_hal::TouchPhase::Down });
+    for y in (40..=200).step_by(10) {
+        h.handle(Event::Touch { x: 150, y, phase: prisme_hal::TouchPhase::Move });
+    }
+    h.handle(Event::Touch { x: 150, y: 200, phase: prisme_hal::TouchPhase::Up });
+    press(&mut h, &[Key::Shift, Key::Up, Key::Up, Key::Left]);
+    golden(&h, "realshell-scrolled.png");
+    // A key goes back to the bottom: the live screen with the cursor.
+    let back = screen(&h);
+    h.handle(key(Key::Esc));
+    assert_ne!(screen(&h), back);
 }
 
 #[test]

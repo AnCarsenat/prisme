@@ -370,6 +370,212 @@ pub mod gpio {
     pub const SPI_MOSI: (u32, u32) = (GPIO4, 23);
 }
 
+/// The display handed back (install-design §10; the white screen of the first NAND boot,
+/// 2026-12-31): every way out of the menu (U-Boot for Pr1sme, the "HP once" and USB loading mode
+/// resets, a CPU exception) first puts what [`super`]'s `display_on` changed back as the menu found
+/// it, so the next system starts from the state the ROM leaves (as after a RAM boot over USB):
+///
+/// 1. the backlight off (its enable line low, PWM7 stopped);
+/// 2. the panel to standby with the kernel driver's own `g2_panel_disable` ([`panel::DISABLE`]),
+///    if the menu turned it on;
+/// 3. the LCDIF stopped (RUN cleared) and put in its soft reset (SFTRST, which gates its clock):
+///    its reset state, the one the ROM leaves;
+/// 4. the pixel clock's fields (CBCMR LCDIF1_PODF, CSCDR2 LCDIF1_PRE_CLK_SEL / PRED / CLK_SEL),
+///    MISC2 VIDEO_DIV, the video PLL and its fraction as [`save`] read them at the menu's start
+///    (Linux then picks its dividers from the reset values, as after a RAM boot: `pll5_video_div`
+///    54 MHz, not the menu's 216 MHz);
+/// 5. the pads (the LCD, the panel's bus and reset, the backlight's), the LCD_HSYNC input select,
+///    PWM7's period and sample, and the five GPIO lines' directions as found, the backlight's and
+///    the reset's levels too; the panel bus's levels stay at its idle (clock high, not selected,
+///    data low: only the bus's own functions drive GPIO4, `tools/g2/check`), harmless once the
+///    lines are inputs again.
+///
+/// Pure logic over [`Hw`]: the firmware maps [`W`] to its register list (`hw.rs`), the host tests
+/// run it against a simulated register file.
+pub mod handover {
+    use super::{backlight, clock, gpio, lcdif, panel, HSYNC_DAISY, PADS, PWM_PAD};
+
+    /// The registers the hand-over writes (a subset of the menu's `regs::MENU_WRITTEN`, plus MISC2's
+    /// set alias to put VIDEO_DIV back).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum W {
+        PllVideo,
+        PllVideoNum,
+        PllVideoDenom,
+        Misc2Set,
+        Misc2Clr,
+        Cscdr2,
+        Cbcmr,
+        /// Pad `i` of [`PADS`]: its mux, its pad control.
+        PadMux(usize),
+        PadCtl(usize),
+        PwmPadMux,
+        PwmPadCtl,
+        HsyncDaisy,
+        Gpio2Dr,
+        Gpio2Gdir,
+        Gpio3Dr,
+        Gpio3Gdir,
+        Gpio4Gdir,
+        Pwm7Cr,
+        Pwm7Sar,
+        Pwm7Pr,
+        /// An LCDIF register (offset).
+        Lcdif(u32),
+    }
+
+    impl W {
+        /// Its address.
+        pub fn addr(self) -> u32 {
+            use crate::regs;
+            match self {
+                W::PllVideo => regs::ANALOG_PLL_VIDEO,
+                W::PllVideoNum => regs::ANALOG_PLL_VIDEO_NUM,
+                W::PllVideoDenom => regs::ANALOG_PLL_VIDEO_DENOM,
+                W::Misc2Set => regs::ANALOG_MISC2_SET,
+                W::Misc2Clr => regs::ANALOG_MISC2_CLR,
+                W::Cscdr2 => regs::CCM_CSCDR2,
+                W::Cbcmr => regs::CCM_CBCMR,
+                W::PadMux(i) => regs::IOMUXC + PADS[i].0,
+                W::PadCtl(i) => regs::IOMUXC + PADS[i].1,
+                W::PwmPadMux => regs::IOMUXC + PWM_PAD.0,
+                W::PwmPadCtl => regs::IOMUXC + PWM_PAD.1,
+                W::HsyncDaisy => regs::IOMUXC + HSYNC_DAISY,
+                W::Gpio2Dr => regs::GPIO2_DR,
+                W::Gpio2Gdir => regs::GPIO2_GDIR,
+                W::Gpio3Dr => regs::GPIO3_DR,
+                W::Gpio3Gdir => regs::GPIO3_GDIR,
+                W::Gpio4Gdir => regs::GPIO4_GDIR,
+                W::Pwm7Cr => regs::PWM7_PWMCR,
+                W::Pwm7Sar => regs::PWM7_PWMSAR,
+                W::Pwm7Pr => regs::PWM7_PWMPR,
+                W::Lcdif(off) => lcdif::BASE + (off & 0x3fc),
+            }
+        }
+    }
+
+    /// The hardware, as the firmware gives it.
+    pub trait Hw {
+        fn rd(&mut self, addr: u32) -> u32;
+        fn wr(&mut self, w: W, v: u32);
+        /// Plays a panel sequence (only allow-listed registers: `panel::write`).
+        fn panel(&mut self, seq: &[panel::Step]);
+    }
+
+    /// The GPIO lines the display uses: (data register if its levels are put back, direction
+    /// register, the bank's address, the bits).
+    const LINES: [(Option<W>, W, u32, u32); 3] = [
+        (Some(W::Gpio2Dr), W::Gpio2Gdir, gpio::GPIO2, 1 << gpio::BACKLIGHT_EN.1),
+        (Some(W::Gpio3Dr), W::Gpio3Gdir, gpio::GPIO3, 1 << gpio::PANEL_RESET.1),
+        (None, W::Gpio4Gdir, gpio::GPIO4, (1 << gpio::SPI_SCK.1) | (1 << gpio::SPI_CS.1) | (1 << gpio::SPI_MOSI.1)),
+    ];
+
+    /// Polls of the LCDIF's CTRL before a wait gives up.
+    pub const TIMEOUT: u32 = 200_000;
+
+    /// Everything the display's start changes, as found (read only).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Saved {
+        pub pll: u32,
+        pub num: u32,
+        pub denom: u32,
+        /// MISC2's VIDEO_DIV bits (the rest of MISC2 is never written).
+        pub video_div: u32,
+        /// CSCDR2's and CBCMR's LCDIF fields (the rest is never written).
+        pub cscdr2: u32,
+        pub cbcmr: u32,
+        /// (mux, pad control) of each of [`PADS`], then [`PWM_PAD`]'s.
+        pub pads: [(u32, u32); PADS.len()],
+        pub pwm_pad: (u32, u32),
+        pub daisy: u32,
+        /// (data, direction) of each GPIO bank's display lines (only those bits).
+        pub lines: [(u32, u32); 3],
+        /// PWM7's control, sample, period.
+        pub pwm: [u32; 3],
+    }
+
+    /// Reads what the display's start will change. Before `display_on` (the menu's start).
+    pub fn save<H: Hw>(h: &mut H) -> Saved {
+        use crate::regs;
+        let mut pads = [(0, 0); PADS.len()];
+        for (i, p) in PADS.iter().enumerate() {
+            pads[i] = (h.rd(regs::IOMUXC + p.0), h.rd(regs::IOMUXC + p.1));
+        }
+        let mut lines = [(0, 0); 3];
+        for (k, &(_, _, base, bits)) in LINES.iter().enumerate() {
+            lines[k] = (h.rd(base + gpio::DR) & bits, h.rd(base + gpio::GDIR) & bits);
+        }
+        Saved {
+            pll: h.rd(regs::ANALOG_PLL_VIDEO),
+            num: h.rd(regs::ANALOG_PLL_VIDEO_NUM),
+            denom: h.rd(regs::ANALOG_PLL_VIDEO_DENOM),
+            video_div: h.rd(regs::ANALOG_MISC2) & clock::MISC2_VIDEO_DIV,
+            cscdr2: h.rd(regs::CCM_CSCDR2) & clock::CSCDR2_MASK,
+            cbcmr: h.rd(regs::CCM_CBCMR) & clock::CBCMR_MASK,
+            pads,
+            pwm_pad: (h.rd(regs::IOMUXC + PWM_PAD.0), h.rd(regs::IOMUXC + PWM_PAD.1)),
+            daisy: h.rd(regs::IOMUXC + HSYNC_DAISY),
+            lines,
+            pwm: [
+                h.rd(backlight::PWM7 + backlight::PWMCR),
+                h.rd(backlight::PWM7 + backlight::PWMSAR),
+                h.rd(backlight::PWM7 + backlight::PWMPR),
+            ],
+        }
+    }
+
+    /// Hands the display back (the module's notes): `on` if the menu's `display_on` ran (else
+    /// nothing was changed and nothing is written). Bounded; always completes.
+    pub fn release<H: Hw>(h: &mut H, s: &Saved, on: bool) {
+        use crate::regs;
+        if !on {
+            return;
+        }
+        // 1. The backlight off.
+        let v = h.rd(gpio::GPIO2 + gpio::DR);
+        h.wr(W::Gpio2Dr, v & !(1 << gpio::BACKLIGHT_EN.1));
+        h.wr(W::Pwm7Cr, 0);
+        // 2. The panel to standby (display off, power off), its bus still set up.
+        h.panel(&panel::DISABLE);
+        // 3. The LCDIF stopped, then in its soft reset (its clock gated by it): the reset state.
+        h.wr(W::Lcdif(lcdif::CTRL + lcdif::CLR), lcdif::CTRL_RUN);
+        let _ = (0..TIMEOUT).any(|_| h.rd(lcdif::BASE + lcdif::CTRL) & lcdif::CTRL_RUN == 0);
+        h.wr(W::Lcdif(lcdif::CTRL + lcdif::SET), lcdif::CTRL_SFTRST);
+        let _ = (0..TIMEOUT).any(|_| h.rd(lcdif::BASE + lcdif::CTRL) & lcdif::CTRL_CLKGATE != 0);
+        // 4. The pixel clock as found: the dividers and the source, VIDEO_DIV, the PLL.
+        let v = h.rd(regs::CCM_CBCMR);
+        h.wr(W::Cbcmr, (v & !clock::CBCMR_MASK) | s.cbcmr);
+        let v = h.rd(regs::CCM_CSCDR2);
+        h.wr(W::Cscdr2, (v & !clock::CSCDR2_MASK) | s.cscdr2);
+        h.wr(W::Misc2Clr, clock::MISC2_VIDEO_DIV);
+        if s.video_div != 0 {
+            h.wr(W::Misc2Set, s.video_div);
+        }
+        h.wr(W::PllVideo, s.pll);
+        h.wr(W::PllVideoNum, s.num);
+        h.wr(W::PllVideoDenom, s.denom);
+        // 5. PWM7, the pads, the GPIO lines as found.
+        h.wr(W::Pwm7Pr, s.pwm[2]);
+        h.wr(W::Pwm7Sar, s.pwm[1]);
+        h.wr(W::Pwm7Cr, s.pwm[0]);
+        h.wr(W::PwmPadMux, s.pwm_pad.0);
+        h.wr(W::PwmPadCtl, s.pwm_pad.1);
+        for (i, p) in s.pads.iter().enumerate() {
+            h.wr(W::PadMux(i), p.0);
+            h.wr(W::PadCtl(i), p.1);
+        }
+        h.wr(W::HsyncDaisy, s.daisy);
+        for (k, &(dr, gdir, base, bits)) in LINES.iter().enumerate() {
+            if let Some(dr) = dr {
+                let v = h.rd(base + gpio::DR);
+                h.wr(dr, (v & !bits) | s.lines[k].0);
+            }
+            let v = h.rd(base + gpio::GDIR);
+            h.wr(gdir, (v & !bits) | s.lines[k].1);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::panel::{Step, ALLOWED};
@@ -581,6 +787,195 @@ mod tests {
         // Every pad in the IOMUXC's mux/pad-control areas.
         for p in PADS.iter().chain([&PWM_PAD]) {
             assert!(p.0 < 0x300 && (0x300..0x500).contains(&p.1));
+        }
+    }
+
+    /// The hand-over against a register file: whatever the menu's start found, the display's
+    /// registers come back to it, the panel goes to standby first, the LCDIF ends in reset.
+    mod handover_tests {
+        use super::super::handover::{self, Hw, W};
+        use super::super::*;
+        use std::collections::HashMap;
+
+        #[derive(Default)]
+        struct Sim {
+            r: HashMap<u32, u32>,
+            log: Vec<String>,
+            panel: Vec<Vec<panel::Step>>,
+        }
+        impl Hw for Sim {
+            fn rd(&mut self, addr: u32) -> u32 {
+                *self.r.get(&addr).unwrap_or(&0)
+            }
+            fn wr(&mut self, w: W, v: u32) {
+                let a = w.addr();
+                self.log.push(format!("{w:?}"));
+                let base = lcdif::BASE + lcdif::CTRL;
+                let old = self.rd(a & !0xf);
+                match (a, w) {
+                    (_, W::Misc2Set) => {
+                        *self.r.entry(crate::regs::ANALOG_MISC2).or_default() |= v;
+                    }
+                    (_, W::Misc2Clr) => {
+                        *self.r.entry(crate::regs::ANALOG_MISC2).or_default() &= !v;
+                    }
+                    _ if a == base + lcdif::SET => {
+                        let mut n = old | v;
+                        if n & lcdif::CTRL_SFTRST != 0 {
+                            n = lcdif::CTRL_SFTRST | lcdif::CTRL_CLKGATE;
+                        }
+                        self.r.insert(base, n);
+                    }
+                    _ if a == base + lcdif::CLR => {
+                        self.r.insert(base, old & !v);
+                    }
+                    _ => {
+                        self.r.insert(a, v);
+                    }
+                }
+            }
+            fn panel(&mut self, seq: &[panel::Step]) {
+                self.log.push("panel".into());
+                self.panel.push(seq.to_vec());
+            }
+        }
+
+        fn regs_of(s: &Sim) -> Vec<(u32, u32)> {
+            let mut v: Vec<(u32, u32)> = s.r.iter().map(|(a, b)| (*a, *b)).collect();
+            v.sort();
+            v
+        }
+
+        /// What `display_on` leaves (its values, written over whatever was there).
+        fn display_on(s: &mut Sim) {
+            use crate::regs::*;
+            for (i, p) in PADS.iter().enumerate() {
+                s.wr(W::PadCtl(i), p.3);
+                s.wr(W::PadMux(i), p.2);
+            }
+            s.wr(W::HsyncDaisy, 0);
+            s.wr(W::PwmPadMux, PWM_PAD.2);
+            s.wr(W::PwmPadCtl, PWM_PAD.3);
+            for (dr, gdir, bits) in [(GPIO2_DR, GPIO2_GDIR, 1 << 21), (GPIO3_DR, GPIO3_GDIR, 1 << 4)] {
+                *s.r.entry(dr).or_default() |= bits;
+                *s.r.entry(gdir).or_default() |= bits;
+            }
+            // The panel's bus at its idle levels, outputs.
+            let v = s.rd(GPIO4_DR);
+            s.r.insert(GPIO4_DR, (v & !(7 << 21)) | (3 << 21));
+            *s.r.entry(GPIO4_GDIR).or_default() |= 7 << 21;
+            s.r.insert(ANALOG_PLL_VIDEO, clock::PLL_DIV_SELECT | clock::PLL_ENABLE | clock::PLL_LOCK);
+            s.r.insert(ANALOG_PLL_VIDEO_NUM, 0);
+            s.r.insert(ANALOG_PLL_VIDEO_DENOM, 1);
+            *s.r.entry(ANALOG_MISC2).or_default() &= !clock::MISC2_VIDEO_DIV;
+            let v = s.rd(CCM_CSCDR2);
+            s.r.insert(CCM_CSCDR2, (v & !clock::CSCDR2_MASK) | clock::CSCDR2_VALUE);
+            let v = s.rd(CCM_CBCMR);
+            s.r.insert(CCM_CBCMR, (v & !clock::CBCMR_MASK) | clock::CBCMR_VALUE);
+            s.r.insert(lcdif::BASE, lcdif::CTRL_VALUE | lcdif::CTRL_DOTCLK_MODE | lcdif::CTRL_RUN);
+            s.r.insert(PWM7_PWMCR, backlight::PWMCR_VALUE);
+            s.r.insert(PWM7_PWMSAR, backlight::PWMSAR_VALUE);
+            s.r.insert(PWM7_PWMPR, backlight::PWMPR_VALUE);
+        }
+
+        #[test]
+        fn everything_comes_back_as_found_and_the_lcdif_ends_in_reset() {
+            use crate::regs::*;
+            for seed in 0..8u32 {
+                let mut s = Sim::default();
+                // The start as the ROM may leave it: arbitrary values in every register touched
+                // (the LCDIF in its reset state).
+                let mut x = 0x9e37_79b9u32.wrapping_mul(seed + 1);
+                let mut next = || {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    x
+                };
+                let mut addrs = vec![
+                    ANALOG_PLL_VIDEO,
+                    ANALOG_PLL_VIDEO_NUM,
+                    ANALOG_PLL_VIDEO_DENOM,
+                    ANALOG_MISC2,
+                    CCM_CSCDR2,
+                    CCM_CBCMR,
+                    GPIO2_DR,
+                    GPIO2_GDIR,
+                    GPIO3_DR,
+                    GPIO3_GDIR,
+                    GPIO4_DR,
+                    GPIO4_GDIR,
+                    PWM7_PWMCR,
+                    PWM7_PWMSAR,
+                    PWM7_PWMPR,
+                    IOMUXC + HSYNC_DAISY,
+                    IOMUXC + PWM_PAD.0,
+                    IOMUXC + PWM_PAD.1,
+                ];
+                addrs.extend(PADS.iter().flat_map(|p| [IOMUXC + p.0, IOMUXC + p.1]));
+                for a in addrs {
+                    s.r.insert(a, next());
+                }
+                s.r.insert(lcdif::BASE, lcdif::CTRL_SFTRST | lcdif::CTRL_CLKGATE);
+                let before = regs_of(&s);
+                let saved = handover::save(&mut s);
+                display_on(&mut s);
+                assert_ne!(regs_of(&s), before);
+                s.log.clear();
+                handover::release(&mut s, &saved, true);
+                // GPIO4's data bits of the panel's bus stay at the bus's idle levels (clock high,
+                // not selected, data low); the lines are inputs again.
+                let bus = 7 << 21;
+                assert_eq!(s.rd(GPIO4_DR) & bus, (1 << 21) | (1 << 22), "seed {seed}");
+                let b4 = before.iter().find(|r| r.0 == GPIO4_DR).unwrap().1;
+                let now = s.rd(GPIO4_DR);
+                s.r.insert(GPIO4_DR, (now & !bus) | (b4 & bus));
+                assert_eq!(regs_of(&s), before, "seed {seed}: every register as found");
+                // The order: backlight off, the panel's disable, the LCDIF stopped and reset,
+                // then the clocks, then the pads.
+                let at = |n: &str| s.log.iter().position(|l| l == n).unwrap();
+                assert_eq!(s.panel, vec![panel::DISABLE.to_vec()]);
+                assert!(at("Gpio2Dr") < at("panel") && at("Pwm7Cr") < at("panel"));
+                assert!(at("panel") < at(&format!("{:?}", W::Lcdif(lcdif::CTRL + lcdif::CLR))));
+                assert!(
+                    at(&format!("{:?}", W::Lcdif(lcdif::CTRL + lcdif::SET))) < at("Cscdr2")
+                        && at("Cscdr2") < at("PllVideo")
+                        && at("PllVideo") < at("PadMux(0)")
+                );
+            }
+        }
+
+        #[test]
+        fn nothing_written_if_the_display_was_never_turned_on() {
+            let mut s = Sim::default();
+            let saved = handover::save(&mut s);
+            handover::release(&mut s, &saved, false);
+            assert!(s.log.is_empty());
+        }
+
+        #[test]
+        fn the_handover_writes_only_the_menus_registers() {
+            use crate::regs::*;
+            let menu: Vec<u32> = MENU_WRITTEN.iter().map(|r| r.addr).collect();
+            let mut s = Sim::default();
+            let saved = handover::save(&mut s);
+            handover::release(&mut s, &saved, true);
+            for w in [
+                W::PllVideo,
+                W::PllVideoNum,
+                W::PllVideoDenom,
+                W::Misc2Set,
+                W::Misc2Clr,
+                W::Cscdr2,
+                W::Cbcmr,
+                W::Pwm7Cr,
+                W::Gpio2Dr,
+                W::Gpio3Dr,
+            ] {
+                assert!(menu.contains(&w.addr()), "{w:?}");
+            }
+            assert!((LCDIF..LCDIF + 0x400).contains(&W::Lcdif(lcdif::CTRL + lcdif::SET).addr()));
+            assert_eq!(W::Misc2Set.addr(), 0x020C_8174);
         }
     }
 }

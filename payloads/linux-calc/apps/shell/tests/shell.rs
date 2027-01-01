@@ -162,7 +162,7 @@ fn a_tap_on_the_entry_line_puts_the_cursor_there() {
     let (mut sh, mut s) = (Shell::new(), sys());
     let press = |sh: &mut Shell, s: &mut System, k: Key| sh.handle(Event::Key { key: k, pressed: true }, s);
     // Small letters locked, "pd" typed; a tap after the p (fixed cells after the "~$" prompt).
-    for k in [Key::Shift, Key::Alpha, Key::Shift, Key::Alpha] {
+    for k in [Key::Alpha, Key::Alpha] {
         press(&mut sh, &mut s, k);
     }
     for c in ['p', 'd'] {

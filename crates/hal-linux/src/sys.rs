@@ -100,6 +100,26 @@ pub fn eviocgbit(f: &File, ev: u16, out: &mut [u8]) -> io::Result<()> {
     check(unsafe { libc::ioctl(f.as_raw_fd(), req as _, out.as_mut_ptr()) }).map(|_| ())
 }
 
+/// `EVIOCGKEY(len)`: which keys are down now, one bit per code.
+pub fn eviocgkey(f: &File, out: &mut [u8]) -> io::Result<()> {
+    let req = ioc(IOC_READ, b'E', 0x18, out.len());
+    // SAFETY: the request encodes `out.len()`, so the kernel writes at most that many bytes
+    // into `out`, which is live and exclusively borrowed.
+    check(unsafe { libc::ioctl(f.as_raw_fd(), req as _, out.as_mut_ptr()) }).map(|_| ())
+}
+
+/// Block every signal in the calling thread (a helper thread): SIGTERM, SIGINT and SIGUSR1
+/// then always reach the main thread, whose waits they interrupt (`poll`: EINTR).
+pub fn block_signals_here() {
+    // SAFETY: `set` is a live sigset_t filled by sigfillset; pthread_sigmask only reads it
+    // and changes this thread's mask; the old mask is not asked for (null).
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut set);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+}
+
 /// `EVIOCGABS(axis)`: an absolute axis' range.
 pub fn eviocgabs(f: &File, axis: u16) -> io::Result<Range> {
     let mut a = AbsInfo::default();
@@ -138,6 +158,15 @@ pub fn monotonic_us() -> u64 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: `ts` is a live, writable timespec; CLOCK_MONOTONIC always exists on Linux.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000
+}
+
+/// `CLOCK_BOOTTIME` in microseconds: as `CLOCK_MONOTONIC`, but it also counts the time spent
+/// suspended (the kernel adds it from the RTC at resume): how long an Off slept.
+pub fn boottime_us() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `ts` is a live, writable timespec; CLOCK_BOOTTIME exists since Linux 2.6.39.
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
     ts.tv_sec as u64 * 1_000_000 + ts.tv_nsec as u64 / 1000
 }
 
@@ -336,6 +365,8 @@ mod tests {
         assert_eq!(ioc(IOC_READ, b'E', 0x20, 4), 0x8004_4520);
         assert_eq!(ioc(IOC_READ, b'E', 0x40, 24), 0x8018_4540);
         assert_eq!(ioc(IOC_READ, b'E', 0x06, 128), 0x8080_4506);
+        // EVIOCGKEY(96): the key bitmap up to KEY_MAX.
+        assert_eq!(ioc(IOC_READ, b'E', 0x18, 96), 0x8060_4518);
         // EVIOCSCLOCKID = _IOW('E', 0xa0, int).
         assert_eq!(ioc(IOC_WRITE, b'E', 0xa0, 4), 0x4004_45a0);
     }

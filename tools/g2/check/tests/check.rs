@@ -515,6 +515,78 @@ fn the_mxsfb_tuning_writes_only_lcdif_registers() {
     refused(&check_mxsfb_patch("+int x;\n"), "no tuning parameter");
 }
 
+const KEYPAD_PATCH: &str =
+    "tools/image/external/board/g2/linux/patches/0003-Input-imx_keypad-high-resolution-scan-timer-scan-tim.patch";
+const G2_DTS: &str = "tools/image/external/board/g2/linux/imx6ull-hp-prime-g2.dts";
+
+#[test]
+fn the_keypad_scan_timing_is_present_and_sane() {
+    let r = check_dtb(&read("dtb-good.dtb"), Dtb::Linux);
+    assert!(r.is_ok(), "{r:#?}");
+    assert!(
+        r.passed.iter().any(|p| p.contains("a scan every 4000 us, 2 stable scans, held-key rescan every 10000 us")),
+        "{r:#?}"
+    );
+    // Without the properties the driver keeps its old timing, which loses fast taps.
+    refused(&check_dtb(&read("dtb-kpp-default.dtb"), Dtb::Linux), "no pr1sme,scan-period-us");
+    refused(&check_dtb(&read("dtb-kpp-default.dtb"), Dtb::LinuxBackup), "no pr1sme,stable-scans");
+    // A debounce too short for contact bounce, one scan (no debounce), a held rescan too slow.
+    refused(&check_dtb(&read("dtb-kpp-fast.dtb"), Dtb::Linux), "debounce 2000 us");
+    refused(&check_dtb(&read("dtb-kpp-one-scan.dtb"), Dtb::Linux), "pr1sme,stable-scans = 1, outside 2..=5");
+    refused(
+        &check_dtb(&read("dtb-kpp-slow-held.dtb"), Dtb::Linux),
+        "pr1sme,held-scan-period-us = 100000, outside 1000..=60000",
+    );
+    // U-Boot has no keypad driver: its tree is not held to the timing.
+    assert!(check_dtb(&read("dtb-kpp-default.dtb"), Dtb::UBoot).is_ok());
+    // The driver's historical timing is inside the bounds (30 ms debounce, the upper one).
+    assert!(keypad_timing_problems(Some(10000), Some(3), Some(60000)).is_empty());
+    assert!(!keypad_timing_problems(Some(10000), Some(4), Some(60000)).is_empty());
+}
+
+#[test]
+fn the_shipped_g2_tree_sets_a_sane_keypad_timing() {
+    let dts = repo(G2_DTS);
+    let val = |name: &str| -> Option<u32> {
+        dts.lines().find_map(|l| l.trim().strip_prefix(&format!("{name} = <"))?.strip_suffix(">;")?.parse().ok())
+    };
+    let (scan, stable, held) =
+        (val("pr1sme,scan-period-us"), val("pr1sme,stable-scans"), val("pr1sme,held-scan-period-us"));
+    assert_eq!((scan, stable, held), (Some(4000), Some(2), Some(10000)));
+    assert!(keypad_timing_problems(scan, stable, held).is_empty());
+}
+
+#[test]
+fn the_keypad_patch_changes_only_the_scan_timing() {
+    let patch = repo(KEYPAD_PATCH);
+    let r = check_keypad_patch(&patch);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(patch.contains(from), "{from}");
+        check_keypad_patch(&patch.replacen(from, to, 1))
+    };
+    refused(
+        &swap("#define IMX_KEYPAD_SCAN_PERIOD_MIN_US\t1000", "#define IMX_KEYPAD_SCAN_PERIOD_MIN_US\t100"),
+        "the driver clamps pr1sme,scan-period-us to Some(100)",
+    );
+    refused(&swap("#define IMX_KEYPAD_STABLE_SCANS_MIN\t2", "#define IMX_KEYPAD_STABLE_SCANS_MIN\t1"), "clamps");
+    refused(&swap("\t\tval = clamp(val, min, max);", "\t\tval = val;"), "not clamped");
+    refused(&check_keypad_patch(&patch.replace("HRTIMER_MODE_REL_SOFT", "HRTIMER_MODE_REL")), "soft");
+    refused(&swap("\"pr1sme,stable-scans\"", "\"stable\""), "pr1sme,stable-scans is not read");
+    refused(
+        &swap(
+            "+\treturn HRTIMER_NORESTART;\n }",
+            "+\twritew(0, keypad->mmio_base + KDDR);\n+\treturn HRTIMER_NORESTART;\n }",
+        ),
+        "adds writew",
+    );
+    refused(
+        &check_keypad_patch(&format!("{patch}--- a/drivers/mtd/mtdcore.c\n+++ b/drivers/mtd/mtdcore.c\n")),
+        "only drivers/input/keyboard/imx_keypad.c",
+    );
+    refused(&check_keypad_patch("+int x;\n"), "no file changed");
+}
+
 // --- The read-only NAND backup kit (tools/g2/backup) ---------------------------------------
 
 #[test]
@@ -716,11 +788,18 @@ fn cpio(files: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 const BUSYBOX: &[u8] = b"\x7fELF...\0[\0[[\0cat\0dd\0getty\0ls\0sh\0";
-const INITTAB: &[u8] = b"::respawn:/usr/sbin/pr1sme-nanddump serve /dev/ttyGS1 /dev/mtd0\n";
+/// A NAND kit's settings and session: no idle power-off (`check_no_idle_poweroff`).
+const IDLE_FILES: &[(&str, &[u8])] = &[("etc/default/pr1sme-kit", KIT_IDLE), ("usr/sbin/pr1sme-session", SESSION)];
+const KIT_IDLE: &[u8] = b"export PRISME_IDLE_OFF=0\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n";
+const SESSION: &[u8] =
+    b"if [ -r /etc/default/pr1sme ]; then\n    . /etc/default/pr1sme\nfi\nif [ -r /etc/default/pr1sme-kit ]; then\n    . /etc/default/pr1sme-kit\nfi\n/usr/bin/pr1sme\n";
+const INITTAB: &[u8] =
+    b"::sysinit:/bin/touch /run/pr1sme-idle-inhibit\n::respawn:/usr/sbin/pr1sme-nanddump serve /dev/ttyGS1 /dev/mtd0\n";
 
 fn rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
     let mut files: Vec<(&str, &[u8])> =
         vec![("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nanddump", b"\x7fELF reader"), ("etc/inittab", INITTAB)];
+    files.extend_from_slice(IDLE_FILES);
     files.extend_from_slice(extra);
     cpio(&files)
 }
@@ -1127,7 +1206,8 @@ fn the_window_patch_refuses_every_write_outside_block_3() {
     refused(&check_nand_window_patch("+int x;\n"), "does not refuse");
 }
 
-const RESTORE_INITTAB: &[u8] = b"::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
+const RESTORE_INITTAB: &[u8] =
+    b"::sysinit:/bin/touch /run/pr1sme-idle-inhibit\n::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
 
 fn restore_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
     let mut files: Vec<(&str, &[u8])> = vec![
@@ -1135,6 +1215,7 @@ fn restore_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
         ("usr/sbin/pr1sme-nandrestore", b"\x7fELF restore"),
         ("etc/inittab", RESTORE_INITTAB),
     ];
+    files.extend_from_slice(IDLE_FILES);
     files.extend_from_slice(extra);
     cpio(&files)
 }
@@ -1160,7 +1241,22 @@ fn the_restore_root_filesystem_has_one_nand_writer_the_restore_tool() {
     let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nandrestore", b"\x7fELF"), ("etc/inittab", twice)]);
     refused(&check_restore_rootfs(&c), "more than once");
     let commented = b"# pr1sme-nandrestore: the restore tool\n::respawn:/usr/sbin/pr1sme-nandrestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n".as_slice();
-    let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nandrestore", b"\x7fELF"), ("etc/inittab", commented)]);
+    let c = cpio(
+        &[
+            &[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nandrestore", b"\x7fELF"), ("etc/inittab", commented)],
+            IDLE_FILES,
+        ]
+        .concat(),
+    );
+    refused(&check_restore_rootfs(&c), "does not create /run/pr1sme-idle-inhibit");
+    let commented = [b"::sysinit:/bin/touch /run/pr1sme-idle-inhibit\n".as_slice(), commented].concat();
+    let c = cpio(
+        &[
+            &[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-nandrestore", b"\x7fELF"), ("etc/inittab", &commented)],
+            IDLE_FILES,
+        ]
+        .concat(),
+    );
     assert!(check_restore_rootfs(&c).is_ok());
     // The backup kit's root filesystem must never carry the restore tool or the window test.
     refused(&check_backup_rootfs(&rootfs(&[("usr/sbin/pr1sme-nandrestore", b"\x7fELF")])), "pr1sme-nandrestore");
@@ -1426,7 +1522,8 @@ fn the_install_patch_changes_the_window_bounds_and_nothing_else() {
     refused(&check_nand_install_patch(&repo(WINDOW_PATCH)), "nand-install-window.patch");
 }
 
-const INSTALL_INITTAB: &[u8] = b"::respawn:/usr/sbin/pr1sme-nandinstall serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
+const INSTALL_INITTAB: &[u8] =
+    b"::sysinit:/bin/touch /run/pr1sme-idle-inhibit\n::respawn:/usr/sbin/pr1sme-nandinstall serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
 
 fn install_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
     let mut files: Vec<(&str, &[u8])> = vec![
@@ -1434,6 +1531,7 @@ fn install_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
         ("usr/sbin/pr1sme-nandinstall", b"\x7fELF install"),
         ("etc/inittab", INSTALL_INITTAB),
     ];
+    files.extend_from_slice(IDLE_FILES);
     files.extend_from_slice(extra);
     cpio(&files)
 }
@@ -1651,7 +1749,7 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
         "WCR_RESET_NOW",
     );
     refused(
-        &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::GpmiData, 0x80);"),
+        &swap("pub fn display_release() {", "pub fn display_release() {\n    w32(Reg::GpmiData, 0x80);"),
         "the CPU never touches it",
     );
     // The trail: only inside its memory.
@@ -1691,8 +1789,8 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
     );
     refused(
         &swap(
-            "pub fn display_off() {",
-            "pub fn display_off() {\n    w32(Reg::SnvsLpcr, r32(regs::SNVS_LPCR) | regs::LPCR_DP_EN | regs::LPCR_TOP);",
+            "pub fn display_release() {",
+            "pub fn display_release() {\n    w32(Reg::SnvsLpcr, r32(regs::SNVS_LPCR) | regs::LPCR_DP_EN | regs::LPCR_TOP);",
         ),
         "only power_off()",
     );
@@ -1707,13 +1805,16 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
     );
     refused(
         &swap(
-            "pub fn display_off() {",
-            "pub fn display_off() {\n    gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, 21, false);",
+            "pub fn display_release() {",
+            "pub fn display_release() {\n    gpio_out(Reg::Gpio4Dr, regs::GPIO4_DR, 21, false);",
         ),
         "GPIO4_DR",
     );
     refused(
-        &swap("pub fn display_off() {", "pub fn display_off() {\n    let _ = panel::write(&mut PanelBus, 0x42, 1);"),
+        &swap(
+            "pub fn display_release() {",
+            "pub fn display_release() {\n    let _ = panel::write(&mut PanelBus, 0x42, 1);",
+        ),
         "panel::write",
     );
     // Pr1sme's DRAM set-up: only as a DCD through SocBus (dcd_write).
@@ -1745,14 +1846,14 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
     );
     // The GPMI start-up's registers: only in gpmi_start, only as listed.
     refused(
-        &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::GpmiTiming0, 0);"),
-        "GPMI start-up register written in display_off()",
+        &swap("pub fn display_release() {", "pub fn display_release() {\n    w32(Reg::GpmiTiming0, 0);"),
+        "GPMI start-up register written in display_release()",
     );
     refused(&swap("w32(Reg::NandPadMux(i), 0);", "w32(Reg::NandPadMux(i), 5);"), "only gpmi_start and stmp_reset");
     refused(&swap("w32(set, SFTRST);", "w32(set, SFTRST | 1);"), "stmp_reset() writes otherwise");
     refused(
-        &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::BchCtrlSet, 0);"),
-        "GPMI start-up register written in display_off()",
+        &swap("pub fn display_release() {", "pub fn display_release() {\n    w32(Reg::BchCtrlSet, 0);"),
+        "GPMI start-up register written in display_release()",
     );
     refused(
         &swap(
@@ -1775,7 +1876,7 @@ fn the_loader_writes_only_documented_registers_and_never_programs_the_nand() {
         "GPMI_CTRL1_SET written otherwise",
     );
     refused(
-        &swap("pub fn display_off() {", "pub fn display_off() {\n    w32(Reg::ApbhCtrl0Set, 0);"),
+        &swap("pub fn display_release() {", "pub fn display_release() {\n    w32(Reg::ApbhCtrl0Set, 0);"),
         "GPMI start-up register",
     );
     // p1ld_swap_fix (install-design §9.8): exactly as listed; no other store in main's assembly.
@@ -1993,4 +2094,613 @@ fn the_sdp_probes_python_tests_pass() {
     let t = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/g2/probe/test_probe.py");
     let out = std::process::Command::new("python3").arg("-I").arg(&t).output().expect("python3");
     assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn uboots_only_pmic_write_is_ldo1_to_3v3() {
+    let patch =
+        repo("tools/image/external/board/g2/uboot/0001-board-hp-add-mx6ull_prime-the-HP-Prime-G2-RAM-boot-o.patch");
+    let r = check_uboot_pmic(&patch);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(patch.contains(from), "{from}");
+        check_uboot_pmic(&patch.replacen(from, to, 1))
+    };
+    refused(&swap("#define PF1550_LDO1_VOLT\t0x4c", "#define PF1550_LDO1_VOLT\t0x4f"), "PF1550_LDO1_VOLT");
+    refused(&swap("#define PF1550_LDO1_VSEL_3V3\t0x1f", "#define PF1550_LDO1_VSEL_3V3\t0x1c"), "VSEL_3V3");
+    refused(
+        &swap("cset = pr1sme_ldo1_set(dev, PF1550_LDO1_CTRL,", "cset = pr1sme_ldo1_set(dev, 0x80,"),
+        "another register",
+    );
+    refused(
+        &swap("\tpr1sme_panel_power();\n", "\tpr1sme_panel_power();\n+\tdm_i2c_reg_write(dev, 0x82, 1);\n"),
+        "dm_i2c_reg_write",
+    );
+    refused(&swap("\tif (id != PF1550_ID) {", "\tif (0) {"), "device ID");
+    refused(&swap("PF1550_I2C_BUS, PF1550_ADDR, 1, &dev", "1, 0x14, 1, &dev"), "another I2C chip");
+}
+
+// --- The HP restore kit (HP OS back from the backup: blocks 4..4095) ------------------------------
+
+const HPRESTORE_PATCH: &str =
+    "platform/nand/g2-write-window/linux/hprestore/0001-mtd-PR1SME_NAND_WRITE_WINDOW-blocks-4-4095-HP-restore-kit.patch";
+
+#[test]
+fn the_hprestore_tree_writes_blocks_4_to_4095_and_the_other_kits_refuse_it() {
+    let good = check_dtb(&read("dtb-hprestore-good.dtb"), Dtb::LinuxHpRestore);
+    assert!(good.is_ok(), "{good:#?}");
+    assert!(good.passed.iter().any(|p| p.contains("blocks 4..4095 (0x80000..0x1fffffff)")), "{good:#?}");
+    refused(&check_dtb(&read("dtb-hprestore-good.dtb"), Dtb::LinuxInstall), "must be reg = <0x0 0x80000>");
+    refused(&check_dtb(&read("dtb-hprestore-good.dtb"), Dtb::LinuxRestore), "must be reg = <0x60000 0x20000>");
+    refused(&check_dtb(&read("dtb-hprestore-good.dtb"), Dtb::LinuxBackup), "has 2 partitions");
+    refused(&check_dtb(&read("dtb-hprestore-good.dtb"), Dtb::Linux), "is enabled");
+    refused(&check_dtb(&read("dtb-install-good.dtb"), Dtb::LinuxHpRestore), "(blocks 4..4095)");
+    refused(&check_dtb(&read("dtb-backup-good.dtb"), Dtb::LinuxHpRestore), "has 1 partitions");
+    for (f, needle) in [
+        ("dtb-hprestore-fcb.dtb", "(blocks 4..4095)"),
+        ("dtb-hprestore-short.dtb", "(blocks 4..4095)"),
+        ("dtb-hprestore-label.dtb", "must be labelled \"hp-restore\""),
+        ("dtb-hprestore-ro.dtb", "the window is read-only"),
+        ("dtb-install-three.dtb", "has 3 partitions"),
+        ("dtb-install-whole.dtb", "(the whole chip) is not read-only"),
+        ("dtb-backup-bbt.dtb", "nand-on-flash-bbt"),
+        ("dtb-pmic-okay.dtb", "PMIC node"),
+    ] {
+        refused(&check_dtb(&read(f), Dtb::LinuxHpRestore), needle);
+    }
+}
+
+#[test]
+fn the_hprestore_kernel_has_the_window_of_blocks_4_to_4095() {
+    let good = text("kernel-hprestore-good.config");
+    let r = check_kernel_config_of(&good, Kind::HpRestore);
+    assert!(r.is_ok(), "{r:#?}");
+    refused(&check_kernel_config_of(&good, Kind::Install), "CONFIG_PR1SME_NAND_WINDOW_FIRST=4 must be 0");
+    refused(&check_kernel_config_of(&good, Kind::Restore), "CONFIG_PR1SME_NAND_WINDOW_FIRST=4 must be 3");
+    refused(&check_kernel_config_of(&good, Kind::Backup), "CONFIG_PR1SME_NAND_WRITE_WINDOW=y is forbidden");
+    refused(&check_kernel_config(&good), "CONFIG_MTD=y is forbidden");
+    refused(
+        &check_kernel_config_of(&text("kernel-install-good.config"), Kind::HpRestore),
+        "CONFIG_PR1SME_NAND_WINDOW_FIRST=0 must be 4",
+    );
+    refused(
+        &check_kernel_config_of(&good.replace("WINDOW_FIRST=4", "WINDOW_FIRST=3"), Kind::HpRestore),
+        "CONFIG_PR1SME_NAND_WINDOW_FIRST=3 must be 4",
+    );
+    refused(
+        &check_kernel_config_of(&good.replace("CONFIG_PR1SME_NAND_WRITE_WINDOW=y", "# none"), Kind::HpRestore),
+        "PR1SME_NAND_WRITE_WINDOW",
+    );
+    refused(&check_kernel_config_of(&format!("{good}CONFIG_PR1SME_NAND_READONLY=y\n"), Kind::HpRestore), "READONLY");
+    refused(&check_kernel_config_of(&format!("{good}CONFIG_MTD_UBI=y\n"), Kind::HpRestore), "MTD_UBI");
+}
+
+#[test]
+fn the_hprestore_patch_changes_the_bounds_and_honours_bad_blocks_and_nothing_else() {
+    let p = repo(HPRESTORE_PATCH);
+    let r = check_nand_hprestore_patch(&p);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(p.contains(from), "{from}");
+        check_nand_hprestore_patch(&p.replacen(from, to, 1))
+    };
+    refused(&swap("+\trange 4 4095\n+\tdefault 4\n", "+\trange 0 4095\n+\tdefault 0\n"), "adds");
+    refused(
+        &swap("+\t\t     PR1SME_NAND_WINDOW_FIRST >= 4) &&", "+\t\t     PR1SME_NAND_WINDOW_FIRST >= 0) &&"),
+        "adds",
+    );
+    refused(&swap("+static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 4 &&", "+static_assert(1 ||"), "adds");
+    refused(
+        &check_nand_hprestore_patch(&format!(
+            "{p}diff --git a/drivers/mtd/mtdcore.c b/drivers/mtd/mtdcore.c\n--- a/drivers/mtd/mtdcore.c\n+++ b/drivers/mtd/mtdcore.c\n@@ -1 +1 @@\n-x\n+y\n"
+        )),
+        "only drivers/mtd/Kconfig",
+    );
+    refused(&check_nand_hprestore_patch(&repo(INSTALL_PATCH)), "nand-hprestore-window.patch");
+    refused(&check_nand_install_patch(&p), "nand-install-window.patch");
+}
+
+const HPRESTORE_INITTAB: &[u8] =
+    b"::sysinit:/bin/touch /run/pr1sme-idle-inhibit\n::respawn:/usr/sbin/pr1sme-hprestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
+
+fn hprestore_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut files: Vec<(&str, &[u8])> = vec![
+        ("bin/busybox", BUSYBOX),
+        ("usr/sbin/pr1sme-hprestore", b"\x7fELF hprestore"),
+        ("etc/inittab", HPRESTORE_INITTAB),
+    ];
+    files.extend_from_slice(IDLE_FILES);
+    files.extend_from_slice(extra);
+    cpio(&files)
+}
+
+#[test]
+fn the_hprestore_root_filesystem_has_one_nand_writer_the_restore_tool() {
+    let r = check_hprestore_rootfs(&hprestore_rootfs(&[]));
+    assert!(r.is_ok(), "{r:#?}");
+    for name in ["usr/sbin/nandwrite", "usr/sbin/flash_erase", "usr/sbin/mtd-hprestoretest", "usr/sbin/ubiformat"] {
+        refused(&check_hprestore_rootfs(&hprestore_rootfs(&[(name, b"x")])), "a NAND, MTD or UBI writing tool");
+    }
+    for name in ["usr/sbin/pr1sme-nanddump", "usr/sbin/pr1sme-nandrestore", "usr/sbin/pr1sme-nandinstall"] {
+        refused(&check_hprestore_rootfs(&hprestore_rootfs(&[(name, b"\x7fELF")])), "another kit's NAND program");
+    }
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("etc/inittab", HPRESTORE_INITTAB)]);
+    refused(&check_hprestore_rootfs(&c), "no /usr/sbin/pr1sme-hprestore");
+    let twice = [HPRESTORE_INITTAB, INSTALL_INITTAB].concat();
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-hprestore", b"\x7fELF"), ("etc/inittab", &twice)]);
+    refused(&check_hprestore_rootfs(&c), "more than once");
+    // No other kit carries the restore tool.
+    refused(&check_install_rootfs(&install_rootfs(&[("usr/sbin/pr1sme-hprestore", b"\x7fELF")])), "another kit's");
+    refused(&check_restore_rootfs(&restore_rootfs(&[("usr/sbin/pr1sme-hprestore", b"\x7fELF")])), "pr1sme-hprestore");
+    refused(&check_backup_rootfs(&rootfs(&[("usr/sbin/pr1sme-hprestore", b"\x7fELF")])), "pr1sme-hprestore");
+}
+
+/// A fake HP restore kit: the install fake kit with the HP restore tree, kernel and patches.
+fn hprestore_kit(name: &str) -> PathBuf {
+    let dir = install_kit(name);
+    fs::remove_file(dir.join(INSTALL_DTB)).unwrap();
+    fs::remove_file(dir.join("nand-install-window.patch")).unwrap();
+    fs::write(dir.join(HPRESTORE_DTB), read("dtb-hprestore-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-hprestore-good.config")).unwrap();
+    fs::write(dir.join("nand-hprestore-window.patch"), repo(HPRESTORE_PATCH)).unwrap();
+    fs::write(dir.join("ramboot.uu"), repo("tools/g2/restore/ramboot-hp.uu")).unwrap();
+    dir
+}
+
+#[test]
+fn a_good_hprestore_kit_passes_and_its_parts_are_each_required() {
+    let dir = hprestore_kit("hprestore-good");
+    assert_eq!(kit_kind(&dir), Kind::HpRestore);
+    let r = check_kit_with(&dir, Some(&hprestore_rootfs(&[])));
+    assert!(r.is_ok(), "{r:#?}");
+    refused(&check_kit_with(&dir, None), "must be checked");
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "no /usr/sbin/pr1sme-hprestore");
+    fs::write(dir.join(HPRESTORE_DTB), read("dtb-hprestore-fcb.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&hprestore_rootfs(&[]))), "blocks 4..4095");
+    fs::write(dir.join(HPRESTORE_DTB), read("dtb-hprestore-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-install-good.config")).unwrap();
+    refused(&check_kit_with(&dir, Some(&hprestore_rootfs(&[]))), "must be 4");
+    fs::write(dir.join("linux.config"), read("kernel-hprestore-good.config")).unwrap();
+    fs::remove_file(dir.join("nand-hprestore-window.patch")).unwrap();
+    refused(&check_kit_with(&dir, Some(&hprestore_rootfs(&[]))), "nand-hprestore-window.patch: cannot read");
+    fs::write(dir.join("nand-hprestore-window.patch"), repo(INSTALL_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&hprestore_rootfs(&[]))), "nand-hprestore-window.patch");
+    fs::write(dir.join("nand-hprestore-window.patch"), repo(HPRESTORE_PATCH)).unwrap();
+    fs::write(dir.join(INSTALL_DTB), read("dtb-install-good.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&hprestore_rootfs(&[]))), "one tree and one set of NAND patches per kit");
+    fs::remove_file(dir.join(INSTALL_DTB)).unwrap();
+    let uu = repo("tools/g2/restore/ramboot-hp.uu").replace(HPRESTORE_DTB, INSTALL_DTB);
+    fs::write(dir.join("ramboot.uu"), uu).unwrap();
+    refused(&check_kit_with(&dir, Some(&hprestore_rootfs(&[]))), "which is not a kit image");
+    fs::remove_dir_all(dir).unwrap();
+    // The other kits refuse its parts.
+    let dir = install_kit("install-with-hprestore-parts");
+    fs::write(dir.join("nand-hprestore-window.patch"), repo(HPRESTORE_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "one tree and one set of NAND patches per kit");
+    fs::remove_dir_all(dir).unwrap();
+    let dir = backup_kit("backup-with-hprestore-parts");
+    fs::write(dir.join("nand-hprestore-window.patch"), repo(HPRESTORE_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "does not write the NAND");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The repository's HP restore sources follow the rules: the tree, the kernel fragment, the
+/// defconfig, the script, init, the restore tool's MTD code and window.
+#[test]
+fn the_repository_hprestore_sources_follow_the_rules() {
+    let dts = repo("platform/nand/g2-write-window/linux/imx6ull-hp-prime-g2-hprestore.dts");
+    assert!(dts.contains("#include \"imx6ull-hp-prime-g2-backup.dts\""), "the backup kit's tree, unchanged");
+    assert!(dts.contains(
+        "\t\tpartition-hp@80000 {\n\t\t\tlabel = \"hp-restore\";\n\t\t\treg = <0x80000 0x1ff80000>;\n\t\t};\n"
+    ));
+    assert!(!dts.contains("\t\tpartition@"), "never the whole chip's node name");
+    let frag = repo("tools/image/external/board/g2-hprestore/linux/linux.fragment");
+    let cfg = parse_config(&frag);
+    for (sym, v) in HPRESTORE_WINDOW_VALUES {
+        assert_eq!(cfg.get(*sym).map(String::as_str), Some(*v), "{sym}");
+    }
+    assert_eq!(cfg.get("PR1SME_NAND_WRITE_WINDOW").map(String::as_str), Some("y"));
+    for k in cfg.keys().filter(|k| k.starts_with("MTD") && cfg[*k] == "y") {
+        assert!(BACKUP_MTD_ALLOWED.contains(&k.as_str()), "{k}");
+    }
+    let def = repo("tools/image/external/configs/pr1sme_g2_hprestore_defconfig");
+    assert!(def.contains("g2-write-window/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/../../../platform/nand/g2-write-window/linux/hprestore\""));
+    assert!(!def.contains("g2-write-window/linux/install"));
+    for other in ["pr1sme_g2_install_defconfig", "pr1sme_g2_restore_defconfig", "pr1sme_g2_defconfig"] {
+        assert!(!repo(&format!("tools/image/external/configs/{other}")).contains("linux/hprestore"), "{other}");
+    }
+    let (r, cmds) = parse_uuu(&repo("tools/g2/restore/ramboot-hp.uu"));
+    assert!(r.is_ok(), "{r:#?}");
+    let (_, normal) = parse_uuu(&real_script());
+    let swapped: Vec<Sdp> = normal
+        .into_iter()
+        .map(|c| match c {
+            Sdp::Write(f, a) if f == LINUX_DTB => Sdp::Write(HPRESTORE_DTB.into(), a),
+            c => c,
+        })
+        .collect();
+    assert_eq!(cmds, swapped, "the same RAM loads as the RAM-boot kit's, but the tree");
+    let inittab = repo("tools/image/external/board/g2-hprestore/rootfs-overlay/etc/inittab");
+    assert!(inittab.lines().any(|l| l == "::respawn:/usr/sbin/pr1sme-hprestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1"));
+    assert!(!inittab.contains("pr1sme-nand"));
+    let window = repo("tools/recovery/g2-hprestore/src/window.rs");
+    assert!(
+        window.contains("pub const WINDOW_FIRST: u32 = 4;") && window.contains("pub const WINDOW_LAST: u32 = 4095;")
+    );
+    assert!(window.contains(&format!("pub const WINDOW_LABEL: &str = \"{HPRESTORE_LABEL}\";")));
+    let src = repo("tools/recovery/g2-hprestore/src/mtd.rs");
+    let r = check_hprestore_source(&src);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(src.contains(from), "{from}");
+        check_hprestore_source(&src.replacen(from, to, 1))
+    };
+    refused(
+        &swap("ioctl(self.ro.as_raw_fd(), MEMREAD, &mut req)", "ioctl(self.rw.as_raw_fd(), MEMREAD, &mut req)"),
+        "read-only device",
+    );
+    refused(
+        &swap(
+            "if !block_in_window(block) {\n            return Err(libc::EROFS);",
+            "if false {\n            return Err(libc::EROFS);",
+        ),
+        "MEMERASE is not in erase_block()",
+    );
+    refused(&swap("if u64::from(wi.size) != want_size", "if false"), "blocks 4..4095");
+    refused(&swap("if label != WINDOW_LABEL {", "if false {"), "label");
+    refused(&swap("if !in_window(&self.geo, page)\n", "if false\n"), "reads only inside the window");
+    refused(
+        &swap(
+            "ioctl(self.ro.as_raw_fd(), MEMGETBADBLOCK, &mut ofs)",
+            "ioctl(self.rw.as_raw_fd(), MEMSETBADBLOCK, &mut ofs)",
+        ),
+        "MEMSETBADBLOCK",
+    );
+    // The QEMU test image is never a kit.
+    let test = repo("tools/g2/restore/tests/qemu-hp/nandhprestore.fragment") + &frag;
+    refused(
+        &check_kernel_config_of(&format!("CONFIG_ARM=y\nCONFIG_SOC_IMX6UL=y\n{test}"), Kind::HpRestore),
+        "MTD_NAND_NANDSIM",
+    );
+}
+
+// --- The Pr1sme install kit (Pr1sme alone in the NAND: blocks 12..4095) ------------------------------
+
+const OSINSTALL_PATCH: &str =
+    "platform/nand/g2-write-window/linux/osinstall/0001-mtd-PR1SME_NAND_WRITE_WINDOW-blocks-12-4095-Pr1sme-install-kit.patch";
+
+#[test]
+fn the_osinstall_tree_writes_blocks_12_to_4095_and_the_other_kits_refuse_it() {
+    let good = check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxOsInstall);
+    assert!(good.is_ok(), "{good:#?}");
+    assert!(good.passed.iter().any(|p| p.contains("blocks 12..4095 (0x180000..0x1fffffff)")), "{good:#?}");
+    refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxInstall), "must be reg = <0x0 0x80000>");
+    refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxRestore), "must be reg = <0x60000 0x20000>");
+    refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxBackup), "has 2 partitions");
+    refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::Linux), "is enabled");
+    refused(&check_dtb(&read("dtb-osinstall-good.dtb"), Dtb::LinuxHpRestore), "(blocks 4..4095)");
+    refused(&check_dtb(&read("dtb-install-good.dtb"), Dtb::LinuxOsInstall), "(blocks 12..4095)");
+    refused(&check_dtb(&read("dtb-backup-good.dtb"), Dtb::LinuxOsInstall), "has 1 partitions");
+    for (f, needle) in [
+        ("dtb-osinstall-hp.dtb", "(blocks 12..4095)"),
+        ("dtb-hprestore-good.dtb", "(blocks 12..4095)"),
+        ("dtb-osinstall-label.dtb", "must be labelled \"pr1sme-os\""),
+        ("dtb-osinstall-ro.dtb", "the window is read-only"),
+        ("dtb-install-three.dtb", "has 3 partitions"),
+        ("dtb-install-whole.dtb", "(the whole chip) is not read-only"),
+        ("dtb-backup-bbt.dtb", "nand-on-flash-bbt"),
+        ("dtb-pmic-okay.dtb", "PMIC node"),
+    ] {
+        refused(&check_dtb(&read(f), Dtb::LinuxOsInstall), needle);
+    }
+}
+
+#[test]
+fn the_osinstall_kernel_has_the_window_of_blocks_12_to_4095() {
+    let good = text("kernel-osinstall-good.config");
+    let r = check_kernel_config_of(&good, Kind::OsInstall);
+    assert!(r.is_ok(), "{r:#?}");
+    refused(&check_kernel_config_of(&good, Kind::Install), "CONFIG_PR1SME_NAND_WINDOW_FIRST=12 must be 0");
+    refused(&check_kernel_config_of(&good, Kind::HpRestore), "CONFIG_PR1SME_NAND_WINDOW_FIRST=12 must be 4");
+    refused(&check_kernel_config_of(&good, Kind::Restore), "CONFIG_PR1SME_NAND_WINDOW_FIRST=12 must be 3");
+    refused(&check_kernel_config_of(&good, Kind::Backup), "CONFIG_PR1SME_NAND_WRITE_WINDOW=y is forbidden");
+    refused(&check_kernel_config(&good), "CONFIG_MTD=y is forbidden");
+    refused(
+        &check_kernel_config_of(&text("kernel-install-good.config"), Kind::OsInstall),
+        "CONFIG_PR1SME_NAND_WINDOW_FIRST=0 must be 12",
+    );
+    refused(
+        &check_kernel_config_of(&good.replace("WINDOW_FIRST=12", "WINDOW_FIRST=11"), Kind::OsInstall),
+        "CONFIG_PR1SME_NAND_WINDOW_FIRST=11 must be 12",
+    );
+    refused(
+        &check_kernel_config_of(&good.replace("CONFIG_PR1SME_NAND_WRITE_WINDOW=y", "# none"), Kind::OsInstall),
+        "PR1SME_NAND_WRITE_WINDOW",
+    );
+    refused(&check_kernel_config_of(&format!("{good}CONFIG_PR1SME_NAND_READONLY=y\n"), Kind::OsInstall), "READONLY");
+    refused(&check_kernel_config_of(&format!("{good}CONFIG_MTD_UBI=y\n"), Kind::OsInstall), "MTD_UBI");
+}
+
+#[test]
+fn the_osinstall_patch_changes_the_bounds_and_honours_bad_blocks_and_nothing_else() {
+    let p = repo(OSINSTALL_PATCH);
+    let r = check_nand_osinstall_patch(&p);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(p.contains(from), "{from}");
+        check_nand_osinstall_patch(&p.replacen(from, to, 1))
+    };
+    refused(&swap("+\trange 12 4095\n+\tdefault 12\n", "+\trange 4 4095\n+\tdefault 4\n"), "adds");
+    refused(
+        &swap("+\t\t     PR1SME_NAND_WINDOW_FIRST >= 4) &&", "+\t\t     PR1SME_NAND_WINDOW_FIRST >= 0) &&"),
+        "adds",
+    );
+    refused(&swap("+static_assert(CONFIG_PR1SME_NAND_WINDOW_FIRST == 12 &&", "+static_assert(1 ||"), "adds");
+    refused(
+        &check_nand_osinstall_patch(&format!(
+            "{p}diff --git a/drivers/mtd/mtdcore.c b/drivers/mtd/mtdcore.c\n--- a/drivers/mtd/mtdcore.c\n+++ b/drivers/mtd/mtdcore.c\n@@ -1 +1 @@\n-x\n+y\n"
+        )),
+        "only drivers/mtd/Kconfig",
+    );
+    refused(&check_nand_osinstall_patch(&repo(HPRESTORE_PATCH)), "nand-osinstall-window.patch");
+    refused(&check_nand_hprestore_patch(&p), "nand-hprestore-window.patch");
+}
+
+const OSINSTALL_INITTAB: &[u8] =
+    b"::sysinit:/bin/touch /run/pr1sme-idle-inhibit\n::respawn:/usr/sbin/pr1sme-osinstall serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1\n";
+
+fn osinstall_rootfs(extra: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut files: Vec<(&str, &[u8])> = vec![
+        ("bin/busybox", BUSYBOX),
+        ("usr/sbin/pr1sme-osinstall", b"\x7fELF osinstall"),
+        ("etc/inittab", OSINSTALL_INITTAB),
+    ];
+    files.extend_from_slice(IDLE_FILES);
+    files.extend_from_slice(extra);
+    cpio(&files)
+}
+
+#[test]
+fn the_osinstall_root_filesystem_has_one_nand_writer_the_install_tool() {
+    let r = check_osinstall_rootfs(&osinstall_rootfs(&[]));
+    assert!(r.is_ok(), "{r:#?}");
+    for name in ["usr/sbin/nandwrite", "usr/sbin/flash_erase", "usr/sbin/mtd-osinstalltest", "usr/sbin/ubiformat"] {
+        refused(&check_osinstall_rootfs(&osinstall_rootfs(&[(name, b"x")])), "a NAND, MTD or UBI writing tool");
+    }
+    for name in ["usr/sbin/pr1sme-nanddump", "usr/sbin/pr1sme-nandrestore", "usr/sbin/pr1sme-hprestore"] {
+        refused(&check_osinstall_rootfs(&osinstall_rootfs(&[(name, b"\x7fELF")])), "another kit's NAND program");
+    }
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("etc/inittab", OSINSTALL_INITTAB)]);
+    refused(&check_osinstall_rootfs(&c), "no /usr/sbin/pr1sme-osinstall");
+    let twice = [OSINSTALL_INITTAB, INSTALL_INITTAB].concat();
+    let c = cpio(&[("bin/busybox", BUSYBOX), ("usr/sbin/pr1sme-osinstall", b"\x7fELF"), ("etc/inittab", &twice)]);
+    refused(&check_osinstall_rootfs(&c), "more than once");
+    // No other kit carries the restore tool.
+    refused(&check_install_rootfs(&install_rootfs(&[("usr/sbin/pr1sme-osinstall", b"\x7fELF")])), "another kit's");
+    refused(&check_hprestore_rootfs(&hprestore_rootfs(&[("usr/sbin/pr1sme-osinstall", b"\x7fELF")])), "another kit's");
+    refused(&check_restore_rootfs(&restore_rootfs(&[("usr/sbin/pr1sme-osinstall", b"\x7fELF")])), "pr1sme-osinstall");
+    refused(&check_backup_rootfs(&rootfs(&[("usr/sbin/pr1sme-osinstall", b"\x7fELF")])), "pr1sme-osinstall");
+}
+
+/// A fake Pr1sme install kit: the HP restore fake kit with the Pr1sme install tree, kernel, patch.
+fn osinstall_kit(name: &str) -> PathBuf {
+    let dir = hprestore_kit(name);
+    fs::remove_file(dir.join(HPRESTORE_DTB)).unwrap();
+    fs::remove_file(dir.join("nand-hprestore-window.patch")).unwrap();
+    fs::write(dir.join(OSINSTALL_DTB), read("dtb-osinstall-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-osinstall-good.config")).unwrap();
+    fs::write(dir.join("nand-osinstall-window.patch"), repo(OSINSTALL_PATCH)).unwrap();
+    fs::write(dir.join("ramboot.uu"), repo("tools/g2/osinstall/ramboot-os.uu")).unwrap();
+    dir
+}
+
+#[test]
+fn a_good_osinstall_kit_passes_and_its_parts_are_each_required() {
+    let dir = osinstall_kit("osinstall-good");
+    assert_eq!(kit_kind(&dir), Kind::OsInstall);
+    let r = check_kit_with(&dir, Some(&osinstall_rootfs(&[])));
+    assert!(r.is_ok(), "{r:#?}");
+    refused(&check_kit_with(&dir, None), "must be checked");
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "no /usr/sbin/pr1sme-osinstall");
+    fs::write(dir.join(OSINSTALL_DTB), read("dtb-osinstall-hp.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "blocks 12..4095");
+    fs::write(dir.join(OSINSTALL_DTB), read("dtb-osinstall-good.dtb")).unwrap();
+    fs::write(dir.join("linux.config"), read("kernel-install-good.config")).unwrap();
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "must be 12");
+    fs::write(dir.join("linux.config"), read("kernel-osinstall-good.config")).unwrap();
+    fs::remove_file(dir.join("nand-osinstall-window.patch")).unwrap();
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "nand-osinstall-window.patch: cannot read");
+    fs::write(dir.join("nand-osinstall-window.patch"), repo(INSTALL_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "nand-osinstall-window.patch");
+    fs::write(dir.join("nand-osinstall-window.patch"), repo(OSINSTALL_PATCH)).unwrap();
+    fs::write(dir.join(INSTALL_DTB), read("dtb-install-good.dtb")).unwrap();
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "one tree and one set of NAND patches per kit");
+    fs::remove_file(dir.join(INSTALL_DTB)).unwrap();
+    let uu = repo("tools/g2/osinstall/ramboot-os.uu").replace(OSINSTALL_DTB, INSTALL_DTB);
+    fs::write(dir.join("ramboot.uu"), uu).unwrap();
+    refused(&check_kit_with(&dir, Some(&osinstall_rootfs(&[]))), "which is not a kit image");
+    fs::remove_dir_all(dir).unwrap();
+    // The other kits refuse its parts.
+    let dir = install_kit("install-with-osinstall-parts");
+    fs::write(dir.join("nand-osinstall-window.patch"), repo(OSINSTALL_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&install_rootfs(&[]))), "one tree and one set of NAND patches per kit");
+    fs::remove_dir_all(dir).unwrap();
+    let dir = backup_kit("backup-with-osinstall-parts");
+    fs::write(dir.join("nand-osinstall-window.patch"), repo(OSINSTALL_PATCH)).unwrap();
+    refused(&check_kit_with(&dir, Some(&rootfs(&[]))), "does not write the NAND");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The repository's HP restore sources follow the rules: the tree, the kernel fragment, the
+/// defconfig, the script, init, the restore tool's MTD code and window.
+#[test]
+fn the_repository_osinstall_sources_follow_the_rules() {
+    let dts = repo("platform/nand/g2-write-window/linux/imx6ull-hp-prime-g2-osinstall.dts");
+    assert!(dts.contains("#include \"imx6ull-hp-prime-g2-backup.dts\""), "the backup kit's tree, unchanged");
+    assert!(dts.contains(
+        "\t\tpartition-os@180000 {\n\t\t\tlabel = \"pr1sme-os\";\n\t\t\treg = <0x180000 0x1fe80000>;\n\t\t};\n"
+    ));
+    assert!(!dts.contains("\t\tpartition@"), "never the whole chip's node name");
+    let frag = repo("tools/image/external/board/g2-osinstall/linux/linux.fragment");
+    let cfg = parse_config(&frag);
+    for (sym, v) in OSINSTALL_WINDOW_VALUES {
+        assert_eq!(cfg.get(*sym).map(String::as_str), Some(*v), "{sym}");
+    }
+    assert_eq!(cfg.get("PR1SME_NAND_WRITE_WINDOW").map(String::as_str), Some("y"));
+    for k in cfg.keys().filter(|k| k.starts_with("MTD") && cfg[*k] == "y") {
+        assert!(BACKUP_MTD_ALLOWED.contains(&k.as_str()), "{k}");
+    }
+    let def = repo("tools/image/external/configs/pr1sme_g2_osinstall_defconfig");
+    assert!(def.contains("g2-write-window/linux/patches $(BR2_EXTERNAL_PRISME_PATH)/../../../platform/nand/g2-write-window/linux/osinstall\""));
+    assert!(!def.contains("g2-write-window/linux/hprestore"));
+    for other in ["pr1sme_g2_install_defconfig", "pr1sme_g2_hprestore_defconfig", "pr1sme_g2_defconfig"] {
+        assert!(!repo(&format!("tools/image/external/configs/{other}")).contains("linux/osinstall"), "{other}");
+    }
+    let (r, cmds) = parse_uuu(&repo("tools/g2/osinstall/ramboot-os.uu"));
+    assert!(r.is_ok(), "{r:#?}");
+    let (_, normal) = parse_uuu(&real_script());
+    let swapped: Vec<Sdp> = normal
+        .into_iter()
+        .map(|c| match c {
+            Sdp::Write(f, a) if f == LINUX_DTB => Sdp::Write(OSINSTALL_DTB.into(), a),
+            c => c,
+        })
+        .collect();
+    assert_eq!(cmds, swapped, "the same RAM loads as the RAM-boot kit's, but the tree");
+    let inittab = repo("tools/image/external/board/g2-osinstall/rootfs-overlay/etc/inittab");
+    assert!(inittab.lines().any(|l| l == "::respawn:/usr/sbin/pr1sme-osinstall serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1"));
+    assert!(!inittab.contains("pr1sme-nand"));
+    let window = repo("tools/recovery/g2-osinstall/src/window.rs");
+    assert!(
+        window.contains("pub const WINDOW_FIRST: u32 = 12;") && window.contains("pub const WINDOW_LAST: u32 = 4095;")
+    );
+    assert!(window.contains(&format!("pub const WINDOW_LABEL: &str = \"{OSINSTALL_LABEL}\";")));
+    let src = repo("tools/recovery/g2-osinstall/src/mtd.rs");
+    let r = check_osinstall_source(&src);
+    assert!(r.is_ok(), "{r:#?}");
+    let swap = |from: &str, to: &str| {
+        assert!(src.contains(from), "{from}");
+        check_osinstall_source(&src.replacen(from, to, 1))
+    };
+    refused(
+        &swap("ioctl(self.ro.as_raw_fd(), MEMREAD, &mut req)", "ioctl(self.rw.as_raw_fd(), MEMREAD, &mut req)"),
+        "read-only device",
+    );
+    refused(
+        &swap(
+            "if !block_in_window(block) {\n            return Err(libc::EROFS);",
+            "if false {\n            return Err(libc::EROFS);",
+        ),
+        "MEMERASE is not in erase_block()",
+    );
+    refused(&swap("if u64::from(wi.size) != want_size", "if false"), "blocks 12..4095");
+    refused(&swap("if label != WINDOW_LABEL {", "if false {"), "label");
+    refused(&swap("if !in_window(&self.geo, page)\n", "if false\n"), "reads only inside the window");
+    refused(
+        &swap(
+            "ioctl(self.ro.as_raw_fd(), MEMGETBADBLOCK, &mut ofs)",
+            "ioctl(self.rw.as_raw_fd(), MEMSETBADBLOCK, &mut ofs)",
+        ),
+        "MEMSETBADBLOCK",
+    );
+    // The QEMU test image is never a kit.
+    let test = repo("tools/g2/osinstall/tests/qemu/nandosinstall.fragment") + &frag;
+    refused(
+        &check_kernel_config_of(&format!("CONFIG_ARM=y\nCONFIG_SOC_IMX6UL=y\n{test}"), Kind::OsInstall),
+        "MTD_NAND_NANDSIM",
+    );
+}
+
+/// Every NAND kit (backup, restore, install, HP restore, Pr1sme install) is refused with the
+/// idle power-off on: a G2 powered off after 15 idle minutes in the middle of a Pr1sme install.
+#[test]
+fn a_nand_kit_with_the_idle_power_off_on_is_refused() {
+    type Check = fn(&[u8]) -> Report;
+    type Build = fn(&[(&str, &[u8])]) -> Vec<u8>;
+    let kits: [(&str, Check, Build); 5] = [
+        ("backup", check_backup_rootfs, rootfs),
+        ("restore", check_restore_rootfs, restore_rootfs),
+        ("install", check_install_rootfs, install_rootfs),
+        ("hprestore", check_hprestore_rootfs, hprestore_rootfs),
+        ("osinstall", check_osinstall_rootfs, osinstall_rootfs),
+    ];
+    // Each builder puts IDLE_FILES first; a file is found by its first entry, so a test
+    // replaces one by rebuilding the cpio without it.
+    let without = |build: Build, drop: &str, add: &[(&str, &[u8])]| -> Vec<u8> {
+        let all = parse_cpio(&build(&[])).unwrap();
+        let mut files: Vec<(&str, &[u8])> =
+            all.iter().filter(|(n, _)| n != drop).map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+        files.extend_from_slice(add);
+        cpio(&files)
+    };
+    for (kit, check, build) in kits {
+        let r = check(&build(&[]));
+        assert!(r.is_ok(), "{kit}: {r:#?}");
+        assert!(r.passed.iter().any(|p| p.contains("no idle power-off")), "{kit}: {r:#?}");
+        let defaults = "etc/default/pr1sme-kit";
+        refused(&check(&without(build, defaults, &[])), "no /etc/default/pr1sme-kit");
+        for (bad, why) in [
+            (b"export PRISME_IDLE_OFF=15\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n".as_slice(), "must be 0"),
+            (b"export PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n", "does not set PRISME_IDLE_OFF=0"),
+            (b"# PRISME_IDLE_OFF=0\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n", "does not set"),
+            // The last word wins, as in the shell.
+            (b"PRISME_IDLE_OFF=0\nexport PRISME_IDLE_OFF=1\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n", "=1"),
+            // A default the kernel command line could override: not a constant.
+            (
+                b"export PRISME_IDLE_OFF=${PRISME_IDLE_OFF:-0}\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n",
+                "not a constant",
+            ),
+            (
+                b"export PRISME_IDLE_OFF=0\nunset PRISME_IDLE_OFF\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n",
+                "other than by a plain assignment",
+            ),
+            (b"export PRISME_IDLE_OFF=0\n", "PRISME_IDLE_INHIBIT is None"),
+            (b"export PRISME_IDLE_OFF=0\nexport PRISME_IDLE_INHIBIT=none\n", "must be /run/pr1sme-idle-inhibit"),
+        ] {
+            refused(&check(&without(build, defaults, &[(defaults, bad)])), why);
+        }
+        // Another variable that starts with the same name is not the setting.
+        let cmd = b"export PRISME_IDLE_OFF_CMD=true\nexport PRISME_IDLE_OFF=0\nexport PRISME_IDLE_INHIBIT=/run/pr1sme-idle-inhibit\n";
+        assert!(check(&without(build, defaults, &[(defaults, cmd.as_slice())])).is_ok(), "{kit}: _CMD");
+        // Quotes are fine.
+        let quoted = b"export PRISME_IDLE_OFF=\"0\"\nPRISME_IDLE_INHIBIT='/run/pr1sme-idle-inhibit'\n".as_slice();
+        assert!(check(&without(build, defaults, &[(defaults, quoted)])).is_ok(), "{kit}: quoted");
+        let session = "usr/sbin/pr1sme-session";
+        refused(&check(&without(build, session, &[])), "does not read /etc/default/pr1sme-kit");
+        let before = b". /etc/default/pr1sme-kit\n. /etc/default/pr1sme\n".as_slice();
+        refused(&check(&without(build, session, &[(session, before)])), "before the board's defaults");
+        let after = b". /etc/default/pr1sme\n. /etc/default/pr1sme-kit\nexport PRISME_IDLE_OFF=15\n".as_slice();
+        refused(&check(&without(build, session, &[(session, after)])), "changes PRISME_IDLE_* after");
+        let commented = b". /etc/default/pr1sme\n# . /etc/default/pr1sme-kit\n".as_slice();
+        refused(&check(&without(build, session, &[(session, commented)])), "does not read");
+        // The inhibit file: created by inittab, not in a comment.
+        let all = parse_cpio(&build(&[])).unwrap();
+        let tab = String::from_utf8(all.iter().find(|(n, _)| n == "etc/inittab").unwrap().1.clone()).unwrap();
+        let off = tab.replace("::sysinit:/bin/touch", "#::sysinit:/bin/touch");
+        refused(&check(&without(build, "etc/inittab", &[("etc/inittab", off.as_bytes())])), "does not create");
+    }
+}
+
+/// The shipped image: each NAND kit's overlay has the settings and the inittab line, the common
+/// session reads them last, and the RAM-boot kit (board/g2) keeps its idle power-off.
+#[test]
+fn the_shipped_nand_kits_have_no_idle_power_off() {
+    let board = "tools/image/external/board";
+    let session = repo(&format!("{board}/common/rootfs-overlay/usr/sbin/pr1sme-session"));
+    for kit in ["g2-backup", "g2-restore", "g2-install", "g2-hprestore", "g2-osinstall"] {
+        let defaults = repo(&format!("{board}/{kit}/rootfs-overlay/etc/default/pr1sme-kit"));
+        let inittab = repo(&format!("{board}/{kit}/rootfs-overlay/etc/inittab"));
+        let files: Vec<(String, Vec<u8>)> = vec![
+            ("etc/default/pr1sme-kit".into(), defaults.into_bytes()),
+            ("usr/sbin/pr1sme-session".into(), session.clone().into_bytes()),
+            ("etc/inittab".into(), inittab.into_bytes()),
+        ];
+        let mut r = Report::default();
+        check_no_idle_poweroff(&mut r, kit, &files);
+        assert!(r.is_ok(), "{kit}: {r:#?}");
+    }
+    let ramboot = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").join(board).join("g2/rootfs-overlay/etc");
+    assert!(!ramboot.join("default/pr1sme-kit").exists(), "the RAM-boot kit keeps its idle power-off");
+    assert!(!repo(&format!("{board}/g2/rootfs-overlay/etc/inittab")).contains("pr1sme-idle-inhibit"));
+    assert!(!repo(&format!("{board}/g2/rootfs-overlay/etc/default/pr1sme")).contains("PRISME_IDLE"));
 }

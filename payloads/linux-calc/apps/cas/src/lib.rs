@@ -7,7 +7,9 @@
 //! Plot. Entries and answers are drawn in textbook notation when they can
 //! be, as text otherwise (lists, several arguments). Enter on an empty line repeats the last
 //! entry; Up browses the history (Up/Down along it, Left/Right entry or answer, Enter copies to
-//! the entry line); Esc clears, then leaves.
+//! the entry line at the cursor); Esc clears, then leaves. A drag scrolls the history, a tap
+//! chooses an entry. Shift+Backspace empties the line, or, when it is empty or an entry is
+//! chosen, clears the history.
 //!
 //! The angle mode and the Exact/Approx setting (top bar, status panel) go to the engine. What
 //! the engine warns about (`Warning : using implicit multiplication for (x+1)(x-1)`) is shown
@@ -41,13 +43,14 @@ use prisme_cas::{Cas, Settings};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_python::programs::{blocked, cas_number, expand, Function, Programs};
 use prisme_ui::complete::{Completed, Completion};
+use prisme_ui::drag::{Drag, Gesture};
 use prisme_ui::font::{BODY, LABEL, LH};
 use prisme_ui::input::Alpha;
 use prisme_ui::input::{draw_line, tap_line, Input, TextInput};
 use prisme_ui::mathinput::MathInput;
 use prisme_ui::picker::{Picked, Picker};
 use prisme_ui::textbook::Lay;
-use prisme_ui::{text, text_width, Angle, App, AppAction, CasMode, Entry, System, CONTENT, WIDTH_I};
+use prisme_ui::{fill_rect, text, text_width, Angle, App, AppAction, CasMode, Entry, System, CONTENT, WIDTH_I};
 
 /// The commands on the soft keys, typed as `name()`, and their labels (fit a 53 px key).
 const COMMANDS: [&str; 5] = ["simplify", "factor", "solve", "diff", "int"];
@@ -156,6 +159,10 @@ pub struct CasApp {
     vars_menu: Option<Picker>,
     /// Browsing the history: (entry, on its result rather than its input).
     browse: Option<(usize, bool)>,
+    /// How far the history is scrolled back, in pixels (0: the newest entry just above the line).
+    scroll: i32,
+    /// The finger on the history: a drag scrolls it, a tap chooses an entry.
+    drag: Drag,
     /// Runs the functions programs define, when given.
     programs: Option<Programs>,
     /// Exam mode blocks Python, as of the last event: autocompletion offers no programs then.
@@ -173,6 +180,8 @@ impl CasApp {
             two_d: false,
             vars_menu: None,
             browse: None,
+            scroll: 0,
+            drag: Drag::new(),
             programs: None,
             exam_blocked: false,
         }
@@ -319,6 +328,93 @@ impl CasApp {
         }
         self.browse = None;
         true
+    }
+
+    /// The entries in the history.
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    /// What is typed on the entry line, as one line.
+    pub fn line(&self) -> String {
+        if self.two_d {
+            self.math.to_linear()
+        } else {
+            self.input.text().into()
+        }
+    }
+
+    /// The history entry chosen (by ↑↓ or a tap): (index, its answer rather than its entry).
+    pub fn selected(&self) -> Option<(usize, bool)> {
+        self.browse
+    }
+
+    /// How far the history is scrolled back, in pixels.
+    pub fn scrolled(&self) -> i32 {
+        self.scroll
+    }
+
+    /// Where the history ends, just above the entry (which grows up in 2D).
+    pub fn history_bottom(&self) -> i32 {
+        self.entry_top() - 2
+    }
+
+    /// Scroll the history back by `want` pixels, as far as it goes (its oldest entry at the
+    /// top). Adds up only the entries needed, not the whole history.
+    fn scroll_to(&mut self, want: i32, sys: &System) {
+        let room = self.history_bottom() - CONTENT.top_left.y;
+        let want = want.max(0);
+        let mut total = 0;
+        for r in self.history.iter().rev() {
+            total += record_h(r, sys).0;
+            if total >= want + room {
+                self.scroll = want;
+                return;
+            }
+        }
+        self.scroll = want.min(total - room).max(0);
+    }
+
+    /// Scroll just enough for entry `i` to be on screen.
+    fn reveal(&mut self, i: usize, sys: &System) {
+        let room = self.history_bottom() - CONTENT.top_left.y;
+        let below: i32 = self.history[i + 1..].iter().map(|r| record_h(r, sys).0).sum();
+        let h = record_h(&self.history[i], sys).0;
+        self.scroll = self.scroll.max(below + h - room).min(below).max(0);
+    }
+
+    /// The history entry under height `y`: (index, on its answer). An error or a plot cannot
+    /// be copied, so a tap on one chooses the entry.
+    fn hit(&self, y: i32, sys: &System) -> Option<(usize, bool)> {
+        let bottom = self.history_bottom();
+        if y < CONTENT.top_left.y || y >= bottom {
+            return None;
+        }
+        let mut top = bottom + self.scroll;
+        for (idx, r) in self.history.iter().enumerate().rev() {
+            let (h, entry_h) = record_h(r, sys);
+            top -= h;
+            if y >= top {
+                return Some((idx, y >= top + entry_h && copyable(r)));
+            }
+        }
+        None
+    }
+
+    /// Shift+Backspace (HP's Clear, in two steps): a line with something typed is emptied;
+    /// an empty line, or a chosen history entry, clears the history.
+    fn clear_step(&mut self) {
+        if self.browse.is_none() && !self.line_is_empty() {
+            self.clear_line();
+        } else {
+            self.clear_history();
+        }
+    }
+
+    fn clear_history(&mut self) {
+        self.history.clear();
+        self.browse = None;
+        self.scroll = 0;
     }
 
     /// The last answer (or error).
@@ -563,15 +659,55 @@ impl Shown {
     }
 }
 
+/// An answer that can be put on the line: not an error, not a plot.
+fn copyable(r: &Record) -> bool {
+    r.result.is_ok() && r.plot.is_none()
+}
+
+/// How an answer is shown: textbook when it reads as maths; errors as wrapped text.
+fn answer_shown(r: &Record, sys: &System) -> Shown {
+    match &r.result {
+        Ok(s) => shown(&reformat(s, sys), sys.textbook),
+        // Errors: plain text in the small font, wrapped.
+        Err(e) => match shown(e, false) {
+            Shown::Pretty(_) => Shown::Lines(alloc::vec![e.clone()]),
+            lines => lines,
+        },
+    }
+}
+
+/// Height of an entry in the history, and of its input part.
+fn record_h(r: &Record, sys: &System) -> (i32, i32) {
+    let e = shown(&r.input, sys.textbook).height();
+    let a = if r.plot.is_some() { PLOT_H + 4 } else { answer_shown(r, sys).height() };
+    (e + a + 3 + if r.note.is_some() { NOTE_H } else { 0 }, e)
+}
+
 impl CasApp {
     /// Browsing the history (as on HP OS): Up/Down go through it, Left/Right pick the entry or
-    /// the answer, Enter copies it to the entry line, Esc (or any other key) leaves.
-    fn browse_key(&mut self, key: Key, i: usize, answer: bool) -> Option<AppAction> {
+    /// the answer, Enter puts it in the entry line at the cursor, Esc (or any other key)
+    /// leaves. A tap chooses an entry too.
+    fn browse_key(&mut self, key: Key, i: usize, answer: bool, sys: &System) -> Option<AppAction> {
         match key {
-            Key::Up => self.browse = Some((i.saturating_sub(1), answer)),
-            Key::Down => self.browse = (i + 1 < self.history.len()).then_some((i + 1, answer)),
+            Key::Up => {
+                self.browse = Some((i.saturating_sub(1), answer));
+                self.reveal(i.saturating_sub(1), sys);
+            }
+            Key::Down if i + 1 < self.history.len() => {
+                self.browse = Some((i + 1, answer));
+                self.reveal(i + 1, sys);
+            }
+            Key::Down => {
+                self.browse = None;
+                self.scroll = 0;
+            }
             Key::Left => self.browse = Some((i, false)),
-            Key::Right => self.browse = Some((i, true)),
+            Key::Right if copyable(&self.history[i]) => self.browse = Some((i, true)),
+            Key::Right => {}
+            // Shift stays with the entry chosen (for Shift+Backspace).
+            Key::Shift => {
+                let _ = if self.two_d { self.math.key(key) } else { self.input.key(key) };
+            }
             Key::Enter => {
                 self.browse = None;
                 let r = &self.history[i];
@@ -580,7 +716,14 @@ impl CasApp {
                     (true, _) => return Some(AppAction::Redraw),
                     (false, _) => r.input.clone(),
                 };
-                self.type_in(&copy);
+                // At the cursor, in 2D in Textbook entry; the cursor goes after it.
+                if self.two_d {
+                    self.math.insert_linear(&copy);
+                } else {
+                    let at = self.input.cursor();
+                    self.input.type_text(&copy);
+                    self.input.set_cursor(at + copy.len());
+                }
             }
             Key::Esc => self.browse = None,
             _ => {
@@ -593,8 +736,16 @@ impl CasApp {
 
     fn handle_key(&mut self, ev: Event, sys: &mut System) -> AppAction {
         let Event::Key { key, pressed: true } = ev else { return AppAction::None };
+        // Shift+Backspace: empty the line, or clear the history (see `clear_step`).
+        let shifted = if self.two_d { self.math.shift } else { self.input.shift };
+        if key == Key::Backspace && shifted {
+            self.math.shift = false;
+            self.input.shift = false;
+            self.clear_step();
+            return AppAction::Redraw;
+        }
         if let Some((i, answer)) = self.browse {
-            if let Some(a) = self.browse_key(key, i, answer) {
+            if let Some(a) = self.browse_key(key, i, answer, sys) {
                 return a;
             }
         }
@@ -604,10 +755,19 @@ impl CasApp {
                 return AppAction::Redraw;
             }
             Key::Up if !self.history.is_empty() => {
-                self.browse = Some((self.history.len() - 1, true));
+                let last = self.history.len() - 1;
+                self.browse = Some((last, copyable(&self.history[last])));
+                self.reveal(last, sys);
                 return AppAction::Redraw;
             }
             Key::Up | Key::Down => return AppAction::None,
+            _ => {}
+        }
+        // Typing shows the newest entries again.
+        if !matches!(key, Key::Shift | Key::Alpha) {
+            self.scroll = 0;
+        }
+        match key {
             Key::Esc if self.line_is_empty() => return AppAction::Exit,
             Key::Esc => {
                 self.clear_line();
@@ -641,9 +801,17 @@ impl App for CasApp {
     }
 
     fn clear(&mut self, _: &mut System) -> bool {
-        self.history.clear();
+        self.clear_history();
         self.clear_line();
         true
+    }
+
+    fn alpha(&self) -> Alpha {
+        if self.two_d {
+            self.math.alpha
+        } else {
+            self.input.alpha
+        }
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {
@@ -687,6 +855,18 @@ impl App for CasApp {
             self.vars_menu = Some(Picker::new("CAS variables", items, "None yet: a:=5, f(x):=x^2, or 5=>a"));
             return AppAction::Redraw;
         }
+        // The history: a drag scrolls it; a tap goes on below.
+        if let Event::Touch { x, y, phase } = ev {
+            match self.drag.touch(x, y, phase) {
+                Gesture::Scroll(dy) => {
+                    let was = self.scroll;
+                    self.scroll_to(self.scroll + dy, sys);
+                    return if self.scroll == was { AppAction::None } else { AppAction::Redraw };
+                }
+                Gesture::None | Gesture::End => return AppAction::None,
+                Gesture::Tap(..) => {}
+            }
+        }
         let done = match ev {
             Event::Key { key, pressed: true } => self.complete.key(key),
             Event::Touch { x, y, phase: TouchPhase::Up } => self.complete.tap(x as i32, y as i32, self.entry_top()),
@@ -701,12 +881,20 @@ impl App for CasApp {
             }
             Completed::NotMine => {}
         }
-        // A tap on the entry line puts the cursor there (a drag does nothing there yet).
+        // A tap on the entry line puts the cursor there (and leaves the history); a tap on the
+        // history chooses that entry, for Enter to put it on the line.
         if let Event::Touch { x, y, phase: TouchPhase::Up } = ev {
             if self.tap_entry(x as i32, y as i32) {
                 self.update_completion();
                 return AppAction::Redraw;
             }
+            let (was, scroll) = (self.browse, self.scroll);
+            self.browse = self.hit(y as i32, sys);
+            // An entry cut at an edge comes fully into view.
+            if let Some((i, _)) = self.browse {
+                self.reveal(i, sys);
+            }
+            return if (self.browse, self.scroll) == (was, scroll) { AppAction::None } else { AppAction::Redraw };
         }
         let a = self.handle_key(ev, sys);
         self.update_completion();
@@ -734,43 +922,24 @@ impl App for CasApp {
         let t = sys.theme;
         let _ = fb.clear(t.paper);
         let hair = PrimitiveStyle::with_stroke(t.hair, 1);
-        let mut y = self.entry_top() - 2;
-        // While browsing, skip newer entries until the chosen one is on screen.
-        let mut end = self.history.len();
-        if let Some((i, _)) = self.browse {
-            let body = MonoTextStyle::new(BODY, t.ink);
-            let _ = body;
-            let height = |r: &Record| {
-                let e = shown(&r.input, sys.textbook).height();
-                let a = match (&r.plot, &r.result) {
-                    (Some(_), _) => PLOT_H + 4,
-                    (None, Ok(s)) => shown(&reformat(s, sys), sys.textbook).height(),
-                    (None, Err(e)) => shown(e, false).height(),
-                };
-                e + a + 3 + if r.note.is_some() { NOTE_H } else { 0 }
-            };
-            let room = y - CONTENT.top_left.y;
-            while end > i + 1 && self.history[i..end].iter().map(height).sum::<i32>() > room {
-                end -= 1;
-            }
-        }
-        for (idx, r) in self.history[..end].iter().enumerate().rev() {
+        // Newest entry just above the entry line, older ones upwards; scrolled back by
+        // `scroll`. An entry cut at the top goes under the top bar (drawn after).
+        let bottom = self.history_bottom();
+        let mut y = bottom + self.scroll;
+        for (idx, r) in self.history.iter().enumerate().rev() {
             let body = MonoTextStyle::new(BODY, t.ink);
             let err = MonoTextStyle::new(LABEL, t.accent);
             let entry = shown(&r.input, sys.textbook);
             let entry_h = entry.height();
-            let answer = match &r.result {
-                Ok(s) => shown(&reformat(s, sys), sys.textbook),
-                // Errors: plain text in the small font, wrapped.
-                Err(e) => match shown(e, false) {
-                    Shown::Pretty(_) => Shown::Lines(alloc::vec![e.clone()]),
-                    lines => lines,
-                },
-            };
+            let answer = answer_shown(r, sys);
             let answer_h = if r.plot.is_some() { PLOT_H + 4 } else { answer.height() };
             let note_h = if r.note.is_some() { NOTE_H } else { 0 };
-            y -= entry_h + answer_h + note_h + 3;
-            if y < CONTENT.top_left.y {
+            let h = entry_h + answer_h + note_h + 3;
+            y -= h;
+            if y >= bottom {
+                continue; // scrolled off below the line
+            }
+            if y + h <= CONTENT.top_left.y {
                 break;
             }
             // The chosen part on a highlight, as HP OS shows the history selection.
@@ -803,6 +972,15 @@ impl App for CasApp {
             }
             let sep = ay + answer_h + note_h + 1;
             let _ = Line::new(Point::new(6, sep), Point::new(WIDTH_I - 6, sep)).into_styled(hair).draw(fb);
+        }
+        // An entry cut at the bottom stops above the entry line.
+        if self.scroll > 0 {
+            let end = CONTENT.top_left.y + CONTENT.size.height as i32;
+            fill_rect(
+                fb,
+                Rectangle::new(Point::new(0, bottom), Size::new(WIDTH_I as u32, (end - bottom) as u32)),
+                t.paper,
+            );
         }
         if self.two_d {
             self.math.draw(fb, 6, self.math_base(), sys);

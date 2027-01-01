@@ -5,3 +5,11 @@
 # in_voltage1_raw 3738 at a 3.3 V / 4095 scale (3.012 V) for 4.15 V on a multimeter: 1.378.
 # docs/HARDWARE.md has the calibration; to redo it, read in_voltage1_raw and the cell voltage.
 export PRISME_BATTERY_RATIO="${PRISME_BATTERY_RATIO:-1.378}"
+
+# Off (Shift+On, and the 15-minute idle timer): suspend to RAM, everything kept, the On key
+# wakes it (payloads/linux-calc/README.md, Power). While off, the SNVS RTC wakes it every hour,
+# screen dark, to read the battery: at 5 % or less (not charging), or after 72 hours off, it
+# powers off for real (PRISME_OFF_CHECK, PRISME_LOW_BATTERY, PRISME_OFF_MAX). If mem
+# misbehaves on a unit, PRISME_OFF=standby (lighter) or PRISME_OFF=blank (the screen off only)
+# on the kernel command line, or here. A NAND kit never suspends (its idle inhibit file).
+export PRISME_OFF="${PRISME_OFF:-mem}"

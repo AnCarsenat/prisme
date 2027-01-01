@@ -1,7 +1,7 @@
 //! Editor: text for notes and programs, on the session's files (the same ones Shell and Files
 //! see).
 //!
-//! Typing follows the Prime's rules (Alpha, Shift, Shift+Alpha). Enter breaks the line,
+//! Typing follows every text entry's rules (Alpha, Shift, Shift+Alpha: [`prisme_ui::input`]). Enter breaks the line,
 //! Backspace deletes (Shift+Backspace: the character after), arrows move, Shift+←→ go to the
 //! line ends, Shift+↑↓ a page. Soft keys: open, save, save as, new, close. Leaving or opening
 //! another file with unsaved changes asks first. Touch: tap to place the cursor, drag to scroll.
@@ -437,6 +437,14 @@ impl Editor {
 impl App for Editor {
     fn name(&self) -> &str {
         "Editor"
+    }
+
+    fn alpha(&self) -> Alpha {
+        match &self.mode {
+            Mode::Edit => self.alpha,
+            Mode::SaveAs(t) | Mode::Find(t) | Mode::GoTo(t) => t.alpha,
+            _ => Alpha::Off,
+        }
     }
 
     fn softkeys(&self, _: &System) -> [&str; 6] {

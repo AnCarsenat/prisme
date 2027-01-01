@@ -1087,3 +1087,125 @@ controller was still set up) would have hung the same way; it never ran (the loa
    build's BCH survey of a page that does not decode is gone too (its room).
 
 Sizes: production 18 356 of 18 432 bytes, RAM-test 18 160.
+
+## 10. Pr1sme only on the NAND, and the fast way back to HP OS (owner's decision, 2026-12-30)
+
+**The facts.** HP's own memory screen on the owner's G2: **459.28 MB of storage** (and 246.22 MB
+of memory) on a 512 MiB chip. HP's flash translation layer therefore manages nearly the whole chip:
+the "erased" blocks of the backups are its free space, not a region it never uses. The region plan
+(blocks 3840..4095 after evidence; kept on branch `wip/g2-nand-os-region`) is dropped: coexistence
+is not safe. **Decided: Pr1sme alone on the NAND, with a quick way back to HP OS over USB**, both
+directions from the loader's USB loading mode (2 + RESET or the menu), no pads.
+
+### 10.1 Stage 1: the fast HP restore (implemented; this section's PR)
+
+`tools/g2/restore/restore-hp.sh` with the **HP restore kit** (`tools/image/build.sh g2-hprestore`):
+
+- **What is written**: blocks 4..4095 only, from the owner's backup. Blocks 0..3 stay as they are.
+  **Choice: keep the loader** (blocks 0..3 not restored): HP OS has started through it on the
+  owner's G2 since phase 4a (RESET with no key; the menu's 1), the menu and the USB loading mode
+  stay, and switching back to Pr1sme later needs no loader re-install. The stock calculator is one
+  more step, the existing `tools/g2/install/uninstall.sh` (blocks 0..3 from the backup).
+- **Fast**: the calculator hashes every block of the window and sends only the hashes; the computer
+  compares them with the backup's `blocks.tsv` and sends only what differs: `ERASE` (the backup's
+  block is erased: no data on the cable) or `WRITE` (the raw block). Then it reads all the hashes
+  again and compares every good block itself.
+- **Never a bad block**: a block Linux's table calls bad in the backup or on the calculator now is
+  never written (the tool refuses, and the kernel's patch `linux/hprestore` makes `nand_erase_nand`
+  honour the table for this window: the first window patch's bypass exists only for HP's FCB
+  blocks, which carry 0x00 at the marker byte); no bad-block mark ever (refused everywhere).
+- **Defence in depth** as phases 3 and 4a: the device tree's only writeable partition is 4..4095;
+  `CONFIG_PR1SME_NAND_WRITE_WINDOW` = 4..4095 (Kconfig range and `static_assert`; MTD core, the raw
+  NAND command filter, the GPMI write-protect pin); `pr1sme-hprestore` the only writer in the root
+  filesystem, its MTD code held to its ioctls and window tests; a declared plan, ascending, each block
+  erased, checked erased, programmed raw, read back and compared, its neighbours hashed before and
+  after; the DBBT blocks 4..7 as the calculator's identity; typed confirmations (`RESTORE HP OS`,
+  `PROVE RESTORE`); logs next to the backup. `tools/g2/check` (`Kind::HpRestore`) holds the kit to
+  it; the QEMU test proves the window and the pipeline on a running kernel (`nandsim`, a bad block).
+- **The proof** (`--prove FIRST..LAST`) rewrites only blocks that already hold the backup's bytes
+  (refused otherwise), so it can run now with HP OS in place (docs/GUIDE.md).
+
+### 10.2 Stage 2 (implemented, untested on hardware): the Pr1sme-only install
+
+`tools/g2/osinstall/install-pr1sme.sh` with the **Pr1sme install kit** (`tools/image/build.sh
+g2-osinstall`): the HP restore kit's writer (#104, proven on the owner's G2) with the window
+**12..4095** (kernel patch `linux/osinstall`, its own tree, `tools/g2/check` `Kind::OsInstall`).
+
+- **What is written** (owner's decision, 2026-12-30): Pr1sme's image from block 77; **every other
+  block of 12..4095 erased: HP's firmware 1 (12..73), firmware 2 (74..76) and HP OS's storage**, so
+  that nothing can start HP while Pr1sme owns the chip. Blocks 0..3 (the loader) and 4..7 (the DBBT,
+  the ROM's bad-block table and `restore-hp.sh`'s identity check) are never written; nor 8..11, HP's
+  blocks that no FCB names (the ROM reads an image only where an FCB points: the loader's FCB names
+  the loader and HP's firmware 1 at page 768; 8..11 cannot start anything, so they are kept).
+  `restore-hp.sh` (4..4095) writes HP's firmware back with the rest (host test: a Pr1sme-only chip
+  restored, 12..76 written back, Pr1sme's blocks erased).
+- **If the loader ever became unreadable**: the ROM tries the FCB's Firmware 1 (the loader), then its
+  Firmware 2 (HP's firmware 1 at page 768: erased, no IVT). With no valid image on the boot device
+  the i.MX boot ROM gives up on it and enters the **serial downloader** (the USB loading mode,
+  `15a2:0080`; i.MX6ULL reference manual, System Boot chapter: a failed boot from the selected device
+  falls back to serial download). Recoverable from the computer as always. Not testable before the
+  device; documented from the reference manual's boot flow.
+- **No path starts HP's firmware now**: no key (with or without `--menu-on-reset`), 1 at RESET, the
+  menu's HP OS (refused anyway) all reach the loader's HP start, which finds no valid image in
+  either firmware and gives the USB loading mode with its breadcrumb (§9.6); the ROM's own fallback
+  finds nothing either. The `--menu-on-reset` rule is no longer needed for safety (it routes a start
+  with no key to the menu image, which applies the default: §10.3).
+- **The image** (`platform/g2-loader/src/osimage.rs`): the first two good blocks of 77.. hold the
+  header (magic `P1OS`, the four parts' address, size, first page and SHA-256, the bad-block skip map,
+  **the default with no key**, the image's name `pr1sme` and slot 1, its own SHA-256); then the parts
+  one after another (U-Boot, zImage, the device tree, `rootfs.cpio.uboot`), each from a fresh page,
+  bad blocks skipped. Every page with HP's FCB layout (BCH4, 36 metadata bytes, the marker swap); the
+  metadata are ours: byte 0 (raw byte 2048, the factory marker) 0xFF, `P1OS`, the page's own number
+  (a page read from the wrong place is refused). The computer encodes with the layout crate, decodes
+  back with it and with the loader, then runs the menu's own `find_header` and `load` over the image.
+- **The install**: every block of 12..4095 hashed on the calculator; each block's target is its image
+  block or erased; the plan (write / erase / erase-hp-firmware / same / bad) printed, and listed per
+  block with both hashes in the log; `INSTALL PR1SME`; ascending, each erased, checked, programmed
+  raw, read back, its neighbours hashed; everything hashed again here. Bad blocks: Linux's flags in
+  the backup and on the calculator (a new one not in the image: refused).
+- **Pr1sme's own storage** (later): a UBI/UBIFS partition owned by Pr1sme after its image, which needs
+  `MTD_UBI`/`UBIFS_FS` in Pr1sme's runtime kernel for that partition only (a new kit kind).
+
+### 10.3 Stage 3 (implemented, untested on hardware): booting Pr1sme from the NAND, the default
+
+**The default with no key** (owner's decision: Pr1sme directly, switchable to the menu or, later, to
+another image): the first stage stays byte for byte main's (9 pages, memory below `0x0090f760`); it
+hands a start with no key to the menu image through the existing `--menu-on-reset` rule (installed
+with `srsr:0x80000000:0`, `osimage::MENU_ALWAYS`: always). The menu image (in DRAM, no size limit)
+tells why it was started from the breadcrumb's choice word (6: no key, the rule; 4: 3 held) and, for
+no key, reads the header: **default = slot 1 (Pr1sme): Pr1sme at once**; default = 0: the menu (Pr1sme
+highlighted). 3 + RESET always shows the menu; 2 + RESET is the first stage's USB loading mode.
+
+- **Setting it now**: `install-pr1sme.sh --default pr1sme|menu` (only the two header blocks differ, so
+  changing it is a re-run that rewrites two blocks).
+- **Multiboot later**: the header names its image (`pr1sme`) and slot (1); the default is a slot
+  number, 0 the menu. Several images would get a table of slots (each its region, name and parts);
+  the menu would list them and the default name one by slot. Format version 2 then.
+- **Pr1sme changing it itself (proposal, not done)**: a settings record in the region that Pr1sme can
+  rewrite without a kit that writes blocks 0..3 or its image: one reserved block after the header
+  blocks (a page holding the default and a sequence number and a hash, written to a fresh page each
+  time, the newest valid one wins, the block erased when full), read by the menu image before the
+  header's default. Writing it from Pr1sme needs a write path in Pr1sme's runtime kernel bounded to
+  that one block (the window patch with that block's bounds, in the G2 kit itself), and a check rule
+  for it. The first stage needs no change (it never reads the default).
+
+**The boot** (path (a)): the menu image opens the NAND reader (the APBH-DMA reader the first stage
+proved; the first stage's configuration block still in the on-chip RAM), finds the header, reads
+every part into DRAM at the RAM boot's addresses with a progress bar, checks each SHA-256, leaves
+`"P1NB"` and its complement in `SRC_GPR7/GPR8`, turns the display off and jumps to U-Boot in the
+ROM's CPU state. U-Boot's `board_late_init` (`board/g2/uboot`, only reads the two registers) then
+skips the USB console and the diagnostics and runs `bootz` at once with `PRISME_BOOT=nand`; a RAM boot
+never finds the words. Any failure: the reason on the screen, then the USB loading mode with the
+error in the breadcrumb (0x80 no image, 0x81 header, 0x82/0x83/0x84 a page, 0x88|part a hash; never a
+jump). The menu's "HP OS" is refused while Pr1sme owns the NAND. Exam mode: Pr1sme started from the
+NAND is the same kernel and root filesystem as from RAM; its exam rules are unchanged.
+
+### 10.4 Running HP OS without restoring: not safe
+
+Could HP's firmware 1 be RAM-booted over the serial downloader while Pr1sme owns the NAND? HP's
+code would run with HP's NAND driver and flash translation layer on a chip that holds Pr1sme's
+blocks instead of its own storage. What it does then is not known and cannot be learned by reading
+HP's code (ADR-0003); a storage layer that finds a foreign or missing structure typically formats it,
+which would erase Pr1sme (and possibly write bad-block markers or its own tables anywhere on the
+chip). Nothing in Pr1sme can bound HP's writes once HP runs. **Not implemented; the quick path to
+compare HP and Pr1sme is the restore (minutes) and the Pr1sme install (minutes).**

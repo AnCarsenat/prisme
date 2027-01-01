@@ -1,0 +1,29 @@
+# Pr1sme init on the HP Prime G2, HP restore kit (HP OS back from the owner's backup,
+# tools/recovery/g2-hprestore): as board/g2's, plus the restore tool on the second USB serial port
+# (ttyGS1, the computer's second /dev/ttyACM*). pr1sme-hprestore reads blocks 4..4095 through
+# /dev/mtd0 (the whole chip, a read-only partition) and can write only /dev/mtd1 (blocks 4..4095),
+# inside a plan the computer declares (blocks ascending), from the owner's backup as the computer
+# sends it (tools/g2/restore/restore-hp.sh, after the owner typed RESTORE HP OS or PROVE RESTORE).
+# It refuses any other layout.
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -o remount,rw /
+::sysinit:/bin/mkdir -p /dev/pts /dev/shm
+::sysinit:/bin/mount -a
+# No idle power-off while this kit runs (pr1sme's PRISME_IDLE_INHIBIT; /run is a tmpfs).
+::sysinit:/bin/touch /run/pr1sme-idle-inhibit
+# debugfs, read-only, for the clock tree (pr1sme logs the ARM clock from kernel/debug/clk at start).
+::sysinit:/bin/mount -t debugfs -o ro,nosuid,nodev,noexec debugfs /sys/kernel/debug
+::sysinit:/bin/hostname -F /etc/hostname
+::sysinit:/etc/init.d/rcS
+
+# The calculator: one process, restarted by init if it ever exits.
+::respawn:/usr/sbin/pr1sme-session
+
+# Root shell on the USB serial port, straight in (no login): open /dev/ttyACM0 on the computer.
+ttyGS0::respawn:/sbin/getty -n -l /bin/sh -L 115200 ttyGS0 vt100
+
+# The HP restore tool on the data port (restarted if it ever exits).
+::respawn:/usr/sbin/pr1sme-hprestore serve /dev/ttyGS1 /dev/mtd0 /dev/mtd1
+
+::shutdown:/etc/init.d/rcK
+::shutdown:/bin/umount -a -r

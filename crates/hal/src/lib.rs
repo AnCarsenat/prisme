@@ -43,6 +43,11 @@ pub enum TouchPhase {
 pub enum Event {
     /// A key went down or up.
     Key { key: Key, pressed: bool },
+    /// A character typed on a keyboard that has letters (the simulator's PC keyboard, a USB or
+    /// QEMU keyboard on the device). The host types it with the G2 keys that make it from the
+    /// text entry's current Shift and Alpha state, so an Alpha lock stays on
+    /// (`prisme_ui::input::keys_for_char`); apps only ever see the keys.
+    Char(char),
     /// A touch contact, in panel pixels.
     Touch { x: u16, y: u16, phase: TouchPhase },
     /// Two-finger pinch around (x, y): `scale_milli` is the change in finger distance, 1000 = none,
@@ -77,6 +82,21 @@ pub struct Clock {
     pub minute: u8,
 }
 
+/// Where this Pr1sme was started from ([`Platform::boot_source`]): it says what the next power-on
+/// starts and whether HP OS is there to restart into.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BootSource {
+    /// Loaded into RAM over USB (the RAM boot): the NAND is untouched, and the next power-on
+    /// starts what it holds (HP OS, or Pr1sme if it was installed there).
+    Ram,
+    /// Started from the NAND (Pr1sme installed in place of HP's firmware, which is erased): the
+    /// next power-on starts Pr1sme again; there is no HP OS to restart into.
+    Nand,
+    /// Not known (QEMU, a board that does not say).
+    #[default]
+    Unknown,
+}
+
 /// What a payload needs from the machine. Implemented by each backend.
 pub trait Platform {
     /// The back buffer apps draw into. Shown by [`Platform::present`].
@@ -93,16 +113,29 @@ pub trait Platform {
     /// Backlight level, 0 (off) ..= 255.
     fn set_backlight(&mut self, level: u8);
 
-    /// Suspend to RAM; returns after resume. This is the calculator's "off" (ADR-0003).
+    /// Off (Shift+On, the idle timer): suspend to RAM, everything kept (apps, files, exam mode);
+    /// returns after the wake-up. This is the calculator's "off" (ADR-0003). A platform that
+    /// cannot suspend turns the screen off instead and returns at the next key.
     fn suspend(&mut self);
+
+    /// Screen off (the On key): the backlight off until a key or a touch, the machine running.
+    /// The default: [`Platform::suspend`].
+    fn screen_off(&mut self) {
+        self.suspend()
+    }
 
     /// Turn the machine off for real (Off: Shift+On, after the user confirmed). On a device that
     /// can, this does not return: the power goes. It returns `false` when the machine is still
     /// on (no power-off on this platform, or the request did not cut the power and nothing else
-    /// happened); the caller then turns the screen off instead ([`Platform::suspend`]). The
+    /// happened); the caller then suspends instead ([`Platform::suspend`]). The
     /// default: no power-off.
     fn power_off(&mut self) -> bool {
         false
+    }
+
+    /// Where this Pr1sme was started from. The default: not known.
+    fn boot_source(&self) -> BootSource {
+        BootSource::Unknown
     }
 
     /// Battery state, if known.

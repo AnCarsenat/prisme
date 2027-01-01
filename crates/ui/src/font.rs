@@ -9,7 +9,6 @@
 use embedded_graphics::mono_font::{ascii, MonoFont};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::Rectangle;
 use prisme_hal::Framebuffer;
 
 /// Content text (marker: drawn in Prisme Sans).
@@ -107,23 +106,27 @@ fn draw_with(
     color: Rgb565,
     glyph: fn(char) -> (u8, u8, &'static [u8]),
 ) -> i32 {
+    use embedded_graphics::pixelcolor::raw::RawU16;
+    let raw = RawU16::from(color).into_inner();
+    let (fw, fh) = (prisme_hal::WIDTH as i32, prisme_hal::HEIGHT as i32);
+    let pixels = fb.pixels_mut();
     let mut cx = x;
     for c in s.chars() {
         let (top, w, rows) = glyph(c);
-        for (r, bits) in rows.iter().enumerate() {
-            let py = y + top as i32 + r as i32;
-            let mut k = 0;
-            while k < w {
-                // Runs of pixels as one rectangle each.
-                if bits & (1 << (w - 1 - k)) != 0 {
-                    let start = k;
-                    while k < w && bits & (1 << (w - 1 - k)) != 0 {
-                        k += 1;
+        // Straight into the pixels, clipped to the panel: text is most of what is drawn, and a
+        // clipped rectangle per run of pixels cost several times more.
+        if cx < fw && cx + w as i32 > 0 {
+            for (r, &bits) in rows.iter().enumerate() {
+                let py = y + top as i32 + r as i32;
+                if bits == 0 || !(0..fh).contains(&py) {
+                    continue;
+                }
+                let row = &mut pixels[(py * fw) as usize..][..fw as usize];
+                for k in 0..w {
+                    let px = cx + k as i32;
+                    if bits & (1 << (w - 1 - k)) != 0 && (0..fw).contains(&px) {
+                        row[px as usize] = raw;
                     }
-                    let r = Rectangle::new(Point::new(cx + start as i32, py), Size::new((k - start) as u32, 1));
-                    let _ = fb.fill_solid(&r, color);
-                } else {
-                    k += 1;
                 }
             }
         }

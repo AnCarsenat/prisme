@@ -74,8 +74,9 @@
 
 	/*
 	 * The panel's 3.3 V: PF1550 LDO1 (zephray: regulator-boot-on, always-on). Described
-	 * as fixed and always on, with no control: Linux never touches the PMIC. If the PMIC
-	 * left LDO1 off, the panel stays dark (docs/GUIDE.md says what to report).
+	 * as fixed and always on, with no control: Linux never touches the PMIC. U-Boot's board
+	 * code sets LDO1 to 3.3 V and on before Linux (after a PMIC power cycle it comes back at
+	 * 1.8 V: a white panel; docs/HARDWARE.md).
 	 */
 	reg_lcd_3v3: regulator-lcd-3v3 {
 		compatible = "regulator-fixed";
@@ -197,12 +198,21 @@
  * The 50-key matrix. Positions from zephray's tree; which G2 key sits at each one is read
  * from zephray's comments (the key's alphabetic legend), to confirm on a unit (evtest).
  * Codes: the G2_KEYPAD table of crates/hal-linux/src/keymap.rs.
+ *
+ * Scan timing (board/g2/linux/patches/0003, bounds checked by tools/g2/check): a scan every
+ * 4 ms from a high-resolution timer, a press or release accepted after 2 identical scans
+ * (8 ms), a rescan every 10 ms while a key is held. The driver's defaults (10 ms, 3 scans,
+ * 60 ms, on a HZ=100 jiffies timer) lost fast taps on the G2: a press or a gap between two
+ * presses shorter than about 30-40 ms never became stable.
  */
 &kpp {
 	pinctrl-names = "default";
 	pinctrl-0 = <&pinctrl_kpp>;
 	keypad,num-rows = <8>;
 	keypad,num-columns = <8>;
+	pr1sme,scan-period-us = <4000>;
+	pr1sme,stable-scans = <2>;
+	pr1sme,held-scan-period-us = <10000>;
 	linux,keymap = <
 		MATRIX_KEY(1, 0, KEY_F23)		/* EEX (P) */
 		MATRIX_KEY(1, 1, KEY_KP0)		/* 0 (") */
@@ -260,13 +270,19 @@
 
 /*
  * Display: LCDIF, 8 data lines, 8-bit serial RGB to the ILI9322 (the bus format comes from
- * the panel). The pixel clock from the video PLL, so that 18 MHz is exact.
+ * the panel). The pixel clock from the video PLL, so that 18 MHz is exact. The chain is set
+ * here, whatever ran before Linux (a RAM boot, or the boot menu, which drives the display
+ * itself): PLL5 864 MHz, post divider /4, VIDEO_DIV /4 = 54 MHz, LCDIF pre-divider /3 = 18 MHz,
+ * the pixel clock then /1: the values Linux picks after a RAM boot, where the picture is good.
  */
 &lcdif {
 	pinctrl-names = "default";
 	pinctrl-0 = <&pinctrl_lcdif_dat &pinctrl_lcdif_ctrl>;
-	assigned-clocks = <&clks IMX6UL_CLK_LCDIF_PRE_SEL>;
-	assigned-clock-parents = <&clks IMX6UL_CLK_PLL5_VIDEO_DIV>;
+	assigned-clocks = <&clks IMX6UL_CLK_LCDIF_PRE_SEL>,
+			  <&clks IMX6UL_CLK_PLL5_VIDEO_DIV>,
+			  <&clks IMX6UL_CLK_LCDIF_PRED>;
+	assigned-clock-parents = <&clks IMX6UL_CLK_PLL5_VIDEO_DIV>, <0>, <0>;
+	assigned-clock-rates = <0>, <54000000>, <18000000>;
 	status = "okay";
 
 	port {

@@ -248,8 +248,8 @@ fn every_kind_of_equation_is_recognised() {
 fn xttn_types_t_in_polar_lines() {
     let (mut g, mut s) = (Graph::new(), System::default());
     press(&mut g, &mut s, &[Key::Symb, Key::Down, Key::Down, Key::Enter]);
-    // r = 2 t: Alpha+R, the = key (Shift .), 2, x t θ n
-    press(&mut g, &mut s, &[Key::Shift, Key::Alpha, Key::D8, Key::Shift, Key::Dot, Key::D2, Key::Xttn, Key::Enter]);
+    // r = 2 t: Alpha, R (small), the = key (Shift .), 2, x t θ n
+    press(&mut g, &mut s, &[Key::Alpha, Key::D8, Key::Shift, Key::Dot, Key::D2, Key::Xttn, Key::Enter]);
     assert_eq!(g.function(2), "r=2t");
     assert_eq!(g.kind(2), Some("polar"));
 }

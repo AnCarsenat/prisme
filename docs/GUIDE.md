@@ -124,6 +124,14 @@ cable.
 keypad, the touch controller (Goodix GT5688), the battery voltage and MicroPython all work; the
 screen stayed dark (no display driver in milestone 1). Details: `docs/HARDWARE.md`.
 
+**Fast typing (since the kit after a149646).** The kernel's keypad driver now scans every 4 ms
+and accepts a press or release after 8 ms (it was 30-40 ms, and fast taps were lost). To check on
+the calculator: `dmesg | grep imx-keypad` shows `scan every 4000 us, 2 stable scans`; then
+`timeout 10 cat /dev/input/event0 > /tmp/k; wc -c /tmp/k` while tapping one key quickly 20 times:
+expect 1920 bytes (6 events of 16 bytes per tap). Each tap counts once; a key that seems to
+press twice (contact bounce) would mean the 8 ms is too short for this unit (report it; the values
+are in the G2 device tree, `pr1sme,scan-period-us` and `pr1sme,stable-scans`).
+
 ### Risks, read first
 
 | Risk | What to do |
@@ -192,7 +200,8 @@ with a simulated calculator. The steps below are what it does, by hand.
    app) the same restart is **`reboot -h`** (plain `reboot` is `reboot -s`, step 9). **Remove any short on the BOOT_MODE1 pad first**, or the calculator
    restarts into USB loading mode (`15a2:0080`, dark screen) instead of HP OS; press RESET
    without the short to leave it. Not offered during Pr1sme's exam mode: leave the exam first
-   (Settings > Exam, with its password). Untested on hardware: whether a watchdog reset after a
+   (Settings > Exam, with its password). Not offered when Pr1sme was started from the NAND either
+   (HP OS is erased then: [Using Pr1sme from the NAND](#using-pr1sme-from-the-nand)). Untested on hardware: whether a watchdog reset after a
    USB boot really starts HP OS, or the ROM keeps the USB mode it was started in, is an open
    question (`docs/HARDWARE.md`, open questions). Optional: try `reboot -h` in the console and
    report what happened (HP OS, or `15a2:0080` in `lsusb`).
@@ -251,7 +260,7 @@ What to report about the screen: a photo, and which of these you see:
 | Mirrored or upside down | the panel's scan direction: report it (not tunable yet) |
 | Rolling, striped or noisy | the clock edge: `pr1sme-display clk=0`, then `clk=1` |
 | White screen, no launcher, but the console works | run `pr1sme-display apply` (one display off/on cycle; the boot does it once since the first-boot white screen of 2026-12-28) and report it |
-| Backlight on, but white or black, no picture | the panel did not take its setup (SPI) or gets no 3.3 V (PMIC LDO1 off): send `dmesg` and, from U-Boot (press a key during its 5 seconds), `i2c dev 0; i2c md 0x08 0x4c 8` (read-only) |
+| Backlight on, but white or black, no picture | the panel gets less than 3.3 V (PMIC LDO1 at its 1.8 V default after a power cycle: the white screen of 2026-12-31) or did not take its setup (SPI). U-Boot's console prints `PMIC: LDO1 (panel) ...` at every start: send that line and `dmesg`; from U-Boot (a RAM boot: press a key during its 5 seconds) `i2c dev 0`, then one byte per command (this PF1550 does not auto-increment): `i2c md 0x08 0x4c 1`, `i2c md 0x08 0x4d 1` (read-only; 0x1f and bit 0 set = 3.3 V, on) |
 | Completely dark, backlight off | the backlight did not start: `dmesg`, `ls /sys/class/backlight` |
 | No `fb0` (`pr1sme-session: no /dev/fb0` in the console) | the display driver did not probe: `dmesg` |
 
@@ -262,30 +271,52 @@ the power chip (PMIC), which stays untouched. As on HP OS:
 
 - **On**: turns the screen off (Pr1sme keeps running); On or any key turns it back on. While a
   Python script runs, On stops it.
-- **Shift+On**: **Off**. Pr1sme asks first: *"Turn the calculator off? Pr1sme runs from RAM: it
-  and its files are lost, and the next On starts HP OS."* Enter (or OK, or Shift+On again) turns
-  it off; Esc or On cancels. Allowed during an exam, as on HP OS (the exam ends with Pr1sme).
-- Off syncs the files, then asks the chip to switch the power off (one register of the SNVS,
-  `SNVS_LPCR` DP_EN|TOP: the chip drops its PMIC_ON_REQ line and the PMIC turns off; no PMIC
-  register is written). **Pressing On afterwards should start HP OS**: Pr1sme was only in RAM.
-- If the power is **still on 5 seconds later**, the request did not reach the PMIC: Pr1sme says
-  so in the console and **restarts to HP OS** (which turns itself off when idle). The idle
-  power-off (15 minutes without input) does the same.
-- Holding On for about 5 s may cut the power by itself (the SNVS's long-press, now that it
-  drives PMIC_ON_REQ): the next On starts HP OS.
+- **Shift+On**: **Off**, at once, no question: the calculator goes to sleep (suspend to RAM)
+  and **keeps everything**: open apps, files, settings, exam mode. **On** wakes it in about a
+  second, as it was (the key that wakes it does nothing else). 15 minutes without a key does the
+  same Off. While it sleeps it wakes itself every hour, screen dark, to look at the battery: at
+  5 % or less (not charging), or after 3 days asleep, it **powers off** for real (below).
+- **Power off** (Settings > System, the last row): the real power-off, for storing the
+  calculator. It asks first; the question depends on how Pr1sme was started:
+  - RAM boot: *"Power off? Pr1sme runs from RAM: it and its files are lost; the next On starts
+    the NAND's system (HP OS, if still there)."*
+  - Pr1sme installed in the NAND ([below](#pr1sme-alone-in-the-nand-install-and-boot)): *"Power
+    off? Your files are in RAM only and are lost; the next On starts Pr1sme again (about 20 s)."*
+    Pr1sme has no NAND storage yet: `/home/user` lives in RAM, so **copy anything you want to
+    keep to the computer first** (the USB console). Powering off is safe: HP OS being gone does
+    not matter, the loader starts Pr1sme from the NAND.
 
-**If On does not bring the calculator back** after Off: press On for a second or two, then
-plug in the USB cable, then press RESET (the hole on the back). Report which one worked. Only
-if none does, open the case and disconnect and reconnect the battery.
+  Enter (or OK) turns it off; Esc cancels. Allowed during an exam, as on HP OS (the exam ends
+  with the power).
+- Power off syncs the files, then asks the chip to switch the power off (one register of the
+  SNVS, `SNVS_LPCR` DP_EN|TOP: the chip drops its PMIC_ON_REQ line and the PMIC turns off; no
+  PMIC register is written). **Pressing On afterwards** goes through the boot ROM and the NAND,
+  as RESET does: HP OS, or Pr1sme if it is installed there.
+- If the power is **still on 5 seconds later**, the request did not reach the PMIC: Pr1sme says
+  so in the console and **restarts the calculator** (`reboot -h`: HP OS, or Pr1sme from the NAND;
+  HP OS turns itself off when idle).
+- Holding On for about 5 s may cut the power by itself (the SNVS's long-press, now that it
+  drives PMIC_ON_REQ): the next On starts the NAND's system again.
+
+**If On does not bring the calculator back** after Off (Shift+On, the sleep) or Power off:
+press On for a second or two, then plug in the USB cable, then press RESET (the hole on the
+back). Report which one worked. RESET after a sleep that did not wake loses what was in RAM
+(as a power-off). Only if none does, open the case and disconnect and reconnect the battery. If
+the sleep misbehaves on your unit, `PRISME_OFF=standby` (a lighter sleep) or `PRISME_OFF=blank`
+(the screen off only, as before) on the kernel command line turns it into something safer; the
+steps to test it are in [`docs/HARDWARE.md`](HARDWARE.md) §1.5.
 
 What to report (in the issue, with the console log):
 
 - does **On** turn the screen off, and does On (or another key) turn it back on? In the
   console, `dmesg | grep -i -E 'snvs|pwrkey|input'` (the `snvs-pwrkey` input device) and, while
   pressing On, `cat /proc/interrupts | grep -i snvs` before and after;
-- does **Shift+On, Enter** turn the calculator off (screen dark, the console's USB port gone in
-  `lsusb`)? Or did it restart into HP OS about 6 seconds later (the console's last lines:
-  `pr1sme-poweroff: still running … the power was not cut`)?
+- does **Shift+On** put it to sleep, and does **On** wake it with everything as it was? How
+  long did the wake take? The console's `dmesg | tail -40` after the wake, and
+  `grep 'off:' /var/log/pr1sme.log`;
+- does **Settings > System > Power off, Enter** turn the calculator off (screen dark, the
+  console's USB port gone in `lsusb`)? Or did it restart into HP OS about 6 seconds later (the
+  console's last lines: `pr1sme-poweroff: still running … the power was not cut`)?
 - after Off: what did **On** do (HP OS started? nothing?), and did you need the USB cable or
   RESET;
 - the battery: its voltage (`cat /sys/bus/iio/devices/iio:device0/in_voltage1_raw`) just before
@@ -944,6 +975,107 @@ Serial Download mode the way the label says (pad short, or after the install by 
 
 `--dry-run` prints the commands without touching USB. Send back the files in
 `~/.local/share/pr1sme/facts/` with their labels.
+
+## Back to HP OS: fast restore from the backup
+
+**Untested on hardware.** The quick way back to HP OS once Pr1sme owns the NAND (install-design
+§10), and, first, its **proof** with HP OS still in place. It puts blocks **4..4095** back from your
+backup (HP's DBBT, firmware images and storage), **only the blocks that differ**; blocks 0..3 (the
+loader) are never written, nor a bad block (2018 and 3707 on your unit). Everything happens from
+the USB loading mode: **2 + RESET** with the loader installed (no pads).
+
+### Before you start
+
+- The backup folder (`~/.local/share/pr1sme/backups/G2-20261228-1509`) and its copy.
+- Build the kit once: `tools/image/build.sh g2-hprestore` (about 20 minutes the first time; it is
+  checked by `tools/g2/check.sh` and deleted if a check fails).
+- `tools/g2/restore/restore-hp.sh --backup DIR --dry-run` checks the backup and the kit, touches no
+  USB device.
+
+### The proof (do this now: HP OS stays as it is)
+
+The proof rewrites a range of blocks that **already hold exactly the backup's bytes** (the tool
+checks every block of the range on the calculator first and refuses, writing nothing, if any
+differs: HP wrote there since the backup). Nothing visible changes.
+
+1. Hold **2**, press RESET (the USB loading mode), connect the cable.
+2. Proof A, erase only (blocks erased in your backup, above HP's used span):
+   `tools/g2/restore/restore-hp.sh --backup DIR --prove 2100..2300`; type `PROVE RESTORE`.
+   If it says HP has written there, pick another range of the backup's erased blocks (`3000..3200`).
+3. RESET with no key: HP OS starts as before.
+4. Proof B, real data rewritten identically (the end of HP's firmware 1, blocks 60..73):
+   2 + RESET, then `tools/g2/restore/restore-hp.sh --backup DIR --prove 60..73`; type
+   `PROVE RESTORE`. If it ever failed half-way, HP's firmware 1 would be damaged: the loader's
+   USB loading mode (2 + RESET) stays, and the full restore below puts it back.
+5. RESET with no key: HP OS starts as before. Send the logs (next to the backup folder: block
+   hashes and the kernel's messages, none of your data).
+
+### The restore (after Pr1sme took the NAND, or any time)
+
+1. 2 + RESET (or the menu's "USB loading mode"), connect the cable.
+2. `tools/g2/restore/restore-hp.sh --backup DIR`: it prints how many blocks are already the
+   backup's, how many it will erase and write; type `RESTORE HP OS`.
+3. A minute for the RAM boot, about two for the hashes, then about a second per block written (HP's
+   used span is about 1 100 blocks: a few minutes at most). Interrupted? Run it again: only what
+   still differs is written.
+4. RESET with no key: the loader starts HP OS, exactly as backed up (your files as they were at the
+   backup). For the stock calculator without the loader: `tools/g2/install/uninstall.sh`.
+
+If it refuses because blocks 4..7 (the DBBT, written at the factory) differ from the backup, it is
+not this calculator's backup: stop. A block that went bad since the backup is skipped and named.
+
+## Pr1sme alone in the NAND: install and boot
+
+**Untested on hardware.** Pr1sme written into the NAND, started without a computer. **HP's firmware
+images and HP OS's storage are erased** (your HP files, apps, settings): nothing can start HP until
+`tools/g2/restore/restore-hp.sh` (above, proven on your G2) puts them back. Blocks 0..11 (the loader,
+the DBBT) are not touched.
+
+### Before you start
+
+- The backup folder and its copy; the HP restore kit (`tools/image/build.sh g2-hprestore`) ready.
+- Build, from this branch: the G2 kit whose U-Boot boots at once after the menu
+  (`tools/image/build.sh g2`), the Pr1sme install kit (`tools/image/build.sh g2-osinstall`), and the
+  loader with the new menu (`tools/g2/install/build-loader.sh`, as for phase 4b).
+- `tools/g2/osinstall/install-pr1sme.sh --backup DIR --os-kit OSKIT --kit KIT --dry-run` checks
+  everything (both kits, the image built and read back with the menu's own code), touches no USB
+  device.
+
+### Steps
+
+1. **The loader with the new menu, a start with no key handed to it**: 2 + RESET, then
+   `tools/g2/install/try-loader.sh --backup DIR` (the RAM test, as always), then
+   `tools/g2/install/install.sh --backup DIR --menu-on-reset srsr:0x80000000:0`. Until Pr1sme is
+   installed, RESET with no key shows the menu (1 there starts HP).
+2. **The install**: 2 + RESET (USB loading mode), then
+   `tools/g2/osinstall/install-pr1sme.sh --backup DIR --os-kit OSKIT --kit KIT` (add `--default menu`
+   for the menu instead of Pr1sme at once). It prints the plan (blocks to write, to erase: HP's
+   firmware and storage, already as wanted, bad) and writes every block's action and hashes into
+   `…-install-pr1sme-….log.plan` next to the backup. Read it, then type `INSTALL PR1SME`. A few
+   minutes: about a second per block written or erased.
+3. **Boot**: press RESET with no key: the loading screen fills while every part is read and checked;
+   then U-Boot and Linux, as after a RAM boot. 3 + RESET: the menu (Pr1sme highlighted; HP OS says to
+   restore it from the computer). 2 + RESET: the USB loading mode, as always.
+4. **Changing the default**: run step 2 again with the other `--default` (only the two header blocks
+   are rewritten).
+
+### Using Pr1sme from the NAND
+
+- **Off** (Shift+On) is a sleep: everything is kept, On wakes it. **Power off** (Settings >
+  System) is safe: the next On starts Pr1sme again (or the menu, with `--default menu`), in
+  about 20 s. Your files (`/home/user`) are still kept in RAM only: Power off, RESET and every
+  restart of the calculator lose them (a sleep keeps them). Restart Pr1sme (Settings > System)
+  keeps them.
+- **Settings > System**: *Restart to HP OS* reads "HP OS erased" and is not a choice (HP's firmware
+  is gone; Pr1sme refuses any app that asks). *Restart Pr1sme* and *USB loading mode* work as after
+  a RAM boot. Pr1sme knows it was started from the NAND because U-Boot adds `PRISME_BOOT=nand` to
+  the kernel command line (`cat /proc/cmdline` in the console; the log says `boot source: Nand`).
+
+### Back to HP OS
+
+2 + RESET, then `tools/g2/restore/restore-hp.sh --backup DIR` (type `RESTORE HP OS`): HP's firmware and
+storage come back. Then RESET (with the rule, the menu; 1 starts HP). For RESET to start HP directly
+again, reinstall the loader without `--menu-on-reset`.
 
 ## Try it without a calculator
 

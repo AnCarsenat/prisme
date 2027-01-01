@@ -15,6 +15,7 @@ pub mod build;
 pub mod catalog;
 pub mod complete;
 pub mod data;
+pub mod drag;
 pub mod font;
 pub mod form;
 pub mod icons;
@@ -83,6 +84,10 @@ pub enum AppAction {
     /// [`AppAction::RestartToHpOs`]; the same path: `pr1sme` exits with its own code and the
     /// session script runs `reboot -s`.
     RestartToUsbLoading,
+    /// Turn the calculator off for real (Settings > System > Power off): the host asks first
+    /// (`prisme_launcher::off_question`: what a real power-off loses), then powers off. Allowed
+    /// during an exam, as on HP OS: the power-off ends Pr1sme and the exam with it.
+    PowerOff,
 }
 
 /// A full-screen app hosted by the launcher. The host draws the top bar and the soft-key menu and
@@ -148,9 +153,17 @@ pub trait App {
         false
     }
 
-    /// The On key while busy: stop what runs. False: it was not stopped, On suspends as usual.
+    /// The On key while busy: stop what runs. False: it was not stopped, On turns the screen off as usual.
     fn interrupt(&mut self, _sys: &mut System) -> bool {
         false
+    }
+
+    /// The Alpha state of the text entry the keys go to ([`input::modifier_key`]); `Off` when
+    /// there is none. With Alpha on, Shift switches the letters' case, so the host does not take
+    /// it as the start of Shift+Home, Shift+Menu or Shift+On; and it types a PC keyboard's
+    /// characters from this state ([`input::keys_for_char`]) so a lock stays on.
+    fn alpha(&self) -> input::Alpha {
+        input::Alpha::Off
     }
 
     /// A global Shift combination (Shift+Home, Shift+Menu...) was used by the host: forget the

@@ -4,6 +4,41 @@ What the built-in apps do, one section each. For writing your own, see [SDK.md](
 Each app keeps its data while it sits in the background (`ps` and `kill` in the built-in Shell
 show and free them).
 
+## The Application Library (home screen)
+
+A grid of 15 cells: the built-in apps, then the custom apps that fit. Each cell is numbered as
+the Toolbox numbers its lines: **1**–**9**, **0**, then **A**–**E**, and the key with that label
+opens the app. As in the Toolbox, a letter needs no Alpha: A to E are the Vars, Toolbox,
+Template, x t θ n and a b/c keys (on the home screen the Toolbox key is B). In the fixed order
+A is Matrices, B Solve, C Stats, D Sheet and E the first custom app (D was the first custom app
+before Sheet came; custom apps start one cell later); with **Sort** (A to Z, recent first) the
+labels follow the cells, as the digits do. During an exam the custom apps are not listed, so no
+label reaches them.
+
+↑↓←→ move, **Enter** opens the selected app, **Alpha** then a letter selects the first app whose
+name starts with it (Alpha G: Graph) without opening it. The line under the grid names the
+selection and the keys there are (`1-9 0 A-D`).
+
+## Typing: Shift and Alpha
+
+Every text entry (Calc, CAS, Shell, Editor, Program, forms, Solve, Stats and Graph cells...)
+types the same way, as on a NumWorks calculator:
+
+| Keys | Next key types | Badge |
+|------|----------------|-------|
+| Shift | its second function (`asin(`, `pi`, `=`, `<`...); Shift again cancels | `S` |
+| Alpha | its letter, small (`g` on sin) | `a` |
+| Alpha, Alpha | small letters until Alpha again | `a*` |
+| Shift, Alpha (or Alpha, Shift) | its letter, capital (`G`) | `A` |
+| Shift, Alpha, Alpha | capitals until Alpha again | `A*` |
+| Shift in a lock | switches the lock between small letters and capitals | `a*` ↔ `A*` |
+
+Shift and Alpha last one key, the locks until Alpha is pressed again. The badge shows at the
+right end of the entry line. Lists and menus need no Alpha for their letter labels (A to E on
+the home screen, the Toolbox's lines). A PC keyboard (simulator, QEMU, USB) types its characters
+as they are, whatever Shift and Alpha are, and leaves a lock on: from nothing pending `a` is
+Alpha, Vars and `A` is Shift, Alpha, Vars.
+
 ## Soft keys from the keyboard (Shift+Menu)
 
 The six buttons along the bottom of the screen are touch buttons, as on HP OS. **Shift+Menu**
@@ -91,6 +126,28 @@ goes to the first character shown, and the line then scrolls back to show more.
   entry line does nothing yet (no selection). The real Shell (a terminal on the calculator)
   keeps its own line editing.
 
+## Calc and CAS: the history
+
+In Textbook and Algebraic entry (RPN has a stack instead, unchanged):
+
+- **Shift+Backspace** clears, in two steps: with something typed, it empties the entry line;
+  with the line empty, or with a history entry chosen, it clears the history (what is typed
+  stays). Backspace alone still deletes one character. Shift+Esc (Clear) and the **clear**
+  soft key clear both, as before.
+- **Drag** up or down on the screen to scroll the history, following the finger. A finger that
+  moves more than a few pixels is a drag, never a tap. Typing a key shows the newest entries
+  again.
+- **Tap** a past calculation to choose it: its input (upper row) or its result (lower row), on
+  the same highlight as ↑↓ browsing. An error or a plot cannot be copied, so a tap on one
+  chooses its input. An entry cut at the screen's edge scrolls fully into view.
+- **Enter** puts the chosen input or result **at the cursor** of the entry line (it does not
+  replace what is typed); the cursor goes after it. In Textbook entry it goes in as 2D maths:
+  `1/4` as a fraction, `2^10` as an exponent, `sqrt(2)` as a root (in brackets when it would
+  otherwise run into a number beside it). The history stays where it was scrolled, to choose
+  another one.
+- A tap on the entry line leaves the history and places the cursor; Esc, or any other key,
+  leaves it too. ↑↓←→ browse as before, scrolling to the chosen entry.
+
 ## Shell (a real shell on the calculator)
 
 On the calculator (and in QEMU) the Shell app is a **real Linux shell**: BusyBox `ash`, as
@@ -100,11 +157,19 @@ OS), `reboot` (= `reboot -s`, restart into USB loading mode). It starts as a log
 shell (`/etc/profile`) in the apps' home folder, which on disk is `/var/lib/pr1sme/home/user`
 (`$HOME`, `~` in the prompt); there `ls` shows what Files shows.
 
-- **Typing**: the keys type as in every text entry (Alpha, Shift, Shift+Alpha for small
-  letters; a key that types `()` leaves the cursor between them, → steps over `)`). Enter,
+- **Typing**: the keys type as in every text entry ([Shift and Alpha](#typing-shift-and-alpha):
+  Alpha for small letters, Shift+Alpha for capitals; a key that types `()` leaves the cursor between them, → steps over `)`). Enter,
   Backspace (Shift: Delete), the arrows (history, line editing; Shift+← →: start and end of the
-  line). **Esc is Ctrl-C.** Shift+↑↓ scroll back through what has gone off the screen (500
-  lines); typing goes back to the bottom.
+  line). **Esc is Ctrl-C.**
+- **Scrolling back**: the terminal keeps the last 1000 rows that went off the top of the
+  screen. **Drag** the screen (down: older lines; a finger that moves less than 6 px still
+  taps) or press **Shift+↑** / **Shift+↓** (a line). While scrolled back, **↑ ↓** alone go on a
+  line at a time (Shift lasts one key on the Prime), **← →** (or Shift+← →) go a page, and
+  **Esc** goes back to the bottom; the top bar says how far (`Shell ↑ 120 lines`). Any other key
+  goes back to the bottom and types, and so does new output, as in other terminals. At the
+  bottom ↑↓ ←→ are the shell's again (history, line editing). A full-screen program (`vi`,
+  `less`, `top`: the alternate screen) has no scrollback: its lines never join it, a drag does
+  nothing and Shift+↑↓ are plain arrows for the program.
 - **The Toolbox key** (or the **keys** soft key) gives what the keys do not type: the signs
   (`|` `&` `$` `~` `'` `\` `` ` `` `!` `?` `%` `@` `{` `}` `>>` `2>&1` `&&` `||`), the control
   keys (Ctrl-C, D, Z, L, U, W, R, Esc, Tab) and common commands.
@@ -125,7 +190,9 @@ built-in shell below if the exam allows it, else blocked like the other apps.
 **Elsewhere** (the desktop simulator, the tests, and exams that allow it) the Shell app is a
 **built-in shell** that runs a few commands itself on the apps' files: `ls cd pwd cat echo mkdir
 touch rm mv cp`, `> file`, `date uname uptime whoami hostname battery`, `ps kill` (the apps),
-`python`, `settings`, `history clear help exit`. `prisme-sim --real-shell` (Linux) runs your own
+`python`, `settings`, `history clear help exit`. It keeps its last 1000 lines and scrolls back
+through them the same way (drag, Shift+↑↓, then ↑↓ ←→, Esc), ↑↓ at the bottom being the command
+history. `prisme-sim --real-shell` (Linux) runs your own
 `$SHELL` in the terminal instead, starting in the simulator's home folder: a shell of your
 computer, as you.
 
@@ -177,6 +244,9 @@ The values are shared by every app, like the Home variables A..Z:
   `trace`, `rowDim`, `colDim` of a matrix, and items `L2(3)`, cells `M1(1,2)`, anywhere in an
   expression (`det(M1)/sum(L2)`). Anything else that names a list or a matrix says what works.
 - **Vars** in Calc and the CAS lists the matrices and lists that hold something.
+- **Sheet** copies a column (or any range) to a list and a range to a matrix, puts a list or
+  a matrix into its cells, and its formulas read items: `=L1(2)`, `=M1(1,2)`.
+- **Stats** loads a list into a data column (`>Data`, *Load L1 into D1*).
 - **Python** reads them too, and stores them: `prisme.lists["L1"]` is a list of numbers,
   `prisme.matrices["M1"]` a list of rows ([PYTHON.md](PYTHON.md)); so do programs called from
   Calc and the CAS.
@@ -287,3 +357,74 @@ code and its tests are in `payloads/linux-calc/apps/stats/src/stats.rs`.
 
 Not yet: the logistic and trigonometric fits, outliers on box plots, and the Prime's
 Make/Size column tools.
+
+## Sheet (a spreadsheet)
+
+An original spreadsheet (`payloads/linux-calc/apps/sheet`), on the D cell of the home screen:
+26 columns (A–Z) by 999 rows, compact cells, column letters over the grid and row numbers
+beside it. The line under the grid names the cell (or the selection) and shows what it holds as
+typed, with a formula's value on the right.
+
+- **Moving and typing**: arrows move. Typing starts a new value in the cell (the keys type as
+  in every text entry: Shift `=`, Alpha letters); **Enter** stores it and goes down, ↑↓ store and
+  move, **Esc** cancels. Enter on a cell edits what it holds. **Backspace** empties the
+  selection. A tap chooses a cell, a second tap edits it; a tap on a column letter or a row
+  number selects the column or the row (as far as the sheet is filled).
+- **What a cell holds**: a number (`12.5`, `1E-3`); a formula, `=` first; a calculation typed
+  without `=` (`2pi`, `A1*2`, `sqrt(2)`) becomes a formula; a text (`Mass`, `Total:`, or
+  anything after a `"`).
+- **Formulas**: Calc's spelling and functions (`sin` in the angle mode, `2pi`, `5E-3`, implicit
+  multiplication, the Home variables `A`–`Z` except E T X Y), cell references `B3`, absolute
+  `$B$3` `$B3` `B$3`, ranges `A1:C5`, comparisons `= <> < > <= >=` (1 or 0), `&` joins texts.
+  Functions: `SUM`, `AVERAGE` (or `MEAN`), `MIN`, `MAX`, `COUNT` (numbers), `COUNTA` (filled
+  cells), `PRODUCT`, `MEDIAN`, `STDEV` and `VAR` (sample), `IF(test, then, else)`, `AND`, `OR`,
+  `NOT`, `ROUND(x, decimals)`, `MOD`, `POWER`, `PI()`, and every one-argument function of Calc.
+  Ranges skip texts and empty cells; an empty cell alone is 0. Items of the shared lists and
+  matrices: `L1(2)`, `M1(1,2)` (a bare `L1` or `M1` is the cell).
+- **Pointing**: while typing a formula, an arrow after an operator, a bracket or a comma points
+  at a cell and writes its name (outlined on the grid); more arrows move it, **Shift+arrows**
+  make it a range (`A1:A5`); the bracket key steps over the `)`, typing goes on. While typing,
+  the soft keys are **fn** (the functions, and `$` `"`), **:**, **$**, **cancel** and **ok**.
+- **Recalculation**: a change works out again only what depends on it, in order (each formula
+  knows the cells it reads). A cell that depends on itself, directly or through others, shows
+  `#CYCLE!`. Errors show in the cell, in the accent colour: `#DIV/0!`, `#REF!` (a cell deleted or
+  off the sheet), `#NAME?` (unknown name, Home variable not set), `#VALUE!` (text in arithmetic,
+  a range where one number goes), `#NUM!` (no real result), `#SYNTAX!`, `#N/A` (no such list
+  item); the help line says what the cursor's error means. A formula that cannot be read stays
+  open, the cursor where it goes wrong. Formulas that read Home variables, lists or matrices
+  follow them when another app changes them; all of it follows the angle mode.
+- **Selection**: **Shift+arrows** grow it from where they started; **Esc** shrinks it back to
+  the cursor. The help line sums it up: `n 5  sum 55  mean 11`. **Shift+View** copies it,
+  **Shift+Help** cuts it; **cells** > Paste puts it at the cursor (copied formulas move their
+  references, `$` parts stay; cut ones keep them).
+- **cells**: fill down (the first row of the selection into the rows under it; one cell: the
+  one above into it), fill right, copy, cut, paste, clear, insert rows above or columns left of
+  the selection (as many as selected), delete them, select the column or the row. Inserting and
+  deleting move the references of every formula; one to a deleted cell becomes `#REF!`, a range
+  partly deleted shrinks.
+- **format**: Auto (the Number Format setting), Fixed 0–3, Scientific 2 and 4, Percent 0 and 1,
+  for the selection; wider and narrower column (22 to 140 pixels). A number that does not fit
+  shows with fewer decimals (Auto) or as `###`.
+- **data** (between apps): the selection (one cell: its column's numbers) to a list L0–L9,
+  texts left out; a range of numbers to a matrix M0–M9; a list down from the cursor, or a
+  matrix, into the cells; save the values as `/home/user/sheet.csv`; clear the whole sheet.
+  Calc and the CAS then use the list (`sum(L1)`, `mean(L1)`), Stats loads it into a column, the
+  Matrices app edits it.
+- **chart** (or the **Plot** key): the selection, or the cursor's column, full screen. One
+  column is y against 1, 2, 3...; with more, the first column is x and the others are series (up
+  to six, each its colour, named by a first row of texts). Soft keys (Menu shows them):
+  **points** / **lines** / **bars** (cycles), **auto** (fit the data), **trace**, the zoom axes
+  (as in Graph), **hide**, **cells** (back; Esc or Num too). Enter traces (←→ along a series, ↑↓
+  to the next one at the nearest x, the readout at the bottom), arrows pan, + and − zoom, a
+  finger drags, a pinch zooms as in Graph.
+- **The file**: the sheet is written to `/home/user/sheets/main.sheet` after every change (what
+  each cell holds as typed, the formats and the widths) and read back when the app starts; it
+  stays in the background with its cursor while other apps are used. **Shift+Esc** empties it.
+- **Exam mode**: like Stats and Matrices, the Sheet is not blocked by an exam; its file is in
+  the home folder, so an exam that hides or erases files hides or erases it, the copy kept in
+  the background is dropped, and the lists and matrices it fills are hidden with the Home
+  variables.
+
+Not yet: text overflowing into empty neighbours, sorting, several sheets, a shared clipboard
+with the other apps (the hooks are there: `SheetApp::selection_text`, `paste_text`, and the
+`Selection` type in `cell.rs`).

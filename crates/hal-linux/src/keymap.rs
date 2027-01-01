@@ -288,12 +288,19 @@ impl Keymap {
     pub fn key(&mut self, code: u16, value: i32) -> Vec<Event> {
         let pressed = value != 0;
         match self.kind {
-            Kind::Keypad => direct(code).map(|key| vec![Event::Key { key, pressed }]).unwrap_or_default(),
+            Kind::Keypad => match direct(code) {
+                // The keypad's autorepeat (imx-keypad sets EV_REP: 250 ms, then every 33 ms)
+                // only for keys that mean "again"; a held Shift would toggle on and off, and
+                // its next key would come out unshifted (or shifted) at random.
+                Some(key) if value == 2 && !repeats(key) => Vec::new(),
+                Some(key) => vec![Event::Key { key, pressed }],
+                None => Vec::new(),
+            },
             Kind::Pc => {
                 match code {
                     KEY_LEFTSHIFT | KEY_RIGHTSHIFT => self.shift = pressed,
                     KEY_LEFTCTRL | KEY_RIGHTCTRL => self.ctrl = pressed,
-                    _ if pressed => return self.pc_press(code).into_iter().flat_map(tap).collect(),
+                    _ if pressed => return self.pc_press(code),
                     _ => {}
                 }
                 Vec::new()
@@ -301,25 +308,57 @@ impl Keymap {
         }
     }
 
-    fn pc_press(&self, code: u16) -> Vec<Key> {
+    /// A PC key press: G2 key taps, or the character typed (the host picks the G2 keys for it
+    /// from the text entry's Shift and Alpha, so an Alpha lock stays on).
+    fn pc_press(&self, code: u16) -> Vec<Event> {
+        let taps = |keys: Vec<Key>| keys.into_iter().flat_map(tap).collect();
         match code {
-            KEY_TAB => return vec![Key::Shift],
-            KEY_DELETE => return vec![Key::Shift, Key::Backspace],
-            KEY_PAUSE => return vec![Key::On],
+            KEY_TAB => return taps(vec![Key::Shift]),
+            KEY_DELETE => return taps(vec![Key::Shift, Key::Backspace]),
+            KEY_PAUSE => return taps(vec![Key::On]),
             _ => {}
         }
         if let Some((plain, shifted)) = us_char(code) {
             if self.ctrl {
                 // Ctrl+1..6: soft key 1..6 (Shift, Menu, its number), as in the simulator.
                 if ('1'..='6').contains(&plain) {
-                    return [vec![Key::Shift, Key::Menu], Key::for_char(plain)].concat();
+                    return taps([vec![Key::Shift, Key::Menu], Key::for_char(plain)].concat());
                 }
-                return ctrl(plain).into_iter().collect();
+                return taps(ctrl(plain).into_iter().collect());
             }
-            return Key::for_char(if self.shift { shifted } else { plain });
+            let c = if self.shift { shifted } else { plain };
+            return if Key::for_char(c).is_empty() { Vec::new() } else { vec![Event::Char(c)] };
         }
-        direct(code).into_iter().collect()
+        taps(direct(code).into_iter().collect())
     }
+}
+
+/// Whether holding `key` down repeats it (the kernel's autorepeat): the arrows, Backspace and
+/// the keys that type something. Not the modifiers (Shift, Alpha: a repeat toggles them), On,
+/// Enter (a held Enter would evaluate again and again), a/b c, nor the keys that open a view or
+/// a menu (Apps, Home, Symb, Plot, Num, View, Cas, Menu, Vars, Toolbox, Template, Help, Esc).
+pub fn repeats(key: Key) -> bool {
+    !matches!(
+        key,
+        Key::Shift
+            | Key::Alpha
+            | Key::On
+            | Key::Enter
+            | Key::AbC
+            | Key::Apps
+            | Key::Home
+            | Key::Symb
+            | Key::Plot
+            | Key::Num
+            | Key::View
+            | Key::Cas
+            | Key::Menu
+            | Key::Vars
+            | Key::Toolbox
+            | Key::Template
+            | Key::Help
+            | Key::Esc
+    )
 }
 
 /// A press and a release of `key`.
@@ -354,6 +393,8 @@ mod tests {
         assert_eq!(m.key(KEY_F16, 1), [Event::Key { key: Key::Sin, pressed: true }]);
         assert_eq!(m.key(KEY_F16, 2), [Event::Key { key: Key::Sin, pressed: true }], "autorepeat");
         assert_eq!(m.key(KEY_F16, 0), [Event::Key { key: Key::Sin, pressed: false }]);
+        assert_eq!(m.key(KEY_BACKSPACE, 2), [Event::Key { key: Key::Backspace, pressed: true }]);
+        assert_eq!(m.key(KEY_RIGHT, 2), [Event::Key { key: Key::Right, pressed: true }]);
         assert_eq!(m.key(KEY_LEFTSHIFT, 1), [Event::Key { key: Key::Shift, pressed: true }]);
         assert_eq!(m.key(KEY_POWER, 1), [Event::Key { key: Key::On, pressed: true }]);
         // The G2's On key is a device of its own (snvs-pwrkey) with KEY_POWER alone: a keypad.
@@ -362,21 +403,40 @@ mod tests {
         assert!(m.key(BTN_TOUCH, 1).is_empty());
     }
 
+    /// Swallowed input: Shift held a little long (past the kernel's 250 ms autorepeat delay)
+    /// toggled itself off again, so the next key came out unshifted.
+    #[test]
+    fn a_held_modifier_does_not_repeat() {
+        let mut m = Keymap::new(Kind::Keypad);
+        let held: Vec<Event> = [1, 2, 2, 2, 0].iter().flat_map(|&v| m.key(KEY_LEFTSHIFT, v)).collect();
+        assert_eq!(
+            held,
+            [Event::Key { key: Key::Shift, pressed: true }, Event::Key { key: Key::Shift, pressed: false }]
+        );
+        for code in [KEY_LEFTALT, KEY_POWER, KEY_ENTER, KEY_F2, KEY_HOME, KEY_ESC, KEY_F8, KEY_F14] {
+            assert!(m.key(code, 2).is_empty(), "code {code} does not repeat");
+        }
+        // Typing keys still do, as on HP OS.
+        assert_eq!(m.key(KEY_KP7, 2), [Event::Key { key: Key::D7, pressed: true }]);
+        let repeating = G2_KEYPAD.iter().filter(|(_, k)| repeats(*k)).count();
+        assert_eq!(repeating, 51 - 18);
+    }
+
     #[test]
     fn pc_keyboard_types_characters_like_the_simulator() {
         let mut m = Keymap::new(Kind::Pc);
-        assert_eq!(m.key(KEY_A, 1), taps(&[Key::Shift, Key::Alpha, Key::Vars]));
-        assert!(m.key(KEY_A, 0).is_empty(), "releases are part of the taps");
+        assert_eq!(m.key(KEY_A, 1), [Event::Char('a')], "the host types it from the entry's Alpha");
+        assert!(m.key(KEY_A, 0).is_empty(), "a character has no release");
         assert!(m.key(KEY_LEFTSHIFT, 1).is_empty());
-        assert_eq!(m.key(KEY_A, 1), taps(&[Key::Alpha, Key::Vars]), "Shift+a is A");
-        assert_eq!(m.key(KEY_9, 1), taps(&[Key::Paren]), "Shift+9 is (");
-        assert_eq!(m.key(KEY_EQUAL, 1), taps(&[Key::Plus]), "Shift+= is +");
+        assert_eq!(m.key(KEY_A, 1), [Event::Char('A')], "Shift+a is A");
+        assert_eq!(m.key(KEY_9, 1), [Event::Char('(')], "Shift+9 is (");
+        assert_eq!(m.key(KEY_EQUAL, 1), [Event::Char('+')], "Shift+= is +");
         assert!(m.key(KEY_LEFTSHIFT, 0).is_empty());
-        assert_eq!(m.key(KEY_7, 1), taps(&[Key::D7]));
-        assert_eq!(m.key(KEY_7, 2), taps(&[Key::D7]), "held keys repeat");
-        assert_eq!(m.key(KEY_EQUAL, 1), taps(&[Key::Shift, Key::Dot]));
-        assert_eq!(m.key(KEY_SLASH, 1), taps(&[Key::Divide]));
-        assert_eq!(m.key(KEY_SPACE, 1), taps(&[Key::Space]));
+        assert_eq!(m.key(KEY_7, 1), [Event::Char('7')]);
+        assert_eq!(m.key(KEY_7, 2), [Event::Char('7')], "held keys repeat");
+        assert_eq!(m.key(KEY_EQUAL, 1), [Event::Char('=')]);
+        assert_eq!(m.key(KEY_SLASH, 1), [Event::Char('/')]);
+        assert_eq!(m.key(KEY_SPACE, 1), [Event::Char(' ')]);
         assert_eq!(m.key(KEY_GRAVE, 1), Vec::new(), "no G2 key types `");
     }
 
@@ -397,7 +457,7 @@ mod tests {
         assert_eq!(m.key(KEY_1, 1), taps(&[Key::Shift, Key::Menu, Key::D1]), "soft key 1");
         assert_eq!(m.key(KEY_6, 1), taps(&[Key::Shift, Key::Menu, Key::D6]));
         m.key(KEY_LEFTCTRL, 0);
-        assert_eq!(m.key(KEY_G, 1), taps(&[Key::Shift, Key::Alpha, Key::Sin]), "g is the letter on Sin");
+        assert_eq!(m.key(KEY_G, 1), [Event::Char('g')], "g (the letter on Sin) without Ctrl");
     }
 
     #[test]

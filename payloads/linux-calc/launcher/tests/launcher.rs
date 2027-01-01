@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use prisme_hal::headless::{read_png_rgb, write_png, Headless};
-use prisme_hal::{Battery, Clock, Event, Framebuffer, Key, TouchPhase};
+use prisme_hal::{Battery, BootSource, Clock, Event, Framebuffer, Key, TouchPhase};
 use prisme_launcher::{run, Action, AppId, Ended, Host, HostAction, Launcher, Theme, DARK, LIGHT};
 use prisme_ui::{Angle, Entry, System};
 
@@ -13,6 +13,13 @@ fn tap(x: u16, y: u16) -> Event {
     Event::Touch { x, y, phase: TouchPhase::Up }
 }
 
+/// What the host draws, as RGB pixels.
+fn shot(h: &Host) -> Vec<[u8; 3]> {
+    let mut fb = Framebuffer::new();
+    h.draw(&mut fb);
+    fb.to_rgb888()
+}
+
 const CLOCK: Clock = Clock { year: 2026, month: 12, day: 17, hour: 14, minute: 32 };
 const BATTERY: Battery = Battery { percent: 87, charging: false };
 
@@ -21,7 +28,7 @@ fn host(theme: Theme) -> Host {
 }
 
 /// The G2 keys a person presses to type `s`: digits and operators directly, lowercase letters as
-/// Shift, Alpha, key.
+/// Alpha, key; capitals as Shift, Alpha, key.
 fn keys_for(s: &str) -> Vec<Key> {
     const DIGITS: [Key; 10] =
         [Key::D0, Key::D1, Key::D2, Key::D3, Key::D4, Key::D5, Key::D6, Key::D7, Key::D8, Key::D9];
@@ -57,11 +64,11 @@ fn keys_for(s: &str) -> Vec<Key> {
             }
             ')' => Key::Right, // Paren typed "()": step over the closing bracket
             c if c.is_ascii_lowercase() => {
-                out.extend([Key::Shift, Key::Alpha]);
+                out.push(Key::Alpha);
                 Key::for_alpha(c).unwrap()
             }
             c if c.is_ascii_uppercase() => {
-                out.push(Key::Alpha);
+                out.extend([Key::Shift, Key::Alpha]);
                 Key::for_alpha(c.to_ascii_lowercase()).unwrap()
             }
             // Other Alpha legends: # : " _ ;
@@ -105,7 +112,7 @@ fn left_right_step_through_all_apps_and_wrap() {
     assert_eq!(l.selected(), AppId::Calc);
     l.handle(key(Key::Left));
     l.handle(key(Key::Left));
-    assert_eq!(l.selected(), AppId::Stats, "left from the first app wraps to the last");
+    assert_eq!(l.selected(), AppId::Sheet, "left from the first app wraps to the last");
     l.handle(key(Key::Right));
     assert_eq!(l.selected(), AppId::Cas, "and right from the last back to the first");
 }
@@ -146,7 +153,7 @@ fn up_down_stay_in_the_column_and_skip_empty_cells() {
 }
 
 #[test]
-fn digits_open_directly_and_alpha_jumps_by_letter() {
+fn digits_open_directly_and_alpha_selects_by_initial() {
     let mut l = Launcher::new();
     assert_eq!(l.handle(key(Key::D5)), Action::Launch(AppId::Shell));
     assert_eq!(l.handle(key(Key::D9)), Action::Launch(AppId::About));
@@ -162,6 +169,51 @@ fn digits_open_directly_and_alpha_jumps_by_letter() {
 }
 
 #[test]
+fn letters_open_the_apps_after_the_tenth_as_the_toolbox_picks_its_lines() {
+    // As in the Toolbox: 1-9, 0, then A, B, C... and a letter key needs no Alpha.
+    let mut l = Launcher::new();
+    assert_eq!(l.handle(key(Key::for_alpha('a').unwrap())), Action::Launch(AppId::Matrix), "A: the 11th");
+    assert_eq!(l.handle(key(Key::Toolbox)), Action::Launch(AppId::Solve), "B: the Toolbox key");
+    assert_eq!(l.handle(key(Key::Template)), Action::Launch(AppId::Stats), "C");
+    assert_eq!(l.handle(key(Key::Xttn)), Action::Launch(AppId::Sheet), "D: the x t θ n key");
+    assert_eq!(l.selected(), AppId::Sheet);
+    // No 15th app: E does nothing, nor does a letter further on.
+    assert_eq!(l.handle(key(Key::AbC)), Action::None);
+    assert_eq!(l.handle(key(Key::Sin)), Action::None, "G");
+    assert_eq!(l.selected(), AppId::Sheet);
+    // The same numbers as the menus use for their lines.
+    for (i, c) in [(0, '1'), (9, '0'), (10, 'A'), (12, 'C')] {
+        assert_eq!(prisme_ui::menu::label(i), Some(c));
+    }
+}
+
+#[test]
+fn letters_follow_the_sort_order_like_digits() {
+    let mut l = Launcher::new();
+    l.handle(tap(53 + 10, 232)); // Sort: A to Z
+    assert_eq!(l.sort(), prisme_launcher::Sort::Alphabetical);
+    // About CAS Calc Editor Files Graph Matrices Program Python Settings | Sheet Shell Solve Stats
+    assert_eq!(l.handle(key(Key::D1)), Action::Launch(AppId::About));
+    assert_eq!(l.handle(key(Key::D0)), Action::Launch(AppId::Settings));
+    assert_eq!(l.handle(key(Key::Vars)), Action::Launch(AppId::Sheet), "A");
+    assert_eq!(l.handle(key(Key::Template)), Action::Launch(AppId::Solve), "C");
+    assert_eq!(l.handle(key(Key::Xttn)), Action::Launch(AppId::Stats), "D");
+}
+
+#[test]
+fn letter_keys_open_apps_from_the_host_too() {
+    let mut h = host(LIGHT);
+    press(&mut h, &[Key::Vars]);
+    assert_eq!(h.app_name(), Some("Matrices"));
+    press(&mut h, &[Key::Apps, Key::Toolbox]);
+    assert_eq!(h.app_name(), Some("Solve"), "on the home screen the Toolbox key is B");
+    // Alpha + letter still only selects by name (the letter does not open its cell).
+    press(&mut h, &[Key::Apps, Key::Alpha, Key::Template]);
+    assert_eq!(h.app_name(), None);
+    assert_eq!(h.home.selected(), AppId::Cas, "Alpha C: the first app starting with C");
+}
+
+#[test]
 fn tap_opens_the_cell_under_the_finger() {
     let mut l = Launcher::new();
     assert_eq!(l.handle(tap(10, 90)), Action::Launch(AppId::Editor));
@@ -170,7 +222,8 @@ fn tap_opens_the_cell_under_the_finger() {
     assert_eq!(Launcher::new().hit(10, 150), Some(10), "Matrices");
     assert_eq!(Launcher::new().hit(100, 150), Some(11), "Solve");
     assert_eq!(Launcher::new().hit(150, 150), Some(12), "Stats");
-    assert_eq!(Launcher::new().hit(200, 150), None, "empty cell");
+    assert_eq!(Launcher::new().hit(200, 150), Some(13), "Sheet");
+    assert_eq!(Launcher::new().hit(270, 150), None, "empty cell");
     assert_eq!(Launcher::new().hit(10, 220), None, "bottom line");
 }
 
@@ -239,101 +292,182 @@ fn tapping_the_angle_in_the_top_bar_switches_rad_and_deg() {
 }
 
 #[test]
-fn apps_key_returns_home_and_on_suspends_everywhere() {
+fn apps_key_returns_home_and_on_turns_the_screen_off_everywhere() {
     let mut h = host(LIGHT);
     h.handle(key(Key::D2));
     assert_eq!(h.app_name(), Some("Calc"));
-    assert_eq!(h.handle(key(Key::On)), HostAction::Suspend);
+    assert_eq!(h.handle(key(Key::On)), HostAction::ScreenOff);
     h.handle(key(Key::Apps));
     assert_eq!(h.app_name(), None);
+    assert_eq!(h.handle(key(Key::On)), HostAction::ScreenOff, "on the home screen too");
 }
 
 #[test]
-fn run_loop_suspends_with_backlight_off_and_on() {
+fn run_loop_turns_the_screen_off_with_backlight_off_and_on() {
     let mut p = Headless::new();
     p.tap_key(Key::On).tap_key(Key::D1).tap_key(Key::Esc);
     run(&mut p, LIGHT);
-    assert_eq!(p.suspends, 1);
-    assert_eq!(p.backlight, Some(255), "backlight restored after resume");
+    assert_eq!((p.screen_offs, p.suspends, p.power_offs), (1, 0, 0), "On: the screen off, not Off");
+    assert_eq!(p.backlight, Some(255), "backlight restored after the wake");
 }
 
-// ---- Off: Shift+On, as on HP OS, after a question ----
+// ---- Off: Shift+On, as on HP OS: at once, a suspend that keeps everything ----
 
 #[test]
-fn shift_on_asks_before_turning_the_calculator_off() {
+fn shift_on_is_off_at_once_and_keeps_everything() {
     let mut h = host(LIGHT);
+    h.sys.boot = BootSource::Ram;
     h.handle(key(Key::D2)); // Calc
+    for k in [Key::D4, Key::D2] {
+        h.handle(key(k));
+    }
+    let before = shot(&h);
     h.take_log();
     h.handle(key(Key::Shift));
-    assert_eq!(h.handle(key(Key::On)), HostAction::Redraw, "Shift+On asks first");
-    assert!(h.off_asked());
-    golden(&h, "off-question.png");
-    // While it asks, keys do nothing but answer: digits wait, Esc keeps the calculator on.
-    assert_eq!(h.handle(key(Key::D5)), HostAction::None);
-    assert!(h.off_asked());
-    assert_eq!(h.handle(key(Key::Esc)), HostAction::Redraw);
-    assert!(!h.off_asked() && h.app_name() == Some("Calc"), "cancelled, back in Calc");
-    assert!(h.take_log().is_empty(), "nothing requested");
-    // Plain On while it asks: cancel too (not the screen off).
-    h.handle(key(Key::Shift));
-    h.handle(key(Key::On));
-    assert_eq!(h.handle(key(Key::On)), HostAction::Redraw);
-    assert!(!h.off_asked());
-    // Enter, Shift+On again, or the OK soft key: off.
-    for answer in [&[Key::Enter][..], &[Key::Shift, Key::On][..]] {
-        h.handle(key(Key::Shift));
-        h.handle(key(Key::On));
-        let mut last = HostAction::None;
-        for &k in answer {
-            last = h.handle(key(k));
-        }
-        assert_eq!(last, HostAction::PowerOff, "{answer:?}");
-        assert!(!h.off_asked());
-    }
-    h.handle(key(Key::Shift));
-    h.handle(key(Key::On));
-    assert_eq!(h.handle(tap(4 * 53 + 20, 235)), HostAction::Redraw, "cancel soft key");
-    h.handle(key(Key::Shift));
-    h.handle(key(Key::On));
-    assert_eq!(h.handle(tap(5 * 53 + 20, 235)), HostAction::PowerOff, "OK soft key");
-    assert!(h.take_log().iter().all(|l| l == "off: power-off requested"));
+    assert_eq!(h.handle(key(Key::On)), HostAction::Suspend, "no question: nothing is lost");
+    assert_eq!(h.take_log(), ["off: suspend (Shift+On)"]);
+    // Awake: the same app, the same entry line, Shift spent.
+    assert_eq!(h.app_name(), Some("Calc"));
+    assert_eq!(shot(&h), before, "the screen as it was");
+    assert_eq!(h.handle(key(Key::D7)), HostAction::Redraw, "a digit types (Shift was cleared)");
     // Plain On is still the screen off.
-    assert_eq!(h.handle(key(Key::On)), HostAction::Suspend);
+    assert_eq!(h.handle(key(Key::On)), HostAction::ScreenOff);
 }
 
-/// HP OS turns off during an exam; so does Pr1sme: the power-off ends Pr1sme and the exam with
-/// it (both are in RAM), and the request says so in the log.
+/// The run loop: Shift+On suspends the platform with the backlight off, and turns it back on
+/// after the wake; no power-off.
 #[test]
-fn off_is_allowed_during_an_exam() {
+fn run_loop_suspends_on_shift_on() {
+    let mut p = Headless::new();
+    p.tap_key(Key::Shift).tap_key(Key::On).tap_key(Key::D1).tap_key(Key::Esc);
+    let mut lines = Vec::new();
+    prisme_launcher::run_logged(&mut p, LIGHT, prisme_fs::shared(), &mut |l| lines.push(l.to_string()));
+    assert_eq!((p.suspends, p.screen_offs, p.power_offs), (1, 0, 0));
+    assert_eq!(p.backlight, Some(255), "backlight restored after the wake");
+    assert!(lines.iter().any(|l| l == "off: suspend (Shift+On)"), "{lines:?}");
+}
+
+/// Off during an exam: allowed, and the exam is still on after the wake-up, with its blocked
+/// apps and time limit as they were (a suspend keeps the RAM; nothing restarts).
+#[test]
+fn off_keeps_the_exam_on() {
     let mut h = host(LIGHT);
     h.sys.exam = true;
     h.tick();
     h.take_log();
     h.handle(key(Key::Shift));
-    h.handle(key(Key::On));
-    assert!(h.off_asked());
+    assert_eq!(h.handle(key(Key::On)), HostAction::Suspend);
+    assert!(h.take_log().iter().any(|l| l.contains("during an exam")), "logged");
+    h.tick();
+    assert!(h.sys.exam, "still in exam mode after the wake");
+}
+
+/// Settings > System > Power off: the real power-off, last of the System rows (Up from the
+/// first row reaches it on every boot), after a question that says what is lost. The build is
+/// pinned so the images do not change with every commit.
+fn settings_power_off(h: &mut Host) {
+    pinned_settings(h);
+    for k in [Key::D3, Key::Up, Key::Enter] {
+        h.handle(key(k));
+    }
+}
+
+#[test]
+fn power_off_is_in_settings_and_asks_first() {
+    let mut h = host(LIGHT);
+    h.sys.boot = BootSource::Ram;
+    h.take_log();
+    settings_power_off(&mut h);
+    assert_eq!(h.app_name(), Some("Settings"));
+    golden(&h, "power-off-question.png");
+    assert!(h.take_log().is_empty(), "nothing requested yet");
+    assert_eq!(h.handle(key(Key::Esc)), HostAction::Redraw, "Esc keeps it on");
+    assert_eq!(h.handle(key(Key::Enter)), HostAction::Redraw, "Enter asks again");
+    assert_eq!(h.handle(key(Key::Enter)), HostAction::PowerOff, "Enter: off");
+    assert_eq!(h.take_log(), ["off: power-off requested"]);
+    // The OK soft key too.
+    h.handle(key(Key::Enter));
+    assert_eq!(h.handle(tap(5 * 53 + 20, 235)), HostAction::PowerOff, "OK soft key");
+}
+
+/// What a power-off loses and what the next On starts depend on the boot: after a NAND boot
+/// the next On starts Pr1sme again (HP OS is erased), after a RAM boot what the NAND holds.
+/// Every boot says the files are lost (no NAND storage yet). Each question fits the screen.
+#[test]
+fn the_power_off_question_follows_the_boot_source() {
+    use prisme_launcher::{off_question, OFF_QUESTION_NAND, OFF_QUESTION_RAM, OFF_QUESTION_UNKNOWN};
+    assert_eq!(off_question(BootSource::Ram), OFF_QUESTION_RAM);
+    assert_eq!(off_question(BootSource::Nand), OFF_QUESTION_NAND);
+    assert_eq!(off_question(BootSource::Unknown), OFF_QUESTION_UNKNOWN);
+    assert!(OFF_QUESTION_NAND.contains("lost") && OFF_QUESTION_NAND.contains("starts Pr1sme again"));
+    assert!(!OFF_QUESTION_NAND.contains("HP OS"), "HP OS is erased after a NAND install");
+    assert!(OFF_QUESTION_RAM.contains("lost") && OFF_QUESTION_RAM.contains("HP OS, if still there"));
+    assert!(OFF_QUESTION_UNKNOWN.contains("lost") && !OFF_QUESTION_UNKNOWN.contains("HP OS"));
+    for boot in [BootSource::Ram, BootSource::Nand, BootSource::Unknown] {
+        let lines = prisme_ui::font::wrap(off_question(boot), 320 - 20);
+        assert!(lines.len() <= 3, "{boot:?}: short, three lines at most: {lines:?}");
+    }
+    let mut h = host(LIGHT);
+    h.sys.boot = BootSource::Nand;
+    settings_power_off(&mut h);
+    golden(&h, "power-off-question-nand.png");
+    assert_eq!(h.handle(key(Key::Enter)), HostAction::PowerOff, "the same after a NAND boot");
+}
+
+/// The run loop takes the boot source from the platform: after a NAND boot, Settings > System
+/// has no Restart to HP OS, so the keys that chose it on a RAM boot reach USB loading mode.
+#[test]
+fn run_loop_takes_the_boot_source_from_the_platform() {
+    let keys = [Key::D8, Key::D3, Key::Down, Key::Down, Key::Enter, Key::Enter];
+    let mut p = Headless::new();
+    p.boot = BootSource::Ram;
+    for k in keys {
+        p.tap_key(k);
+    }
+    assert_eq!(run(&mut p, LIGHT), Ended::RestartToHpOs);
+    let mut p = Headless::new();
+    p.boot = BootSource::Nand;
+    for k in keys {
+        p.tap_key(k);
+    }
+    assert_eq!(run(&mut p, LIGHT), Ended::RestartToUsbLoading, "the HP OS row is information");
+}
+
+/// HP OS turns off during an exam; so does Pr1sme's Power off: it ends Pr1sme and the exam
+/// with it (both are in RAM), and the request says so in the log.
+#[test]
+fn power_off_is_allowed_during_an_exam() {
+    let mut h = host(LIGHT);
+    h.sys.exam = true;
+    h.tick();
+    h.take_log();
+    settings_power_off(&mut h);
     assert_eq!(h.handle(key(Key::Enter)), HostAction::PowerOff);
     assert!(h.sys.exam, "the host does not end the exam itself");
     assert!(h.take_log().iter().any(|l| l.contains("during an exam")), "logged");
 }
 
-/// The run loop asks the platform to power off; if the machine is still on, the screen goes
-/// off instead (as for On), and the loop goes on: the exam, the apps, the files as they were.
+/// The run loop asks the platform to power off; if the machine is still on, Off (a suspend)
+/// instead, and the loop goes on: the exam, the apps, the files as they were.
 #[test]
-fn run_loop_powers_off_and_blanks_if_still_on() {
+fn run_loop_powers_off_and_suspends_if_still_on() {
     let mut p = Headless::new();
-    p.tap_key(Key::Shift).tap_key(Key::On).tap_key(Key::Enter).tap_key(Key::D1).tap_key(Key::Esc);
+    for k in [Key::D8, Key::D3, Key::Up, Key::Enter, Key::Enter, Key::D1, Key::Esc] {
+        p.tap_key(k);
+    }
     let mut lines = Vec::new();
     let ended = prisme_launcher::run_logged(&mut p, LIGHT, prisme_fs::shared(), &mut |l| lines.push(l.to_string()));
     assert_eq!(ended, Ended::Closed);
     assert_eq!(p.power_offs, 1);
-    assert_eq!(p.suspends, 1, "still on: the screen off instead");
+    assert_eq!(p.suspends, 1, "still on: Off instead");
     assert_eq!(p.backlight, Some(255), "and back on after the wake");
     assert!(lines.iter().any(|l| l == "off: power-off requested"), "{lines:?}");
-    assert!(lines.iter().any(|l| l.contains("still on; screen off instead")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("still on; Off (suspend) instead")), "{lines:?}");
     // Cancelled: no power-off at all.
     let mut p = Headless::new();
-    p.tap_key(Key::Shift).tap_key(Key::On).tap_key(Key::Esc).tap_key(Key::D1);
+    for k in [Key::D8, Key::D3, Key::Up, Key::Enter, Key::Esc, Key::D1] {
+        p.tap_key(k);
+    }
     run(&mut p, LIGHT);
     assert_eq!((p.power_offs, p.suspends), (0, 0));
 }
@@ -363,6 +497,16 @@ fn golden_home_light() {
 #[test]
 fn golden_home_dark() {
     golden(&host(DARK), "home-dark.png");
+}
+
+/// The cells after the tenth are labelled A, B, C (their keys); Alpha M selected Matrices, and
+/// its long description stops short of the hint.
+#[test]
+fn golden_library_letters() {
+    let mut h = host(LIGHT);
+    press(&mut h, &[Key::Alpha, Key::Neg]);
+    assert_eq!(h.home.selected(), AppId::Matrix);
+    golden(&h, "library-letters.png");
 }
 
 #[test]
@@ -444,6 +588,78 @@ fn golden_shell() {
     type_line(&mut h, "foo");
     press(&mut h, &keys_for("uname"));
     golden(&h, "shell.png");
+}
+
+/// Shift and Alpha, NumWorks' way, in a text line (Shell) and in Textbook (Calc): the badge at
+/// the right end of the line says what the next key types. `a*` small letters locked, Shift in
+/// the lock: `A*`; one Shift, Alpha in Calc: `A`.
+#[test]
+fn golden_typing_badges() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D5));
+    // Alpha, Alpha: "ls" in small letters, then Shift switches the lock to capitals.
+    press(&mut h, &[Key::Alpha, Key::Alpha, Key::Square, Key::D9]);
+    golden(&h, "typing-lower-lock.png");
+    press(&mut h, &[Key::Shift]);
+    golden(&h, "typing-upper-lock.png");
+    // That Shift chose the case: it starts no Shift combination, Home is the Home view.
+    h.handle(key(Key::Home));
+    assert_eq!(h.app_name(), Some("Calc"), "Shift in a lock is not Shift+Home");
+    // Alpha, Shift: one capital (the other order of Shift, Alpha).
+    press(&mut h, &[Key::D2, Key::Alpha, Key::Shift]);
+    golden(&h, "typing-capital.png");
+    press(&mut h, &[Key::Shift, Key::Menu]);
+    assert_eq!(h.softkeys_armed(), None, "Alpha, Shift, Shift: a small letter, not Shift+Menu");
+    // The letter typed ("a" on Vars), Alpha is off: Shift starts Shift+Home again.
+    press(&mut h, &[Key::Vars, Key::Shift, Key::Home]);
+    assert_eq!(h.app_name(), Some("Settings"));
+}
+
+/// A PC keyboard's characters (`Event::Char`) type themselves whatever Shift and Alpha are, and
+/// an Alpha lock stays on: the G2 key pressed after them still types its letter.
+#[test]
+fn pc_characters_keep_an_alpha_lock() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D5)); // Shell
+    let chars = |h: &mut Host, s: &str| {
+        for c in s.chars() {
+            h.handle(Event::Char(c));
+        }
+    };
+    // No lock: as typed.
+    chars(&mut h, "echo aA7 > f1");
+    h.handle(key(Key::Enter));
+    // Small letters locked: the characters, then Sin types "g" (the lock is still on).
+    press(&mut h, &[Key::Alpha, Key::Alpha]);
+    chars(&mut h, "echo aA7 > f");
+    press(&mut h, &[Key::Sin, Key::Enter]);
+    press(&mut h, &[Key::Alpha]); // lock off
+                                  // Capitals locked: Sin types "G".
+    press(&mut h, &[Key::Shift, Key::Alpha, Key::Alpha]);
+    chars(&mut h, "echo aA7 > f");
+    press(&mut h, &[Key::Sin, Key::Enter]);
+    let fs = h.fs();
+    let fs = fs.borrow();
+    for f in ["f1", "fg", "fG"] {
+        assert_eq!(fs.read(&format!("/home/user/{f}")).unwrap().trim_end(), "aA7", "{f}");
+    }
+}
+
+/// The built-in shell scrolled back by a drag: the top bar says how far.
+#[test]
+fn golden_shell_scrolled_back() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D5));
+    type_line(&mut h, "help");
+    type_line(&mut h, "ls -l");
+    type_line(&mut h, "date");
+    type_line(&mut h, "help");
+    h.handle(Event::Touch { x: 150, y: 40, phase: TouchPhase::Down });
+    for y in (50..=112).step_by(6) {
+        h.handle(Event::Touch { x: 150, y, phase: TouchPhase::Move });
+    }
+    h.handle(Event::Touch { x: 150, y: 112, phase: TouchPhase::Up });
+    golden(&h, "shell-scrolled.png");
 }
 
 #[test]
@@ -1110,6 +1326,43 @@ fn the_host_refuses_a_restart_during_an_exam() {
     h.sys.exam = false;
     h.tick();
     assert_eq!(h.handle(key(Key::D1)), HostAction::RestartToHpOs, "allowed once the exam is over");
+}
+
+/// After a NAND boot there is no HP OS: Settings says so on the row, and the host refuses an
+/// app that asks anyway (logged); Restart Pr1sme still works.
+#[test]
+fn restart_to_hp_os_is_refused_after_a_nand_boot() {
+    struct Restarter;
+    impl prisme_ui::App for Restarter {
+        fn name(&self) -> &str {
+            "Restarter"
+        }
+        fn softkeys(&self, _: &System) -> [&str; 6] {
+            [""; 6]
+        }
+        fn handle(&mut self, _: Event, _: &mut System) -> prisme_ui::AppAction {
+            prisme_ui::AppAction::RestartToHpOs
+        }
+        fn softkey(&mut self, _: usize, _: &mut System) -> prisme_ui::AppAction {
+            prisme_ui::AppAction::None
+        }
+        fn draw(&self, _: &mut Framebuffer, _: &System) {}
+    }
+    let mut h = host(LIGHT);
+    h.sys.boot = BootSource::Nand;
+    prisme_row(&mut h);
+    golden(&h, "settings-restart-nand.png");
+    h.handle(key(Key::Down)); // past the HP OS row: USB loading mode
+    h.handle(key(Key::Enter));
+    assert_eq!(h.handle(key(Key::Esc)), HostAction::Redraw);
+    assert!(!h.restart_requested());
+    let mut h = host(LIGHT);
+    h.sys.boot = BootSource::Nand;
+    h.take_log();
+    h.open_app(Box::new(Restarter));
+    assert_eq!(h.handle(key(Key::D1)), HostAction::Redraw);
+    assert!(!h.restart_requested());
+    assert!(h.take_log().iter().any(|l| l.contains("restart to HP OS refused") && l.contains("NAND")), "logged");
 }
 
 #[test]
@@ -2210,4 +2463,74 @@ fn a_flood_of_moves_is_drawn_once() {
     let mut fb = Framebuffer::new();
     h.draw(&mut fb);
     assert_eq!(p.shown().unwrap().pixels(), fb.pixels(), "the frame after the flood shows every move");
+}
+
+/// Swallowed input, ruled out in the run loop: keys that come while a flood of moves is being
+/// drained (each key ends the drain and is handled after the frame), two keys in a row in the
+/// middle of the drain, and a key right after the most moves handled in one frame: every one
+/// reaches the app, in order. The screen at the end is the one the same events give one by one.
+#[test]
+fn keys_amid_a_flood_of_moves_are_all_handled() {
+    let mv = |x: u16| Event::Touch { x, y: 120, phase: TouchPhase::Move };
+    let mut events = vec![key(Key::Home)];
+    let typed = [Key::D1, Key::Plus, Key::D2, Key::D3, Key::Multiply, Key::D4, Key::D5];
+    for (i, &k) in typed.iter().enumerate() {
+        let n = if i == 3 { prisme_launcher::MAX_EVENTS_PER_FRAME + 1 } else { 5 };
+        events.extend((0..n).map(|j| mv(100 + j as u16 % 50)));
+        events.extend([key(k), Event::Key { key: k, pressed: false }]);
+        if i == 4 {
+            events.extend([key(Key::D6), Event::Key { key: Key::D6, pressed: false }]);
+            // two in a row
+        }
+    }
+    events.push(mv(10));
+    let mut p = Headless::new();
+    p.script(events.clone());
+    run(&mut p, LIGHT);
+
+    let mut h = Host::new(System { theme: LIGHT, ..System::default() });
+    for ev in events {
+        h.handle(ev);
+    }
+    let mut fb = Framebuffer::new();
+    h.draw(&mut fb);
+    assert_eq!(p.shown().unwrap().pixels(), fb.pixels(), "every key typed shows");
+    let mut empty = Host::new(System { theme: LIGHT, ..System::default() });
+    empty.handle(key(Key::Home));
+    let mut blank = Framebuffer::new();
+    empty.draw(&mut blank);
+    assert_ne!(fb.pixels(), blank.pixels(), "the keys typed something");
+}
+
+// ---- Sheet ----
+
+/// Numbers typed in the Sheet go to a list that Calc and Stats read, and the sheet is there
+/// as it was when you come back to it.
+#[test]
+fn golden_sheet_shares_a_column_with_calc_and_stats() {
+    let mut h = host(LIGHT);
+    press(&mut h, &[Key::Xttn]); // D: the 14th cell
+    assert_eq!(h.app_name(), Some("Sheet"));
+    for v in ["3", "4", "5"] {
+        type_line(&mut h, v);
+    }
+    // One cell chosen: its column's numbers. data, to a list, L1.
+    press(&mut h, &[Key::Up]);
+    softkey(&mut h, 3);
+    press(&mut h, &[Key::D1, Key::D2]);
+    assert_eq!(h.sys.lists[1], vec![3.0, 4.0, 5.0]);
+    // Calc reads it.
+    h.handle(key(Key::Home));
+    type_line(&mut h, "sum(L1)/size(L1)");
+    golden(&h, "sheet-list-in-calc.png");
+    // The sheet waited in the background, cursor and all.
+    assert!(h.kept() >= 1);
+    press(&mut h, &[Key::Apps, Key::Xttn]);
+    assert_eq!(h.app_name(), Some("Sheet"));
+    golden(&h, "sheet-kept.png");
+    // Stats: >Data, the first list after the five commands.
+    h.open(AppId::Stats);
+    softkey(&mut h, 4);
+    press(&mut h, &[Key::D6]);
+    golden(&h, "sheet-list-in-stats.png");
 }

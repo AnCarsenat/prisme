@@ -47,11 +47,11 @@ fn keys_for(s: &str) -> Vec<Key> {
             }
             ')' => Key::Right,
             c if c.is_ascii_lowercase() => {
-                out.extend([Key::Shift, Key::Alpha]);
+                out.push(Key::Alpha);
                 Key::for_alpha(c).unwrap()
             }
             c if c.is_ascii_uppercase() => {
-                out.push(Key::Alpha);
+                out.extend([Key::Shift, Key::Alpha]);
                 Key::for_alpha(c.to_ascii_lowercase()).unwrap()
             }
             c => panic!("no key for {c:?}"),

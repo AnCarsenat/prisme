@@ -12,9 +12,10 @@
 //! titles) and anything else is read and ignored, never printed. Wide and combining characters
 //! take one cell.
 
-use alloc::collections::VecDeque;
 use alloc::vec;
 use alloc::vec::Vec;
+
+use crate::scroll::Scrollback;
 
 /// A colour as the program asked for it; the app maps it onto the theme.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,9 +70,8 @@ pub struct Terminal {
     cols: usize,
     rows: usize,
     grid: Vec<Vec<Cell>>,
-    /// Lines scrolled off the top, oldest first.
-    scrollback: VecDeque<Vec<Cell>>,
-    max_scrollback: usize,
+    /// Lines scrolled off the top, oldest first, without their trailing blanks.
+    scrollback: Scrollback<Vec<Cell>>,
     x: usize,
     y: usize,
     /// The cursor is past the last column: the next character wraps first.
@@ -105,8 +105,7 @@ impl Terminal {
             cols,
             rows,
             grid: vec![vec![Cell::default(); cols]; rows],
-            scrollback: VecDeque::new(),
-            max_scrollback: scrollback,
+            scrollback: Scrollback::new(scrollback),
             x: 0,
             y: 0,
             wrap_pending: false,
@@ -161,12 +160,15 @@ impl Terminal {
         self.scrollback.len()
     }
 
-    /// Row `row` of the screen as seen `back` lines up in the scrollback (0: the live screen).
+    /// Row `row` of the screen as seen `back` lines up in the scrollback (0: the live screen;
+    /// always the live screen while the alternate one is shown). A line from the scrollback
+    /// may be shorter than the screen is wide: its trailing blanks are not kept.
     pub fn row(&self, row: usize, back: usize) -> &[Cell] {
-        let back = back.min(self.scrollback.len());
+        let back = if self.alt.is_some() { 0 } else { back.min(self.scrollback.len()) };
         let i = self.scrollback.len() - back + row;
         if i < self.scrollback.len() {
-            &self.scrollback[i]
+            let line = &self.scrollback[i];
+            &line[..line.len().min(self.cols)]
         } else {
             &self.grid[i - self.scrollback.len()]
         }
@@ -199,6 +201,44 @@ impl Terminal {
             self.blank_row(r);
         }
         (self.x, self.y, self.wrap_pending) = (0, 0, false);
+    }
+
+    /// A new size. Rows that no longer fit leave from the top (to the scrollback, on the main
+    /// screen), as in other terminals; the scrollback is kept as it is (its lines are cut to the
+    /// new width when shown). The scrolling region becomes the whole screen.
+    pub fn resize(&mut self, cols: usize, rows: usize) {
+        let (cols, rows) = (cols.max(1), rows.max(1));
+        let fit = |grid: &mut Vec<Vec<Cell>>| {
+            for row in grid.iter_mut() {
+                row.resize(cols, Cell::default());
+            }
+        };
+        // Rows below the cursor go first, then the top ones.
+        while self.grid.len() > rows && self.y + 1 < self.grid.len() {
+            self.grid.pop();
+        }
+        while self.grid.len() > rows {
+            let line = self.grid.remove(0);
+            if self.alt.is_none() {
+                self.keep(line);
+            }
+            self.y = self.y.saturating_sub(1);
+        }
+        self.grid.resize(rows, vec![Cell::default(); cols]);
+        fit(&mut self.grid);
+        if let Some((main, x, y)) = &mut self.alt {
+            main.truncate(rows);
+            main.resize(rows, vec![Cell::default(); cols]);
+            fit(main);
+            (*x, *y) = ((*x).min(cols - 1), (*y).min(rows - 1));
+        }
+        (self.cols, self.rows) = (cols, rows);
+        (self.top, self.bottom) = (0, rows - 1);
+        self.x = self.x.min(cols - 1);
+        self.y = self.y.min(rows - 1);
+        self.saved.0 = self.saved.0.min(cols - 1);
+        self.saved.1 = self.saved.1.min(rows - 1);
+        self.wrap_pending = false;
     }
 
     /// Bytes the program printed.
@@ -316,9 +356,8 @@ impl Terminal {
             }
             b'M' => self.reverse_index(),
             b'c' => {
-                let keep = self.max_scrollback;
-                let scrollback = core::mem::take(&mut self.scrollback);
-                *self = Terminal::new(self.cols, self.rows, keep);
+                let scrollback = core::mem::replace(&mut self.scrollback, Scrollback::new(0));
+                *self = Terminal::new(self.cols, self.rows, 0);
                 self.scrollback = scrollback;
             }
             _ => {} // ESC = ESC > (keypad modes) and others
@@ -580,13 +619,22 @@ impl Terminal {
     /// to the scrollback.
     fn scroll_up(&mut self) {
         let line = self.grid.remove(self.top);
-        if self.top == 0 && self.alt.is_none() && self.max_scrollback > 0 {
-            if self.scrollback.len() == self.max_scrollback {
-                self.scrollback.pop_front();
-            }
-            self.scrollback.push_back(line);
+        if self.top == 0 && self.alt.is_none() {
+            self.keep(line);
         }
         self.grid.insert(self.bottom, vec![self.blank(); self.cols]);
+    }
+
+    /// A line that left the top of the main screen goes to the scrollback, trailing blanks off.
+    fn keep(&mut self, mut line: Vec<Cell>) {
+        if self.scrollback.capacity() == 0 {
+            return;
+        }
+        while line.last() == Some(&Cell::default()) {
+            line.pop();
+        }
+        line.shrink_to_fit();
+        self.scrollback.push(line);
     }
 
     fn scroll_down(&mut self) {
@@ -713,6 +761,71 @@ mod tests {
         small.feed(b"a\nb\nc\nd");
         assert_eq!(small.scrollback_len(), 1, "the scrollback has a limit");
         assert_eq!(small.row(0, 1)[1].c, 'b');
+    }
+
+    #[test]
+    fn the_scrollback_is_bounded_and_keeps_no_trailing_blanks() {
+        let mut t = Terminal::new(10, 4, 50);
+        for i in 0..200 {
+            t.feed(alloc::format!("{i}\r\n").as_bytes());
+        }
+        assert_eq!(t.scrollback_len(), 50, "no more than the limit");
+        assert_eq!(t.row(0, 50)[..3].iter().map(|c| c.c).collect::<alloc::string::String>(), "147");
+        assert_eq!(t.row(0, 50).len(), 3, "the blanks after the text are not kept");
+        // Blanks in a colour are kept: they show.
+        let mut t = Terminal::new(10, 2, 5);
+        t.feed(b"\x1b[41m  \x1b[0m\r\n\r\n\r\n");
+        assert_eq!(t.row(0, 2).len(), 2);
+    }
+
+    #[test]
+    fn a_wrapped_line_goes_to_the_scrollback_as_its_screen_rows() {
+        let t = term("0123456789abcdefghijKLM\r\n1\r\n2\r\n");
+        assert_eq!(t.scrollback_len(), 2);
+        let back: alloc::string::String = (0..2).flat_map(|r| t.row(r, 2).iter().map(|c| c.c)).collect();
+        assert_eq!(back, "0123456789abcdefghij");
+        assert_eq!(t.line(0), "KLM");
+    }
+
+    #[test]
+    fn the_alternate_screen_has_no_scrollback() {
+        let mut t = term("1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        assert_eq!(t.scrollback_len(), 2);
+        t.feed(b"\x1b[?1049h\x1b[Hless\x1b[4;1H\n\n\n\n\n");
+        assert_eq!(t.scrollback_len(), 2, "what scrolls in less does not join it");
+        assert_eq!(t.row(0, 2)[0].c, ' ', "and the view cannot go back: less scrolled away its own line");
+        t.feed(b"\x1b[?1049l");
+        assert_eq!(t.row(0, 2)[0].c, '1', "back on the main screen, the scrollback is there");
+    }
+
+    #[test]
+    fn resize() {
+        // Smaller: the top rows go to the scrollback, the cursor stays on its line.
+        let mut t = term("1\r\n2\r\n3\r\n4");
+        t.resize(5, 2);
+        assert_eq!((t.cols(), t.rows()), (5, 2));
+        assert_eq!(t.text(), "3\n4");
+        assert_eq!(t.cursor(), (1, 1));
+        assert_eq!(t.scrollback_len(), 2);
+        assert_eq!(t.row(0, 2)[0].c, '1');
+        // Rows under the cursor go first.
+        let mut t = term("top\x1b[4;1Hlow\x1b[1;1H");
+        t.resize(10, 2);
+        assert_eq!((t.text().as_str(), t.scrollback_len()), ("top", 0));
+        // Narrower: lines are cut, the scrollback too when shown; wider: blanks.
+        let mut t = term("abcdefghij\r\n\r\n\r\n\r\nxyz");
+        t.resize(4, 4);
+        assert_eq!(t.row(0, 1).len(), 4);
+        assert_eq!(t.line(3), "xyz");
+        t.resize(8, 6);
+        assert_eq!((t.text().as_str(), t.cursor()), ("\n\n\nxyz", (3, 3)));
+        t.feed(b"12345");
+        assert_eq!(t.line(3), "xyz12345", "the new width is used");
+        // In the alternate screen both screens are resized.
+        let mut t = term("main\x1b[?1049hfull");
+        t.resize(3, 2);
+        t.feed(b"\x1b[?1049l");
+        assert_eq!(t.text(), "mai");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! State every screen shares: modes, theme, and the machine's clock and battery.
 
-use prisme_hal::{Battery, Clock};
+use prisme_hal::{Battery, BootSource, Clock};
 
 use crate::theme::Theme;
 
@@ -246,6 +246,9 @@ pub struct System {
     pub exam_note: Option<alloc::string::String>,
     pub battery: Option<Battery>,
     pub clock: Option<Clock>,
+    /// Where Pr1sme was started from ([`prisme_hal::Platform::boot_source`], set by the
+    /// launcher): what Off's question says, and whether Settings offers Restart to HP OS.
+    pub boot: BootSource,
     /// Milliseconds on the machine's steady clock (from an arbitrary start; never goes back),
     /// set by the launcher before every `handle`, `tick` and `draw`. `None` without one. For
     /// animations and timers; `clock` is the time of day, to the minute.
@@ -274,6 +277,7 @@ impl Default for System {
             exam_note: None,
             battery: None,
             clock: None,
+            boot: BootSource::Unknown,
             millis: None,
             vars: [None; 26],
             matrices: Default::default(),
@@ -293,8 +297,8 @@ impl System {
     }
 
     /// Back to the default settings (angle, CAS, entry, theme, brightness, number format,
-    /// display). Exam mode (and its note), the clock, the steady clock, the battery, the Home variables, the
-    /// matrices and the lists are not settings and stay.
+    /// display). Exam mode (and its note), the clock, the steady clock, the battery, the boot
+    /// source, the Home variables, the matrices and the lists are not settings and stay.
     pub fn reset_settings(&mut self) {
         let d = System::default();
         *self = System {
@@ -304,6 +308,7 @@ impl System {
             exam_note: self.exam_note.take(),
             battery: self.battery,
             clock: self.clock,
+            boot: self.boot,
             millis: self.millis,
             vars: self.vars,
             matrices: core::mem::take(&mut self.matrices),
@@ -378,6 +383,28 @@ pub fn long_date(c: &Clock) -> alloc::string::String {
 /// "14:32"
 pub fn time(c: &Clock) -> alloc::string::String {
     alloc::format!("{:02}:{:02}", c.hour, c.minute)
+}
+
+/// Settings > System > Power off's question after a RAM boot: Pr1sme and its files are lost,
+/// and the next power-on starts what the NAND holds: HP OS, unless Pr1sme was installed in its
+/// place (docs/GUIDE.md). Off (Shift+On) is a suspend that keeps everything: no question.
+pub const OFF_QUESTION_RAM: &str = "Power off? Pr1sme runs from RAM: it and its files are lost; \
+     the next On starts the NAND's system (HP OS, if still there).";
+/// Power off's question after a NAND boot: the next power-on starts Pr1sme again, but its files
+/// live in the RAM file system only (no NAND storage yet), so they are lost.
+pub const OFF_QUESTION_NAND: &str =
+    "Power off? Your files are in RAM only and are lost; the next On starts Pr1sme again (about 20 s).";
+/// Power off's question when the boot source is not known (QEMU): only what is sure.
+pub const OFF_QUESTION_UNKNOWN: &str = "Power off? Your files are in RAM only and are lost.";
+
+/// The question Settings > System > Power off asks before a real power-off, for where Pr1sme
+/// was started from ([`System::boot`]).
+pub fn off_question(boot: BootSource) -> &'static str {
+    match boot {
+        BootSource::Ram => OFF_QUESTION_RAM,
+        BootSource::Nand => OFF_QUESTION_NAND,
+        BootSource::Unknown => OFF_QUESTION_UNKNOWN,
+    }
 }
 
 #[cfg(test)]

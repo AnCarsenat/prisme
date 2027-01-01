@@ -22,6 +22,31 @@ tree in [`platform/nand/g2-write-window`](../../../platform/nand/g2-write-window
 (`tools/image/build.sh g2-restore`, output `~/.cache/prisme/image/out-g2-restore/kit`, never
 replacing the RAM-boot or backup kits).
 
+## Back to HP OS, fast: `restore-hp.sh` (blocks 4..4095)
+
+**Untested on hardware. Critical path.** The quick way back from a Pr1sme-only NAND to HP OS (and
+the tool to prove it first, with HP OS in place): every block of **4..4095** put back from the
+owner's backup, **only the blocks that differ**, never blocks 0..3 (the loader stays: RESET with
+no key, or the menu's 1, starts HP; `tools/g2/install/uninstall.sh` afterwards gives the stock
+calculator), never a bad block. Human procedure:
+[`docs/GUIDE.md`](../../../docs/GUIDE.md#back-to-hp-os-fast-restore-from-the-backup).
+
+| | |
+|---|---|
+| `restore-hp.sh --backup DIR --prove FIRST..LAST` | **the proof** (HP OS intact): rewrites blocks FIRST..LAST, which must ALL already hold the backup's bytes (checked on the calculator first, else refused with nothing written), then compares everything; you type `PROVE RESTORE`. Nothing visible changes |
+| `restore-hp.sh --backup DIR` | **the restore**: every block of 4..4095 that differs from the backup erased (the backup's is erased: nothing sent) or written raw from it; bad blocks never written; you type `RESTORE HP OS`. Run again after an interruption: it continues (only what still differs is written) |
+| `ramboot-hp.uu` | the HP restore kit's uuu script: the RAM-boot kit's, with the HP restore device tree |
+| `tests/qemu-hprestore-test.sh` | on QEMU (`tools/image/build.sh qemu-nandhprestore`, `nandsim` with a bad block): the kernel's window on a running kernel and the whole pipeline over a UART (restore, proof, a block HP wrote, refusals) |
+
+Speed: the calculator hashes every block of the window and sends only the hashes (about 550 MB
+read on the calculator, a few KB on the cable), the computer compares them with the backup's
+`blocks.tsv`; then about a block per second is written (HP's used span on the owner's unit is
+about 1 100 blocks). The programs: [`tools/recovery/g2-hprestore`](../../recovery/g2-hprestore); the
+kernel window (`linux/hprestore`: bounds 4..4095, and Linux's bad-block table honoured on erase) and
+the tree in [`platform/nand/g2-write-window`](../../../platform/nand/g2-write-window); the kit in
+[`tools/image/external/board/g2-hprestore`](../../image/external/board/g2-hprestore)
+(`tools/image/build.sh g2-hprestore`), checked by `tools/g2/check.sh` (`Kind::HpRestore`).
+
 ## The write-limiting layers (each checked by `tools/g2/check.sh` before the kit is used)
 
 | Layer | What | Checked / proven |
