@@ -5183,7 +5183,7 @@ pub const PF1550_CHARGER_DEFINES: &[(&str, &str)] = &[
     ("VBUS_ILIM_500MA", "0x70"),
     ("VBUS_ILIM_1500MA", "0xa0"),
     ("VBUS_DPM_MASK", "0x07"),
-    ("VBUS_DPM_4V4", "0x05"),
+    ("VBUS_DPM_4V6", "0x07"),
     ("CHG_CC_MASK", "0x1f"),
     ("CHG_CC_500MA", "0x08"),
     ("CHG_CC_1000MA", "0x12"),
@@ -5195,13 +5195,13 @@ pub const PF1550_CHARGER_DEFINES: &[(&str, &str)] = &[
     ("CHGCV_4V20", "0x2b"),
 ];
 
-/// The charger driver's write table, exactly: 500 or 1500 mA in, the 4.4 V input regulation, 500
+/// The charger driver's write table, exactly: 500 or 1500 mA in, the 4.6 V input regulation, 500
 /// or 1000 mA charge current, JEITA control, the 10 h fast-charge timer, and the charge voltage
 /// 4.10 or 4.20 V (never higher: HP's is 4.20 V).
 pub const PF1550_CHARGER_WRITES: &[&str] = &[
     "[W_ILIM_500] = { PF1550_VBUS_INLIM_CNFG, VBUS_ILIM_MASK, VBUS_ILIM_500MA },",
     "[W_ILIM_1500] = { PF1550_VBUS_INLIM_CNFG, VBUS_ILIM_MASK, VBUS_ILIM_1500MA },",
-    "[W_DPM_4V4] = { PF1550_VBUS_LIN_DPM, VBUS_DPM_MASK, VBUS_DPM_4V4 },",
+    "[W_DPM_4V6] = { PF1550_VBUS_LIN_DPM, VBUS_DPM_MASK, VBUS_DPM_4V6 },",
     "[W_CC_500] = { PF1550_CHG_CURR_CNFG, CHG_CC_MASK, CHG_CC_500MA },",
     "[W_CC_1000] = { PF1550_CHG_CURR_CNFG, CHG_CC_MASK, CHG_CC_1000MA },",
     "[W_JEITA] = { PF1550_THM_REG_CNFG, THM_CNFG_MASK, THM_CNFG_JEITA1 },",
@@ -5298,7 +5298,7 @@ pub fn check_charger_patch(patch: &str) -> Report {
         }
         if l.contains("i2c_smbus_read_byte_data(") {
             reads += 1;
-            if current != "pr1sme_pf1550_read" || *l != "return i2c_smbus_read_byte_data(p->client, reg);" {
+            if current != "pr1sme_pf1550_read" || *l != "v = i2c_smbus_read_byte_data(p->client, reg);" {
                 r.fail(format!("{tag}: `{l}` in {current}(): the bus is read only in pr1sme_pf1550_read"));
             }
         }
@@ -5434,7 +5434,7 @@ pub fn check_charger_patch(patch: &str) -> Report {
     }
     if r.is_ok() {
         r.ok(format!(
-            "{tag}: reads the PF1550's charger registers; writes only its table (500/1500 mA in, 4.4 V input \
+            "{tag}: reads the PF1550's charger registers; writes only its table (500/1500 mA in, 4.6 V input \
              regulation, 500/1000 mA charge current behind the thermistor, JEITA, 10 h timer, 4.10/4.20 V); no \
              interrupt"
         ));
