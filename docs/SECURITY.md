@@ -34,7 +34,7 @@ tests refuse mutated copies):
 | `CHG_CURR_CNFG` (0x8e) bits 4..0 | 8: 500 mA fast charge, 0.25 C for the 2000 mAh cell (OTP: 100 mA) | same | 2027-01-01 |
 | `CHG_OPER` (0x89) bits 1..0 | 2, charger on (battery charged on USB), after the two above; only while `BATT_REG` (0x8f) charge voltage reads at most 4.20 V | same | 2027-01-01 |
 | `VBUS_INLIM_CNFG` (0x94) bits 7..3 | 20 (1500 mA) on a wall charger or charging port (the USB PHY's BC1.2 detection), 14 (500 mA) otherwise and at suspend | Linux, `pr1sme-pf1550-charger`, only with the charger on and the charge voltage at most 4.20 V | 2027-01-01 ("fast charging") |
-| `VBUS_LIN_DPM` (0x95) bits 2..0 | 5: input voltage regulation at 4.4 V | same | same |
+| `VBUS_LIN_DPM` (0x95) bits 2..0 | 7: input voltage regulation at 4.6 V (above the USB side's VBUS-valid comparator) | same | same |
 | `CHG_CURR_CNFG` (0x8e) bits 4..0 | 18 (1000 mA, the chip's highest, 0.5 C) only once the battery thermistor reads between 15 and 45 °C, else 8 (500 mA) | same | same |
 | `THM_REG_CNFG` (0x92) bits 1..0 | 2: JEITA temperature control, written before the 1000 mA | same | same |
 | `CHG_TMR` (0x8a) bits 2..0 | 5: 10 h fast-charge safety timer, written before the 1000 mA | same | same |

@@ -284,7 +284,7 @@ writes):
 | 0x8f | BATT_REG | 0xab | CHGCV 0x2b: **4.20 V**; VSYSMIN 2: 4.3 V | guard CHGCV ≤ 0x2b; Linux: CHGCV **0x26 (4.10 V)** with "Charge to 90%", else 0x2b (4.20 V), never higher |
 | 0x92 | THM_REG_CNFG | 0x00 | THM_CNFG 0: the thermistor does not control the charger (no cold/hot stop; JEITA off; its cool/warm sense, CHG_SNS bit 6, still works); REGTEMP 0: die thermal regulation at 80 °C; TEMP_FB_EN 0 | Linux, fast: **bits 1..0 ← 2 (JEITA 1)** |
 | 0x94 | VBUS_INLIM_CNFG | 0xa0 | VBUS_LIN_ILIM 20: **1500 mA** input limit (table: 0-8 10-50 mA, 9 100, 10 150, 11 200, 12-19 300-1000 mA by 100, 20 1500) | U-Boot: **bits 7..3 ← 14 (500 mA)**; Linux: 20 (1500 mA) on a wall charger, 14 otherwise |
-| 0x95 | VBUS_LIN_DPM | 0x00 | VBUS_DPM_REG 0: input DPM (charge current cut back when VBUS sags) at 3.9 V; VIN_DPM_STOP 200 mV | Linux: **bits 2..0 ← 5 (4.4 V)** |
+| 0x95 | VBUS_LIN_DPM | 0x00 | VBUS_DPM_REG 0: input DPM (charge current cut back when VBUS sags) at 3.9 V; VIN_DPM_STOP 200 mV | Linux: **bits 2..0 ← 7 (4.6 V)** |
 | 0x9a | THM_ADJ_SETTING | - | JEITA: THM_WARM/COOL (45 °C / 15 °C by default), CV_ADJ (−60 mV), CC_ADJ (25 %) | read (printed) |
 
 These are the data sheet's generic i.MX OTP values (table 12: CC 100 mA, VSYSMIN 4.3 V, CV 4.2 V,
@@ -316,12 +316,28 @@ What sets it (`pr1sme-pf1550-charger`, Linux; U-Boot's 500 mA / 500 mA until it 
   anatop `USB1_CHRG_DETECT` registers, run by the chipidea gadget at every cable change; the
   type comes through the USB PHY's charger notifier): **1500 mA** in on a DCP (wall charger), CDP
   (charging port) or ACA, **500 mA** on an SDP (a computer's port: USB 2.0 allows 500 mA) or
-  unknown; input voltage regulation at **4.4 V** (VBUS_DPM_REG 5, the data sheet's typical), so a
-  weak charger or a long cable makes the charger take less current instead of collapsing VBUS.
-  On a computer the calculator's own draw comes out of the 500 mA (about 4-5 h for a full charge,
-  more while busy).
+  unknown; input voltage regulation at **4.6 V** (VBUS_DPM_REG 7), so a weak charger, port or
+  long cable makes the charger take less current instead of collapsing VBUS. On a computer the
+  calculator's own draw comes out of the 500 mA (about 4-5 h for a full charge, more while busy;
+  less when the port sags, see below).
+- **The gadget dropping off a computer (device test, 2027-01-02).** With the regulation at 4.4 V
+  (the first value, the data sheet's typical), a computer's port sagged under 500 mA until the
+  charger held VBUS at 4.4 V (VBUS_SNS bit 7, DPM, set; registers 86=a0 while charging), right at
+  the USB side's VBUS-valid comparator (about 4.4 V): the gadget enumerated, dropped off 3 s
+  later and came back 3 s after that, once not at all, and every drop re-ran the charger
+  detection (four decisions in 11 s) with two I2C errors (-5) on the way. Mainline runs the
+  BC1.2 detection before the gadget's D+ pull-up (`ci_udc_vbus_session`: the PHY's detection,
+  then `ci_hdrc_gadget_connect`), so the detection does not disturb a connection by itself; the
+  drops were VBUS. Now: 4.6 V, 200 mV above the comparator (the charger's panic stop, 200 mV
+  below the regulation, lands at 4.4 V, still before it): a weak port gives less current, the
+  connection stays. The driver decides once, 500 ms after the last notifier event (a plug-in
+  brings several), and every bus transfer is tried three times (1-2 ms apart) before an error is
+  logged.
 - **Asleep** nothing follows the cable: the driver drops to 500 mA in at suspend and decides
-  again at resume; and Pr1sme does not suspend on a wall charger (Off turns the screen off, the
+  again at resume (500 ms after it). The charger runs on its own through the PMIC's standby (its
+  registers keep their values; only a power cycle resets them), so a suspended calculator on a
+  computer's port charges at up to 500 mA (Off on a computer is a suspend; a host that suspends
+  its bus may expect less, as with any charging USB device); and Pr1sme does not suspend on a wall charger (Off turns the screen off, the
   calculator stays awake, charging at full speed; the idle timer suspends once the cable is out).
 - **Ending earlier (the owner, 2027-01-01).** A higher end-of-charge current (100-150 mA) would
   cut the constant-voltage tail, but the PF1550's IEOC stops at 50 mA (already the chip's value):

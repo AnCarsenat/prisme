@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Pr1sme <noreply@invalid>
-Date: Fri, 1 Jan 2027 23:30:11 +0100
+Date: Sat, 2 Jan 2027 12:18:56 +0100
 Subject: [PATCH] power: supply: add pr1sme-pf1550-charger, the PF1550
  charger's status and current
 
@@ -11,20 +11,23 @@ PHY's BC1.2 detection, input_current_limit) and pf1550-battery (status,
 charge_type, health, present, constant_charge_current,
 constant_charge_voltage), and sets the charge current for the source:
 1500 mA in on a wall charger (DCP, CDP, ACA), 500 mA on a computer's
-port, asleep or unplugged; input voltage regulation at 4.4 V; 1000 mA
-charge current once the battery's thermistor has been seen between 15
-and 45 C, with JEITA control and the 10 h fast-charge timer on, 500 mA
-otherwise. "Charge to 90%": constant_charge_voltage, the only writable
-property, takes 4100000 or 4200000 (BATT_REG CHGCV 0x26 or 0x2b), and
-only if it read one of these at probe: never above HP's 4.20 V. Every
-write is one entry of a fixed table (six fields), read-modify-write,
-read back; never a voltage rail, an interrupt register or the OTP. No
-interrupt: the USB PHY's charger notifier and resume drive it.
+port, asleep or unplugged; input voltage regulation at 4.6 V, above the
+USB PHY's VBUS-valid comparator, so a sagging port never drops the
+gadget; 1000 mA charge current once the battery's thermistor has been
+seen between 15 and 45 C, with JEITA control and the 10 h fast-charge
+timer on, 500 mA otherwise. "Charge to 90%": constant_charge_voltage,
+the only writable property, takes 4100000 or 4200000 (BATT_REG CHGCV
+0x26 or 0x2b), and only if it read one of these at probe: never above
+HP's 4.20 V. Every write is one entry of a fixed table (six fields),
+read-modify-write, read back, tried three times (the bus gave -EIO
+around a plug-in); never a voltage rail, an interrupt register or the
+OTP. No interrupt: the USB PHY's charger notifier and resume drive it,
+one decision 500 ms after the last event.
 ---
  drivers/power/supply/Kconfig                 |  16 +
  drivers/power/supply/Makefile                |   1 +
- drivers/power/supply/pr1sme-pf1550-charger.c | 680 +++++++++++++++++++
- 3 files changed, 697 insertions(+)
+ drivers/power/supply/pr1sme-pf1550-charger.c | 712 +++++++++++++++++++
+ 3 files changed, 729 insertions(+)
  create mode 100644 drivers/power/supply/pr1sme-pf1550-charger.c
 
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
@@ -68,10 +71,10 @@ index 99a820d..f51424e 100644
  obj-$(CONFIG_CHARGER_LP8727)	+= lp8727_charger.o
 diff --git a/drivers/power/supply/pr1sme-pf1550-charger.c b/drivers/power/supply/pr1sme-pf1550-charger.c
 new file mode 100644
-index 0000000..d500f3a
+index 0000000..6e1a307
 --- /dev/null
 +++ b/drivers/power/supply/pr1sme-pf1550-charger.c
-@@ -0,0 +1,680 @@
+@@ -0,0 +1,712 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * NXP PF1550 charger: status and charge current, for Pr1sme on the HP Prime G2.
@@ -91,8 +94,12 @@ index 0000000..d500f3a
 + *
 + *  - input limit (VBUS_INLIM_CNFG bits 7..3): 1500 mA on a CDP, DCP or ACA
 + *    port, 500 mA otherwise (a computer's USB 2.0 port, no cable, suspend);
-+ *  - input voltage regulation (VBUS_LIN_DPM bits 2..0): 4.4 V, so a weak
-+ *    charger is not pulled down (the charger takes less current instead);
++ *  - input voltage regulation (VBUS_LIN_DPM bits 2..0): 4.6 V, so a weak
++ *    port or charger is not pulled down (the charger takes less current
++ *    instead), and VBUS stays clear of the USB PHY's VBUS-valid comparator
++ *    (around 4.4 V): at 4.4 V a computer's port that sagged under the charge
++ *    current was held right at it (VBUS_SNS DPM set), and the USB gadget
++ *    dropped off and came back, once not at all (device test, 2027-01-02);
 + *  - charge current (CHG_CURR_CNFG bits 4..0): 1000 mA, the PF1550's
 + *    highest (0.5 C for the G2's 2000 mAh cell), only once the battery's
 + *    thermistor has been seen between 15 and 45 C with USB in (CHG_SNS
@@ -164,7 +171,7 @@ index 0000000..d500f3a
 +#define VBUS_ILIM_500MA		0x70
 +#define VBUS_ILIM_1500MA	0xa0
 +#define VBUS_DPM_MASK		0x07
-+#define VBUS_DPM_4V4		0x05
++#define VBUS_DPM_4V6		0x07
 +#define CHG_CC_MASK		0x1f
 +#define CHG_CC_500MA		0x08
 +#define CHG_CC_1000MA		0x12
@@ -208,7 +215,7 @@ index 0000000..d500f3a
 +enum pr1sme_pf1550_w {
 +	W_ILIM_500,
 +	W_ILIM_1500,
-+	W_DPM_4V4,
++	W_DPM_4V6,
 +	W_CC_500,
 +	W_CC_1000,
 +	W_JEITA,
@@ -226,7 +233,7 @@ index 0000000..d500f3a
 +static const struct pr1sme_pf1550_write pr1sme_pf1550_writes[] = {
 +	[W_ILIM_500] = { PF1550_VBUS_INLIM_CNFG, VBUS_ILIM_MASK, VBUS_ILIM_500MA },
 +	[W_ILIM_1500] = { PF1550_VBUS_INLIM_CNFG, VBUS_ILIM_MASK, VBUS_ILIM_1500MA },
-+	[W_DPM_4V4] = { PF1550_VBUS_LIN_DPM, VBUS_DPM_MASK, VBUS_DPM_4V4 },
++	[W_DPM_4V6] = { PF1550_VBUS_LIN_DPM, VBUS_DPM_MASK, VBUS_DPM_4V6 },
 +	[W_CC_500] = { PF1550_CHG_CURR_CNFG, CHG_CC_MASK, CHG_CC_500MA },
 +	[W_CC_1000] = { PF1550_CHG_CURR_CNFG, CHG_CC_MASK, CHG_CC_1000MA },
 +	[W_JEITA] = { PF1550_THM_REG_CNFG, THM_CNFG_MASK, THM_CNFG_JEITA1 },
@@ -247,7 +254,7 @@ index 0000000..d500f3a
 +	struct power_supply *battery;
 +	struct usb_phy *phy;
 +	struct notifier_block nb;
-+	struct work_struct work;
++	struct delayed_work work;
 +	struct mutex lock;	/* the charge current decision */
 +	bool suspended;
 +	bool cv_ours;		/* CHGCV read 4.20 or 4.10 V at probe: ours to set */
@@ -256,32 +263,53 @@ index 0000000..d500f3a
 +	int wall;		/* -1 not decided yet */
 +};
 +
++/* Bus transfers are tried this often (the I2C1 bus has given -EIO around a plug-in). */
++#define PF1550_TRIES		3
++
++/* One byte read, tried PF1550_TRIES times. The only bus read of this driver. */
 +static int pr1sme_pf1550_read(struct pr1sme_pf1550 *p, u8 reg)
 +{
-+	return i2c_smbus_read_byte_data(p->client, reg);
++	int i, v = -EIO;
++
++	for (i = 0; i < PF1550_TRIES; i++) {
++		if (i)
++			usleep_range(1000, 2000);
++		v = i2c_smbus_read_byte_data(p->client, reg);
++		if (v >= 0)
++			return v;
++	}
++	return v;
 +}
 +
 +/*
 + * One entry of pr1sme_pf1550_writes[]: read-modify-write, only if the field
-+ * reads otherwise, read back. The only bus write of this driver.
++ * reads otherwise, read back; the whole of it tried PF1550_TRIES times. The
++ * only bus write of this driver.
 + */
 +static int pr1sme_pf1550_write(struct pr1sme_pf1550 *p, enum pr1sme_pf1550_w w)
 +{
 +	const struct pr1sme_pf1550_write *e = &pr1sme_pf1550_writes[w];
-+	int v = pr1sme_pf1550_read(p, e->reg);
-+	int ret;
++	int i, v, ret = -EIO;
 +
-+	if (v < 0)
-+		return v;
-+	if ((v & e->mask) == e->val)
-+		return 0;
-+	ret = i2c_smbus_write_byte_data(p->client, e->reg, (v & ~e->mask) | e->val);
-+	if (ret)
-+		return ret;
-+	v = pr1sme_pf1550_read(p, e->reg);
-+	if (v < 0)
-+		return v;
-+	return (v & e->mask) == e->val ? 0 : -EIO;
++	for (i = 0; i < PF1550_TRIES; i++) {
++		if (i)
++			usleep_range(1000, 2000);
++		v = pr1sme_pf1550_read(p, e->reg);
++		if (v < 0) {
++			ret = v;
++			continue;
++		}
++		if ((v & e->mask) == e->val)
++			return 0;
++		ret = i2c_smbus_write_byte_data(p->client, e->reg, (v & ~e->mask) | e->val);
++		if (ret)
++			continue;
++		v = pr1sme_pf1550_read(p, e->reg);
++		if (v >= 0 && (v & e->mask) == e->val)
++			return 0;
++		ret = v < 0 ? v : -EIO;
++	}
++	return ret;
 +}
 +
 +static bool pr1sme_pf1550_wall(struct pr1sme_pf1550 *p)
@@ -318,7 +346,7 @@ index 0000000..d500f3a
 +		p->fast = -1;
 +		goto out;
 +	}
-+	err = pr1sme_pf1550_write(p, W_DPM_4V4);
++	err = pr1sme_pf1550_write(p, W_DPM_4V6);
 +	chg = pr1sme_pf1550_read(p, PF1550_CHG_SNS);
 +	thm = pr1sme_pf1550_read(p, PF1550_THM_REG_CNFG);
 +	fast = thm >= 0 && ((thm & THM_CNFG_MASK) == THM_CNFG_JEITA1 ||
@@ -351,15 +379,22 @@ index 0000000..d500f3a
 +
 +static void pr1sme_pf1550_work(struct work_struct *work)
 +{
-+	pr1sme_pf1550_apply(container_of(work, struct pr1sme_pf1550, work));
++	pr1sme_pf1550_apply(container_of(to_delayed_work(work), struct pr1sme_pf1550, work));
 +}
 +
-+/* The USB PHY's charger notifier (atomic): the I2C work later. */
++/*
++ * A cable change settles for this long before the charge current is decided:
++ * a plug-in brings several notifier events (the PHY's detection, the gadget's
++ * connection, its configuration), one decision for them all.
++ */
++#define PF1550_SETTLE_MS	500
++
++/* The USB PHY's charger notifier (atomic): the I2C work later, once. */
 +static int pr1sme_pf1550_usb_event(struct notifier_block *nb, unsigned long event, void *data)
 +{
 +	struct pr1sme_pf1550 *p = container_of(nb, struct pr1sme_pf1550, nb);
 +
-+	schedule_work(&p->work);
++	mod_delayed_work(system_wq, &p->work, msecs_to_jiffies(PF1550_SETTLE_MS));
 +	return NOTIFY_OK;
 +}
 +
@@ -646,7 +681,7 @@ index 0000000..d500f3a
 +	struct pr1sme_pf1550 *p = data;
 +
 +	usb_unregister_notifier(p->phy, &p->nb);
-+	cancel_work_sync(&p->work);
++	cancel_delayed_work_sync(&p->work);
 +}
 +
 +static int pr1sme_pf1550_probe(struct i2c_client *client)
@@ -663,7 +698,7 @@ index 0000000..d500f3a
 +	p->fast = -1;
 +	p->wall = -1;
 +	mutex_init(&p->lock);
-+	INIT_WORK(&p->work, pr1sme_pf1550_work);
++	INIT_DELAYED_WORK(&p->work, pr1sme_pf1550_work);
 +	i2c_set_clientdata(client, p);
 +
 +	id = pr1sme_pf1550_read(p, PF1550_DEVICE_ID);
@@ -712,7 +747,7 @@ index 0000000..d500f3a
 +{
 +	struct pr1sme_pf1550 *p = dev_get_drvdata(dev);
 +
-+	cancel_work_sync(&p->work);
++	cancel_delayed_work_sync(&p->work);
 +	mutex_lock(&p->lock);
 +	p->suspended = true;
 +	mutex_unlock(&p->lock);
@@ -727,7 +762,7 @@ index 0000000..d500f3a
 +	mutex_lock(&p->lock);
 +	p->suspended = false;
 +	mutex_unlock(&p->lock);
-+	schedule_work(&p->work);
++	mod_delayed_work(system_wq, &p->work, msecs_to_jiffies(PF1550_SETTLE_MS));
 +	return 0;
 +}
 +

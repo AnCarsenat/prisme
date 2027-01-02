@@ -3189,7 +3189,18 @@ fn the_charger_driver_writes_only_its_table_and_only_behind_its_rules() {
         &swap("v = pr1sme_pf1550_read(p, PF1550_VBUS_SNS);", "v = pr1sme_pf1550_read(p, 0x80);"),
         "only the listed registers",
     );
-    refused(&swap("pr1sme_pf1550_write(p, W_DPM_4V4);", "pr1sme_pf1550_write(p, 3);"), "only entries of");
+    refused(&swap("pr1sme_pf1550_write(p, W_DPM_4V6);", "pr1sme_pf1550_write(p, 3);"), "only entries of");
+    // The input regulation stays above the USB PHY's VBUS-valid comparator (4.4 V dropped the
+    // gadget on a sagging computer port).
+    refused(&swap("#define VBUS_DPM_4V6\t\t0x07", "#define VBUS_DPM_4V6\t\t0x05"), "VBUS_DPM_4V6");
+    // The one bus write stays in the helper, even with the retries.
+    refused(
+        &swap(
+            "\t\tif (ret)\n+\t\t\tcontinue;\n",
+            "\t\tif (ret)\n+\t\t\tret = i2c_smbus_write_byte_data(p->client, 0x8f, 0x37);\n",
+        ),
+        "i2c_smbus_write_byte_data calls",
+    );
     // The rules.
     refused(
         &swap("(chg >= 0 && !(chg & THM_SNS)));", "(chg >= 0 || !(chg & THM_SNS)));"),
