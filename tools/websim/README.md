@@ -35,6 +35,8 @@ Size: about 1.5 MB of WebAssembly, about 0.5 MB as served compressed.
 - **Keys**: the same table as the desktop simulator (`tools/sim/src/pckeys.rs`, shared as a
   file), from the page's `KeyboardEvent.key`. The on-screen keypad (`src/keypad.rs`) lays out
   all 51 G2 keys in HP's order, with the Shift legends Pr1sme gives them and the Alpha letters.
+  Its keys are tapped, except Shift and Alpha: they go down and up with the pointer, so a finger
+  held on Alpha gives its letter to every key tapped with another (`prisme_ui::held`).
 - **Files**: one in-memory filesystem, saved as a text snapshot (`src/files.rs`) in the
   browser's `localStorage` when it changes, and read back at the next visit (a damaged snapshot
   is ignored: the example files). The page's *Erase saved files* button removes it.

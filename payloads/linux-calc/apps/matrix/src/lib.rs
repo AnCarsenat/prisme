@@ -584,6 +584,10 @@ impl App for Matrices {
         }
     }
 
+    fn shift(&self) -> Option<bool> {
+        self.editor.as_ref().is_some_and(|e| e.editing).then_some(self.input.shift)
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         match &self.editor {
             None => ["edit", "delete", if self.lists { "matrices" } else { "lists" }, "", "", "back"],

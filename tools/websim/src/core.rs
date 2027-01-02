@@ -203,6 +203,13 @@ impl Core {
         true
     }
 
+    /// One G2 key from the on-screen keypad going down or up: Shift and Alpha, which hold for
+    /// every key pressed while they are down (`prisme_ui::held`; a finger on them, another on
+    /// the keys).
+    pub fn key(&mut self, key: prisme_hal::Key, pressed: bool) {
+        self.push(Event::Key { key, pressed });
+    }
+
     /// One G2 key from the on-screen keypad, pressed and released.
     pub fn tap(&mut self, key: prisme_hal::Key) {
         for ev in pckeys::taps([key]) {
@@ -359,6 +366,32 @@ mod tests {
         assert_ne!(frame(&mut c), calc);
         assert!(!c.pc_key("Shift", false, true), "a modifier alone is not a key");
         assert!(!c.pc_key("é", false, false), "no G2 key types it");
+    }
+
+    /// Alpha held on the keypad (its press, then its release later): the keys tapped meanwhile
+    /// all type their letter, and the release is a key-up the launcher sees.
+    #[test]
+    fn keypad_alpha_held_for_several_keys() {
+        let mut c = Core::new(false, None);
+        let mut t = 0;
+        settle(&mut c, &mut t);
+        c.tap(Key::D5); // Shell
+        c.key(Key::Alpha, true);
+        assert_eq!(c.p.queue.back(), Some(&Event::Key { key: Key::Alpha, pressed: true }));
+        for k in [Key::AbC, Key::Template, Key::Cos, Key::Comma] {
+            c.tap(k); // e c h o
+        }
+        c.key(Key::Alpha, false);
+        assert_eq!(c.p.queue.back(), Some(&Event::Key { key: Key::Alpha, pressed: false }));
+        for k in [Key::Space, Key::D4, Key::D2, Key::Space, Key::Shift, Key::D5, Key::Space] {
+            c.tap(k); // " 42 > "
+        }
+        c.key(Key::Alpha, true);
+        c.tap(Key::Pow); // f
+        c.key(Key::Alpha, false);
+        c.tap(Key::Enter);
+        settle(&mut c, &mut t);
+        assert!(c.save_files().contains("F /home/user/f 3\n42\n"), "{}", c.save_files());
     }
 
     #[test]

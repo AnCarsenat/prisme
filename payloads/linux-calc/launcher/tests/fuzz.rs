@@ -30,7 +30,8 @@ fn event(r: &mut Rng) -> Event {
         if matches!(k, Key::Apps | Key::Home | Key::Cas | Key::On) && r.below(10) != 0 {
             k = Key::Enter;
         }
-        Event::Key { key: k, pressed: true }
+        // Releases too, some missing or out of order: Shift and Alpha held down (prisme_ui::held).
+        Event::Key { key: k, pressed: r.below(3) != 0 }
     }
 }
 

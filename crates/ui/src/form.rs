@@ -147,6 +147,11 @@ impl Form {
         self.edit.as_ref().map(|e| e.alpha).unwrap_or_default()
     }
 
+    /// The Shift state of the text field being edited; `None` when none is ([`crate::App::shift`]).
+    pub fn shift(&self) -> Option<bool> {
+        self.edit.as_ref().map(|e| e.shift)
+    }
+
     pub fn value(&self, label: &str) -> Option<&Value> {
         self.fields.iter().find(|f| f.label == label).map(|f| &f.value)
     }

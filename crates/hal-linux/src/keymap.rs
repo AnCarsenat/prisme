@@ -437,6 +437,28 @@ mod tests {
         assert_eq!(repeating, 51 - 18);
     }
 
+    /// Alpha held on the keypad while letters are typed (prisme_ui::held): one press, the
+    /// letters (repeating), one release: the host needs the release to end the hold.
+    #[test]
+    fn alpha_held_down_reports_its_release() {
+        let mut m = Keymap::new(Kind::Keypad);
+        let ev: Vec<Event> =
+            [(KEY_LEFTALT, 1), (KEY_LEFTALT, 2), (KEY_KP7, 1), (KEY_KP7, 2), (KEY_KP7, 0), (KEY_LEFTALT, 0)]
+                .iter()
+                .flat_map(|&(c, v)| m.key(c, v))
+                .collect();
+        assert_eq!(
+            ev,
+            [
+                Event::Key { key: Key::Alpha, pressed: true },
+                Event::Key { key: Key::D7, pressed: true },
+                Event::Key { key: Key::D7, pressed: true },
+                Event::Key { key: Key::D7, pressed: false },
+                Event::Key { key: Key::Alpha, pressed: false },
+            ]
+        );
+    }
+
     #[test]
     fn pc_keyboard_types_characters_like_the_simulator() {
         let mut m = Keymap::new(Kind::Pc);

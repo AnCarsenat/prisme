@@ -711,6 +711,10 @@ impl App for Shell {
         self.input.alpha
     }
 
+    fn shift(&self) -> Option<bool> {
+        Some(self.input.shift)
+    }
+
     fn clip(&mut self, op: prisme_ui::clipboard::Clip, sys: &mut System) -> bool {
         let done = self.input.clip(op, sys);
         if done {

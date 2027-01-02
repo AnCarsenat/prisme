@@ -396,6 +396,10 @@ impl App for RealShell {
         self.alpha
     }
 
+    fn shift(&self) -> Option<bool> {
+        Some(self.shift)
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         SOFTKEYS
     }

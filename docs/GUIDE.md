@@ -252,6 +252,13 @@ arrows alone go on, Esc ends it), **Shift+Help** cuts, **Shift+View** copies, **
 pastes (with nothing to paste, Shift+Menu numbers the soft keys as before). Exam mode empties
 the clipboard. Details: [APPS.md](APPS.md#cut-copy-and-paste-shifthelp-shiftview-shiftmenu).
 
+**Typing**: Shift and Alpha work as on a NumWorks (Alpha: one small letter, Alpha twice: small
+letters locked, Shift+Alpha: a capital) and, **held down**, for every key pressed meanwhile: hold
+Alpha and press sin, cos, tan to type `ghi`; hold Shift and Alpha for capitals, Shift alone for
+the keys' second functions. Letting go leaves nothing pending. Details:
+[APPS.md](APPS.md#typing-shift-and-alpha). Please report whether holding Alpha feels right on the
+G2's keypad (the kernel reports each key's release, which the hold needs).
+
 **The first test on a G2 (2026-12-27, with the kit of PR #74)** showed the launcher, sharp, but
 shifted about one column to the left (the left column and the clock missing, a dark then a light
 band on the right), with the colours wrong (the cream paper lavender, the red marks blue) and a

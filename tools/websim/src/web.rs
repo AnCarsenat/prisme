@@ -73,6 +73,21 @@ impl Simulator {
         self.core.pc_key(key, ctrl, shift)
     }
 
+    /// A keypad key held down, by HP's key code (Shift and Alpha: they hold for every key
+    /// pressed until [`Simulator::release`]).
+    pub fn press(&mut self, code: u8) {
+        if let Some(k) = Key::from_code(code) {
+            self.core.key(k, true);
+        }
+    }
+
+    /// A keypad key let go ([`Simulator::press`]).
+    pub fn release(&mut self, code: u8) {
+        if let Some(k) = Key::from_code(code) {
+            self.core.key(k, false);
+        }
+    }
+
     /// A keypad key, by HP's key code: pressed and released.
     pub fn tap(&mut self, code: u8) {
         if let Some(k) = Key::from_code(code) {

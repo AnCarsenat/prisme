@@ -1026,6 +1026,10 @@ impl App for SheetApp {
         self.input.alpha
     }
 
+    fn shift(&self) -> Option<bool> {
+        Some(self.input.shift)
+    }
+
     fn clip(&mut self, op: prisme_sdk::ui::clipboard::Clip, sys: &mut System) -> bool {
         use prisme_sdk::ui::clipboard::Clip as Op;
         self.sync(sys);

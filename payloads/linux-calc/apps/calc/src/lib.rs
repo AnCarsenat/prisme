@@ -868,6 +868,10 @@ impl App for Calc {
         }
     }
 
+    fn shift(&self) -> Option<bool> {
+        Some(if self.math_active { self.math.shift } else { self.input.shift })
+    }
+
     fn softkeys(&self, sys: &System) -> [&str; 6] {
         match sys.entry {
             Entry::Rpn => ["SWAP", "DROP", "DUP", "ROT", "UNDO", "CLEAR"],

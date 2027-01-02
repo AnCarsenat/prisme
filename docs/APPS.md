@@ -34,10 +34,33 @@ types the same way, as on a NumWorks calculator:
 | Shift in a lock | switches the lock between small letters and capitals | `a*` ↔ `A*` |
 
 Shift and Alpha last one key, the locks until Alpha is pressed again. The badge shows at the
-right end of the entry line. Lists and menus need no Alpha for their letter labels (A to E on
+right end of the entry line.
+
+**Held down**, Shift and Alpha last for every key pressed while they are down, not only the
+first:
+
+| Held | Every key meanwhile types |
+|------|---------------------------|
+| Alpha | its small letter (hold Alpha, press sin, cos, tan: `ghi`) |
+| Shift and Alpha (either first) | its capital |
+| Shift | its second function |
+| Shift, in a lock | the other case (capitals in `a*`, small letters in `A*`) |
+| Alpha, in a lock | what the key prints (digits...), as a tap of Alpha would; the lock is back on release |
+
+Letting go after using the hold leaves things as they were before it: no letter or Shift left
+pending, a lock still on, none started (hold Alpha, type `abc`, let go: the next key types its
+digit). A press and release with nothing between is a tap, as in the table above (Alpha twice
+still locks), and the first key of a hold types exactly what it would after the same taps, so
+fast typing where keys overlap is unchanged. A held letter key repeats its letter. A modifier
+tapped during a hold (Alpha while Shift is held) counts for the keys after it until the hold
+ends. This holds in text entries (the apps' lines, the editors, forms); elsewhere (lists, the
+home screen, a script reading keys, Doom) Shift and Alpha work as taps or as the app reads them.
+The rules are in `prisme_ui::held`. Lists and menus need no Alpha for their letter labels (A to E on
 the home screen, the Toolbox's lines). A PC keyboard (simulator, QEMU, USB) types its characters
 as they are, whatever Shift and Alpha are, and leaves a lock on: from nothing pending `a` is
-Alpha, Vars and `A` is Shift, Alpha, Vars.
+Alpha, Vars and `A` is Shift, Alpha, Vars. Its own Shift works as on any PC; its Alt (Alpha) and
+Tab (Shift) are taps, never held. On the browser simulator's keypad, Shift and Alpha hold while
+the pointer is on them (a finger on Alpha, another on the keys).
 
 **The bracket key**, the same in every text entry (Calc, CAS, Sheet, Graph, forms, the Python
 line, the Editor and the Program app): it types `()` with the cursor between, but when a `(`

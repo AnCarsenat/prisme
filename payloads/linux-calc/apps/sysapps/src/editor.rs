@@ -629,6 +629,14 @@ impl App for Editor {
         }
     }
 
+    fn shift(&self) -> Option<bool> {
+        match &self.mode {
+            Mode::Edit => Some(self.shift),
+            Mode::SaveAs(t) | Mode::Find(t) | Mode::GoTo(t) => Some(t.shift),
+            _ => None,
+        }
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         match self.mode {
             Mode::Edit => ["open", "save", "save as", "new", "", "close"],

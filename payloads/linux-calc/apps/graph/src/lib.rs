@@ -1480,6 +1480,14 @@ impl App for Graph {
         }
     }
 
+    fn shift(&self) -> Option<bool> {
+        match (&self.edit, &self.setup) {
+            (Some(e), _) => Some(e.shift),
+            (None, Some((_, f))) => f.shift(),
+            (None, None) => None,
+        }
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         if let Some((_, f)) = &self.setup {
             return f.softkeys();

@@ -538,6 +538,13 @@ impl App for PythonApp {
         }
     }
 
+    fn shift(&self) -> Option<bool> {
+        match (self.running, self.wait) {
+            (false, _) | (true, Some(Wait::Line)) => Some(self.input.shift),
+            _ => None,
+        }
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         if let Some(k) = self.dialog.as_ref().and_then(|d| d.softkeys()) {
             return k;
