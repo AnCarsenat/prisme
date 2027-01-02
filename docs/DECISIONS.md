@@ -270,7 +270,9 @@ make them relearn: same keys, same places for modes, same way to type letters.
 - **Global keys**: On suspends, Apps/Home return to the home screen.
 - **Typing**: NumWorks' rules (changed from the Prime's at the owner's request) — Alpha (one
   small letter), Alpha Alpha (lock), Shift+Alpha or Alpha+Shift (capitals), Shift in a lock
-  switches case, Shift for second functions. The simulator sends PC letters as those same sequences.
+  switches case, Shift for second functions. Held down, Shift and Alpha give every key pressed
+  meanwhile, and letting go leaves nothing pending (`prisme_ui::held`). The simulator sends PC
+  letters as those same sequences.
 - **Entry modes**, a system setting as on the Prime: **Textbook** (default), **Algebraic**, **RPN**.
   The RPN stack is shown TI-style: values right-aligned, level 1 next to the input line.
 - **Shared engine** (`prisme-math`): one numeric evaluator and RPN stack for Calc and Shell, so
