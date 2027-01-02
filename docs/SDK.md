@@ -90,6 +90,7 @@ during exam mode and after a NAND boot, when HP OS is erased: ask the user first
 | `busy`, `interrupt` | Something is running; On stops it |
 | `softkeys_shown` | `false` for a full-screen view that takes every touch |
 | `toolbox` | Your own Toolbox |
+| `receive` | Another app's request ([`prisme_ui::request`]: Calc's `graph(x^2)` for Graph): do it, return a few words for its history, or why not. To send one, return `AppAction::Request` and give it in `take_request`; `answered` brings back what came of it. The harness keeps what an app sends in `h.requests` |
 
 ## 3. Draw
 

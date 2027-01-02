@@ -28,7 +28,12 @@
 //! **Programs**: a function a program defines (`def area(r): ...` in the Program app) is called
 //! by name like a built-in one, `area(2)`, in every entry mode ([`Calc::with_programs`]). Its
 //! arguments are evaluated here, Python runs it, the answer must be a number. The Toolbox lists
-//! them under **Program**. Exam mode refuses them when it blocks Python.
+//! them under **Program**. Exam mode refuses them when it blocks Python. Alone on the line, a
+//! function may answer a list, a matrix or a text (shown as they are) or `prisme.graph(...)`.
+//!
+//! **App commands** ([`prisme_ui::request`]): `graph(x^2)`, `stats(L1)`, `sheet(M1)` alone on
+//! the line (Textbook and Algebraic) send a request to Graph, Stats or Sheet through the host,
+//! which opens it; the history line says what was done (`→ Graph: x^2 added (F3)`).
 
 #![no_std]
 
@@ -43,13 +48,14 @@ use embedded_graphics::primitives::Rectangle;
 use embedded_graphics::primitives::{Line, PrimitiveStyle};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
 use prisme_math::{eval, parse, parse_display, Ctx, Node, Op, Rpn};
-use prisme_python::programs::{blocked, calc_number, expand, Function, Programs};
+use prisme_python::programs::{blocked, calc_number, expand, Function, Programs, Value};
 use prisme_ui::complete::{Completed, Completion};
 use prisme_ui::drag::{Drag, Gesture};
 use prisme_ui::font::{BODY, LABEL};
 use prisme_ui::input::{draw_line, tap_line, Alpha, Input, TextInput};
 use prisme_ui::mathinput::MathInput;
 use prisme_ui::picker::{Picked, Picker};
+use prisme_ui::request::{self, Request};
 use prisme_ui::textbook::layout;
 use prisme_ui::{fill_rect, text, text_width, App, AppAction, Entry, System, CONTENT, WIDTH_I};
 
@@ -90,6 +96,10 @@ pub struct Calc {
     drag: Drag,
     /// Runs the functions programs define, when given.
     programs: Option<Programs>,
+    /// An app command's request (`graph(x^2)`), until the host takes it.
+    request: Option<Request>,
+    /// The app the last history entry's request went to, until its answer comes.
+    pending: Option<&'static str>,
 }
 
 const LINE: i32 = prisme_ui::font::ROW;
@@ -144,6 +154,7 @@ fn builtin(name: &str) -> bool {
     prisme_math::FUNCTIONS.contains(&lower.as_str())
         || matches!(lower.as_str(), "round" | "pi" | "e" | "ans" | "x" | "y" | "t")
         || prisme_math::var_index(name).is_some()
+        || request::is_command(name)
 }
 
 impl Calc {
@@ -224,7 +235,90 @@ impl Calc {
         self.history.last().map(|r| &r.result)
     }
 
+    /// An app command's line: the request goes to the host, the history says where.
+    fn app_command(&mut self, expr: String, name: &str, args: &[String], sys: &mut System) {
+        // A tool's list or matrix as an argument: `stats(squares(5))`.
+        let mut given = Vec::new();
+        for a in args {
+            let a = match (name, self.run_tool(a, sys)) {
+                ("graph", _) | (_, None) => a.clone(),
+                (_, Some(Ok(Value::List(l)))) => request::show_rows(&[l], false),
+                (_, Some(Ok(Value::Matrix(m)))) => request::show_rows(&m, true),
+                (_, Some(Ok(v))) => {
+                    return self.send(expr, Err(alloc::format!("{name}: {a} gives a {}, not a list", v.kind())))
+                }
+                (_, Some(Err(e))) => return self.send(expr, Err(e)),
+            };
+            given.push(a);
+        }
+        let args = &given;
+        let c = Ctx { vars: sys.vars, ..ctx(sys, self.ans) };
+        let mut num = |a: &str| eval(a, &c).map_err(|e| e.to_string());
+        let r = request::request(name, args, sys, &mut num, &mut |a| Ok(a.into()));
+        self.send(expr, r);
+    }
+
+    /// A history entry for a request, `→ Graph` until the host answers ([`App::answered`]).
+    fn send(&mut self, expr: String, r: Result<Request, String>) {
+        let tree = parse_display(&expr).ok();
+        let result = match r {
+            Ok(req) => {
+                let app = req.app();
+                self.pending = Some(app);
+                self.request = Some(req);
+                Ok(alloc::format!("\u{2192} {app}"))
+            }
+            Err(e) => Err(e),
+        };
+        self.history.push(Record { expr, tree, result, value: None });
+    }
+
+    /// A program's function alone on the line (`data(3)`): its answer may be more than a
+    /// number, a list, a matrix or a text shown as it is, or `prisme.graph(...)` sent to Graph.
+    /// `None`: the line is something else.
+    fn run_tool(&mut self, expr: &str, sys: &mut System) -> Option<Result<Value, String>> {
+        let (name, args) = request::whole_call(expr)?;
+        let p = self.programs.as_ref()?;
+        let f = p.used(expr, &builtin).into_iter().find(|f| f.name == name)?;
+        let mut values = Vec::new();
+        for a in &args {
+            let v = (|| {
+                let a = data_text(a, sys, self.ans)?.unwrap_or_else(|| a.clone());
+                let a = self.run_programs(&a, sys, self.ans)?.unwrap_or(a);
+                eval(&a, &Ctx { vars: sys.vars, ..ctx(sys, self.ans) }).map_err(|e| alloc::format!("{name}: {e}"))
+            })();
+            match v {
+                Ok(v) => values.push(v),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        let p = self.programs.as_mut()?;
+        Some(p.call_value(&f, &values, sys, None))
+    }
+
     fn evaluate(&mut self, expr: String, sys: &mut System) {
+        // App commands, on a line of their own: `graph(x^2)` goes to Graph.
+        if let Some((name, args)) = request::command(&expr) {
+            let name = String::from(name);
+            return self.app_command(expr, &name, &args, sys);
+        }
+        // A program's function alone on the line: any answer it has.
+        if let Some(r) = self.run_tool(&expr, sys) {
+            let tree = parse_display(&expr).ok();
+            let (result, value) = match r {
+                Ok(Value::Number(v)) => {
+                    self.ans = v;
+                    (Ok(sys.number(v)), Some(v))
+                }
+                Ok(Value::List(l)) => (Ok(request::show_rows(&[l], false)), None),
+                Ok(Value::Matrix(m)) => (Ok(request::show_rows(&m, true)), None),
+                Ok(Value::Text(t)) => (Ok(t.replace('\n', " ")), None),
+                Ok(Value::Graph(eqs)) => return self.send(expr, Ok(Request::Graph(eqs))),
+                Err(e) => (Err(e), None),
+            };
+            self.history.push(Record { expr, tree, result, value });
+            return;
+        }
         // Matrices and lists first (`det(M1)`, `L2(3)`): they become numbers, and never reach
         // the program lookup.
         let data = match data_text(&expr, sys, self.ans) {
@@ -987,7 +1081,21 @@ impl App for Calc {
         }
         let a = self.handle_entry(ev, sys);
         self.update_completion();
+        // An app command was entered: the host takes its request.
+        if self.request.is_some() {
+            return AppAction::Request;
+        }
         a
+    }
+
+    fn take_request(&mut self) -> Option<Request> {
+        self.request.take()
+    }
+
+    /// The target app's answer goes on the command's history line: `→ Graph: x^2 added (F3)`.
+    fn answered(&mut self, r: Result<String, String>) {
+        let (Some(app), Some(last)) = (self.pending.take(), self.history.last_mut()) else { return };
+        last.result = r.map(|said| alloc::format!("\u{2192} {app}: {said}"));
     }
 
     fn softkey(&mut self, index: usize, sys: &mut System) -> AppAction {
@@ -1064,12 +1172,12 @@ impl App for Calc {
     }
 
     fn toolbox(&mut self, sys: &System) -> Option<prisme_ui::toolbox::Toolbox> {
-        let p = self.programs.as_ref()?;
+        let Some(p) = self.programs.as_ref() else { return Some(prisme_ui::toolbox::Toolbox::calc()) };
         let fns = if blocked(sys) { Vec::new() } else { p.functions() };
         // Read for the tab: autocompletion gets the same list.
         self.complete.set_extra(fns.iter().filter(|f| !builtin(&f.name)).map(Function::completion).collect());
         let lines = fns.iter().map(Function::toolbox_line).collect();
-        Some(prisme_ui::toolbox::Toolbox::new(false).with_tab("Program", lines))
+        Some(prisme_ui::toolbox::Toolbox::calc().with_tab("Program", lines))
     }
 
     fn draw(&self, fb: &mut Framebuffer, sys: &System) {
