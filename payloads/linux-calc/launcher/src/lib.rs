@@ -40,6 +40,7 @@ use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Alignment, Baseline, TextStyleBuilder};
 use prisme_hal::{BootSource, Event, Framebuffer, Key, Platform, TouchPhase, HEIGHT, WIDTH};
 use prisme_ui::font::{BODY, LABEL};
+use prisme_ui::held::{self, Held, Mods};
 use prisme_ui::input::Alpha;
 use prisme_ui::panel::{Panel, PanelAction};
 use prisme_ui::procs::{Proc, SharedProcs, LAUNCHER_PID};
@@ -613,6 +614,10 @@ pub struct Host {
     terminal: Option<prisme_hal::PtySpawn>,
     /// Custom app folders already logged as not valid (each is logged once).
     bad_apps: Vec<alloc::string::String>,
+    /// Shift and Alpha held down: every key gets them ([`prisme_ui::held`]).
+    held: Held,
+    /// The app the hold in progress is for (its pid).
+    held_pid: u32,
 }
 
 /// The matrices M0..M9 and lists L0..L9 set aside by an exam.
@@ -696,6 +701,8 @@ impl Host {
             restart: None,
             terminal: None,
             bad_apps: Vec::new(),
+            held: Held::new(),
+            held_pid: 0,
         };
         if !h.sys.exam {
             // A restart ends exam mode (ADR-0016): files an exam kept aside come back.
@@ -1273,7 +1280,14 @@ impl Host {
         // A pinch: the finger that came first ended without an Up (the device backend sends
         // none, so it taps nothing); a soft key it held is let go.
         let released = matches!(ev, Event::Pinch { .. }) && self.pressed_softkey.take().is_some();
-        let a = self.handle_event(ev);
+        // Shift or Alpha held down: the taps that give this key the held modifiers.
+        let tapped = self.hold(ev, true);
+        let mut a = self.handle_event(ev);
+        // Shift or Alpha let go after a hold: the taps that undo it.
+        let untapped = self.hold(ev, false);
+        if a == HostAction::None && (tapped || untapped) {
+            a = HostAction::Redraw;
+        }
         let before = self.app.is_some();
         self.sync();
         if before && self.app.is_none() {
@@ -1284,6 +1298,51 @@ impl Host {
             return HostAction::Redraw; // the numbers on the soft keys come or go, or one is let go
         }
         a
+    }
+
+    /// The Shift and Alpha of the text entry the keys go to, when an app with one gets them.
+    fn entry_mods(&self) -> Option<Mods> {
+        let to_app = self.toolbox.is_none() && self.panel.is_none() && self.armed.is_none();
+        let app = self.app.as_ref().filter(|_| to_app)?;
+        Some((app.alpha(), app.shift()?))
+    }
+
+    /// Shift and Alpha held down ([`prisme_ui::held`]): before a key goes on (`before`), or
+    /// after a modifier's release went on, tap the modifiers the text entry needs. True when
+    /// something was tapped.
+    fn hold(&mut self, ev: Event, before: bool) -> bool {
+        let Event::Key { key, pressed } = ev else { return false };
+        if pressed != before {
+            return false;
+        }
+        if self.held.active() && self.held_pid != self.fg.1 {
+            self.held.detach(); // another app since the hold started
+        }
+        let now = self.entry_mods();
+        let taps = match (held::is_modifier(key), pressed) {
+            (true, true) => {
+                if !self.held.active() {
+                    self.held_pid = self.fg.1;
+                }
+                self.held.press(key, now)
+            }
+            (true, false) => self.held.release(key, now),
+            (false, true) => self.held.key(now),
+            (false, false) => return false, // a key's own release changes nothing
+        };
+        for &k in &taps {
+            for pressed in [true, false] {
+                self.handle_event(Event::Key { key: k, pressed });
+            }
+        }
+        if !taps.is_empty() {
+            // The host's own pending Shift (Shift+Home...) follows the entry's: the taps may
+            // have toggled it where the entry had kept a Shift that no key used.
+            if let Some((alpha, shift)) = self.entry_mods() {
+                self.shift = shift && alpha == Alpha::Off;
+            }
+        }
+        !taps.is_empty()
     }
 
     /// A PC keyboard's Ctrl+1..6 ([`Event::Softkey`]): soft key `i`, as Shift+Menu then its

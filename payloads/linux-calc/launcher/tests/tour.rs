@@ -62,17 +62,17 @@ fn keys_for(s: &str) -> Vec<Key> {
 }
 
 fn typ(h: &mut Host, s: &str) {
-    for k in keys_for(s) {
-        h.handle(key(k));
-    }
+    press(h, &keys_for(s));
 }
 fn line(h: &mut Host, s: &str) {
     typ(h, s);
     h.handle(key(Key::Enter));
 }
+/// Press and release each key, as the keyboard does.
 fn press(h: &mut Host, ks: &[Key]) {
     for &k in ks {
         h.handle(key(k));
+        h.handle(Event::Key { key: k, pressed: false });
     }
 }
 

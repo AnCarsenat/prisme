@@ -28,9 +28,12 @@ fn host(theme: Theme) -> Host {
     Host::new(System { theme, clock: Some(CLOCK), battery: Some(BATTERY), ..System::default() })
 }
 
+/// Press and release each key, as the keyboard does (a modifier held down holds for every
+/// key pressed while it is down: prisme_ui::held).
 fn press(h: &mut Host, keys: &[Key]) {
     for &k in keys {
         h.handle(key(k));
+        h.handle(Event::Key { key: k, pressed: false });
     }
 }
 

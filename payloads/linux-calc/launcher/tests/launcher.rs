@@ -83,9 +83,12 @@ fn keys_for(s: &str) -> Vec<Key> {
     out
 }
 
+/// Press and release each key, as the keyboard does (a modifier held down holds for every
+/// key pressed while it is down: prisme_ui::held).
 fn press(h: &mut Host, keys: &[Key]) {
     for &k in keys {
         h.handle(key(k));
+        h.handle(Event::Key { key: k, pressed: false });
     }
 }
 
@@ -323,7 +326,7 @@ fn shift_on_is_off_at_once_and_keeps_everything() {
     }
     let before = shot(&h);
     h.take_log();
-    h.handle(key(Key::Shift));
+    press(&mut h, &[Key::Shift]);
     assert_eq!(h.handle(key(Key::On)), HostAction::Suspend, "no question: nothing is lost");
     assert_eq!(h.take_log(), ["off: suspend (Shift+On)"]);
     // Awake: the same app, the same entry line, Shift spent.
@@ -355,7 +358,7 @@ fn off_keeps_the_exam_on() {
     h.sys.exam = true;
     h.tick();
     h.take_log();
-    h.handle(key(Key::Shift));
+    press(&mut h, &[Key::Shift]);
     assert_eq!(h.handle(key(Key::On)), HostAction::Suspend);
     assert!(h.take_log().iter().any(|l| l.contains("during an exam")), "logged");
     h.tick();
@@ -654,6 +657,95 @@ fn pc_characters_keep_an_alpha_lock() {
     }
 }
 
+fn down(h: &mut Host, k: Key) {
+    h.handle(Event::Key { key: k, pressed: true });
+}
+
+fn up(h: &mut Host, k: Key) {
+    h.handle(Event::Key { key: k, pressed: false });
+}
+
+/// Keys pressed while Alpha (or Shift, or both) is held down all get it (prisme_ui::held), and
+/// releasing it leaves the Shell's line as before: the next keys type what they print.
+#[test]
+fn held_modifiers_type_every_key_in_the_shell() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D5)); // Shell
+    down(&mut h, Key::Alpha);
+    press(&mut h, &[Key::AbC, Key::Template, Key::Cos, Key::Comma]); // e c h o
+    up(&mut h, Key::Alpha);
+    press(&mut h, &[Key::Space]);
+    down(&mut h, Key::Shift);
+    down(&mut h, Key::Alpha);
+    press(&mut h, &[Key::Comma, Key::Log]); // O K
+    up(&mut h, Key::Alpha);
+    up(&mut h, Key::Shift);
+    press(&mut h, &[Key::Space, Key::Shift, Key::D5, Key::Space]); // " > "
+    down(&mut h, Key::Alpha);
+    press(&mut h, &[Key::Pow, Key::D1]); // f y
+    up(&mut h, Key::Alpha);
+    press(&mut h, &[Key::D7, Key::Enter]); // 7: the hold left nothing pending
+                                           // In a small-letters lock, Alpha held types the digits; the lock is back after it.
+    press(&mut h, &keys_for("echo hi > "));
+    press(&mut h, &[Key::Alpha, Key::Alpha, Key::Pow]); // f
+    down(&mut h, Key::Alpha);
+    press(&mut h, &[Key::D2, Key::D3]);
+    up(&mut h, Key::Alpha);
+    press(&mut h, &[Key::D2, Key::Enter]); // z: still locked
+    let fs = h.fs();
+    let fs = fs.borrow();
+    assert_eq!(fs.read("/home/user/fy7").unwrap().trim_end(), "OK");
+    assert_eq!(fs.read("/home/user/f23z").unwrap().trim_end(), "hi");
+}
+
+/// A key let go while Alpha is down does not make Alpha a hold: Alpha pressed and released with
+/// no key pressed between is a tap, whatever was released meanwhile.
+#[test]
+fn a_release_during_a_tap_keeps_the_tap() {
+    let mut h = host(LIGHT);
+    h.handle(key(Key::D5)); // Shell
+    press(&mut h, &keys_for("echo "));
+    down(&mut h, Key::D7); // 7
+    down(&mut h, Key::Alpha);
+    up(&mut h, Key::D7);
+    up(&mut h, Key::Alpha); // a tap: one small letter
+    press(&mut h, &[Key::D8, Key::D8]); // r 8
+    press(&mut h, &keys_for(" > f"));
+    h.handle(key(Key::Enter));
+    let fs = h.fs();
+    assert_eq!(fs.borrow().read("/home/user/f").unwrap().trim_end(), "7r8");
+}
+
+/// In Calc: Shift and Alpha held give capitals, Shift held alone every key's Shift function.
+#[test]
+fn held_modifiers_type_every_key_in_calc() {
+    let mut h = host(LIGHT);
+    h.sys.entry = Entry::Algebraic;
+    h.handle(key(Key::Home));
+    down(&mut h, Key::Shift);
+    down(&mut h, Key::Alpha);
+    press(&mut h, &[Key::D7]); // Q
+    up(&mut h, Key::Shift);
+    up(&mut h, Key::Alpha);
+    press(&mut h, &keys_for(":="));
+    down(&mut h, Key::Shift);
+    press(&mut h, &[Key::Log, Key::D3]); // 10^ pi
+    up(&mut h, Key::Shift);
+    press(&mut h, &[Key::Plus, Key::D1, Key::Enter]); // +1: nothing pending after the hold
+    let q = h.sys.vars[16].expect("Q is set");
+    assert!((q - (10f64.powf(core::f64::consts::PI) + 1.0)).abs() < 1e-6, "Q = {q}");
+    // A tap is still one key: Shift, 3, ×, 3 is pi*3.
+    press(&mut h, &keys_for("R:="));
+    press(&mut h, &[Key::Shift, Key::D3, Key::Multiply, Key::D3, Key::Enter]);
+    let r = h.sys.vars[17].expect("R is set");
+    assert!((r - core::f64::consts::PI * 3.0).abs() < 1e-9, "R = {r}");
+    // Shift held: its global combinations work for every key too (Shift+Home: Settings).
+    down(&mut h, Key::Shift);
+    press(&mut h, &[Key::D3, Key::Home]);
+    up(&mut h, Key::Shift);
+    assert_eq!(h.app_name(), Some("Settings"));
+}
+
 /// The built-in shell scrolled back by a drag: the top bar says how far.
 #[test]
 fn golden_shell_scrolled_back() {
@@ -725,7 +817,7 @@ fn graph_lines(h: &mut Host, lines: &[&str]) {
         // Enter edits; clear the old line, type the new one.
         press(h, &[Key::Enter, Key::Shift, Key::Up, Key::Backspace]); // select it all, delete
         for _ in 0..40 {
-            h.handle(key(Key::Shift));
+            press(h, &[Key::Shift]);
             h.handle(key(Key::Backspace));
         }
         type_line(h, l);

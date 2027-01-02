@@ -241,6 +241,13 @@ impl App for Files {
         }
     }
 
+    fn shift(&self) -> Option<bool> {
+        match &self.mode {
+            Mode::NewFolder(t) | Mode::Rename(t) => Some(t.shift),
+            _ => None,
+        }
+    }
+
     /// The clipboard on the name being typed (new folder, rename).
     fn clip(&mut self, op: prisme_ui::clipboard::Clip, sys: &mut System) -> bool {
         match &mut self.mode {

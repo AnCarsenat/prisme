@@ -21,9 +21,12 @@ fn key(k: Key) -> Event {
     Event::Key { key: k, pressed: true }
 }
 
+/// Press and release each key, as the keyboard does (a modifier held down holds for every
+/// key pressed while it is down: prisme_ui::held).
 fn press(h: &mut Host, keys: &[Key]) {
     for &k in keys {
         h.handle(key(k));
+        h.handle(Event::Key { key: k, pressed: false });
     }
 }
 
@@ -394,8 +397,8 @@ fn golden_session(theme: Theme, file: &str) {
         settle(&mut h);
     }
     type_text(&mut h, "micropytho");
-    h.handle(key(Key::Shift)); // Shift, Alpha: a capital for the next key: "A" at the bottom right
-    h.handle(key(Key::Alpha));
+    press(&mut h, &[Key::Shift]); // Shift, Alpha: a capital for the next key: "A" at the bottom right
+    press(&mut h, &[Key::Alpha]);
     settle(&mut h);
     golden(&h, file);
 }

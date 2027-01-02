@@ -906,6 +906,10 @@ impl App for Solve {
         self.edit.as_ref().map(|e| e.alpha).unwrap_or_default()
     }
 
+    fn shift(&self) -> Option<bool> {
+        self.edit.as_ref().map(|e| e.shift)
+    }
+
     /// The clipboard on the line being typed (prisme_ui::clipboard).
     fn clip(&mut self, op: prisme_sdk::ui::clipboard::Clip, sys: &mut System) -> bool {
         self.edit.as_mut().is_some_and(|e| e.clip(op, sys))

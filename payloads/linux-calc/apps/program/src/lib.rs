@@ -388,6 +388,15 @@ impl App for Program {
         }
     }
 
+    fn shift(&self) -> Option<bool> {
+        match &self.view {
+            View::NewName(t) => Some(t.shift),
+            View::Edit => self.editor.shift(),
+            View::Run { .. } => self.runner.shift(),
+            _ => None,
+        }
+    }
+
     fn softkeys(&self, sys: &System) -> [&str; 6] {
         match &self.view {
             View::Catalog => ["edit", "new", "run", "", "delete", ""],

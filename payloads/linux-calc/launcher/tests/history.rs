@@ -70,9 +70,11 @@ fn keys_for(s: &str) -> Vec<Key> {
         .collect()
 }
 
+/// Press and release each key, as the keyboard does.
 fn type_keys(h: &mut Host, s: &str) {
     for k in keys_for(s) {
         h.handle(key(k));
+        h.handle(Event::Key { key: k, pressed: false });
     }
 }
 
@@ -170,9 +172,9 @@ fn shift_backspace_empties_the_line_then_clears_the_history() {
     let mut h = calc_lines(2);
     let typed_nothing = screen(&h);
     type_keys(&mut h, "45");
-    send(&mut h, &[key(Key::Shift), key(Key::Backspace)]);
+    send(&mut h, &[key(Key::Shift), Event::Key { key: Key::Shift, pressed: false }, key(Key::Backspace)]);
     assert_eq!(screen(&h), typed_nothing, "the line is empty again, the history kept");
-    send(&mut h, &[key(Key::Shift), key(Key::Backspace)]);
+    send(&mut h, &[key(Key::Shift), Event::Key { key: Key::Shift, pressed: false }, key(Key::Backspace)]);
     let mut empty = host(Entry::Algebraic);
     empty.handle(key(Key::Home));
     assert_eq!(screen(&h), screen(&empty), "then the history goes");

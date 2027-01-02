@@ -20,6 +20,7 @@ pub mod data;
 pub mod drag;
 pub mod font;
 pub mod form;
+pub mod held;
 pub mod icons;
 pub mod input;
 pub mod mathinput;
@@ -176,6 +177,13 @@ pub trait App {
     /// characters from this state ([`input::keys_for_char`]) so a lock stays on.
     fn alpha(&self) -> input::Alpha {
         input::Alpha::Off
+    }
+
+    /// The Shift state of the text entry the keys go to (with [`App::alpha`]: its modifiers),
+    /// `None` when there is none. The host needs both to hold Shift and Alpha down for several
+    /// keys ([`held`]); without them a held modifier works as a tap (first key only).
+    fn shift(&self) -> Option<bool> {
+        None
     }
 
     /// A global Shift combination (Shift+Home, Shift+Menu...) was used by the host: forget the

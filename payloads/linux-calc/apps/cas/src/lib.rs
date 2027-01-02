@@ -845,6 +845,10 @@ impl App for CasApp {
         }
     }
 
+    fn shift(&self) -> Option<bool> {
+        Some(if self.two_d { self.math.shift } else { self.input.shift })
+    }
+
     fn softkeys(&self, _: &System) -> [&str; 6] {
         LABELS
     }
