@@ -4,8 +4,8 @@
 # 1. SAFETY (checked by tools/g2/check.sh on the built .config, which refuses the kit
 #    otherwise): no driver that can write the NAND (no MTD at all, so no GPMI NAND and no
 #    bad-block-table writes), no fuse (OCOTP) write path, no PMIC regulator or charger
-#    driver, no CPU frequency scaling (it changes core voltages), no /dev/mem, no userspace
-#    I2C access, no SD/eMMC.
+#    driver (only Pr1sme's pinned charger driver), no CPU frequency scaling (it changes
+#    core voltages), no /dev/mem, no userspace I2C access, no SD/eMMC.
 # 2. SIZE: the generic i.MX kernel is 11 MiB; RAM loading wants it small. Only the i.MX6UL/ULL
 #    SoC and the G2's blocks are kept.
 
@@ -191,6 +191,14 @@ CONFIG_IIO=y
 CONFIG_VF610_ADC=y
 CONFIG_REGULATOR=y
 CONFIG_REGULATOR_FIXED_VOLTAGE=y
+# The PF1550 charger (board/g2/linux/patches/0004: pr1sme-pf1550-charger, the tree's charger@8):
+# pf1550-usb (online, usb_type, input limit) and pf1550-battery (status: Charging, Full, Not
+# charging, Discharging; charge current), and the charge current for the source: 1500 mA in on
+# a wall charger (the USB PHY's BC1.2 detection), 1000 mA charge with the thermistor seen
+# (JEITA, 10 h timer); "Charge to 90%" (4.10 V). Six charger fields from a fixed table; U-Boot
+# turns the charger on.
+# Mainline's PF1550 drivers stay off (above). tools/g2/check requires it and pins its writes.
+CONFIG_CHARGER_PR1SME_PF1550=y
 # SNVS real-time clock.
 CONFIG_RTC_CLASS=y
 CONFIG_RTC_DRV_SNVS=y

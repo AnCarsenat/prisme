@@ -11,7 +11,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use prisme_hal::Battery;
+use prisme_hal::{Battery, UsbSource};
 
 fn read_trim(p: &Path) -> Option<String> {
     fs::read_to_string(p).ok().map(|s| s.trim().into())
@@ -117,12 +117,38 @@ pub enum Gauge {
     Adc { raw: PathBuf, scale: Option<PathBuf>, ratio: f32, curve: Curve },
 }
 
+/// A power supply's `usb_type` (`Unknown SDP [DCP] CDP ...`, the selected one in brackets; a
+/// single word when the driver lists one) as a [`UsbSource`].
+pub fn usb_source(text: &str) -> UsbSource {
+    let chosen = match (text.find('['), text.find(']')) {
+        (Some(a), Some(b)) if a < b => &text[a + 1..b],
+        _ => text.trim(),
+    };
+    match chosen {
+        "SDP" => UsbSource::Computer,
+        "DCP" | "CDP" | "ACA" => UsbSource::Wall,
+        _ => UsbSource::Unknown,
+    }
+}
+
 /// Battery readout: a gauge plus whatever reports charging.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BatteryReader {
     pub gauge: Gauge,
-    /// `status` files of every power supply: one saying `Charging` means charging.
+    /// `status` files of every power supply: one saying `Charging` means charging, `Full` full
+    /// (the G2: `pf1550-battery`, the PF1550 charger read by `pr1sme-pf1550-charger`).
     pub status: Vec<PathBuf>,
+    /// `online` files of the USB and Mains supplies: one saying `1` means the cable is in (the
+    /// G2: `pf1550-usb`).
+    pub online: Vec<PathBuf>,
+    /// USB supplies' directories: `usb_type` (the charger detection), `input_current_limit`.
+    pub usb: Vec<PathBuf>,
+    /// `constant_charge_current` files (µA) of every supply that has one (the G2:
+    /// `pf1550-battery`).
+    pub charge_current: Vec<PathBuf>,
+    /// `constant_charge_voltage` files (µV): the G2's charger takes 4100000 ("Charge to 90%")
+    /// or 4200000 there, nothing else.
+    pub charge_voltage: Vec<PathBuf>,
 }
 
 /// Battery settings (from the environment, see the crate docs).
@@ -145,6 +171,12 @@ impl BatteryReader {
         }
         let supplies = entries(&sys.join("class/power_supply"));
         let status = supplies.iter().map(|d| d.join("status")).filter(|p| p.exists()).collect();
+        let online = supplies
+            .iter()
+            .filter(|d| matches!(read_trim(&d.join("type")).as_deref(), Some("USB") | Some("Mains")))
+            .map(|d| d.join("online"))
+            .filter(|p| p.exists())
+            .collect();
         let fuel = supplies
             .iter()
             .find(|d| read_trim(&d.join("type")).as_deref() == Some("Battery") && d.join("capacity").exists());
@@ -170,7 +202,12 @@ impl BatteryReader {
                 }
             }
         };
-        Some(BatteryReader { gauge, status })
+        let usb = supplies.iter().filter(|d| read_trim(&d.join("type")).as_deref() == Some("USB")).cloned().collect();
+        let charge_current =
+            supplies.iter().map(|d| d.join("constant_charge_current")).filter(|p| p.exists()).collect();
+        let charge_voltage =
+            supplies.iter().map(|d| d.join("constant_charge_voltage")).filter(|p| p.exists()).collect();
+        Some(BatteryReader { gauge, status, online, usb, charge_current, charge_voltage })
     }
 
     /// The cell voltage in mV, for an ADC gauge.
@@ -205,12 +242,60 @@ impl BatteryReader {
         self.status.iter().any(|p| read_trim(p).as_deref() == Some("Charging"))
     }
 
+    /// A charger says `Full` (charge done, the cable still in).
+    pub fn full(&self) -> bool {
+        self.status.iter().any(|p| read_trim(p).as_deref() == Some("Full"))
+    }
+
+    /// External power: a USB or Mains supply `online`, or a charger charging or full.
+    pub fn plugged(&self) -> bool {
+        self.online.iter().any(|p| read_trim(p).as_deref() == Some("1")) || self.charging() || self.full()
+    }
+
+    /// What the cable is plugged into: the selected `usb_type` (`Unknown SDP [DCP] CDP`).
+    pub fn source(&self) -> UsbSource {
+        for d in &self.usb {
+            if read_trim(&d.join("online")).as_deref() != Some("1") {
+                continue;
+            }
+            if let Some(t) = read_trim(&d.join("usb_type")) {
+                return usb_source(&t);
+            }
+        }
+        UsbSource::Unknown
+    }
+
+    /// "Charge to 90%": 4.10 V, else 4.20 V, to every charger that takes a charge voltage.
+    /// `Ok(false)`: none does.
+    pub fn set_charge_to_90(&self, on: bool) -> io::Result<bool> {
+        let uv = if on { "4100000\n" } else { "4200000\n" };
+        for p in &self.charge_voltage {
+            fs::write(p, uv)?;
+        }
+        Ok(!self.charge_voltage.is_empty())
+    }
+
+    /// The charge current the charger is set to, mA.
+    pub fn charge_ma(&self) -> Option<u32> {
+        self.charge_current.iter().find_map(|p| read_trim(p)?.parse::<u32>().ok()).map(|ua| ua / 1000)
+    }
+
+    /// The most the charger draws from USB, mA (with the cable in).
+    pub fn input_ma(&self) -> Option<u32> {
+        self.usb
+            .iter()
+            .filter(|d| read_trim(&d.join("online")).as_deref() == Some("1"))
+            .find_map(|d| read_trim(&d.join("input_current_limit"))?.parse::<u32>().ok())
+            .map(|ua| ua / 1000)
+    }
+
     pub fn read(&self) -> Option<Battery> {
         let percent = match &self.gauge {
             Gauge::Capacity(p) => read_trim(p)?.parse::<i32>().ok()?.clamp(0, 100) as u8,
             Gauge::Adc { curve, .. } => curve.percent(self.millivolts()?),
         };
-        Some(Battery { percent, charging: self.charging() })
+        let (charging, full) = (self.charging(), self.full());
+        Some(Battery { percent, charging, full: full && !charging, plugged: self.plugged() })
     }
 }
 
@@ -327,7 +412,7 @@ mod tests {
             .file("class/power_supply/usb/type", "USB\n")
             .file("class/power_supply/usb/status", "Charging\n");
         let r = BatteryReader::find(&t.0, &BatteryConfig::default()).unwrap();
-        assert_eq!(r.read(), Some(Battery { percent: 87, charging: true }));
+        assert_eq!(r.read(), Some(Battery { percent: 87, charging: true, plugged: true, full: false }));
         assert_eq!(BatteryReader::find(&t.0, &BatteryConfig { off: true, ..Default::default() }), None);
     }
 
@@ -342,12 +427,70 @@ mod tests {
         let r = BatteryReader::find(&t.0, &BatteryConfig::default()).unwrap();
         // 2300 × 0.8057 × 2 ≈ 3706 mV.
         assert_eq!(r.millivolts(), Some(3706));
-        assert_eq!(r.read(), Some(Battery { percent: 31, charging: false }));
+        assert_eq!(r.read(), Some(Battery { percent: 31, charging: false, plugged: false, full: false }));
         assert_eq!(r.millivolts_avg(4), Some(3706));
         assert_eq!(r.charge_milli(Some(3706)), Some(31_800));
         let cfg = BatteryConfig { ratio: Some(1.0), curve: Curve::parse("0:0,3706:100"), ..Default::default() };
         let r = BatteryReader::find(&t.0, &cfg).unwrap();
         assert_eq!(r.read().unwrap().percent, 50);
+    }
+
+    /// The G2's kernel: `pr1sme-pf1550-charger` gives `pf1550-usb` (online) and `pf1550-battery`
+    /// (status, no capacity: the ADC stays the gauge).
+    #[test]
+    fn the_g2_pf1550_charger_status() {
+        let t = Tree::new("pf1550");
+        t.file("class/power_supply/pf1550-usb/type", "USB\n")
+            .file("class/power_supply/pf1550-usb/online", "0\n")
+            .file("class/power_supply/pf1550-battery/type", "Battery\n")
+            .file("class/power_supply/pf1550-battery/status", "Discharging\n")
+            .file("bus/iio/devices/iio:device0/in_voltage1_raw", "2300\n")
+            .file("bus/iio/devices/iio:device0/in_voltage_scale", "0.805664062\n");
+        let r = BatteryReader::find(&t.0, &BatteryConfig::default()).unwrap();
+        assert!(matches!(r.gauge, Gauge::Adc { .. }), "no capacity file: the ADC is the gauge");
+        let b = r.read().unwrap();
+        assert_eq!((b.charging, b.plugged, b.full), (false, false, false), "on battery");
+        t.file("class/power_supply/pf1550-usb/online", "1\n")
+            .file("class/power_supply/pf1550-battery/status", "Charging\n");
+        let b = r.read().unwrap();
+        assert_eq!((b.charging, b.plugged, b.full), (true, true, false), "charging");
+        t.file("class/power_supply/pf1550-battery/status", "Full\n");
+        let b = r.read().unwrap();
+        assert_eq!((b.charging, b.plugged, b.full), (false, true, true), "full, still on USB");
+        t.file("class/power_supply/pf1550-battery/status", "Not charging\n");
+        let b = r.read().unwrap();
+        assert_eq!((b.charging, b.plugged, b.full), (false, true, false), "on USB, the charger off");
+    }
+
+    #[test]
+    fn the_charger_type_and_currents() {
+        assert_eq!(usb_source("Unknown [SDP] DCP CDP ACA"), UsbSource::Computer);
+        assert_eq!(usb_source("Unknown SDP [DCP] CDP ACA"), UsbSource::Wall);
+        assert_eq!(usb_source("Unknown SDP DCP [CDP] ACA"), UsbSource::Wall);
+        assert_eq!(usb_source("[Unknown] SDP DCP CDP ACA"), UsbSource::Unknown);
+        assert_eq!(usb_source("DCP"), UsbSource::Wall);
+        let t = Tree::new("pf1550-type");
+        t.file("class/power_supply/pf1550-usb/type", "USB\n")
+            .file("class/power_supply/pf1550-usb/online", "1\n")
+            .file("class/power_supply/pf1550-usb/usb_type", "Unknown SDP [DCP] CDP ACA\n")
+            .file("class/power_supply/pf1550-usb/input_current_limit", "1500000\n")
+            .file("class/power_supply/pf1550-battery/type", "Battery\n")
+            .file("class/power_supply/pf1550-battery/status", "Charging\n")
+            .file("class/power_supply/pf1550-battery/constant_charge_current", "1000000\n")
+            .file("bus/iio/devices/iio:device0/in_voltage1_raw", "2300\n");
+        let r = BatteryReader::find(&t.0, &BatteryConfig::default()).unwrap();
+        assert_eq!((r.source(), r.charge_ma(), r.input_ma()), (UsbSource::Wall, Some(1000), Some(1500)));
+        t.file("class/power_supply/pf1550-usb/online", "0\n");
+        assert_eq!((r.source(), r.input_ma()), (UsbSource::Unknown, None), "unplugged");
+        assert!(!r.set_charge_to_90(true).unwrap(), "no charge voltage file: nothing to set");
+        t.file("class/power_supply/pf1550-battery/constant_charge_voltage", "4200000\n");
+        let r = BatteryReader::find(&t.0, &BatteryConfig::default()).unwrap();
+        assert!(r.set_charge_to_90(true).unwrap());
+        let v = fs::read_to_string(t.0.join("class/power_supply/pf1550-battery/constant_charge_voltage")).unwrap();
+        assert_eq!(v, "4100000\n");
+        r.set_charge_to_90(false).unwrap();
+        let v = fs::read_to_string(t.0.join("class/power_supply/pf1550-battery/constant_charge_voltage")).unwrap();
+        assert_eq!(v, "4200000\n");
     }
 
     #[test]

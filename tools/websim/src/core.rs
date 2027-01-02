@@ -107,7 +107,7 @@ impl Platform for WebPlatform {
     }
 
     fn battery(&self) -> Option<Battery> {
-        Some(Battery { percent: 87, charging: false })
+        Some(Battery { percent: 87, charging: false, plugged: false, full: false })
     }
 
     fn clock(&self) -> Option<Clock> {

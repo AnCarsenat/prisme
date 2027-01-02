@@ -716,16 +716,22 @@ impl Host {
     pub fn power_reading(&mut self, r: prisme_hal::PowerReadout) -> bool {
         let was = self.sys.power.warning().is_some();
         self.sys.power.sample(r, self.sys.millis.unwrap_or(0));
-        if self.sys.power.unsaved {
-            self.sys.power.unsaved = false;
-            let text = self.sys.power.save();
-            let mut fs = self.fs.borrow_mut();
-            let _ = fs.mkdir("/var");
-            if let Err(e) = fs.write(prisme_ui::power::FILE, &text, false) {
-                self.log.push(format!("power: cannot save {}: {e:?}", prisme_ui::power::FILE));
-            }
-        }
+        self.save_power();
         was != self.sys.power.warning().is_some()
+    }
+
+    /// Save the Offs and the power setting ([`prisme_ui::power::FILE`]) when they changed.
+    pub fn save_power(&mut self) {
+        if !self.sys.power.unsaved {
+            return;
+        }
+        self.sys.power.unsaved = false;
+        let text = self.sys.power.save();
+        let mut fs = self.fs.borrow_mut();
+        let _ = fs.mkdir("/var");
+        if let Err(e) = fs.write(prisme_ui::power::FILE, &text, false) {
+            self.log.push(format!("power: cannot save {}: {e:?}", prisme_ui::power::FILE));
+        }
     }
 
     /// Show a note about exam mode and your files in Settings, and log it.
@@ -1572,6 +1578,8 @@ pub struct Session {
     dirty: bool,
     shown_minute: Option<(u8, u8)>,
     backlight: Option<u8>,
+    /// The "Charge to 90%" setting last given to the platform.
+    charge_to_90: Option<bool>,
     /// An event read while draining moves ([`Session::handle`]) that is not one: handled after
     /// the frame.
     pending: Option<Event>,
@@ -1583,7 +1591,7 @@ impl Session {
         let mut host =
             Host::with_fs(System { theme, boot: p.boot_source(), files_kept: p.files_kept(), ..System::default() }, fs);
         host.set_terminal(p.terminal());
-        Self { host, dirty: true, shown_minute: None, backlight: None, pending: None }
+        Self { host, dirty: true, shown_minute: None, backlight: None, charge_to_90: None, pending: None }
     }
 
     /// Time passed: the backlight, the clock, the timers; the screen drawn and shown if it
@@ -1596,6 +1604,13 @@ impl Session {
             p.set_backlight(want);
             self.backlight = Some(want);
         }
+        // "Charge to 90%" -> the charger, whenever it changes (and once at the start).
+        let want = host.sys.power.charge_to_90;
+        if self.charge_to_90 != Some(want) {
+            p.set_charge_to_90(want);
+            self.charge_to_90 = Some(want);
+        }
+        host.save_power();
         host.sys.clock = p.clock();
         host.sys.millis = p.millis();
         host.sys.battery = p.battery();

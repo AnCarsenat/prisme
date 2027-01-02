@@ -24,7 +24,7 @@ pub mod headless;
 
 pub use framebuffer::{rgb565_to_rgb888, Framebuffer};
 pub use key::Key;
-pub use power::{PowerReadout, ProcCpu};
+pub use power::{PowerReadout, ProcCpu, UsbSource};
 pub use pty::{Pty, PtyRead, PtySpawn};
 
 /// Panel width in pixels.
@@ -67,11 +67,30 @@ pub enum Event {
 }
 
 /// Battery state, when the backend knows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Battery {
-    /// Charge, 0..=100.
+    /// Charge, 0..=100. An estimate from the cell's voltage on the G2, which reads high while
+    /// charging.
     pub percent: u8,
+    /// A charger says it is charging.
     pub charging: bool,
+    /// External power (the USB cable) is there, charging or not.
+    pub plugged: bool,
+    /// A charger says the battery is full (charge done, still on USB).
+    pub full: bool,
+}
+
+impl Battery {
+    /// In words: `charging`, `full` (on USB), `on USB` (the cable in, not charging), or
+    /// `on battery`.
+    pub fn state(&self) -> &'static str {
+        match (self.charging, self.full, self.plugged) {
+            (true, _, _) => "charging",
+            (false, true, _) => "full",
+            (false, false, true) => "on USB",
+            (false, false, false) => "on battery",
+        }
+    }
 }
 
 /// Wall-clock time from the RTC (local time).
@@ -118,6 +137,10 @@ pub trait Platform {
 
     /// Backlight level, 0 (off) ..= 255.
     fn set_backlight(&mut self, level: u8);
+
+    /// "Charge to 90%": the charger stops at a lower voltage (the G2: 4.10 V instead of 4.20 V),
+    /// easier on the cell. Platforms without a charger ignore it.
+    fn set_charge_to_90(&mut self, _on: bool) {}
 
     /// Off (Shift+On, the idle timer): suspend to RAM, everything kept (apps, files, exam mode);
     /// returns after the wake-up. This is the calculator's "off" (ADR-0003). A platform that

@@ -231,10 +231,16 @@ pub const SHEET: Bitmap = &[
     "............",
 ];
 
-/// Draw `bm` with its top-left corner at `at`.
 /// The top bar's high-power mark (a lightning bolt, 5×8): [`crate::power::Monitor::warning`].
 pub const HIGH_POWER: Bitmap = &["...**", "..**.", ".**..", "*****", "..**.", ".**..", "**...", "*...."];
 
+/// The top bar's charging mark, beside the battery (an arrow into it, 5×7, ink).
+pub const CHARGING: Bitmap = &["..#..", "..#..", "..#..", "#####", ".###.", "..#..", "....."];
+
+/// The top bar's USB mark: on USB power, not charging (a plug, 5×7, ink).
+pub const PLUGGED: Bitmap = &[".#.#.", ".#.#.", "#####", "#####", ".###.", "..#..", "..#.."];
+
+/// Draw `bm` with its top-left corner at `at`.
 pub fn draw<D: DrawTarget<Color = Rgb565>>(target: &mut D, bm: Bitmap, at: Point, ink: Rgb565, accent: Rgb565) {
     let pixels = bm.iter().enumerate().flat_map(|(y, row)| {
         row.bytes().enumerate().filter_map(move |(x, ch)| {

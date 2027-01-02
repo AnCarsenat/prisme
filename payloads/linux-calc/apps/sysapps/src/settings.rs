@@ -92,6 +92,8 @@ enum Action {
     ExamLimit,
     /// Block or allow `EXAM_APPS[i]`.
     ExamApp(usize),
+    /// "Charge to 90%" (Power tab).
+    ChargeTo90,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,14 +178,22 @@ impl Settings {
             _ => dash(),
         };
         rows.push(Row::Info("Battery", battery));
-        let source = match (m.charging, m.usb) {
-            (true, _) => "USB, charging",
-            (false, Some(true)) => "USB",
-            (false, Some(false)) => "battery",
-            (false, None) if m.samples == 0 => "-",
-            (false, None) => "battery (USB not sensed)",
-        };
+        let source = prisme_ui::power::power_from(m);
         rows.push(Row::Info("Power from", source.into()));
+        if let Some((charger, current)) = prisme_ui::power::charger_rows(m) {
+            rows.push(Row::Info("Charger", charger));
+            if let Some(c) = current {
+                rows.push(Row::Info("Charge current", c));
+            }
+        }
+        if let Some(full) = prisme_ui::power::full_in(m) {
+            rows.push(Row::Info("Full in", full));
+        }
+        rows.push(Row::Act(
+            Action::ChargeTo90,
+            "Charge to 90%",
+            if m.charge_to_90 { "On (4.10 V)" } else { "Off (4.20 V)" }.into(),
+        ));
         let gathering = |have: u64, need: u64| match have {
             0 => String::from("not enough data yet"),
             _ => format!("not enough data yet ({} of {})", span(have), span(need)),
@@ -251,9 +261,7 @@ impl Settings {
                 Row::Info("Time", sys.clock.map(|c| time(&c)).unwrap_or_else(|| "-".into())),
                 Row::Info(
                     "Battery",
-                    sys.battery
-                        .map(|b| format!("{}%, {}", b.percent, if b.charging { "charging" } else { "on battery" }))
-                        .unwrap_or_else(|| "-".into()),
+                    sys.battery.map(|b| format!("{}%, {}", b.percent, b.state())).unwrap_or_else(|| "-".into()),
                 ),
                 Row::Info("CAS engine", self.cas_engine.clone()),
                 Row::Info("Build", self.build.describe()),
@@ -396,6 +404,9 @@ impl Settings {
             ),
             Action::Decimals => ((0..=11).map(|d| format!("{d}")).collect(), sys.num_format.digits() as usize),
             Action::Textbook => (o(&["Off", "On"]), sys.textbook as usize),
+            Action::ChargeTo90 => {
+                (o(&["Off (full: 4.20 V)", "On (about 90 %: 4.10 V)"]), sys.power.charge_to_90 as usize)
+            }
             Action::ExamData => {
                 let all = [ExamData::Keep, ExamData::Hide, ExamData::Erase];
                 (
@@ -431,6 +442,12 @@ impl Settings {
                 };
             }
             Action::Textbook => sys.textbook = i == 1,
+            Action::ChargeTo90 => {
+                if sys.power.charge_to_90 != (i == 1) {
+                    sys.power.charge_to_90 = i == 1;
+                    sys.power.unsaved = true;
+                }
+            }
             Action::Theme => {
                 if (i == 1) != sys.is_dark() {
                     sys.toggle_theme();
@@ -458,7 +475,8 @@ impl Settings {
             | Action::Theme
             | Action::NumFormat
             | Action::Decimals
-            | Action::Textbook => {}
+            | Action::Textbook
+            | Action::ChargeTo90 => {}
             Action::Brightness => {
                 sys.brightness =
                     if up { (sys.brightness + 10).min(100) } else { sys.brightness.saturating_sub(10).max(10) };
@@ -576,9 +594,8 @@ impl App for Settings {
     fn softkeys(&self, _: &System) -> [&str; 6] {
         if self.ask.is_some() || self.pick.is_some() {
             ["", "", "", "", "cancel", "OK"]
-        } else if self.tab == POWER_TAB {
-            ["", "", PAGES[self.tab], "", "", "back"] // information only
         } else {
+            // Every tab has a choice (Power: Charge to 90%).
             ["Edit", "", PAGES[self.tab], "", "", "back"]
         }
     }
@@ -615,6 +632,7 @@ impl App for Settings {
             Action::ExamPin => "Digits needed to leave exam mode early",
             Action::ExamLimit => "Exam mode ends by itself after this time",
             Action::ExamApp(_) => "Enter: block or allow this app in exams",
+            Action::ChargeTo90 => "Stop charging at about 90 %: easier on the battery",
         }))
     }
 

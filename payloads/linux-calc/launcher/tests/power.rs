@@ -19,7 +19,7 @@ fn key(k: Key) -> Event {
 }
 
 fn host(theme: Theme) -> Host {
-    let battery = Some(Battery { percent: 68, charging: false });
+    let battery = Some(Battery { percent: 68, charging: false, plugged: false, full: false });
     Host::new(System { theme, clock: Some(CLOCK), battery, ..System::default() })
 }
 
@@ -68,7 +68,7 @@ fn feed(h: &mut Host, f: &Fake, minutes: u64) {
     }
     // The top bar's percentage, as the platform would report it with the same reading.
     let percent = (h.sys.power.charge_milli.unwrap_or(0) / 1000) as u8;
-    h.sys.battery = Some(Battery { percent, charging: false });
+    h.sys.battery = Some(Battery { percent, charging: false, plugged: false, full: false });
 }
 
 #[test]

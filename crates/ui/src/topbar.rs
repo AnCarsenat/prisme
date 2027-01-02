@@ -1,6 +1,8 @@
 //! The top bar, like the HP Prime's title bar: tap the angle mode to switch RAD/DEG, the CAS mode
 //! to switch EXACT/APPROX, and the time, date or battery to open the status panel. A lightning
-//! mark beside the battery says power use is high (Settings > Power says why).
+//! mark beside the battery says power use is high (Settings > Power says why). On USB power the
+//! battery has a mark of its own: an arrow into it while charging, a plug when not charging;
+//! `full` instead of the percentage once the charger is done.
 
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::prelude::*;
@@ -28,6 +30,8 @@ struct Layout {
     cas: Rectangle,
     pct: Option<Rectangle>,
     battery: Option<Rectangle>,
+    /// The charging or USB mark, left of the percentage.
+    plug: Option<Rectangle>,
     /// The high-power mark, while [`crate::power::Monitor::warning`] has something.
     high: Option<Rectangle>,
     /// "EXAM" badge, in exam mode.
@@ -42,12 +46,18 @@ fn layout(sys: &System) -> Layout {
     let mut x = WIDTH as i32 - 5;
     let mut battery = None;
     let mut pct = None;
+    let mut plug = None;
     if let Some(b) = sys.battery {
         battery = Some(Rectangle::new(Point::new(x - 13, 0), Size::new(14, BAR_H as u32)));
         x -= 17;
         let w = text_width(&percent(b), st);
         pct = Some(Rectangle::new(Point::new(x - w, 0), Size::new(w as u32, BAR_H as u32)));
-        x -= w + 10;
+        x -= w;
+        if mark(b).is_some() {
+            plug = Some(Rectangle::new(Point::new(x - 7, 0), Size::new(5, BAR_H as u32)));
+            x -= 7;
+        }
+        x -= 10;
     }
     let high = sys.power.warning().map(|_| {
         let r = Rectangle::new(Point::new(x - 5, 0), Size::new(5, BAR_H as u32));
@@ -67,11 +77,27 @@ fn layout(sys: &System) -> Layout {
         let w = text_width("EXAM", st) + 6;
         Rectangle::new(Point::new(x - w, 1), Size::new(w as u32, BAR_H as u32 - 3))
     });
-    Layout { angle, cas, pct, battery, high, exam }
+    Layout { angle, cas, pct, battery, plug, high, exam }
 }
 
+/// The battery's text: its percentage, `full` when the charger is done. While charging the
+/// percentage is the voltage's, which reads high (the G2 has no fuel gauge).
 fn percent(b: prisme_hal::Battery) -> alloc::string::String {
-    alloc::format!("{}%{}", b.percent, if b.charging { "+" } else { "" })
+    if b.full && !b.charging {
+        "full".into()
+    } else {
+        alloc::format!("{}%", b.percent)
+    }
+}
+
+/// The mark beside the battery: charging, or on USB power without charging (full shows as
+/// text, no mark).
+fn mark(b: prisme_hal::Battery) -> Option<icons::Bitmap> {
+    match (b.charging, b.full, b.plugged) {
+        (true, _, _) => Some(icons::CHARGING),
+        (false, false, true) => Some(icons::PLUGGED),
+        _ => None,
+    }
 }
 
 /// Draw the bar across the top of the screen, with the screen's `title` centred between the
@@ -114,10 +140,14 @@ pub fn draw(fb: &mut Framebuffer, sys: &System, title: &str) {
         let outline = Rectangle::new(body.top_left + Point::new(0, 4), Size::new(12, 7));
         let _ = outline.into_styled(PrimitiveStyle::with_stroke(t.ink, 1)).draw(fb);
         fill(fb, Rectangle::new(body.top_left + Point::new(12, 6), Size::new(1, 3)), t.ink);
-        let w = (b.percent.min(100) as u32 * 8).div_ceil(100);
-        let level = if b.percent <= 15 && !b.charging { t.accent } else { t.ink };
+        let shown = if b.full && !b.charging { 100 } else { b.percent.min(100) };
+        let w = (shown as u32 * 8).div_ceil(100);
+        let level = if b.percent <= 15 && !b.charging && !b.plugged { t.accent } else { t.ink };
         fill(fb, Rectangle::new(body.top_left + Point::new(2, 6), Size::new(w, 3)), level);
         text(fb, &percent(b), pct.top_left + Point::new(0, TEXT_Y), ink);
+        if let (Some(bm), Some(r)) = (mark(b), l.plug) {
+            icons::draw(fb, bm, r.top_left + Point::new(0, (BAR_H - 7) / 2), t.ink, t.ink);
+        }
     }
     if let Some(r) = l.high {
         icons::draw(fb, icons::HIGH_POWER, r.top_left + Point::new(0, (BAR_H - 8) / 2), t.accent, t.accent);
@@ -162,7 +192,10 @@ mod tests {
     use prisme_hal::Battery;
 
     fn sys() -> System {
-        System { battery: Some(Battery { percent: 87, charging: false }), ..System::default() }
+        System {
+            battery: Some(Battery { percent: 87, charging: false, plugged: false, full: false }),
+            ..System::default()
+        }
     }
 
     #[test]
@@ -191,5 +224,23 @@ mod tests {
         s.cas = crate::CasMode::Approx;
         let after = layout(&s);
         assert_eq!((after.angle, after.cas), (before.angle, before.cas));
+    }
+
+    #[test]
+    fn the_battery_shows_charging_usb_and_full() {
+        let b = |charging, plugged, full| Battery { percent: 87, charging, plugged, full };
+        assert_eq!((percent(b(false, false, false)), mark(b(false, false, false))), ("87%".into(), None));
+        assert_eq!((percent(b(true, true, false)), mark(b(true, true, false))), ("87%".into(), Some(icons::CHARGING)));
+        assert_eq!((percent(b(false, true, true)), mark(b(false, true, true))), ("full".into(), None));
+        assert_eq!((percent(b(false, true, false)), mark(b(false, true, false))), ("87%".into(), Some(icons::PLUGGED)));
+        // The mark takes room left of the percentage: the modes move, nothing overlaps.
+        let on_usb = System { battery: Some(b(true, true, false)), ..System::default() };
+        let l = layout(&on_usb);
+        let (plug, pct) = (l.plug.unwrap(), l.pct.unwrap());
+        assert!(plug.top_left.x + plug.size.width as i32 <= pct.top_left.x, "{plug:?} {pct:?}");
+        assert!(l.cas.top_left.x + l.cas.size.width as i32 <= plug.top_left.x);
+        // Drawn without a panic, the mark in ink.
+        let mut fb = Framebuffer::new();
+        draw(&mut fb, &on_usb, "Home");
     }
 }

@@ -18,6 +18,18 @@ pub struct ProcCpu {
     pub ticks: u64,
 }
 
+/// What the USB cable is plugged into, as the USB PHY's charger detection (BC1.2) says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UsbSource {
+    /// Not known (no cable, or no detection).
+    #[default]
+    Unknown,
+    /// A computer's port (SDP): 500 mA.
+    Computer,
+    /// A wall charger or a charging port (DCP, CDP, ACA): up to 1.5 A.
+    Wall,
+}
+
 /// One reading of everything power-related the platform can see. Every counter only grows
 /// (until a reboot); a missing part is `None` or empty.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -32,6 +44,17 @@ pub struct PowerReadout {
     pub charge_milli: Option<u32>,
     /// A charger says it is charging.
     pub charging: bool,
+    /// A charger says the battery is full (charge done, the cable still in).
+    pub full: bool,
+    /// A charger reports its state at all (so "not charging" on USB means it: the G2's
+    /// PF1550 left off, a fault, too hot).
+    pub charger: bool,
+    /// What the cable is plugged into.
+    pub source: UsbSource,
+    /// The charge current the charger is set to, mA.
+    pub charge_ma: Option<u32>,
+    /// The most the charger draws from USB, mA.
+    pub input_ma: Option<u32>,
     /// External power is present (the USB cable): `None` when the platform cannot tell.
     pub usb: Option<bool>,
     /// CPU time since boot, clock ticks: (busy, total). Busy is everything but idle and I/O wait.
@@ -99,6 +122,11 @@ impl Fake {
             millivolts: Some(Self::millivolts(charge)),
             charge_milli: Some(charge),
             charging: false,
+            full: false,
+            charger: false,
+            source: UsbSource::Unknown,
+            charge_ma: None,
+            input_ma: None,
             usb: Some(self.usb),
             cpu: Some((busy, total)),
             procs: self

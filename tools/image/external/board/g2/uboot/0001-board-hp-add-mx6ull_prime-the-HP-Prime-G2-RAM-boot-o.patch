@@ -21,6 +21,18 @@ and LDO1_CTRL's enable if they read otherwise (read-modify-write, read
 back, only if the chip's device ID is the PF1550's 0x7c), the only PMIC
 write, approved by the owner on 2026-12-31: after a PMIC power cycle LDO1
 comes back at 1.8 V and, with HP OS gone, the panel stayed white.
+
+Charging (PF1550 CHG_OPER): board_late_init sets the charger's operating
+mode, CHG_OPER bits 1..0, to 2 (charger on, linear on) if it reads
+otherwise (read-modify-write, read back), approved by the owner on
+2027-01-01: after a PMIC power cycle the mode is 1 (system from USB,
+battery not charged), and HP OS, which set it at every start, is gone.
+Only if the charge voltage the PMIC holds (BATT_REG CHGCV) is at most
+4.20 V, and after two more charger fields (data sheet tables 157, 161):
+VBUS_INLIM_CNFG bits 7..3 to 14 (500 mA from USB at most, OTP 1500 mA)
+and CHG_CURR_CNFG bits 4..0 to 8 (500 mA fast charge, OTP 100 mA). The
+charge voltage, timers, end of charge and thermal settings stay as the
+chip holds them.
 ---
  arch/arm/dts/Makefile                        |   1 +
  arch/arm/dts/imx6ull-hp-prime-g2-u-boot.dtsi |  11 ++
@@ -29,11 +41,11 @@ comes back at 1.8 V and, with HP OS gone, the panel stayed white.
  board/hp/mx6ull_prime/Kconfig                |  15 +++
  board/hp/mx6ull_prime/Makefile               |   3 +
  board/hp/mx6ull_prime/imximage.cfg           | 103 +++++++++++++++++++
- board/hp/mx6ull_prime/mx6ull_prime.c         |  72 ++++++++++++
- board/hp/mx6ull_prime/mx6ull_prime.env       |  46 ++++++++
+ board/hp/mx6ull_prime/mx6ull_prime.c         | 251 ++++++++++++++++++++++
+ board/hp/mx6ull_prime/mx6ull_prime.env       |  58 ++++++++
  configs/mx6ull_prime_defconfig               |  83 +++++++++++++++
  include/configs/mx6ull_prime.h               |  26 +++++
- 11 files changed, 417 insertions(+)
+ 11 files changed, 642 insertions(+)
  create mode 100644 arch/arm/dts/imx6ull-hp-prime-g2-u-boot.dtsi
  create mode 100644 arch/arm/dts/imx6ull-hp-prime-g2.dts
  create mode 100644 board/hp/mx6ull_prime/Kconfig
@@ -332,7 +344,7 @@ new file mode 100644
 index 00000000..e5a996c9
 --- /dev/null
 +++ b/board/hp/mx6ull_prime/mx6ull_prime.c
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,251 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * HP Prime G2 calculator (i.MX6ULL, 256 MiB DDR3), RAM boot only.
@@ -343,8 +355,9 @@ index 00000000..e5a996c9
 + * from the device tree; this file only sizes the DRAM and names the board.
 + *
 + * Nothing here writes the NAND or the fuses (Pr1sme safety rules). Of the
-+ * PMIC one bit only, by the owner's decision (2026-12-31): LDO1's enable
-+ * (pr1sme_panel_power below).
++ * PMIC five fields only, by the owner's decisions: LDO1 to 3.3 V and on
++ * (2026-12-31); the charger's input limit, charge current and operating
++ * mode (2027-01-01) (pr1sme_pmic below).
 + */
 +
 +#include <i2c.h>
@@ -378,7 +391,7 @@ index 00000000..e5a996c9
 +
 +int checkboard(void)
 +{
-+	puts("Board: HP Prime G2 (Pr1sme RAM boot: NAND, fuses and PMIC untouched)\n");
++	puts("Board: HP Prime G2 (Pr1sme: NAND and fuses untouched; PMIC: LDO1, charger mode)\n");
 +
 +	return 0;
 +}
@@ -398,21 +411,45 @@ index 00000000..e5a996c9
 +#define PR1SME_NAND_BOOT	0x424e3150
 +
 +/*
-+ * The panel's 3.3 V: PF1550 LDO1, I2C1 (U-Boot bus 0) at 0x08. HP OS set it
-+ * to 3.3 V; after the PMIC's own power cycle (a power-off) it comes back at
-+ * its OTP default, 1.8 V on the owner's G2 (LDO1_VOLT 0x10, read 2026-12-31),
-+ * and with HP's firmware gone nothing raised it: the panel stayed white
-+ * (backlight on, the LCD under-powered) whatever Linux sent it. The only PMIC
-+ * write Pr1sme makes, approved by the owner (2026-12-31): LDO1_VOLT (0x4c)
-+ * bits 4..0 to 0x1f (3.3 V) if they read otherwise, and LDO1_CTRL (0x4d)
-+ * bit 0 (enable) set if clear, the other bits kept (read-modify-write), each
-+ * read back; only if the chip answers with the PF1550's device ID (0x7c).
-+ * Registers and bits: Linux include/linux/mfd/pf1550.h and
-+ * drivers/regulator/pf1550-regulator.c (vsel_mask 0x1f, enable_mask 0x1,
-+ * pf1550_ldo13_volts[31] = 3300000). Nothing else of the PMIC is written: no
-+ * charger, no other rail, no OTP. Idempotent: once LDO1 is on at 3.3 V
-+ * nothing is written. Runs at every U-Boot start, RAM boot and NAND boot
-+ * alike, before Linux sets the panel up. One console line says what it found.
++ * The PF1550 PMIC, I2C1 (U-Boot bus 0) at 0x08. Pr1sme writes exactly five
++ * fields of it, each read-modify-write (the other bits kept), read back, and
++ * only when it reads otherwise (idempotent), and only after the chip answered
++ * with the PF1550's device ID (0x7c). Registers and bits: Linux
++ * include/linux/mfd/pf1550.h, drivers/regulator/pf1550-regulator.c,
++ * drivers/power/supply/pf1550-charger.c; Zephyr drivers/charger/charger_pf1550.c.
++ * Nothing else of the PMIC is written: no other rail, no charge voltage, no
++ * OTP. Runs at every U-Boot start, RAM boot and NAND boot alike
++ * (so after every PMIC power cycle), before Linux. One console line each.
++ *
++ * 1. The panel's 3.3 V: LDO1. HP OS set it to 3.3 V; after the PMIC's own
++ *    power cycle (a power-off) it comes back at its OTP default, 1.8 V on the
++ *    owner's G2 (LDO1_VOLT 0x10, read 2026-12-31), and with HP's firmware gone
++ *    nothing raised it: the panel stayed white. LDO1_VOLT (0x4c) bits 4..0 to
++ *    0x1f (3.3 V: vsel_mask 0x1f, pf1550_ldo13_volts[31] = 3300000) and
++ *    LDO1_CTRL (0x4d) bit 0 (enable). Approved by the owner on 2026-12-31.
++ *
++ * 2. Charging: CHG_OPER (0x89) bits 1..0 to 2, "charger on, linear on"
++ *    (PF1550_CHG_BAT_ON). After a PMIC power cycle the charger's operating
++ *    mode is 1, "charger off, linear on": the system runs from USB but the
++ *    battery is never charged. HP OS set mode 2 at every start; with HP OS
++ *    erased nothing did. Approved by the owner on 2027-01-01 ("Do all that is
++ *    necessary to have good charging"). The charger is turned on only if the
++ *    charge voltage it holds (BATT_REG CHGCV, bits 5..0: 3.50 V + 20 mV per
++ *    step above 8) is at most 4.20 V (0x2b), the usual full voltage of a
++ *    single Li-ion cell; above that, nothing of the charger is written and
++ *    the line says why. The charge voltage is never written.
++ *
++ * 3. The charge current, before the charger is turned on (same approval, the
++ *    owner's unit read on 2027-01-01: CHG_CURR_CNFG 0x00, VBUS_INLIM_CNFG
++ *    0xa0, the PF1550's generic OTP values, not tuned for the G2):
++ *    - VBUS_INLIM_CNFG (0x94) bits 7..3 (VBUS_LIN_ILIM) to 14: 500 mA drawn
++ *      from USB at most (OTP: 20, 1500 mA), what a USB 2.0 port must supply;
++ *    - CHG_CURR_CNFG (0x8e) bits 4..0 (CHG_CC) to 8: 500 mA fast charge
++ *      (OTP: 0, 100 mA: 20 hours for the G2's 2000 mAh cell; 500 mA is 0.25 C,
++ *      about 5 hours, and the input limit keeps the total at 500 mA).
++ *    Tables: NXP PF1550 data sheet (Rev. 3.0) tables 157 and 161. The
++ *    precharge, end-of-charge, timers, thermistor and thermal settings stay
++ *    as the chip holds them.
 + */
 +#define PF1550_I2C_BUS		0
 +#define PF1550_ADDR		0x08
@@ -423,12 +460,30 @@ index 00000000..e5a996c9
 +#define PF1550_LDO1_VSEL_MASK	0x1f
 +#define PF1550_LDO1_VSEL_3V3	0x1f
 +#define PF1550_LDO1_EN		0x01
++#define PF1550_CHG_OPER		0x89
++#define PF1550_CHG_OPER_MASK	0x03
++#define PF1550_CHG_OPER_BAT_ON	0x02
++#define PF1550_BATT_REG		0x8f
++#define PF1550_CHGCV_MASK	0x3f
++#define PF1550_CHGCV_MAX	0x2b
++#define PF1550_CHG_CURR_CNFG	0x8e
++#define PF1550_CHG_CC_MASK	0x1f
++#define PF1550_CHG_CC_500MA	0x08
++#define PF1550_VBUS_INLIM_CNFG	0x94
++#define PF1550_VBUS_ILIM_MASK	0xf8
++#define PF1550_VBUS_ILIM_500MA	0x70
++
++/* Charger registers printed (read only) before the mode is set. */
++#define PF1550_VBUS_SNS		0x86
++#define PF1550_CHG_SNS		0x87
++#define PF1550_BATT_SNS		0x88
++#define PF1550_THM_REG_CNFG	0x92
 +
 +/*
-+ * One field of an LDO1 register to `want`: 0 as found, 1 written and read
++ * One field of a PMIC register to `want`: 0 as found, 1 written and read
 + * back, < 0 failed. The value read first in *was.
 + */
-+static int pr1sme_ldo1_set(struct udevice *dev, uint reg, u8 mask, u8 want,
++static int pr1sme_pmic_set(struct udevice *dev, uint reg, u8 mask, u8 want,
 +			   int *was)
 +{
 +	int v = dm_i2c_reg_read(dev, reg);
@@ -446,29 +501,18 @@ index 00000000..e5a996c9
 +	return 1;
 +}
 +
-+static void pr1sme_panel_power(void)
++static void pr1sme_panel_power(struct udevice *dev)
 +{
-+	struct udevice *dev;
-+	int id, volt, ctrl, vset, cset;
++	int volt, ctrl, vset, cset;
 +
-+	if (i2c_get_chip_for_busnum(PF1550_I2C_BUS, PF1550_ADDR, 1, &dev)) {
-+		puts("PMIC: no PF1550 on I2C1: the panel's LDO1 left as it is\n");
-+		return;
-+	}
-+	id = dm_i2c_reg_read(dev, PF1550_DEVICE_ID);
-+	if (id != PF1550_ID) {
-+		printf("PMIC: device ID 0x%02x, not the PF1550's 0x%02x: LDO1 left as it is\n",
-+		       id, PF1550_ID);
-+		return;
-+	}
-+	vset = pr1sme_ldo1_set(dev, PF1550_LDO1_VOLT, PF1550_LDO1_VSEL_MASK,
++	vset = pr1sme_pmic_set(dev, PF1550_LDO1_VOLT, PF1550_LDO1_VSEL_MASK,
 +			       PF1550_LDO1_VSEL_3V3, &volt);
 +	if (vset < 0) {
 +		printf("PMIC: LDO1 (panel) voltage not set to 3.3 V (LDO1_VOLT was 0x%02x): LDO1 left as it is\n",
 +		       volt);
 +		return;
 +	}
-+	cset = pr1sme_ldo1_set(dev, PF1550_LDO1_CTRL, PF1550_LDO1_EN,
++	cset = pr1sme_pmic_set(dev, PF1550_LDO1_CTRL, PF1550_LDO1_EN,
 +			       PF1550_LDO1_EN, &ctrl);
 +	if (cset < 0)
 +		printf("PMIC: LDO1 (panel) at 3.3 V but not turned on (LDO1_CTRL was 0x%02x)\n",
@@ -482,9 +526,65 @@ index 00000000..e5a996c9
 +		mdelay(10);
 +}
 +
++static void pr1sme_charger_on(struct udevice *dev)
++{
++	int vbus = dm_i2c_reg_read(dev, PF1550_VBUS_SNS);
++	int chg = dm_i2c_reg_read(dev, PF1550_CHG_SNS);
++	int batt = dm_i2c_reg_read(dev, PF1550_BATT_SNS);
++	int curr = dm_i2c_reg_read(dev, PF1550_CHG_CURR_CNFG);
++	int breg = dm_i2c_reg_read(dev, PF1550_BATT_REG);
++	int thm = dm_i2c_reg_read(dev, PF1550_THM_REG_CNFG);
++	int inlim = dm_i2c_reg_read(dev, PF1550_VBUS_INLIM_CNFG);
++	int oper, set, ilim, iset, cc, cset;
++
++	printf("PMIC: charger VBUS_SNS 0x%02x CHG_SNS 0x%02x BATT_SNS 0x%02x CHG_CURR_CNFG 0x%02x BATT_REG 0x%02x THM_REG_CNFG 0x%02x VBUS_INLIM_CNFG 0x%02x\n",
++	       vbus & 0xff, chg & 0xff, batt & 0xff, curr & 0xff, breg & 0xff,
++	       thm & 0xff, inlim & 0xff);
++	if (breg < 0 || (breg & PF1550_CHGCV_MASK) > PF1550_CHGCV_MAX) {
++		printf("PMIC: charger left as it is: charge voltage BATT_REG 0x%02x unreadable or above 4.20 V\n",
++		       breg & 0xff);
++		return;
++	}
++	iset = pr1sme_pmic_set(dev, PF1550_VBUS_INLIM_CNFG, PF1550_VBUS_ILIM_MASK,
++			       PF1550_VBUS_ILIM_500MA, &ilim);
++	cset = pr1sme_pmic_set(dev, PF1550_CHG_CURR_CNFG, PF1550_CHG_CC_MASK,
++			       PF1550_CHG_CC_500MA, &cc);
++	printf("PMIC: charger input limit 500 mA %s (VBUS_INLIM_CNFG was 0x%02x), fast charge 500 mA %s (CHG_CURR_CNFG was 0x%02x)\n",
++	       iset < 0 ? "NOT set" : iset ? "set" : "already", ilim & 0xff,
++	       cset < 0 ? "NOT set" : cset ? "set" : "already", cc & 0xff);
++	set = pr1sme_pmic_set(dev, PF1550_CHG_OPER, PF1550_CHG_OPER_MASK,
++			      PF1550_CHG_OPER_BAT_ON, &oper);
++	if (set < 0)
++		printf("PMIC: charger not turned on (CHG_OPER was 0x%02x)\n",
++		       oper & 0xff);
++	else if (set)
++		printf("PMIC: charger turned on (CHG_OPER was 0x%02x)\n", oper);
++	else
++		puts("PMIC: charger already on\n");
++}
++
++static void pr1sme_pmic(void)
++{
++	struct udevice *dev;
++	int id;
++
++	if (i2c_get_chip_for_busnum(PF1550_I2C_BUS, PF1550_ADDR, 1, &dev)) {
++		puts("PMIC: no PF1550 on I2C1: LDO1 and the charger left as they are\n");
++		return;
++	}
++	id = dm_i2c_reg_read(dev, PF1550_DEVICE_ID);
++	if (id != PF1550_ID) {
++		printf("PMIC: device ID 0x%02x, not the PF1550's 0x%02x: LDO1 and the charger left as they are\n",
++		       id, PF1550_ID);
++		return;
++	}
++	pr1sme_panel_power(dev);
++	pr1sme_charger_on(dev);
++}
++
 +int board_late_init(void)
 +{
-+	pr1sme_panel_power();
++	pr1sme_pmic();
 +
 +	if (readl(PR1SME_SRC_GPR7) == PR1SME_NAND_BOOT &&
 +	    readl(PR1SME_SRC_GPR8) == (u32)~PR1SME_NAND_BOOT) {
@@ -501,7 +601,7 @@ new file mode 100644
 index 00000000..304b459f
 --- /dev/null
 +++ b/board/hp/mx6ull_prime/mx6ull_prime.env
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,58 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * HP Prime G2, Pr1sme RAM boot. The environment lives in RAM only
@@ -521,7 +621,7 @@ index 00000000..304b459f
 +pr1sme_console=setenv stdin serial,usbacm; setenv stdout serial,usbacm;
 +	setenv stderr serial,usbacm
 +pr1sme_banner=echo; echo "Pr1sme for the HP Prime G2: RAM boot.";
-+	echo "Nothing is written to the NAND or the fuses; of the PMIC only LDO1 (panel) to 3.3 V.";
++	echo "Nothing is written to the NAND or the fuses; of the PMIC only LDO1 (panel, 3.3 V) and the charger (mode, current).";
 +	echo "Power off or press RESET to leave: the NAND starts HP OS, or Pr1sme if installed."; echo
 +
 +/* Read-only diagnostics: hab_status, fuse shadows, boot mode, I2C, PMIC, keypad. */
@@ -533,13 +633,25 @@ index 00000000..304b459f
 +	echo "-- SRC_SBMR2 (BMOD, SEC_CONFIG, BT_FUSE_SEL)"; md.l 0x020d801c 1;
 +	echo "-- SRC_GPR9 SRC_GPR10"; md.l 0x020d8040 2;
 +	echo "-- I2C1: PMIC PF1550 expected at 0x08"; i2c dev 0; i2c probe;
-+	echo "-- PF1550 registers 0x00-0x0f (device ID, OTP flavor, revision)";
-+	i2c md 0x08 0x00 0x10;
-+	echo "-- PF1550 charger registers 0x80-0x8f (status)"; i2c md 0x08 0x80 0x10;
++	echo "-- PF1550 device ID, OTP flavor, revision (one byte per read: no auto-increment)";
++	i2c md 0x08 0x00.1 1; i2c md 0x08 0x01.1 1; i2c md 0x08 0x02.1 1;
++	run pr1sme_charger;
 +	echo "-- I2C2: touch controller expected at 0x14 (or 0x5d, 0x26)"; i2c dev 1;
 +	i2c probe;
 +	echo "-- KPP keypad registers (KPCR KPSR KDDR KPDR)"; md.w 0x020b8000 4;
 +	echo "== end of diagnostics =="
++
++/*
++ * The PF1550 charger, read only, one register per read (the chip does not
++ * auto-increment): VBUS_SNS 0x86, CHG_SNS 0x87, BATT_SNS 0x88, CHG_OPER
++ * 0x89, CHG_TMR 0x8a, CHG_EOC_CNFG 0x8d, CHG_CURR_CNFG 0x8e, BATT_REG 0x8f,
++ * THM_REG_CNFG 0x92, VBUS_INLIM_CNFG 0x94, VBUS_LIN_DPM 0x95.
++ */
++pr1sme_charger=echo "-- PF1550 charger (read only): 86 VBUS_SNS 87 CHG_SNS 88 BATT_SNS 89 CHG_OPER 8a CHG_TMR 8d CHG_EOC_CNFG 8e CHG_CURR_CNFG 8f BATT_REG 92 THM_REG_CNFG 94 VBUS_INLIM_CNFG 95 VBUS_LIN_DPM";
++	i2c dev 0; i2c md 0x08 0x86.1 1; i2c md 0x08 0x87.1 1; i2c md 0x08 0x88.1 1;
++	i2c md 0x08 0x89.1 1; i2c md 0x08 0x8a.1 1; i2c md 0x08 0x8d.1 1;
++	i2c md 0x08 0x8e.1 1; i2c md 0x08 0x8f.1 1; i2c md 0x08 0x92.1 1;
++	i2c md 0x08 0x94.1 1; i2c md 0x08 0x95.1 1
 +
 +/* Boot the kernel, device tree and initramfs that ramboot.uu put in RAM. */
 +pr1sme_linux=echo "== booting Linux from RAM"; bootz ${kernel_addr_r} ${ramdisk_addr_r} ${fdt_addr_r}

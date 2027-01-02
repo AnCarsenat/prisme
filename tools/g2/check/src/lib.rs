@@ -10,8 +10,8 @@
 //!
 //! | File | Rules |
 //! |---|---|
-//! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node; Linux: the OCOTP (fuse) node disabled; on an SPI bus, only the G2 panel (`hp,prime-g2-panel`); a watchdog (`fsl,imx21-wdt`) enabled for the restart, none with `fsl,ext-reset-output`; exactly one SRC (`fsl,imx6ul-src`), at `0x020d8000`, not a `syscon`; no `syscon-reboot` or `*reboot-mode` node; Linux: no power key or power-off node but the SNVS's own (at `0x020cc000`): `snvs-powerkey` (`KEY_POWER`, no `power-off-time-sec`) and `syscon-poweroff` setting exactly `SNVS_LPCR` DP_EN\|TOP (offset `0x38`, mask and value `0x60`); Linux: an enabled keypad (`fsl,imx21-kpp`) carries the G2 scan timing, inside bounds ([`keypad_timing_problems`]) |
-//! | `linux.config` | no modules, no MTD at all, no OCOTP nvmem, no MMC, no PF1550 drivers, no cpufreq, no `/dev/mem`, no I2C or SPI userspace access, not mainline's ILI9322 panel driver; an initramfs and the USB serial gadget; the i.MX watchdog driver (restart), a watchdog left running before Linux fed until userspace takes it, forever (`WATCHDOG_OPEN_TIMEOUT=0`), no `WATCHDOG_NOWAYOUT`; `pr1sme-reboot-usb` (`reboot -s`), no `syscon-reboot` and no reboot-mode framework; the SNVS power key and the syscon power-off (On and Off) |
+//! | `imx6ull-hp-prime-g2.dtb` (Linux), `u-boot.dtb` | the NAND controller (`gpmi`) exists and is disabled; no enabled node has `nand-on-flash-bbt`; no enabled SD/eMMC, QSPI or SPI-NOR controller; no enabled PF1550 PMIC node but Linux's charger driver (`pr1sme,pf1550-charger`: on I2C1 at 0x08, its `usb-phy`, no other property, no child); Linux: the OCOTP (fuse) node disabled; on an SPI bus, only the G2 panel (`hp,prime-g2-panel`); a watchdog (`fsl,imx21-wdt`) enabled for the restart, none with `fsl,ext-reset-output`; exactly one SRC (`fsl,imx6ul-src`), at `0x020d8000`, not a `syscon`; no `syscon-reboot` or `*reboot-mode` node; Linux: no power key or power-off node but the SNVS's own (at `0x020cc000`): `snvs-powerkey` (`KEY_POWER`, no `power-off-time-sec`) and `syscon-poweroff` setting exactly `SNVS_LPCR` DP_EN\|TOP (offset `0x38`, mask and value `0x60`); Linux: an enabled keypad (`fsl,imx21-kpp`) carries the G2 scan timing, inside bounds ([`keypad_timing_problems`]) |
+//! | `linux.config` | no modules, no MTD at all, no OCOTP nvmem, no MMC, no PF1550 drivers (mainline's MFD, regulator and charger), the Pr1sme charger driver (`CHARGER_PR1SME_PF1550`, its writes pinned), no cpufreq, no `/dev/mem`, no I2C or SPI userspace access, not mainline's ILI9322 panel driver; an initramfs and the USB serial gadget; the i.MX watchdog driver (restart), a watchdog left running before Linux fed until userspace takes it, forever (`WATCHDOG_OPEN_TIMEOUT=0`), no `WATCHDOG_NOWAYOUT`; `pr1sme-reboot-usb` (`reboot -s`), no `syscon-reboot` and no reboot-mode framework; the SNVS power key and the syscon power-off (On and Off) |
 //! | `u-boot.config` | the `mx6ull_prime` board; environment in RAM only; the read-only command set (`PRISME_READONLY`); no NAND, MTD, UBI, MMC, SPI flash, fuse, DFU, fastboot, SDP, mass-storage, bmode, saveenv, PMIC, regulator or GPIO commands; no watchdog driver (nothing starts the watchdog before Linux) |
 //!
 //! **The watchdog.** "Restart to HP OS" (Settings) reboots through the i.MX watchdog's restart
@@ -36,8 +36,14 @@
 //! kernel options refused). [`check_reboot_usb_patch`] holds the driver to exactly those
 //! writes (a repository test runs it on the shipped patch).
 //!
-//! **On and Off.** The G2's On key is the SNVS ON/OFF button (no PMIC driver: the PF1550 node
-//! stays disabled), and Off is the SNVS power-off request. Only the SNVS's own two nodes may
+//! **Charging.** U-Boot turns the PF1550's charger on ([`check_uboot_pmic`]); Linux sets the charge
+//! current for the source: the one PMIC node a Linux tree may enable is [`PF1550_CHARGER`] (I2C1,
+//! 0x08, its `usb-phy`, nothing else), its driver must be built, and [`check_charger_patch`] holds
+//! the driver to reads of [`PF1550_CHARGER_REGS`] and writes of [`PF1550_CHARGER_WRITES`] under
+//! [`PF1550_CHARGER_RULES`] (a repository test runs it on the shipped patch).
+//!
+//! **On and Off.** The G2's On key is the SNVS ON/OFF button (no PMIC driver that writes: no
+//! PF1550 on-key), and Off is the SNVS power-off request. Only the SNVS's own two nodes may
 //! be enabled, exactly as mainline's `imx6ul.dtsi` describes them: `snvs-powerkey` (writes
 //! `SNVS_LPCR` DP_EN at probe and `SNVS_LPSR` SPO, its own write-1-to-clear flag; no
 //! `power-off-time-sec`, which would rewrite LPCR's long-press time) and `syscon-poweroff`
@@ -90,8 +96,9 @@
 //! backup and RAM-boot kits refuse both. Repository tests hold the install tool's MTD code
 //! ([`check_nandinstall_source`]) and the NAND chain-loader's hardware writes
 //! ([`check_loader_source`]; its boot menu's panel and SNVS writes, phase 4b:
-//! [`check_loader_display`]) to their rules; U-Boot's board code its one PMIC write, the panel's
-//! LDO1 to 3.3 V ([`check_uboot_pmic`], the owner's exception of 2026-12-31).
+//! [`check_loader_display`]) to their rules; U-Boot's board code its PMIC writes, the panel's
+//! LDO1 to 3.3 V and the charger's mode to charge ([`check_uboot_pmic`], the owner's exceptions
+//! of 2026-12-31 and 2027-01-01).
 //!
 //! **Every NAND kit** (backup, restore, install, HP restore, Pr1sme install) runs a long job
 //! driven from the computer while nobody touches the calculator, so its root filesystem must turn
@@ -175,6 +182,39 @@ fn any_contains(list: &[String], needles: &[&str]) -> bool {
 /// The G2 panel's compatible (panel-hp-prime-g2: a fixed list of register writes, never the
 /// ILI9322's OTP registers). The only device allowed on an SPI bus.
 pub const G2_PANEL: &str = "hp,prime-g2-panel";
+
+/// The PF1550 charger driver's compatible (`pr1sme-pf1550-charger`, kernel patch `0004`): the only
+/// PMIC node a Linux tree may enable.
+pub const PF1550_CHARGER: &str = "pr1sme,pf1550-charger";
+
+/// The charger node: on I2C1 (`0x021a0000`) at the PF1550's address 0x08, with its `usb-phy`
+/// (one phandle: the USB PHY whose charger detection sets the input limit), nothing else (no
+/// interrupt, no regulator, no setting for the driver to write), no child.
+fn check_charger_node(r: &mut Report, tag: &str, path: &str, node: &fdt::Node) {
+    let mut bad = Vec::new();
+    if !path.contains("/i2c@21a0000/") {
+        bad.push("not on I2C1 (i2c@21a0000)".to_string());
+    }
+    if node.prop("reg") != Some(&[0, 0, 0, 8][..]) {
+        bad.push("reg is not <0x08>".to_string());
+    }
+    if node.prop("usb-phy").map(<[u8]>::len) != Some(4) {
+        bad.push("no usb-phy (one phandle)".to_string());
+    }
+    for (name, _) in &node.props {
+        if !matches!(name.as_str(), "compatible" | "reg" | "status" | "phandle" | "usb-phy") {
+            bad.push(format!("has {name}"));
+        }
+    }
+    if !node.children.is_empty() {
+        bad.push("has child nodes".to_string());
+    }
+    if bad.is_empty() {
+        r.ok(format!("{tag}: {path}: the PF1550 charger ({PF1550_CHARGER}, its usb-phy), nothing else of the PMIC"));
+    } else {
+        r.fail(format!("{tag}: {path} ({PF1550_CHARGER}): {}", bad.join(", ")));
+    }
+}
 
 /// Check a device tree blob.
 pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
@@ -263,7 +303,11 @@ pub fn check_dtb(blob: &[u8], which: Dtb) -> Report {
             r.fail(format!("{tag}: flash controller {path} is enabled"));
         }
         if enabled && any_contains(&compat, &["pf1550", "pfuze"]) {
-            r.fail(format!("{tag}: PMIC node {path} ({}) is enabled", compat.join(", ")));
+            if linux && compat == [PF1550_CHARGER] {
+                check_charger_node(&mut r, tag, path, node);
+            } else {
+                r.fail(format!("{tag}: PMIC node {path} ({}) is enabled", compat.join(", ")));
+            }
         }
         // An SPI bus carries the G2 panel alone: no spidev, no other device, nothing that
         // could reach a flash or the panel's OTP through another driver.
@@ -747,6 +791,7 @@ pub const KERNEL_REQUIRED: &[(&str, &str)] = &[
     ("PR1SME_REBOOT_USB", "`reboot -s`: the fixed SRC boot-mode override, Restart into USB loading mode"),
     ("KEYBOARD_SNVS_PWRKEY", "the On key: the SNVS ON/OFF button, without a PMIC driver"),
     ("POWER_RESET_SYSCON_POWEROFF", "Off: SNVS_LPCR DP_EN|TOP (without it, `poweroff` halts with the power on)"),
+    ("CHARGER_PR1SME_PF1550", "the PF1550 charger: status, and the charge current for the source (pinned writes)"),
 ];
 
 /// The System Reset Controller of the i.MX6UL/ULL, where `reboot -s` writes.
@@ -4921,10 +4966,15 @@ pub fn check_loader_layout(link: &str, menu: &str, loader_rs: &str) -> Report {
 }
 
 /// The PF1550 definitions U-Boot's board code must carry: the chip (I2C1, 0x08, device ID 0x7c)
-/// and the only two registers it may write, LDO1_VOLT (0x4c, bits 4..0 = 0x1f: 3.3 V) and
-/// LDO1_CTRL (0x4d, bit 0: enable) (Linux `pf1550.h`, `pf1550-regulator.c`). The owner's exception
-/// (2026-12-31) to "no PMIC write": the panel's supply.
-pub const UBOOT_PMIC_DEFINES: [&str; 9] = [
+/// and the only three fields it may write: LDO1_VOLT (0x4c, bits 4..0 = 0x1f: 3.3 V) and
+/// LDO1_CTRL (0x4d, bit 0: enable) (Linux `pf1550.h`, `pf1550-regulator.c`), the owner's exception
+/// of 2026-12-31 (the panel's supply); CHG_OPER (0x89, bits 1..0 = 2: charger on, linear on) (Linux
+/// `pf1550-charger.c` `PF1550_CHG_BAT_ON`, Zephyr `charger_pf1550.c` `CHG_OPER_CHG_OPER_MASK`), the
+/// owner's exception of 2027-01-01 (charging), only while BATT_REG's charge voltage (0x8f, bits
+/// 5..0) reads at most 0x2b (4.20 V); with it, the charge current: VBUS_INLIM_CNFG (0x94, bits 7..3
+/// = 14: 500 mA from USB) and CHG_CURR_CNFG (0x8e, bits 4..0 = 8: 500 mA fast charge) (NXP PF1550
+/// data sheet Rev. 3.0, tables 157 and 161).
+pub const UBOOT_PMIC_DEFINES: [&str; 21] = [
     "#define PF1550_I2C_BUS\t\t0",
     "#define PF1550_ADDR\t\t0x08",
     "#define PF1550_DEVICE_ID\t0x00",
@@ -4934,26 +4984,75 @@ pub const UBOOT_PMIC_DEFINES: [&str; 9] = [
     "#define PF1550_LDO1_VSEL_MASK\t0x1f",
     "#define PF1550_LDO1_VSEL_3V3\t0x1f",
     "#define PF1550_LDO1_EN\t\t0x01",
+    "#define PF1550_CHG_OPER\t\t0x89",
+    "#define PF1550_CHG_OPER_MASK\t0x03",
+    "#define PF1550_CHG_OPER_BAT_ON\t0x02",
+    "#define PF1550_BATT_REG\t\t0x8f",
+    "#define PF1550_CHGCV_MASK\t0x3f",
+    "#define PF1550_CHGCV_MAX\t0x2b",
+    "#define PF1550_CHG_CURR_CNFG\t0x8e",
+    "#define PF1550_CHG_CC_MASK\t0x1f",
+    "#define PF1550_CHG_CC_500MA\t0x08",
+    "#define PF1550_VBUS_INLIM_CNFG\t0x94",
+    "#define PF1550_VBUS_ILIM_MASK\t0xf8",
+    "#define PF1550_VBUS_ILIM_500MA\t0x70",
 ];
 
+/// The calls of `pr1sme_pmic_set` U-Boot's board code may make, exactly these, each once: the
+/// function it sits in, the call's first line (register and mask) and its second (the value).
+pub const UBOOT_PMIC_WRITES: [(&str, &str, &str); 5] = [
+    (
+        "pr1sme_panel_power",
+        "vset = pr1sme_pmic_set(dev, PF1550_LDO1_VOLT, PF1550_LDO1_VSEL_MASK,",
+        "PF1550_LDO1_VSEL_3V3, &volt);",
+    ),
+    ("pr1sme_panel_power", "cset = pr1sme_pmic_set(dev, PF1550_LDO1_CTRL, PF1550_LDO1_EN,", "PF1550_LDO1_EN, &ctrl);"),
+    (
+        "pr1sme_charger_on",
+        "iset = pr1sme_pmic_set(dev, PF1550_VBUS_INLIM_CNFG, PF1550_VBUS_ILIM_MASK,",
+        "PF1550_VBUS_ILIM_500MA, &ilim);",
+    ),
+    (
+        "pr1sme_charger_on",
+        "cset = pr1sme_pmic_set(dev, PF1550_CHG_CURR_CNFG, PF1550_CHG_CC_MASK,",
+        "PF1550_CHG_CC_500MA, &cc);",
+    ),
+    (
+        "pr1sme_charger_on",
+        "set = pr1sme_pmic_set(dev, PF1550_CHG_OPER, PF1550_CHG_OPER_MASK,",
+        "PF1550_CHG_OPER_BAT_ON, &oper);",
+    ),
+];
+
+/// The charge-voltage guard that must come before the charger's write, in `pr1sme_charger_on`,
+/// followed by a `return;` before its block closes.
+pub const UBOOT_CHGCV_GUARD: &str = "if (breg < 0 || (breg & PF1550_CHGCV_MASK) > PF1550_CHGCV_MAX) {";
+
 /// Check the U-Boot board patch's I2C writes ([`UBOOT_PMIC_DEFINES`]): exactly one write call
-/// (`dm_i2c_reg_write`), inside `pr1sme_ldo1_set`, which is called only for LDO1_VOLT (to 3.3 V)
-/// and LDO1_CTRL (enable); the chip checked by its device ID first; one chip opened, the PF1550;
-/// no other I2C or PMIC write primitive.
+/// (`dm_i2c_reg_write`), inside `pr1sme_pmic_set`, which is called exactly as
+/// [`UBOOT_PMIC_WRITES`] lists (LDO1_VOLT to 3.3 V, LDO1_CTRL enable, CHG_OPER to charge), the
+/// charger's write after [`UBOOT_CHGCV_GUARD`]; `pr1sme_panel_power` and `pr1sme_charger_on` called
+/// once each, from `pr1sme_pmic`, after the device ID check; one chip opened, the PF1550; no other
+/// I2C or PMIC write primitive.
 pub fn check_uboot_pmic(patch: &str) -> Report {
     let mut r = Report::default();
     let tag = "U-Boot board code (PMIC)";
     let raw: Vec<&str> = patch.lines().filter_map(|l| l.strip_prefix('+')).filter(|l| !l.starts_with("++")).collect();
     for d in UBOOT_PMIC_DEFINES {
         if !raw.contains(&d) {
-            r.fail(format!("{tag}: `{d}` not found (LDO1 of the PF1550 at 0x08 on I2C1 only)"));
+            r.fail(format!("{tag}: `{d}` not found (LDO1 and CHG_OPER of the PF1550 at 0x08 on I2C1 only)"));
         }
     }
     let code = added_code(patch);
     let mut current = String::new();
     let mut writes = 0;
-    let mut calls = Vec::new();
-    for l in &code {
+    let mut seen = [0usize; 5];
+    let mut at = [0usize; 5];
+    let mut guard_at: Option<usize> = None;
+    let mut charger_write_at: Option<usize> = None;
+    let mut id_check: Option<usize> = None;
+    let mut callers: Vec<(String, usize, &str)> = Vec::new();
+    for (i, l) in code.iter().enumerate() {
         for p in ["static int ", "static void ", "int "] {
             if let Some(name) = l.strip_prefix(p).filter(|n| n.contains('(') && !n.contains('=')) {
                 current = name.split('(').next().unwrap_or("").to_string();
@@ -4969,40 +5068,376 @@ pub fn check_uboot_pmic(patch: &str) -> Report {
             "regulator_",
         ] {
             if l.contains(prim) {
-                r.fail(format!("{tag}: `{prim}` in {current}(): only dm_i2c_reg_write in pr1sme_ldo1_set"));
+                r.fail(format!("{tag}: `{prim}` in {current}(): only dm_i2c_reg_write in pr1sme_pmic_set"));
             }
         }
         if l.contains("dm_i2c_reg_write(") {
             writes += 1;
-            if current != "pr1sme_ldo1_set" {
-                r.fail(format!("{tag}: dm_i2c_reg_write in {current}(): only in pr1sme_ldo1_set"));
+            if current != "pr1sme_pmic_set" {
+                r.fail(format!("{tag}: dm_i2c_reg_write in {current}(): only in pr1sme_pmic_set"));
             }
         }
-        if l.contains("pr1sme_ldo1_set(dev,") {
-            if !l.contains("pr1sme_ldo1_set(dev, PF1550_LDO1_VOLT, PF1550_LDO1_VSEL_MASK,")
-                && !l.contains("pr1sme_ldo1_set(dev, PF1550_LDO1_CTRL, PF1550_LDO1_EN,")
+        if l.contains("pr1sme_pmic_set(") && !l.starts_with("static int pr1sme_pmic_set(") {
+            let next = code.get(i + 1).copied().unwrap_or("");
+            match UBOOT_PMIC_WRITES
+                .iter()
+                .position(|(f, first, second)| current == *f && *l == *first && next == *second)
             {
-                r.fail(format!("{tag}: pr1sme_ldo1_set on another register or field: `{l}`"));
+                Some(k) => {
+                    seen[k] += 1;
+                    at[k] = i;
+                    if k >= 2 && charger_write_at.is_none() {
+                        charger_write_at = Some(i);
+                    }
+                }
+                None => r.fail(format!("{tag}: pr1sme_pmic_set on another register, field or value: `{l} {next}`")),
             }
-            calls.push(*l);
+        }
+        if l.contains("pr1sme_ldo1_set") {
+            r.fail(format!("{tag}: `{l}`: the write helper is pr1sme_pmic_set"));
+        }
+        if *l == UBOOT_CHGCV_GUARD && current == "pr1sme_charger_on" {
+            let returns = code[i + 1..].iter().take_while(|m| **m != "}").any(|m| *m == "return;");
+            if returns {
+                guard_at = Some(i);
+            }
+        }
+        if *l == "if (id != PF1550_ID) {" && current == "pr1sme_pmic" {
+            id_check = Some(i);
+        }
+        for f in ["pr1sme_panel_power(dev);", "pr1sme_charger_on(dev);", "pr1sme_pmic();"] {
+            if *l == f {
+                callers.push((current.clone(), i, f));
+            }
         }
         if l.contains("i2c_get_chip") && !l.contains("i2c_get_chip_for_busnum(PF1550_I2C_BUS, PF1550_ADDR, 1, &dev)") {
             r.fail(format!("{tag}: another I2C chip opened: `{l}`"));
         }
     }
     if writes != 1 {
-        r.fail(format!("{tag}: {writes} dm_i2c_reg_write calls: exactly one, in pr1sme_ldo1_set"));
+        r.fail(format!("{tag}: {writes} dm_i2c_reg_write calls: exactly one, in pr1sme_pmic_set"));
     }
-    if calls.len() != 2 {
-        r.fail(format!("{tag}: pr1sme_ldo1_set called {} times: twice (LDO1_VOLT, LDO1_CTRL)", calls.len()));
+    for (k, (_, first, _)) in UBOOT_PMIC_WRITES.iter().enumerate() {
+        if seen[k] != 1 {
+            r.fail(format!("{tag}: `{first}` found {} times: exactly once", seen[k]));
+        }
     }
-    let id_first = code.iter().position(|l| l.contains("if (id != PF1550_ID)"));
-    let first_set = code.iter().position(|l| l.contains("pr1sme_ldo1_set(dev,"));
-    if !matches!((id_first, first_set), (Some(a), Some(b)) if a < b) {
-        r.fail(format!("{tag}: the device ID (0x7c) is not checked before the first write"));
+    if !matches!((guard_at, charger_write_at), (Some(g), Some(w)) if g < w) {
+        r.fail(format!(
+            "{tag}: the charger written without the charge-voltage guard (`{UBOOT_CHGCV_GUARD}` then return) \
+             before it"
+        ));
+    }
+    if seen.iter().all(|n| *n == 1) && !(at[2] < at[4] && at[3] < at[4]) {
+        r.fail(format!("{tag}: the charger's mode turned on before its input limit and charge current are set"));
+    }
+    for f in ["pr1sme_panel_power(dev);", "pr1sme_charger_on(dev);"] {
+        let at: Vec<&(String, usize, &str)> = callers.iter().filter(|c| c.2 == f).collect();
+        let ok = at.len() == 1 && at[0].0 == "pr1sme_pmic" && id_check.is_some_and(|id| id < at[0].1);
+        if !ok {
+            r.fail(format!("{tag}: `{f}` must be called once, from pr1sme_pmic, after the device ID (0x7c) check"));
+        }
+    }
+    let pmic: Vec<&(String, usize, &str)> = callers.iter().filter(|c| c.2 == "pr1sme_pmic();").collect();
+    if pmic.len() != 1 || pmic[0].0 != "board_late_init" {
+        r.fail(format!("{tag}: pr1sme_pmic() must be called once, from board_late_init"));
     }
     if r.is_ok() {
-        r.ok(format!("{tag}: one PMIC write path: the PF1550's LDO1 to 3.3 V and on, nothing else"));
+        r.ok(format!(
+            "{tag}: one PMIC write path: the PF1550's LDO1 to 3.3 V and on; the charger's input limit and charge \
+             current to 500 mA, then its mode to charge (charge voltage at most 4.20 V); nothing else"
+        ));
+    }
+    r
+}
+
+/// The PF1550 registers the charger driver (kernel patch `0004`) may name: the device ID and the
+/// charger's sense and configuration registers. None clears on read (the interrupt registers
+/// 0x80, 0x82, 0x84 are not in the list).
+pub const PF1550_CHARGER_REGS: &[(&str, &str)] = &[
+    ("PF1550_DEVICE_ID", "0x00"),
+    ("PF1550_VBUS_SNS", "0x86"),
+    ("PF1550_CHG_SNS", "0x87"),
+    ("PF1550_BATT_SNS", "0x88"),
+    ("PF1550_CHG_OPER", "0x89"),
+    ("PF1550_CHG_TMR", "0x8a"),
+    ("PF1550_CHG_EOC_CNFG", "0x8d"),
+    ("PF1550_CHG_CURR_CNFG", "0x8e"),
+    ("PF1550_BATT_REG", "0x8f"),
+    ("PF1550_THM_REG_CNFG", "0x92"),
+    ("PF1550_VBUS_INLIM_CNFG", "0x94"),
+    ("PF1550_VBUS_LIN_DPM", "0x95"),
+    ("PF1550_THM_ADJ_SETTING", "0x9a"),
+];
+
+/// The fields and values the charger driver uses, each pinned (NXP PF1550 data sheet Rev. 3.0,
+/// tables 154-162): the writes' masks and values, and the conditions' bits.
+pub const PF1550_CHARGER_DEFINES: &[(&str, &str)] = &[
+    ("VBUS_VALID", "BIT(5)"),
+    ("THM_SNS", "BIT(6)"),
+    ("CHG_OPER_MASK", "0x03"),
+    ("CHG_OPER_BAT_ON", "0x02"),
+    ("CHGCV_MASK", "0x3f"),
+    ("CHGCV_MAX", "0x2b"),
+    ("VBUS_ILIM_MASK", "0xf8"),
+    ("VBUS_ILIM_500MA", "0x70"),
+    ("VBUS_ILIM_1500MA", "0xa0"),
+    ("VBUS_DPM_MASK", "0x07"),
+    ("VBUS_DPM_4V4", "0x05"),
+    ("CHG_CC_MASK", "0x1f"),
+    ("CHG_CC_500MA", "0x08"),
+    ("CHG_CC_1000MA", "0x12"),
+    ("THM_CNFG_MASK", "0x03"),
+    ("THM_CNFG_JEITA1", "0x02"),
+    ("FCHGTIME_MASK", "0x07"),
+    ("FCHGTIME_10H", "0x05"),
+    ("CHGCV_4V10", "0x26"),
+    ("CHGCV_4V20", "0x2b"),
+];
+
+/// The charger driver's write table, exactly: 500 or 1500 mA in, the 4.4 V input regulation, 500
+/// or 1000 mA charge current, JEITA control, the 10 h fast-charge timer, and the charge voltage
+/// 4.10 or 4.20 V (never higher: HP's is 4.20 V).
+pub const PF1550_CHARGER_WRITES: &[&str] = &[
+    "[W_ILIM_500] = { PF1550_VBUS_INLIM_CNFG, VBUS_ILIM_MASK, VBUS_ILIM_500MA },",
+    "[W_ILIM_1500] = { PF1550_VBUS_INLIM_CNFG, VBUS_ILIM_MASK, VBUS_ILIM_1500MA },",
+    "[W_DPM_4V4] = { PF1550_VBUS_LIN_DPM, VBUS_DPM_MASK, VBUS_DPM_4V4 },",
+    "[W_CC_500] = { PF1550_CHG_CURR_CNFG, CHG_CC_MASK, CHG_CC_500MA },",
+    "[W_CC_1000] = { PF1550_CHG_CURR_CNFG, CHG_CC_MASK, CHG_CC_1000MA },",
+    "[W_JEITA] = { PF1550_THM_REG_CNFG, THM_CNFG_MASK, THM_CNFG_JEITA1 },",
+    "[W_TIMER_10H] = { PF1550_CHG_TMR, FCHGTIME_MASK, FCHGTIME_10H },",
+    "[W_CV_4V10] = { PF1550_BATT_REG, CHGCV_MASK, CHGCV_4V10 },",
+    "[W_CV_4V20] = { PF1550_BATT_REG, CHGCV_MASK, CHGCV_4V20 },",
+];
+
+/// Lines of the charger driver that carry its safety rules, each required verbatim: nothing but
+/// 500 mA in unless the charger is on with a charge voltage at most 4.20 V; 1000 mA only with
+/// the thermistor seen (or JEITA already on), and then JEITA and the timer first; 1500 mA in only
+/// on a dedicated or charging port (BC1.2 DCP, CDP, ACA); the charge voltage only between 4.10 and
+/// 4.20 V, only when it read one of them at probe, through the one writable property that takes
+/// 4100000 or 4200000 alone.
+pub const PF1550_CHARGER_RULES: &[&str] = &[
+    "(oper & CHG_OPER_MASK) != CHG_OPER_BAT_ON || (breg & CHGCV_MASK) > CHGCV_MAX) {",
+    "err = pr1sme_pf1550_write(p, W_ILIM_500);",
+    "fast = thm >= 0 && ((thm & THM_CNFG_MASK) == THM_CNFG_JEITA1 ||",
+    "(chg >= 0 && !(chg & THM_SNS)));",
+    "return p->phy->chg_type == DCP_TYPE || p->phy->chg_type == CDP_TYPE ||",
+    "p->phy->chg_type == ACA_TYPE;",
+    "err = err ?: pr1sme_pf1550_write(p, wall ? W_ILIM_1500 : W_ILIM_500);",
+    "p->cv_ours = cv == CHGCV_4V20 || cv == CHGCV_4V10;",
+    "if (p->cv_ours && oper >= 0 && breg >= 0 && (oper & CHG_OPER_MASK) == CHG_OPER_BAT_ON &&",
+    "(breg & CHGCV_MASK) <= CHGCV_MAX) {",
+    "err = pr1sme_pf1550_write(p, p->cv90 ? W_CV_4V10 : W_CV_4V20);",
+    "if (psp != POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE)",
+    "if (val->intval != 4100000 && val->intval != 4200000)",
+    "if (!p->cv_ours)",
+    "p->cv90 = val->intval == 4100000;",
+    "return psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE;",
+];
+
+/// Check the kernel patch adding `pr1sme-pf1550-charger` (its added lines): it changes only the
+/// driver's file and the power-supply Kconfig and Makefile; one bus read (`i2c_smbus_read_byte_data`,
+/// in `pr1sme_pf1550_read`) and one bus write (`i2c_smbus_write_byte_data`, in
+/// `pr1sme_pf1550_write`, read-modify-write of one [`PF1550_CHARGER_WRITES`] entry); no other bus or
+/// register primitive; the registers it names are exactly [`PF1550_CHARGER_REGS`], its fields
+/// [`PF1550_CHARGER_DEFINES`]; every write call names one table entry; the rules
+/// ([`PF1550_CHARGER_RULES`]) verbatim, and the 1000 mA charge current written only right after JEITA
+/// and the timer, under `if (fast)`; no writable property or attribute, no interrupt.
+pub fn check_charger_patch(patch: &str) -> Report {
+    let mut r = Report::default();
+    let tag = "pr1sme-pf1550-charger";
+    const FILE: &str = "drivers/power/supply/pr1sme-pf1550-charger.c";
+    let files: Vec<&str> = patch.lines().filter_map(|l| l.strip_prefix("+++ b/")).collect();
+    for f in &files {
+        if *f != FILE && *f != "drivers/power/supply/Kconfig" && *f != "drivers/power/supply/Makefile" {
+            r.fail(format!("{tag}: changes {f}: only {FILE} and the power-supply Kconfig and Makefile"));
+        }
+    }
+    if !files.contains(&FILE) {
+        r.fail(format!("{tag}: {FILE} not added: is this the charger patch?"));
+        return r;
+    }
+    let code = added_code(patch);
+    let mut current = String::new();
+    let (mut reads, mut writes) = (0, 0);
+    let mut defined: Vec<(String, String)> = Vec::new();
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for l in &code {
+        for p in ["static int ", "static void ", "static bool "] {
+            if let Some(name) = l.strip_prefix(p).filter(|n| n.contains('(') && !n.contains('=')) {
+                current = name.split('(').next().unwrap_or("").to_string();
+            }
+        }
+        for bad in [
+            "i2c_smbus_write_word",
+            "i2c_smbus_write_block",
+            "i2c_smbus_write_i2c_block",
+            "i2c_smbus_write_quick",
+            "i2c_master_send",
+            "i2c_master_recv",
+            "i2c_transfer",
+            "i2c_smbus_xfer",
+            "__i2c_",
+            "regmap",
+            "i2c_smbus_read_i2c_block",
+            "i2c_smbus_read_word",
+            "i2c_smbus_read_block",
+            "_store(",
+            "DEVICE_ATTR_RW",
+            "DEVICE_ATTR_WO",
+            "DEVICE_ATTR(",
+            "request_irq",
+            "request_threaded_irq",
+            "writel",
+            "writeb",
+            "iowrite",
+        ] {
+            if l.contains(bad) {
+                r.fail(format!("{tag}: `{bad}` in `{l}`: one byte read or read-modify-write at a time"));
+            }
+        }
+        if l.contains("i2c_smbus_read_byte_data(") {
+            reads += 1;
+            if current != "pr1sme_pf1550_read" || *l != "return i2c_smbus_read_byte_data(p->client, reg);" {
+                r.fail(format!("{tag}: `{l}` in {current}(): the bus is read only in pr1sme_pf1550_read"));
+            }
+        }
+        if l.contains("i2c_smbus_write_byte_data(") {
+            writes += 1;
+            if current != "pr1sme_pf1550_write"
+                || *l != "ret = i2c_smbus_write_byte_data(p->client, e->reg, (v & ~e->mask) | e->val);"
+            {
+                r.fail(format!("{tag}: `{l}` in {current}(): the bus is written only in pr1sme_pf1550_write"));
+            }
+        }
+        if let Some(rest) = l.strip_prefix("#define ") {
+            let mut it = rest.split_whitespace();
+            if let (Some(name), Some(value)) = (it.next(), it.next()) {
+                if name.starts_with("PF1550_") {
+                    // Registers are hex; the state numbers (CHG_SNS, BATT_SNS) are decimal.
+                    if name != "PF1550_ID" && value.starts_with("0x") {
+                        defined.push((name.to_string(), value.to_string()));
+                    }
+                } else {
+                    fields.push((name.to_string(), value.to_string()));
+                }
+            }
+        }
+        // Each read names a listed register, or an entry of the listed array, or a table entry.
+        let mut rest = *l;
+        while let Some(at) = rest.find("pr1sme_pf1550_read(p, ") {
+            let arg = &rest[at + "pr1sme_pf1550_read(p, ".len()..];
+            let arg = arg.split(')').next().unwrap_or("");
+            if !PF1550_CHARGER_REGS.iter().any(|(n, _)| *n == arg) && arg != "pr1sme_pf1550_shown[i]" && arg != "e->reg"
+            {
+                r.fail(format!("{tag}: reads `{arg}`: only the listed registers"));
+            }
+            rest = &rest[at + 1..];
+        }
+        // Each write names table entries.
+        let mut rest = *l;
+        while let Some(at) = rest.find("pr1sme_pf1550_write(p, ") {
+            let arg = &rest[at + "pr1sme_pf1550_write(p, ".len()..];
+            let arg = arg.split(')').next().unwrap_or("");
+            let ok = arg.split(['?', ':']).map(str::trim).enumerate().all(|(i, s)| {
+                (i == 0 && (s == "wall" || s == "p->cv90"))
+                    || s.starts_with("W_") && s[2..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+            if !ok {
+                r.fail(format!("{tag}: writes `{arg}`: only entries of pr1sme_pf1550_writes"));
+            }
+            rest = &rest[at + 1..];
+        }
+    }
+    if reads != 1 {
+        r.fail(format!("{tag}: {reads} i2c_smbus_read_byte_data calls: exactly one, in pr1sme_pf1550_read"));
+    }
+    if writes != 1 {
+        r.fail(format!("{tag}: {writes} i2c_smbus_write_byte_data calls: exactly one, in pr1sme_pf1550_write"));
+    }
+    let pinned = |list: &[(&str, &str)], got: &[(String, String)], what: &str, r: &mut Report| {
+        let allowed: Vec<(String, String)> = list.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
+        for d in got {
+            if !allowed.contains(d) {
+                r.fail(format!("{tag}: {what} {} = {} is not one it may use", d.0, d.1));
+            }
+        }
+        for a in &allowed {
+            if !got.contains(a) {
+                r.fail(format!("{tag}: `#define {} {}` not found", a.0, a.1));
+            }
+        }
+    };
+    pinned(PF1550_CHARGER_REGS, &defined, "register", &mut r);
+    let fields: Vec<(String, String)> =
+        fields.into_iter().filter(|(n, _)| PF1550_CHARGER_DEFINES.iter().any(|(m, _)| m == n)).collect();
+    pinned(PF1550_CHARGER_DEFINES, &fields, "field", &mut r);
+    match code.iter().position(|l| *l == "static const u8 pr1sme_pf1550_shown[] = {") {
+        Some(start) => {
+            for l in code[start + 1..].iter().take_while(|l| **l != "};") {
+                for name in l.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    if !PF1550_CHARGER_REGS.iter().any(|(n, _)| *n == name) {
+                        r.fail(format!("{tag}: pr1sme_pf1550_shown lists `{name}`: only the listed registers"));
+                    }
+                }
+            }
+        }
+        None => r.fail(format!("{tag}: no pr1sme_pf1550_shown list found")),
+    }
+    match code.iter().position(|l| *l == "static const struct pr1sme_pf1550_write pr1sme_pf1550_writes[] = {") {
+        Some(start) => {
+            let table: Vec<&str> = code[start + 1..].iter().take_while(|l| **l != "};").copied().collect();
+            if table != PF1550_CHARGER_WRITES {
+                r.fail(format!("{tag}: pr1sme_pf1550_writes is not exactly the allowed table: {table:?}"));
+            }
+        }
+        None => r.fail(format!("{tag}: no pr1sme_pf1550_writes table found")),
+    }
+    for rule in PF1550_CHARGER_RULES {
+        if !code.contains(rule) {
+            r.fail(format!("{tag}: `{rule}` not found"));
+        }
+    }
+    let cc = code.iter().enumerate().filter(|(_, l)| l.contains("W_CC_1000")).map(|(i, _)| i).collect::<Vec<_>>();
+    // The enum's name, the table's entry and one write.
+    let fast_ok = cc.len() == 3
+        && code[cc[2]] == "err = err ?: pr1sme_pf1550_write(p, W_CC_1000);"
+        && code[cc[2] - 1] == "err = err ?: pr1sme_pf1550_write(p, W_TIMER_10H);"
+        && code[cc[2] - 2] == "err = err ?: pr1sme_pf1550_write(p, W_JEITA);"
+        && code[cc[2] - 3] == "if (fast) {";
+    if !fast_ok {
+        r.fail(format!(
+            "{tag}: the 1000 mA charge current must be written once, under `if (fast)`, right after JEITA and \
+             the 10 h timer"
+        ));
+    }
+    for cv in ["W_CV_4V10", "W_CV_4V20"] {
+        let n = code.iter().filter(|l| l.contains(cv)).count();
+        if n != 3 {
+            r.fail(format!("{tag}: {cv} named {n} times: the enum, the table and the 90 % line only"));
+        }
+    }
+    // One writable property: the charge voltage, through pr1sme_pf1550_set_property.
+    let setters: Vec<&&str> =
+        code.iter().filter(|l| l.contains("set_property") || l.contains("property_is_writeable")).collect();
+    let allowed_setters = [
+        "static int pr1sme_pf1550_set_property(struct power_supply *psy,",
+        ".set_property = pr1sme_pf1550_set_property,",
+        ".property_is_writeable = pr1sme_pf1550_writeable,",
+    ];
+    if setters.len() != 3 || setters.iter().any(|l| !allowed_setters.contains(l)) {
+        r.fail(format!("{tag}: writable properties other than the charge voltage's: {setters:?}"));
+    }
+    let ilim = code.iter().filter(|l| l.contains("W_ILIM_1500")).count();
+    if ilim != 3 {
+        r.fail(format!("{tag}: W_ILIM_1500 named {ilim} times: the enum, the table and the wall-charger line only"));
+    }
+    if r.is_ok() {
+        r.ok(format!(
+            "{tag}: reads the PF1550's charger registers; writes only its table (500/1500 mA in, 4.4 V input \
+             regulation, 500/1000 mA charge current behind the thermistor, JEITA, 10 h timer, 4.10/4.20 V); no \
+             interrupt"
+        ));
     }
     r
 }

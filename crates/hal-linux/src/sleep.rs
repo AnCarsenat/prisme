@@ -5,10 +5,13 @@
 //!
 //! An Off sleeps until the On key, the only wake source by default (the keypad too with
 //! `PRISME_WAKE=keys`). While it sleeps the RTC (the SNVS's) wakes it every [`Guard::check`],
-//! screen dark, to look at the battery: at or under [`Guard::low_battery`] (not charging), or
-//! after [`Guard::max`] asleep in all, the calculator powers off for real (`pr1sme-poweroff`),
-//! so a forgotten calculator does not drain its cell. The alarm is always cleared before a
-//! power-off: the SNVS alarm can also turn a powered-off i.MX6 back on.
+//! screen dark, to look at the battery: at or under [`Guard::low_battery`], or after
+//! [`Guard::max`] asleep in all, the calculator powers off for real (`pr1sme-poweroff`), so a
+//! forgotten calculator does not drain its cell. Never while the USB cable is in (charging,
+//! full, or the system simply running from USB): nothing drains then, and a power-off would
+//! stop nothing but the charge display; the checks go on hourly and the limits apply again
+//! once the cable is out. The alarm is always cleared before a power-off: the SNVS alarm can
+//! also turn a powered-off i.MX6 back on.
 
 use core::time::Duration;
 
@@ -32,7 +35,7 @@ pub struct Guard {
     pub max: Option<Duration>,
     /// How often a sleeping Off wakes (RTC alarm, screen dark) to look at the battery.
     pub check: Duration,
-    /// At or under this charge, not charging, a check powers off. 0: never.
+    /// At or under this charge, on battery, a check powers off. 0: never.
     pub low_battery: u8,
 }
 
@@ -79,7 +82,7 @@ pub enum Next {
 pub enum Why {
     /// Asleep this long ([`Guard::max`] reached).
     Long(Duration),
-    /// The battery at this charge ([`Guard::low_battery`]), not charging.
+    /// The battery at this charge ([`Guard::low_battery`]), on battery.
     LowBattery(u8),
 }
 
@@ -97,13 +100,15 @@ impl Off {
 
     /// The RTC alarm for the next sleep, from now: the next battery check (when the battery can
     /// be read) or the end of [`Guard::max`], whichever comes first; never under
-    /// [`MIN_ALARM`]. `None`: no alarm (no RTC, or nothing to check).
+    /// [`MIN_ALARM`]. Past the end (the cable was in at that check) the hourly checks go on.
+    /// `None`: no alarm (no RTC, or nothing to check).
     pub fn alarm(&self, g: &Guard, rtc: bool, battery: bool) -> Option<Duration> {
         if !rtc {
             return None;
         }
-        let to_max = g.max.map(|m| m.saturating_sub(self.slept));
-        let check = (battery && g.low_battery > 0).then_some(g.check);
+        let past_max = g.max.is_some_and(|m| self.slept + ALARM_SLACK >= m);
+        let to_max = g.max.map(|m| m.saturating_sub(self.slept)).filter(|_| !(past_max && battery));
+        let check = (battery && (g.low_battery > 0 || past_max)).then_some(g.check);
         let next = match (to_max, check) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, None) => a,
@@ -112,19 +117,21 @@ impl Off {
         next.map(|d| d.max(MIN_ALARM))
     }
 
-    /// A wake-up after `slept`: count it, then decide. `battery` is read only for an alarm.
+    /// A wake-up after `slept`: count it, then decide. `battery` is read only for an alarm; on
+    /// USB power (the cable in, charging or not) it sleeps again whatever the limits.
     pub fn woke(&mut self, g: &Guard, slept: Duration, wake: Wake, battery: Option<Battery>) -> Next {
         self.slept += slept;
         if wake == Wake::User {
             return Next::Wake;
         }
+        if battery.is_some_and(|b| b.plugged || b.charging) {
+            return Next::Sleep;
+        }
         if g.max.is_some_and(|m| self.slept + ALARM_SLACK >= m) {
             return Next::PowerOff(Why::Long(self.slept));
         }
         match battery {
-            Some(b) if g.low_battery > 0 && !b.charging && b.percent <= g.low_battery => {
-                Next::PowerOff(Why::LowBattery(b.percent))
-            }
+            Some(b) if g.low_battery > 0 && b.percent <= g.low_battery => Next::PowerOff(Why::LowBattery(b.percent)),
             _ => Next::Sleep,
         }
     }
@@ -200,7 +207,7 @@ mod tests {
         Duration::from_secs(n)
     }
     fn bat(percent: u8, charging: bool) -> Option<Battery> {
-        Some(Battery { percent, charging })
+        Some(Battery { percent, charging, plugged: charging, full: false })
     }
 
     #[test]
@@ -258,6 +265,26 @@ mod tests {
         assert_eq!(off.woke(&g, s(1), Wake::User, bat(1, false)), Next::Wake);
         let never = Guard { max: None, ..g };
         assert_eq!(Off { slept: s(1000 * H) }.woke(&never, s(H), Wake::Alarm, bat(50, false)), Next::Sleep);
+    }
+
+    #[test]
+    fn on_usb_power_it_never_powers_off() {
+        let g = Guard::default();
+        let usb = |percent, full| Some(Battery { percent, charging: false, plugged: true, full });
+        let mut off = Off::default();
+        for _ in 0..80 {
+            assert_eq!(off.woke(&g, s(H), Wake::Alarm, bat(50, true)), Next::Sleep, "charging");
+        }
+        assert_eq!(off.woke(&g, s(H), Wake::Alarm, usb(100, true)), Next::Sleep, "full, still on USB");
+        assert_eq!(off.woke(&g, s(H), Wake::Alarm, usb(3, false)), Next::Sleep, "on USB, the charger off");
+        // Past the 72 hours with the cable in: hourly checks, not one a minute.
+        assert_eq!(off.alarm(&g, true, true), Some(s(H)));
+        // The cable out: the limit applies at the next check.
+        assert_eq!(off.woke(&g, s(H), Wake::Alarm, bat(90, false)), Next::PowerOff(Why::Long(s(83 * H))));
+        // No battery readout past the end: only the end's alarm (at once), as before.
+        assert_eq!(Off { slept: s(72 * H) }.alarm(&g, true, false), Some(MIN_ALARM));
+        let no_low = Guard { low_battery: 0, ..g };
+        assert_eq!(Off { slept: s(73 * H) }.alarm(&no_low, true, true), Some(s(H)), "still checked past the end");
     }
 
     #[test]

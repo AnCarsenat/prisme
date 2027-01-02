@@ -49,7 +49,7 @@ fn host() -> Host {
     Host::new(System {
         theme: LIGHT,
         clock: Some(Clock { year: 2026, month: 12, day: 30, hour: 9, minute: 41 }),
-        battery: Some(Battery { percent: 80, charging: false }),
+        battery: Some(Battery { percent: 80, charging: false, plugged: false, full: false }),
         ..System::default()
     })
 }

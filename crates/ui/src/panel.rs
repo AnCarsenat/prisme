@@ -135,7 +135,7 @@ impl Panel {
             None => ("-".into(), "-".into()),
         };
         let battery = match sys.battery {
-            Some(b) => alloc::format!("{}%, {}", b.percent, if b.charging { "charging" } else { "on battery" }),
+            Some(b) => alloc::format!("{}%, {}", b.percent, b.state()),
             None => "-".into(),
         };
         for (k, (label, value)) in [("Date", date), ("Time", clock), ("Battery", battery)].iter().enumerate() {

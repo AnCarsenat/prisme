@@ -1,0 +1,754 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pr1sme <noreply@invalid>
+Date: Fri, 1 Jan 2027 23:30:11 +0100
+Subject: [PATCH] power: supply: add pr1sme-pf1550-charger, the PF1550
+ charger's status and current
+
+Pr1sme on the HP Prime G2: U-Boot turns the NXP PF1550's charger on at
+every start (500 mA in, 500 mA charge current). This driver shows the
+charger as two power supplies, pf1550-usb (online, usb_type from the USB
+PHY's BC1.2 detection, input_current_limit) and pf1550-battery (status,
+charge_type, health, present, constant_charge_current,
+constant_charge_voltage), and sets the charge current for the source:
+1500 mA in on a wall charger (DCP, CDP, ACA), 500 mA on a computer's
+port, asleep or unplugged; input voltage regulation at 4.4 V; 1000 mA
+charge current once the battery's thermistor has been seen between 15
+and 45 C, with JEITA control and the 10 h fast-charge timer on, 500 mA
+otherwise. "Charge to 90%": constant_charge_voltage, the only writable
+property, takes 4100000 or 4200000 (BATT_REG CHGCV 0x26 or 0x2b), and
+only if it read one of these at probe: never above HP's 4.20 V. Every
+write is one entry of a fixed table (six fields), read-modify-write,
+read back; never a voltage rail, an interrupt register or the OTP. No
+interrupt: the USB PHY's charger notifier and resume drive it.
+---
+ drivers/power/supply/Kconfig                 |  16 +
+ drivers/power/supply/Makefile                |   1 +
+ drivers/power/supply/pr1sme-pf1550-charger.c | 680 +++++++++++++++++++
+ 3 files changed, 697 insertions(+)
+ create mode 100644 drivers/power/supply/pr1sme-pf1550-charger.c
+
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index dca4be2..1a500ef 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -518,6 +518,22 @@ config CHARGER_MAX8903
+ 	  pins based on the status of charger connections with interrupt
+ 	  handlers.
+ 
++config CHARGER_PR1SME_PF1550
++	tristate "NXP PF1550 charger: status and charge current (Pr1sme, HP Prime G2)"
++	depends on I2C && OF && USB_PHY
++	help
++	  Say Y for the HP Prime G2 running Pr1sme: the NXP PF1550 PMIC's
++	  battery charger as two power supplies, pf1550-usb and
++	  pf1550-battery (USB present and type, charging, full), and the
++	  charge current: 500 mA from a computer's port, up to 1 A charge
++	  current from a wall charger (USB BC1.2 detection by the USB PHY)
++	  once the battery's thermistor is seen, with JEITA temperature
++	  control and the fast-charge safety timer, and "Charge to 90%"
++	  (the charge voltage 4.10 V instead of 4.20 V, never higher). It
++	  writes only six charger fields, from a fixed table; never a
++	  voltage rail or the OTP. The boot loader turns the charger on.
++	  Not the mainline PF1550 drivers (MFD_PF1550, CHARGER_PF1550).
++
+ config CHARGER_TWL4030
+ 	tristate "OMAP TWL4030 BCI charger driver"
+ 	depends on IIO && TWL4030_CORE
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index 99a820d..f51424e 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -71,6 +71,7 @@ obj-$(CONFIG_AB8500_BM)		+= ab8500_bmdata.o ab8500_charger.o ab8500_fg.o ab8500_
+ obj-$(CONFIG_CHARGER_CPCAP)	+= cpcap-charger.o
+ obj-$(CONFIG_CHARGER_ISP1704)	+= isp1704_charger.o
+ obj-$(CONFIG_CHARGER_MAX8903)	+= max8903_charger.o
++obj-$(CONFIG_CHARGER_PR1SME_PF1550)	+= pr1sme-pf1550-charger.o
+ obj-$(CONFIG_CHARGER_TWL4030)	+= twl4030_charger.o
+ obj-$(CONFIG_CHARGER_TWL6030)	+= twl6030_charger.o
+ obj-$(CONFIG_CHARGER_LP8727)	+= lp8727_charger.o
+diff --git a/drivers/power/supply/pr1sme-pf1550-charger.c b/drivers/power/supply/pr1sme-pf1550-charger.c
+new file mode 100644
+index 0000000..d500f3a
+--- /dev/null
++++ b/drivers/power/supply/pr1sme-pf1550-charger.c
+@@ -0,0 +1,680 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * NXP PF1550 charger: status and charge current, for Pr1sme on the HP Prime G2.
++ *
++ * Pr1sme's boot loader (U-Boot board code) turns the PF1550's charger on at
++ * every start (CHG_OPER bits 1..0 = 2) with a 500 mA input limit and a
++ * 500 mA charge current. This driver shows the charger as two power
++ * supplies and sets the charge current for the source plugged in:
++ *
++ *  - pf1550-usb (USB): online (VBUS_SNS bit 5), usb_type (the USB PHY's
++ *    BC1.2 detection: SDP a computer's port, CDP a charging port, DCP a
++ *    wall charger), input_current_limit;
++ *  - pf1550-battery (Battery): status (Charging, Full, Not charging,
++ *    Discharging), charge_type, health, present, constant_charge_current.
++ *
++ * The charge current (the owner's approval of 2027-01-01, "fast charging"):
++ *
++ *  - input limit (VBUS_INLIM_CNFG bits 7..3): 1500 mA on a CDP, DCP or ACA
++ *    port, 500 mA otherwise (a computer's USB 2.0 port, no cable, suspend);
++ *  - input voltage regulation (VBUS_LIN_DPM bits 2..0): 4.4 V, so a weak
++ *    charger is not pulled down (the charger takes less current instead);
++ *  - charge current (CHG_CURR_CNFG bits 4..0): 1000 mA, the PF1550's
++ *    highest (0.5 C for the G2's 2000 mAh cell), only once the battery's
++ *    thermistor has been seen between 15 and 45 C with USB in (CHG_SNS
++ *    THM_SNS = 0: a missing thermistor reads cold, a short hot), and then
++ *    with JEITA temperature control on (THM_REG_CNFG bits 1..0 = 2:
++ *    charging stopped under 0 C and over 60 C, reduced under 15 C and over
++ *    45 C) and the fast-charge safety timer at 10 h (CHG_TMR bits 2..0 =
++ *    5); otherwise 500 mA;
++ *  - the charge voltage (BATT_REG bits 5..0, CHGCV), only down: 4.20 V
++ *    (0x2b, HP's value), or 4.10 V (0x26) while "Charge to 90%" is on
++ *    (constant_charge_voltage, the only writable property: 4100000 or
++ *    4200000), and only if it read one of these two at probe;
++ *  - nothing at all unless the charger is on and its charge voltage reads
++ *    at most 4.20 V (BATT_REG CHGCV <= 0x2b), the boot loader's own checks.
++ *
++ * The end-of-charge current stays at the chip's 50 mA (CHG_EOC_CNFG IEOC 4):
++ * the data sheet's highest (table 156: 5, 10, 20, 30, 50 mA; 5-7 reserved).
++ *
++ * Every write is one entry of pr1sme_pf1550_writes[] (register, field,
++ * value), read-modify-write, read back; nothing else of the PMIC is written:
++ * never the charge voltage, a voltage rail, an interrupt register or the
++ * OTP. No interrupt: the USB PHY's charger notifier and resume drive it.
++ * The I2C device's "registers" attribute prints the charger's registers.
++ *
++ * Registers and fields: NXP PF1550 data sheet Rev. 3.0, tables 154-166;
++ * mainline Linux include/linux/mfd/pf1550.h, pf1550-charger.c (GPL-2.0).
++ */
++
++#include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/minmax.h>
++#include <linux/module.h>
++#include <linux/mod_devicetable.h>
++#include <linux/mutex.h>
++#include <linux/notifier.h>
++#include <linux/pm.h>
++#include <linux/power_supply.h>
++#include <linux/sysfs.h>
++#include <linux/usb/phy.h>
++#include <linux/workqueue.h>
++
++#define PF1550_DEVICE_ID	0x00
++#define PF1550_VBUS_SNS		0x86
++#define PF1550_CHG_SNS		0x87
++#define PF1550_BATT_SNS		0x88
++#define PF1550_CHG_OPER		0x89
++#define PF1550_CHG_TMR		0x8a
++#define PF1550_CHG_EOC_CNFG	0x8d
++#define PF1550_CHG_CURR_CNFG	0x8e
++#define PF1550_BATT_REG		0x8f
++#define PF1550_THM_REG_CNFG	0x92
++#define PF1550_VBUS_INLIM_CNFG	0x94
++#define PF1550_VBUS_LIN_DPM	0x95
++#define PF1550_THM_ADJ_SETTING	0x9a
++
++#define PF1550_ID		0x7c
++#define VBUS_VALID		BIT(5)
++#define CHG_SNS_MASK		0x0f
++#define THM_SNS			BIT(6)
++#define BAT_SNS_MASK		0x07
++#define CHG_OPER_MASK		0x03
++#define CHG_OPER_BAT_ON		0x02
++#define CHGCV_MASK		0x3f
++#define CHGCV_MAX		0x2b
++
++/* The fields written and their values (data sheet tables 155, 157, 160-162). */
++#define VBUS_ILIM_MASK		0xf8
++#define VBUS_ILIM_500MA		0x70
++#define VBUS_ILIM_1500MA	0xa0
++#define VBUS_DPM_MASK		0x07
++#define VBUS_DPM_4V4		0x05
++#define CHG_CC_MASK		0x1f
++#define CHG_CC_500MA		0x08
++#define CHG_CC_1000MA		0x12
++#define THM_CNFG_MASK		0x03
++#define THM_CNFG_JEITA1		0x02
++#define FCHGTIME_MASK		0x07
++#define FCHGTIME_10H		0x05
++#define CHGCV_4V10		0x26
++#define CHGCV_4V20		0x2b
++
++/* CHG_SNS states (pf1550.h). */
++#define PF1550_CHG_PRECHARGE		0
++#define PF1550_CHG_CONSTANT_CURRENT	1
++#define PF1550_CHG_CONSTANT_VOL		2
++#define PF1550_CHG_EOC			3
++#define PF1550_CHG_DONE			4
++#define PF1550_CHG_TIMER_FAULT		6
++#define PF1550_CHG_SUSPEND		7
++#define PF1550_CHG_OFF_INV		8
++#define PF1550_CHG_BAT_OVER		9
++#define PF1550_CHG_OFF_TEMP		10
++#define PF1550_CHG_LINEAR_ONLY		12
++
++/* BATT_SNS states (pf1550.h). */
++#define PF1550_BAT_NO_VBUS		0
++#define PF1550_BAT_LOW_THAN_PRECHARG	1
++#define PF1550_BAT_CHARG_FAIL		2
++#define PF1550_BAT_HIGH_THAN_PRECHARG	4
++#define PF1550_BAT_OVER_VOL		5
++#define PF1550_BAT_NO_DETECT		6
++
++/* The registers "registers" prints, all read only, none that clears on read. */
++static const u8 pr1sme_pf1550_shown[] = {
++	PF1550_VBUS_SNS, PF1550_CHG_SNS, PF1550_BATT_SNS, PF1550_CHG_OPER,
++	PF1550_CHG_TMR, PF1550_CHG_EOC_CNFG, PF1550_CHG_CURR_CNFG,
++	PF1550_BATT_REG, PF1550_THM_REG_CNFG, PF1550_VBUS_INLIM_CNFG,
++	PF1550_VBUS_LIN_DPM, PF1550_THM_ADJ_SETTING,
++};
++
++/* Every write this driver can make. */
++enum pr1sme_pf1550_w {
++	W_ILIM_500,
++	W_ILIM_1500,
++	W_DPM_4V4,
++	W_CC_500,
++	W_CC_1000,
++	W_JEITA,
++	W_TIMER_10H,
++	W_CV_4V10,
++	W_CV_4V20,
++};
++
++struct pr1sme_pf1550_write {
++	u8 reg;
++	u8 mask;
++	u8 val;
++};
++
++static const struct pr1sme_pf1550_write pr1sme_pf1550_writes[] = {
++	[W_ILIM_500] = { PF1550_VBUS_INLIM_CNFG, VBUS_ILIM_MASK, VBUS_ILIM_500MA },
++	[W_ILIM_1500] = { PF1550_VBUS_INLIM_CNFG, VBUS_ILIM_MASK, VBUS_ILIM_1500MA },
++	[W_DPM_4V4] = { PF1550_VBUS_LIN_DPM, VBUS_DPM_MASK, VBUS_DPM_4V4 },
++	[W_CC_500] = { PF1550_CHG_CURR_CNFG, CHG_CC_MASK, CHG_CC_500MA },
++	[W_CC_1000] = { PF1550_CHG_CURR_CNFG, CHG_CC_MASK, CHG_CC_1000MA },
++	[W_JEITA] = { PF1550_THM_REG_CNFG, THM_CNFG_MASK, THM_CNFG_JEITA1 },
++	[W_TIMER_10H] = { PF1550_CHG_TMR, FCHGTIME_MASK, FCHGTIME_10H },
++	[W_CV_4V10] = { PF1550_BATT_REG, CHGCV_MASK, CHGCV_4V10 },
++	[W_CV_4V20] = { PF1550_BATT_REG, CHGCV_MASK, CHGCV_4V20 },
++};
++
++/* VBUS_LIN_ILIM codes in mA (data sheet table 161). */
++static const u16 pr1sme_pf1550_ilim_ma[] = {
++	10, 15, 20, 25, 30, 35, 40, 45, 50, 100, 150, 200, 300, 400, 500, 600,
++	700, 800, 900, 1000, 1500,
++};
++
++struct pr1sme_pf1550 {
++	struct i2c_client *client;
++	struct power_supply *usb;
++	struct power_supply *battery;
++	struct usb_phy *phy;
++	struct notifier_block nb;
++	struct work_struct work;
++	struct mutex lock;	/* the charge current decision */
++	bool suspended;
++	bool cv_ours;		/* CHGCV read 4.20 or 4.10 V at probe: ours to set */
++	bool cv90;		/* "Charge to 90%": 4.10 V */
++	int fast;		/* -1 not decided yet, 0 500 mA, 1 1000 mA */
++	int wall;		/* -1 not decided yet */
++};
++
++static int pr1sme_pf1550_read(struct pr1sme_pf1550 *p, u8 reg)
++{
++	return i2c_smbus_read_byte_data(p->client, reg);
++}
++
++/*
++ * One entry of pr1sme_pf1550_writes[]: read-modify-write, only if the field
++ * reads otherwise, read back. The only bus write of this driver.
++ */
++static int pr1sme_pf1550_write(struct pr1sme_pf1550 *p, enum pr1sme_pf1550_w w)
++{
++	const struct pr1sme_pf1550_write *e = &pr1sme_pf1550_writes[w];
++	int v = pr1sme_pf1550_read(p, e->reg);
++	int ret;
++
++	if (v < 0)
++		return v;
++	if ((v & e->mask) == e->val)
++		return 0;
++	ret = i2c_smbus_write_byte_data(p->client, e->reg, (v & ~e->mask) | e->val);
++	if (ret)
++		return ret;
++	v = pr1sme_pf1550_read(p, e->reg);
++	if (v < 0)
++		return v;
++	return (v & e->mask) == e->val ? 0 : -EIO;
++}
++
++static bool pr1sme_pf1550_wall(struct pr1sme_pf1550 *p)
++{
++	if (p->phy->chg_state != USB_CHARGER_PRESENT)
++		return false;
++	return p->phy->chg_type == DCP_TYPE || p->phy->chg_type == CDP_TYPE ||
++	       p->phy->chg_type == ACA_TYPE;
++}
++
++/* The charge current for what is plugged in (see the file's comment). */
++static void pr1sme_pf1550_apply(struct pr1sme_pf1550 *p)
++{
++	int vbus, chg, oper, breg, thm, fast, wall, err = 0;
++
++	mutex_lock(&p->lock);
++	vbus = pr1sme_pf1550_read(p, PF1550_VBUS_SNS);
++	oper = pr1sme_pf1550_read(p, PF1550_CHG_OPER);
++	breg = pr1sme_pf1550_read(p, PF1550_BATT_REG);
++	if (p->cv_ours && oper >= 0 && breg >= 0 && (oper & CHG_OPER_MASK) == CHG_OPER_BAT_ON &&
++	    (breg & CHGCV_MASK) <= CHGCV_MAX) {
++		err = pr1sme_pf1550_write(p, p->cv90 ? W_CV_4V10 : W_CV_4V20);
++		if (err)
++			dev_err(&p->client->dev, "charge voltage not set: %d\n", err);
++		breg = pr1sme_pf1550_read(p, PF1550_BATT_REG);
++	}
++	if (p->suspended || vbus < 0 || !(vbus & VBUS_VALID) || oper < 0 || breg < 0 ||
++	    (oper & CHG_OPER_MASK) != CHG_OPER_BAT_ON || (breg & CHGCV_MASK) > CHGCV_MAX) {
++		/* No USB, the charger off, or asleep: back to 500 mA in. */
++		err = pr1sme_pf1550_write(p, W_ILIM_500);
++		if (err)
++			dev_err(&p->client->dev, "input limit 500 mA not set: %d\n", err);
++		p->wall = -1;
++		p->fast = -1;
++		goto out;
++	}
++	err = pr1sme_pf1550_write(p, W_DPM_4V4);
++	chg = pr1sme_pf1550_read(p, PF1550_CHG_SNS);
++	thm = pr1sme_pf1550_read(p, PF1550_THM_REG_CNFG);
++	fast = thm >= 0 && ((thm & THM_CNFG_MASK) == THM_CNFG_JEITA1 ||
++			    (chg >= 0 && !(chg & THM_SNS)));
++	if (fast) {
++		err = err ?: pr1sme_pf1550_write(p, W_JEITA);
++		err = err ?: pr1sme_pf1550_write(p, W_TIMER_10H);
++		err = err ?: pr1sme_pf1550_write(p, W_CC_1000);
++	} else {
++		err = err ?: pr1sme_pf1550_write(p, W_CC_500);
++	}
++	wall = pr1sme_pf1550_wall(p);
++	err = err ?: pr1sme_pf1550_write(p, wall ? W_ILIM_1500 : W_ILIM_500);
++	if (err) {
++		dev_err(&p->client->dev, "charge current not set: %d: 500 mA in\n", err);
++		pr1sme_pf1550_write(p, W_ILIM_500);
++	} else if (fast != p->fast || wall != p->wall) {
++		dev_info(&p->client->dev, "%s: input %d mA, charge %d mA%s\n",
++			 wall ? "wall charger" : "computer port",
++			 wall ? 1500 : 500, fast ? 1000 : 500,
++			 fast ? " (thermistor seen: JEITA, 10 h timer)" :
++				" (thermistor not seen between 15 and 45 C)");
++	}
++	p->fast = err ? -1 : fast;
++	p->wall = err ? -1 : wall;
++out:
++	mutex_unlock(&p->lock);
++	power_supply_changed(p->usb);
++}
++
++static void pr1sme_pf1550_work(struct work_struct *work)
++{
++	pr1sme_pf1550_apply(container_of(work, struct pr1sme_pf1550, work));
++}
++
++/* The USB PHY's charger notifier (atomic): the I2C work later. */
++static int pr1sme_pf1550_usb_event(struct notifier_block *nb, unsigned long event, void *data)
++{
++	struct pr1sme_pf1550 *p = container_of(nb, struct pr1sme_pf1550, nb);
++
++	schedule_work(&p->work);
++	return NOTIFY_OK;
++}
++
++static int pr1sme_pf1550_status(struct pr1sme_pf1550 *p, int *val)
++{
++	int vbus = pr1sme_pf1550_read(p, PF1550_VBUS_SNS);
++	int chg = pr1sme_pf1550_read(p, PF1550_CHG_SNS);
++	int oper = pr1sme_pf1550_read(p, PF1550_CHG_OPER);
++
++	if (vbus < 0)
++		return vbus;
++	if (chg < 0)
++		return chg;
++	if (oper < 0)
++		return oper;
++	if (!(vbus & VBUS_VALID)) {
++		*val = POWER_SUPPLY_STATUS_DISCHARGING;
++		return 0;
++	}
++	if ((oper & CHG_OPER_MASK) != CHG_OPER_BAT_ON) {
++		*val = POWER_SUPPLY_STATUS_NOT_CHARGING;
++		return 0;
++	}
++	switch (chg & CHG_SNS_MASK) {
++	case PF1550_CHG_PRECHARGE:
++	case PF1550_CHG_CONSTANT_CURRENT:
++	case PF1550_CHG_CONSTANT_VOL:
++	case PF1550_CHG_EOC:
++		*val = POWER_SUPPLY_STATUS_CHARGING;
++		break;
++	case PF1550_CHG_DONE:
++		*val = POWER_SUPPLY_STATUS_FULL;
++		break;
++	case PF1550_CHG_TIMER_FAULT:
++	case PF1550_CHG_SUSPEND:
++	case PF1550_CHG_OFF_INV:
++	case PF1550_CHG_BAT_OVER:
++	case PF1550_CHG_OFF_TEMP:
++	case PF1550_CHG_LINEAR_ONLY:
++		*val = POWER_SUPPLY_STATUS_NOT_CHARGING;
++		break;
++	default:
++		*val = POWER_SUPPLY_STATUS_UNKNOWN;
++	}
++	return 0;
++}
++
++static int pr1sme_pf1550_charge_type(struct pr1sme_pf1550 *p, int *val)
++{
++	int chg = pr1sme_pf1550_read(p, PF1550_CHG_SNS);
++
++	if (chg < 0)
++		return chg;
++	switch (chg & CHG_SNS_MASK) {
++	case PF1550_CHG_PRECHARGE:
++		*val = POWER_SUPPLY_CHARGE_TYPE_TRICKLE;
++		break;
++	case PF1550_CHG_CONSTANT_CURRENT:
++	case PF1550_CHG_CONSTANT_VOL:
++	case PF1550_CHG_EOC:
++		*val = POWER_SUPPLY_CHARGE_TYPE_FAST;
++		break;
++	default:
++		*val = POWER_SUPPLY_CHARGE_TYPE_NONE;
++	}
++	return 0;
++}
++
++static int pr1sme_pf1550_health(struct pr1sme_pf1550 *p, int *val)
++{
++	int batt = pr1sme_pf1550_read(p, PF1550_BATT_SNS);
++	int chg = pr1sme_pf1550_read(p, PF1550_CHG_SNS);
++
++	if (batt < 0)
++		return batt;
++	if (chg < 0)
++		return chg;
++	switch (chg & CHG_SNS_MASK) {
++	case PF1550_CHG_TIMER_FAULT:
++		*val = POWER_SUPPLY_HEALTH_SAFETY_TIMER_EXPIRE;
++		return 0;
++	case PF1550_CHG_SUSPEND:
++	case PF1550_CHG_OFF_TEMP:
++		*val = POWER_SUPPLY_HEALTH_OVERHEAT;
++		return 0;
++	}
++	switch (batt & BAT_SNS_MASK) {
++	case PF1550_BAT_NO_DETECT:
++		*val = POWER_SUPPLY_HEALTH_NO_BATTERY;
++		break;
++	case PF1550_BAT_CHARG_FAIL:
++		*val = POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
++		break;
++	case PF1550_BAT_OVER_VOL:
++		*val = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
++		break;
++	case PF1550_BAT_NO_VBUS:
++	case PF1550_BAT_LOW_THAN_PRECHARG:
++	case PF1550_BAT_HIGH_THAN_PRECHARG:
++		*val = POWER_SUPPLY_HEALTH_GOOD;
++		break;
++	default:
++		*val = POWER_SUPPLY_HEALTH_UNKNOWN;
++	}
++	return 0;
++}
++
++static int pr1sme_pf1550_usb_type(struct pr1sme_pf1550 *p)
++{
++	if (p->phy->chg_state != USB_CHARGER_PRESENT)
++		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
++	switch (p->phy->chg_type) {
++	case SDP_TYPE:
++		return POWER_SUPPLY_USB_TYPE_SDP;
++	case DCP_TYPE:
++		return POWER_SUPPLY_USB_TYPE_DCP;
++	case CDP_TYPE:
++		return POWER_SUPPLY_USB_TYPE_CDP;
++	case ACA_TYPE:
++		return POWER_SUPPLY_USB_TYPE_ACA;
++	default:
++		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
++	}
++}
++
++static int pr1sme_pf1550_get_property(struct power_supply *psy,
++				      enum power_supply_property psp,
++				      union power_supply_propval *val)
++{
++	struct pr1sme_pf1550 *p = power_supply_get_drvdata(psy);
++	int v;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_ONLINE:
++		v = pr1sme_pf1550_read(p, PF1550_VBUS_SNS);
++		if (v < 0)
++			return v;
++		val->intval = !!(v & VBUS_VALID);
++		return 0;
++	case POWER_SUPPLY_PROP_USB_TYPE:
++		val->intval = pr1sme_pf1550_usb_type(p);
++		return 0;
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		v = pr1sme_pf1550_read(p, PF1550_VBUS_INLIM_CNFG);
++		if (v < 0)
++			return v;
++		v = (v & VBUS_ILIM_MASK) >> 3;
++		if (v >= ARRAY_SIZE(pr1sme_pf1550_ilim_ma))
++			return -ENODATA;
++		val->intval = pr1sme_pf1550_ilim_ma[v] * 1000;
++		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
++		v = pr1sme_pf1550_read(p, PF1550_BATT_REG);
++		if (v < 0)
++			return v;
++		v &= CHGCV_MASK;
++		val->intval = 3500000 + 20000 * (clamp(v, 8, 55) - 8);
++		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
++		val->intval = 4200000;
++		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
++		v = pr1sme_pf1550_read(p, PF1550_CHG_CURR_CNFG);
++		if (v < 0)
++			return v;
++		val->intval = (100 + 50 * (v & CHG_CC_MASK)) * 1000;
++		return 0;
++	case POWER_SUPPLY_PROP_STATUS:
++		return pr1sme_pf1550_status(p, &val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_TYPE:
++		return pr1sme_pf1550_charge_type(p, &val->intval);
++	case POWER_SUPPLY_PROP_HEALTH:
++		return pr1sme_pf1550_health(p, &val->intval);
++	case POWER_SUPPLY_PROP_PRESENT:
++		v = pr1sme_pf1550_read(p, PF1550_BATT_SNS);
++		if (v < 0)
++			return v;
++		val->intval = (v & BAT_SNS_MASK) != PF1550_BAT_NO_DETECT;
++		return 0;
++	case POWER_SUPPLY_PROP_MODEL_NAME:
++		val->strval = "PF1550";
++		return 0;
++	case POWER_SUPPLY_PROP_MANUFACTURER:
++		val->strval = "NXP";
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++/* "Charge to 90%": the only writable property, two values. */
++static int pr1sme_pf1550_set_property(struct power_supply *psy,
++				      enum power_supply_property psp,
++				      const union power_supply_propval *val)
++{
++	struct pr1sme_pf1550 *p = power_supply_get_drvdata(psy);
++
++	if (psp != POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE)
++		return -EINVAL;
++	if (val->intval != 4100000 && val->intval != 4200000)
++		return -EINVAL;
++	if (!p->cv_ours)
++		return -EPERM;
++	mutex_lock(&p->lock);
++	p->cv90 = val->intval == 4100000;
++	mutex_unlock(&p->lock);
++	pr1sme_pf1550_apply(p);
++	return 0;
++}
++
++static int pr1sme_pf1550_writeable(struct power_supply *psy, enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE;
++}
++
++static const enum power_supply_property pr1sme_pf1550_usb_props[] = {
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_USB_TYPE,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++	POWER_SUPPLY_PROP_MODEL_NAME,
++	POWER_SUPPLY_PROP_MANUFACTURER,
++};
++
++static const enum power_supply_property pr1sme_pf1550_battery_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_CHARGE_TYPE,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
++	POWER_SUPPLY_PROP_MODEL_NAME,
++	POWER_SUPPLY_PROP_MANUFACTURER,
++};
++
++static const struct power_supply_desc pr1sme_pf1550_usb_desc = {
++	.name = "pf1550-usb",
++	.type = POWER_SUPPLY_TYPE_USB,
++	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) | BIT(POWER_SUPPLY_USB_TYPE_SDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_DCP) | BIT(POWER_SUPPLY_USB_TYPE_CDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_ACA),
++	.properties = pr1sme_pf1550_usb_props,
++	.num_properties = ARRAY_SIZE(pr1sme_pf1550_usb_props),
++	.get_property = pr1sme_pf1550_get_property,
++};
++
++static const struct power_supply_desc pr1sme_pf1550_battery_desc = {
++	.name = "pf1550-battery",
++	.type = POWER_SUPPLY_TYPE_BATTERY,
++	.properties = pr1sme_pf1550_battery_props,
++	.num_properties = ARRAY_SIZE(pr1sme_pf1550_battery_props),
++	.get_property = pr1sme_pf1550_get_property,
++	.set_property = pr1sme_pf1550_set_property,
++	.property_is_writeable = pr1sme_pf1550_writeable,
++};
++
++static ssize_t registers_show(struct device *dev, struct device_attribute *attr,
++			      char *buf)
++{
++	struct pr1sme_pf1550 *p = dev_get_drvdata(dev);
++	int i, v, n = 0, last = ARRAY_SIZE(pr1sme_pf1550_shown) - 1;
++
++	for (i = 0; i <= last; i++) {
++		v = pr1sme_pf1550_read(p, pr1sme_pf1550_shown[i]);
++		if (v < 0)
++			n += sysfs_emit_at(buf, n, "%02x=?%s", pr1sme_pf1550_shown[i],
++					   i < last ? " " : "\n");
++		else
++			n += sysfs_emit_at(buf, n, "%02x=%02x%s", pr1sme_pf1550_shown[i], v,
++					   i < last ? " " : "\n");
++	}
++	return n;
++}
++static DEVICE_ATTR_RO(registers);
++
++static struct attribute *pr1sme_pf1550_attrs[] = {
++	&dev_attr_registers.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(pr1sme_pf1550);
++
++static void pr1sme_pf1550_unregister(void *data)
++{
++	struct pr1sme_pf1550 *p = data;
++
++	usb_unregister_notifier(p->phy, &p->nb);
++	cancel_work_sync(&p->work);
++}
++
++static int pr1sme_pf1550_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct power_supply_config cfg = {};
++	struct pr1sme_pf1550 *p;
++	int id, cv, ret;
++
++	p = devm_kzalloc(dev, sizeof(*p), GFP_KERNEL);
++	if (!p)
++		return -ENOMEM;
++	p->client = client;
++	p->fast = -1;
++	p->wall = -1;
++	mutex_init(&p->lock);
++	INIT_WORK(&p->work, pr1sme_pf1550_work);
++	i2c_set_clientdata(client, p);
++
++	id = pr1sme_pf1550_read(p, PF1550_DEVICE_ID);
++	if (id < 0)
++		return dev_err_probe(dev, id, "PF1550 not answering\n");
++	if (id != PF1550_ID)
++		return dev_err_probe(dev, -ENODEV, "device ID 0x%02x, not the PF1550's 0x%02x\n",
++				     id, PF1550_ID);
++
++	/* Only the two values this driver writes may be changed back and forth. */
++	cv = pr1sme_pf1550_read(p, PF1550_BATT_REG);
++	if (cv >= 0)
++		cv &= CHGCV_MASK;
++	p->cv_ours = cv == CHGCV_4V20 || cv == CHGCV_4V10;
++
++	p->phy = devm_usb_get_phy_by_phandle(dev, "usb-phy", 0);
++	if (IS_ERR(p->phy))
++		return dev_err_probe(dev, PTR_ERR(p->phy), "usb-phy\n");
++
++	cfg.drv_data = p;
++	p->usb = devm_power_supply_register(dev, &pr1sme_pf1550_usb_desc, &cfg);
++	if (IS_ERR(p->usb))
++		return dev_err_probe(dev, PTR_ERR(p->usb), "pf1550-usb\n");
++	p->battery = devm_power_supply_register(dev, &pr1sme_pf1550_battery_desc, &cfg);
++	if (IS_ERR(p->battery))
++		return dev_err_probe(dev, PTR_ERR(p->battery), "pf1550-battery\n");
++
++	p->nb.notifier_call = pr1sme_pf1550_usb_event;
++	ret = usb_register_notifier(p->phy, &p->nb);
++	if (ret)
++		return dev_err_probe(dev, ret, "USB charger notifier\n");
++	ret = devm_add_action_or_reset(dev, pr1sme_pf1550_unregister, p);
++	if (ret)
++		return ret;
++
++	dev_info(dev, "PF1550 charger: CHG_OPER 0x%02x, VBUS_SNS 0x%02x, CHG_SNS 0x%02x\n",
++		 pr1sme_pf1550_read(p, PF1550_CHG_OPER) & 0xff,
++		 pr1sme_pf1550_read(p, PF1550_VBUS_SNS) & 0xff,
++		 pr1sme_pf1550_read(p, PF1550_CHG_SNS) & 0xff);
++	pr1sme_pf1550_apply(p);
++	return 0;
++}
++
++/* Asleep nothing notices a cable change: a computer's 500 mA until the wake. */
++static int pr1sme_pf1550_suspend(struct device *dev)
++{
++	struct pr1sme_pf1550 *p = dev_get_drvdata(dev);
++
++	cancel_work_sync(&p->work);
++	mutex_lock(&p->lock);
++	p->suspended = true;
++	mutex_unlock(&p->lock);
++	pr1sme_pf1550_apply(p);
++	return 0;
++}
++
++static int pr1sme_pf1550_resume(struct device *dev)
++{
++	struct pr1sme_pf1550 *p = dev_get_drvdata(dev);
++
++	mutex_lock(&p->lock);
++	p->suspended = false;
++	mutex_unlock(&p->lock);
++	schedule_work(&p->work);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(pr1sme_pf1550_pm, pr1sme_pf1550_suspend, pr1sme_pf1550_resume);
++
++static const struct of_device_id pr1sme_pf1550_of_match[] = {
++	{ .compatible = "pr1sme,pf1550-charger" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, pr1sme_pf1550_of_match);
++
++static struct i2c_driver pr1sme_pf1550_driver = {
++	.driver = {
++		.name = "pr1sme-pf1550-charger",
++		.of_match_table = pr1sme_pf1550_of_match,
++		.dev_groups = pr1sme_pf1550_groups,
++		.pm = pm_sleep_ptr(&pr1sme_pf1550_pm),
++	},
++	.probe = pr1sme_pf1550_probe,
++};
++module_i2c_driver(pr1sme_pf1550_driver);
++
++MODULE_DESCRIPTION("NXP PF1550 charger: status and charge current (Pr1sme, HP Prime G2)");
++MODULE_LICENSE("GPL");

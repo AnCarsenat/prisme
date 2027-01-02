@@ -545,7 +545,13 @@ impl Shell {
             "hostname" => text(self.hostname()),
             "battery" => {
                 let b = sys.battery.ok_or("battery: no battery information")?;
-                text(format!("Battery 0: {}, {}%", if b.charging { "Charging" } else { "Discharging" }, b.percent))
+                let state = match (b.charging, b.full, b.plugged) {
+                    (true, _, _) => "Charging",
+                    (false, true, _) => "Full",
+                    (false, false, true) => "Not charging",
+                    (false, false, false) => "Discharging",
+                };
+                text(format!("Battery 0: {state}, {}%", b.percent))
             }
             "settings" => self.settings(&operands, sys).map(Out::Text),
             "python" | "python3" if Self::python_blocked(sys) => Err(format!("{cmd}: not available in exam mode")),

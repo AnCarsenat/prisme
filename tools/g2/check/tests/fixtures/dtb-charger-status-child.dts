@@ -1,0 +1,49 @@
+// Test fixture for tools/g2/check (prisme-g2-check): dtb-charger-status-child
+/dts-v1/;
+/ {
+	model = "fixture";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	reset-controller@20d8000 {
+		compatible = "fsl,imx6ul-src", "fsl,imx51-src";
+		reg = <0x020d8000 0x4000>;
+	};
+	watchdog@20bc000 {
+		compatible = "fsl,imx6ul-wdt", "fsl,imx21-wdt";
+		status = "okay";
+	};
+	soc {
+		
+		nand-controller@1806000 {
+			compatible = "fsl,imx6q-gpmi-nand";
+			status = "disabled";
+		};
+		efuse@21bc000 {
+			compatible = "fsl,imx6ull-ocotp", "syscon";
+			status = "disabled";
+		};
+		i2c@21a0000 {
+			compatible = "fsl,imx6ul-i2c", "fsl,imx21-i2c";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			charger@8 {
+				compatible = "pr1sme,pf1550-charger";
+				reg = <0x08>;
+				usb-phy = <&usbphy>;
+				onkey {
+					compatible = "nxp,pf1550-onkey";
+				};
+			};
+		};
+		usbphy: usbphy@20c9000 {
+			compatible = "fsl,imx6ul-usbphy", "fsl,imx23-usbphy";
+		};
+		keypad@20b8000 {
+			compatible = "fsl,imx6ul-kpp", "fsl,imx21-kpp";
+			pr1sme,scan-period-us = <4000>;
+			pr1sme,stable-scans = <2>;
+			pr1sme,held-scan-period-us = <10000>;
+			
+		};
+	};
+};

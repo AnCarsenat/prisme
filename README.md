@@ -97,8 +97,8 @@ may differ.
 |---|---|
 | **Works in the simulator and on emulated ARM** | every app above; the tests run on the host and under `qemu-arm` in CI |
 | **Confirmed on one G2** | RAM boot over USB (U-Boot, Linux, USB console, keypad, touch, battery voltage, MicroPython); the display; the NAND loader's default start and USB loading mode; the read-only NAND backup and the HP restore proof; Pr1sme alone in the NAND, started from RESET with no key (about 20 s); Off and quick wake |
-| **Implemented, being tested on hardware** | files kept on the NAND (UBI/UBIFS, a fix just landed); the boot menu (fixes in progress) |
-| **Not there yet** | battery charging (the PF1550 charger is not enabled); PrimeLink's one-command installer; signed releases |
+| **Implemented, being tested on hardware** | files kept on the NAND (UBI/UBIFS, a fix just landed); the boot menu (fixes in progress); battery charging (U-Boot turns the PF1550's charger on, Linux shows charging and full) |
+| **Not there yet** | PrimeLink's one-command installer; signed releases |
 
 **Installing Pr1sme in the NAND erases HP's firmware and HP OS's storage** (your HP files, apps
 and settings). HP OS comes back only through the restore from the backup you took first. Running
@@ -166,8 +166,12 @@ Pr1sme runs below any OS and can make a calculator unbootable. The rules it foll
   write follows a plan you read first, is read back and compared, and is refused when something is
   not as expected.
 - **Never written**: the chip's fuses (no secure-boot lock-in, ever). The power chip (PMIC) is
-  read-only with a **single exception**, approved by the owner: U-Boot sets the PF1550's LDO1,
-  the panel's supply, to 3.3 V (read-modify-write, read back, only after checking the chip's ID).
+  read-only with **two exceptions**, approved by the owner, both in U-Boot (read-modify-write,
+  read back, only after checking the chip's ID): the PF1550's LDO1, the panel's supply, to
+  3.3 V; and the charger: U-Boot turns it on (500 mA in and charge current), Linux sets the
+  charge current for the source (up to 1000 mA on a wall charger, with the battery's thermistor
+  watched) and, with "Charge to 90%", the charge voltage 4.10 V instead of HP's 4.20 V (never
+  higher), from a fixed table pinned by the check.
   Every kit is scanned by `tools/g2/check.sh`, which refuses any other fuse or PMIC write path,
   and any NAND write path a kit is not meant to have.
 - **The way out stays reachable**: the loader's USB loading mode (2 + RESET) and the restore tools
