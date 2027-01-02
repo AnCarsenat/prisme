@@ -230,6 +230,46 @@ In Textbook and Algebraic entry (RPN has a stack instead, unchanged):
 - A tap on the entry line leaves the history and places the cursor; Esc, or any other key,
   leaves it too. ↑↓←→ browse as before, scrolling to the chosen entry.
 
+## Calc and CAS: app commands
+
+Three commands send what is typed to another app and open it. Each works on a line of its own
+(`graph(x^2)` Enter, in Textbook or Algebraic entry, not RPN): `graph(x)+1` is no command.
+
+| Command | What it does | History line |
+|---|---|---|
+| `graph(f[, g...])` | Adds each equation to Graph's Symb view, switched on, and opens the **Plot** view | `→ Graph: x^2 added (F3)` |
+| `stats(list)` | 1Var: the list into **D1**, H1 on it, opens the Plot view (histogram) | `→ Stats: D1, 5 values` |
+| `stats(xlist, ylist)` | 2Var: the lists into **C1** and **C2**, S1 on them, opens the Plot view (scatter and fit) | `→ Stats: C1, C2, 5 points` |
+| `sheet(list or matrix)` | Puts the numbers in Sheet's first empty columns from row 1 (a list goes down one column), selects them, opens Sheet | `→ Sheet: C1:C5` |
+
+- **Equations** are written as in Graph's Symb view, so every kind works: `graph(x^2)` or
+  `graph(y=x^2)`, `graph(r=2cos(3t))` (polar), `graph((cos(t),sin(t)))` (parametric),
+  `graph(x^2+y^2=16)` (implicit), `graph(y<sin(x))` (shaded). Quotes are dropped:
+  `graph("x^2")`. An equation already there (spaces and `y=` aside) is switched on, not added
+  twice: `→ Graph: x^2 is F3 already`. It goes in the first empty line (the one at the end if
+  no other). Graph reads every equation first: if one does not read, none is added, Calc stays
+  and the history shows why (`graph: x^: ...`).
+- In the **CAS**, each equation is worked out by the CAS first, so `graph(diff(x^3))` plots
+  `3*x^2` and `f(x):=x^2` then `graph(f(x))` plots `x^2`. Relations (`=`, `<`, `>`, except a
+  leading `y=`) and parametric pairs go as typed.
+- **Lists**: `L0`..`L9` and `M0`..`M9` (the Matrices app's), or written out: `{1,2,3}`,
+  `[1,2,3]`, `[[1,2],[3,4]]`. Items may be calculations (`{2pi, A+1}` in Calc; in the CAS the
+  CAS works them out, so `stats(seq(k^2,k,1,10))` works). `stats` replaces D1 (or C1 and C2).
+- The names `graph`, `stats` and `sheet` are reserved for these commands in Calc and the CAS:
+  a program's function of that name is not called, and Giac's own graph-theory `graph` is out
+  of reach from the CAS line. Autocompletion offers them (`gr` shows `graph(f[, g...])` with
+  its help), and the Toolbox has them under **Math > Apps** (and in **Catlg**).
+- **Exam mode**: an app the exam blocks (Graph, if the exam blocks it) is not opened; the line
+  says `Graph is not available in exam mode`. Stats and Sheet are never blocked.
+- The app opened is the one kept in the background, with what it held: Graph keeps your other
+  equations and its window; Sheet keeps its cells (and saves the file at once).
+- For an app (SDK): the request is [`prisme_ui::request`]; an app returns
+  `AppAction::Request` and gives it in `take_request`, the target does it in `receive` and
+  the first app hears back in `answered`.
+
+A Python tool can answer with a graph too: `return prisme.graph("x^2")` (see
+[PYTHON.md](PYTHON.md#tools-custom-functions-in-calc-and-the-cas)).
+
 ## Shell (a real shell on the calculator)
 
 On the calculator (and in QEMU) the Shell app is a **real Linux shell**: BusyBox `ash`, as

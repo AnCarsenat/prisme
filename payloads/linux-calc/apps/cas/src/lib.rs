@@ -29,7 +29,12 @@
 //! Giac evaluates the arguments to numbers, Python runs the function, its value goes into the
 //! command in its place: so `area(x)` (symbolic) is an error. Giac commands, documented Home
 //! functions and functions defined in the CAS keep their names. The Toolbox lists the programs'
-//! functions under **Program**; exam mode refuses them when it blocks Python.
+//! functions under **Program**; exam mode refuses them when it blocks Python. A list or a
+//! matrix a function answers goes into the command as the CAS writes one; alone on the line a
+//! text is shown as it is and `prisme.graph(...)` goes to Graph.
+//!
+//! **App commands** ([`prisme_ui::request`]): `graph(f)` (each equation worked out by the CAS
+//! first), `stats(...)`, `sheet(...)` alone on the line open Graph, Stats or Sheet with it.
 
 #![no_std]
 
@@ -46,7 +51,7 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use prisme_cas::{Cas, Settings};
 use prisme_hal::{Event, Framebuffer, Key, TouchPhase};
-use prisme_python::programs::{blocked, cas_number, expand, Function, Programs};
+use prisme_python::programs::{blocked, cas_number, expand, Function, Programs, Value};
 use prisme_ui::complete::{Completed, Completion};
 use prisme_ui::drag::{Drag, Gesture};
 use prisme_ui::font::{BODY, LABEL, LH};
@@ -54,6 +59,7 @@ use prisme_ui::input::Alpha;
 use prisme_ui::input::{draw_line, tap_line, Input, TextInput};
 use prisme_ui::mathinput::MathInput;
 use prisme_ui::picker::{Picked, Picker};
+use prisme_ui::request::{self, Request};
 use prisme_ui::textbook::Lay;
 use prisme_ui::{fill_rect, text, text_width, Angle, App, AppAction, CasMode, Entry, System, CONTENT, WIDTH_I};
 
@@ -117,6 +123,31 @@ fn documented(name: &str) -> bool {
     prisme_ui::catalog::lookup(name).is_some()
 }
 
+/// The arguments of a call to a program's function, worked out by the CAS: they must come out
+/// as numbers.
+fn cas_args(engine: &mut dyn Cas, name: &str, args: &[&str], sys: &System) -> Result<Vec<f64>, String> {
+    let approx = Settings { degrees: sys.angle == Angle::Deg, approx: true };
+    let mut values = Vec::new();
+    for a in args {
+        let v = engine.eval(a, approx)?;
+        let v = v.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        values.push(v.ok_or_else(|| format!("{name}: arguments must be numbers ({a} is not)"))?);
+    }
+    Ok(values)
+}
+
+/// A program's answer as the CAS reads it: `12`, `[1,2]`, `[[1,2],[3,4]]`, `"text"`.
+fn cas_value(v: &Value) -> String {
+    let list = |l: &[f64]| format!("[{}]", l.iter().map(|x| cas_number(*x)).collect::<Vec<_>>().join(","));
+    match v {
+        Value::Number(x) => cas_number(*x),
+        Value::List(l) => list(l),
+        Value::Matrix(m) => format!("[{}]", m.iter().map(|r| list(r)).collect::<Vec<_>>().join(",")),
+        Value::Text(t) => format!("\"{}\"", t.replace('"', "'")),
+        Value::Graph(_) => String::new(),
+    }
+}
+
 /// `plot(f)`, `plot(f, x=a..b)`: (f, variable, a, b as typed).
 fn plot_command(input: &str) -> Option<(String, String, String, String)> {
     let s = input.trim();
@@ -172,6 +203,10 @@ pub struct CasApp {
     programs: Option<Programs>,
     /// Exam mode blocks Python, as of the last event: autocompletion offers no programs then.
     exam_blocked: bool,
+    /// An app command's request (`graph(x^2)`), until the host takes it.
+    request: Option<Request>,
+    /// The app the last history entry's request went to, until its answer comes.
+    pending: Option<&'static str>,
 }
 
 impl CasApp {
@@ -189,6 +224,8 @@ impl CasApp {
             drag: Drag::new(),
             programs: None,
             exam_blocked: false,
+            request: None,
+            pending: None,
         }
     }
 
@@ -203,30 +240,130 @@ impl CasApp {
         &self.complete
     }
 
-    /// `input` with each call to a program function replaced by its value; `None`: no such call.
-    fn run_programs(&mut self, input: &str, sys: &mut System) -> Result<Option<String>, String> {
-        let Some(p) = &mut self.programs else { return Ok(None) };
+    /// The program functions `input` may call, those the CAS does not claim: not its commands
+    /// nor documented names, nor a function it defines (`f(x):=...`) or has defined.
+    fn program_functions(&mut self, input: &str) -> Vec<Function> {
+        let Some(p) = &self.programs else { return Vec::new() };
         // Being defined here (`f(x):=...`) or documented: the CAS's own.
         let defining = input.split_once(":=").map(|(l, _)| l.split('(').next().unwrap_or("").trim());
         let documented = |n: &str| documented(n) || defining == Some(n);
         let mut used = p.used(input, &documented);
+        if !used.is_empty() {
+            let cas_vars = self.engine.variables();
+            used.retain(|f| !cas_vars.iter().any(|(n, _)| *n == f.name));
+        }
+        used
+    }
+
+    /// `input` with each call to a program function replaced by its value; `None`: no such call.
+    /// A list or a matrix goes in as the CAS writes one, a text as a string.
+    fn run_programs(&mut self, input: &str, sys: &mut System) -> Result<Option<String>, String> {
+        let used = self.program_functions(input);
         if used.is_empty() {
             return Ok(None);
         }
-        let cas_vars = self.engine.variables();
-        used.retain(|f| !cas_vars.iter().any(|(n, _)| *n == f.name));
+        let Some(p) = &mut self.programs else { return Ok(None) };
         let engine = &mut self.engine;
-        let approx = Settings { degrees: sys.angle == Angle::Deg, approx: true };
         expand(input, &|n| used.iter().any(|f| f.name == n), &mut |name, args| {
             let f = used.iter().find(|f| f.name == name).ok_or("no such function")?;
-            let mut values = Vec::new();
-            for a in args {
-                let v = engine.eval(a, approx)?;
-                let v = v.trim().parse::<f64>().ok().filter(|v| v.is_finite());
-                values.push(v.ok_or_else(|| format!("{name}: arguments must be numbers ({a} is not)"))?);
+            let values = cas_args(&mut **engine, name, args, sys)?;
+            match p.call_value(f, &values, sys, Some(&mut **engine))? {
+                Value::Graph(_) => Err(format!("{name} gives a graph: use it alone on the line")),
+                v => Ok(cas_value(&v)),
             }
-            p.call(f, &values, sys, Some(&mut **engine)).map(cas_number)
         })
+    }
+
+    /// A program's function alone on the line (`data(3)`), called with any answer it has.
+    /// `None`: the line is something else.
+    fn run_tool(&mut self, input: &str, sys: &mut System) -> Option<Result<Value, String>> {
+        let (name, args) = request::whole_call(input)?;
+        let f = self.program_functions(input).into_iter().find(|f| f.name == name)?;
+        // Calls inside the arguments first: `data(area(2))`.
+        let mut values = Vec::new();
+        for a in &args {
+            let a = match self.run_programs(a, sys) {
+                Ok(r) => r.unwrap_or_else(|| a.clone()),
+                Err(e) => return Some(Err(e)),
+            };
+            match cas_args(&mut *self.engine, name, &[a.as_str()], sys) {
+                Ok(v) => values.extend(v),
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        let p = self.programs.as_mut()?;
+        Some(p.call_value(&f, &values, sys, Some(&mut *self.engine)))
+    }
+
+    /// An app command's line: the request goes to the host, the history says where. Graph gets
+    /// each equation as the CAS works it out (`graph(diff(x^3))` plots `3*x^2`), except
+    /// relations (`x^2+y^2=16`, `y<x`) and parametric pairs, which go as typed.
+    fn app_command(&mut self, input: String, name: &str, args: &[String], sys: &mut System) {
+        let approx = Settings { degrees: sys.angle == Angle::Deg, approx: true };
+        // Calls to program functions first (a tool's list becomes a list); then, for stats and
+        // sheet, what is not written out as a list the CAS works out: `stats(seq(k^2,k,1,9))`.
+        let mut given = Vec::new();
+        for a in args {
+            let a = match self.run_programs(a, sys) {
+                // A call alone comes back in brackets: `([1,4,9])`.
+                Ok(Some(r)) => r
+                    .strip_prefix("([")
+                    .and_then(|r| r.strip_suffix("])"))
+                    .filter(|l| !l.contains(['(', ')']))
+                    .map_or(r.clone(), |l| format!("[{l}]")),
+                Ok(None) => a.clone(),
+                Err(e) => return self.push(Record { input, result: Err(e), plot: None, note: None }),
+            };
+            let literal = a.starts_with(['[', '{']) || prisme_ui::data::parse_name(a.trim()).is_some();
+            let a = match (name, literal) {
+                ("graph", _) | (_, true) => a,
+                _ => match self.engine.eval(&a, approx) {
+                    Ok(v) => v.trim().into(),
+                    Err(e) => return self.push(Record { input, result: Err(e), plot: None, note: None }),
+                },
+            };
+            given.push(a);
+        }
+        let args = &given;
+        let exact = Settings { degrees: sys.angle == Angle::Deg, approx: sys.cas == CasMode::Approx };
+        let engine = core::cell::RefCell::new(&mut self.engine);
+        let mut num = |a: &str| -> Result<f64, String> {
+            let v = engine.borrow_mut().eval(a, approx)?;
+            v.trim().parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("{a} is not a number"))
+        };
+        let mut equation = |a: &str| -> Result<String, String> {
+            let (lhs, rhs) = match a.split_once('=') {
+                Some((l, r)) if l.trim() == "y" && !r.contains(['=', '<', '>']) => ("y=", r),
+                _ => ("", a),
+            };
+            let plain = !rhs.contains(['=', '<', '>']) && !(rhs.trim().starts_with('(') && rhs.contains(','));
+            if !plain {
+                return Ok(a.into());
+            }
+            // What the CAS cannot work out goes as typed: Graph says if it cannot read it.
+            match engine.borrow_mut().eval(rhs, exact) {
+                Ok(v) if !v.trim().is_empty() => Ok(format!("{lhs}{}", v.trim())),
+                _ => Ok(a.into()),
+            }
+        };
+        let r = request::request(name, args, sys, &mut num, &mut equation);
+        let result = match r {
+            Ok(req) => {
+                let app = req.app();
+                self.pending = Some(app);
+                self.request = Some(req);
+                Ok(format!("\u{2192} {app}"))
+            }
+            Err(e) => Err(e),
+        };
+        self.push(Record { input, result, plot: None, note: None });
+    }
+
+    fn push(&mut self, r: Record) {
+        self.history.push(r);
+        if self.history.len() > 100 {
+            self.history.remove(0);
+        }
     }
 
     // ---- the entry line: one line, or 2D in Textbook entry ----
@@ -437,7 +574,32 @@ impl CasApp {
         // The matrices and lists (M1, L2) become their values first, so they never reach the
         // program lookup; then calls to program functions become numbers.
         let data = prisme_ui::data::cas_text(&input, sys);
-        let (result, plot) = match self.run_programs(&data, sys) {
+        // App commands, on a line of their own: `graph(x^2)` goes to Graph.
+        if let Some((name, args)) = request::command(&data) {
+            let name = String::from(name);
+            return self.app_command(input, &name, &args, sys);
+        }
+        // A program's function alone on the line: any answer it has; a text as it is, a graph
+        // to Graph, the rest worked out by the CAS as if typed.
+        let tool = match self.run_tool(&data, sys) {
+            None => None,
+            Some(Ok(Value::Text(t))) => {
+                return self.push(Record { input, result: Ok(t.replace('\n', " ")), plot: None, note: None })
+            }
+            Some(Ok(Value::Graph(eqs))) => {
+                let app = "Graph";
+                self.pending = Some(app);
+                self.request = Some(Request::Graph(eqs));
+                return self.push(Record { input, result: Ok(format!("\u{2192} {app}")), plot: None, note: None });
+            }
+            Some(Ok(v)) => Some(Ok(Some(cas_value(&v)))),
+            Some(Err(e)) => Some(Err(e)),
+        };
+        let ran = match tool {
+            Some(r) => r,
+            None => self.run_programs(&data, sys),
+        };
+        let (result, plot) = match ran {
             Err(e) => (Err(e), None),
             Ok(ran) => {
                 let command = ran.as_deref().unwrap_or(&data);
@@ -451,10 +613,7 @@ impl CasApp {
             }
         };
         let note = note_line(&self.engine.take_notes());
-        self.history.push(Record { input, result, plot, note });
-        if self.history.len() > 100 {
-            self.history.remove(0);
-        }
+        self.push(Record { input, result, plot, note });
     }
 
     fn plot(&mut self, (f, var, a, b): &(String, String, String, String)) -> Result<Plot, String> {
@@ -933,7 +1092,21 @@ impl App for CasApp {
         }
         let a = self.handle_key(ev, sys);
         self.update_completion();
+        // An app command was entered: the host takes its request.
+        if self.request.is_some() {
+            return AppAction::Request;
+        }
         a
+    }
+
+    fn take_request(&mut self) -> Option<Request> {
+        self.request.take()
+    }
+
+    /// The target app's answer goes on the command's history line: `→ Graph: x^2 added (F3)`.
+    fn answered(&mut self, r: Result<String, String>) {
+        let (Some(app), Some(last)) = (self.pending.take(), self.history.last_mut()) else { return };
+        last.result = r.map(|said| format!("\u{2192} {app}: {said}"));
     }
 
     fn softkey(&mut self, index: usize, sys: &mut System) -> AppAction {

@@ -159,6 +159,7 @@ const PRISME: &[Entry] = &[
     ("monotonic", Some("")),
     ("sleep", Some("seconds")),
     ("export", None),
+    ("graph", Some("*equations")),
     ("menu", Some("title, items")),
     ("form", Some("title, fields")),
     ("message", Some("text")),

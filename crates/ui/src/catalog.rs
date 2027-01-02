@@ -2,7 +2,8 @@
 //! Autocompletion, the Toolbox's help line and the tests all read this one list.
 //!
 //! [`Where::Home`] names work everywhere (Calc and CAS); [`Where::Cas`] ones only in the CAS,
-//! where Giac runs them.
+//! where Giac runs them; [`Where::App`] ones are the app commands ([`crate::request`]), which
+//! Calc and the CAS run themselves on a line of their own.
 
 /// Where a command runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +12,15 @@ pub enum Where {
     Home,
     /// Only the CAS.
     Cas,
+    /// An app command, in Calc and the CAS: `graph(x^2)` ([`crate::request`]).
+    App,
+}
+
+impl Where {
+    /// Usable in Calc's Home view (everything is usable in the CAS).
+    pub fn in_home(self) -> bool {
+        self != Where::Cas
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +36,10 @@ pub struct Doc {
 
 const fn h(name: &'static str, args: &'static str, about: &'static str, example: &'static str) -> Doc {
     Doc { name, args, about, example, at: Where::Home }
+}
+
+const fn a(name: &'static str, args: &'static str, about: &'static str, example: &'static str) -> Doc {
+    Doc { name, args, about, example, at: Where::App }
 }
 
 const fn c(name: &'static str, args: &'static str, about: &'static str, example: &'static str) -> Doc {
@@ -168,6 +182,10 @@ pub const DOCS: &[Doc] = &[
     // ---- Plot ----
     c("plot", "f[, x=a..b]", "draw f in the history", "plot(sin(x),x=-pi..pi)"),
     c("plotfunc", "f[, x=a..b]", "draw f (same as plot)", "plotfunc(x^2)"),
+    // ---- App commands (crate::request::COMMANDS), on a line of their own ----
+    a("graph", "f[, g...]", "add to Graph, open its plot", "graph(x^2)"),
+    a("sheet", "list or matrix", "numbers into Sheet, open it", "sheet([[1,2],[3,4]])"),
+    a("stats", "list[, ylist]", "data into Stats, open its plot", "stats({1,2,2,3})"),
 ];
 
 /// The documentation of `name`.
@@ -178,7 +196,7 @@ pub fn lookup(name: &str) -> Option<&'static Doc> {
 /// Names starting with `prefix` usable where `cas` says, shortest first then A to Z.
 pub fn complete(prefix: &str, cas: bool) -> alloc::vec::Vec<&'static Doc> {
     let mut v: alloc::vec::Vec<&'static Doc> =
-        DOCS.iter().filter(|d| d.name.starts_with(prefix) && (cas || d.at == Where::Home)).collect();
+        DOCS.iter().filter(|d| d.name.starts_with(prefix) && (cas || d.at.in_home())).collect();
     // The name as typed first (Right then just adds its brackets), then shortest first.
     v.sort_by_key(|d| (d.name != prefix, d.name.len(), d.name));
     // A complete constant needs nothing more: offer only longer names.

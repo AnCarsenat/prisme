@@ -46,12 +46,15 @@ pub struct Harness<A: App> {
     last: AppAction,
     /// Shift pressed and not yet used, as the launcher tracks it for its combinations.
     shift: bool,
+    /// The requests the app made for other apps ([`prisme_ui::request`]), oldest first. No
+    /// other app is there to answer them: the test may call [`App::answered`] itself.
+    pub requests: Vec<prisme_ui::request::Request>,
 }
 
 impl<A: App> Harness<A> {
     pub fn new(app: A) -> Self {
         let sys = System { clock: Some(CLOCK), battery: Some(BATTERY), millis: Some(0), ..System::default() };
-        Harness { app, sys, exited: false, toolbox: false, last: AppAction::None, shift: false }
+        Harness { app, sys, exited: false, toolbox: false, last: AppAction::None, shift: false, requests: Vec::new() }
     }
 
     /// The same, in the dark theme.
@@ -64,6 +67,7 @@ impl<A: App> Harness<A> {
         match a {
             AppAction::Exit => self.exited = true,
             AppAction::Toolbox => self.toolbox = true,
+            AppAction::Request => self.requests.extend(self.app.take_request()),
             _ => {}
         }
         self.last = a;

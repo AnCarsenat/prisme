@@ -343,6 +343,36 @@ impl Graph {
         self.ensure_blank();
     }
 
+    /// Add equations as Calc's and the CAS's `graph(...)` asks ([`prisme_ui::request`]): each in
+    /// the first empty line (the one at the end, if no other), switched on; one already there
+    /// (spaces and a leading `y=` aside) is switched on rather than added twice. All or nothing:
+    /// an equation that does not read adds none. Says what was done, "x^2 added (F3)".
+    pub fn add_equations(&mut self, exprs: &[String]) -> Result<String, String> {
+        if exprs.is_empty() {
+            return Err("graph: give an equation, graph(x^2)".into());
+        }
+        for e in exprs {
+            equation::read(e).map_err(|why| format!("graph: {e}: {why}"))?;
+        }
+        let key = |s: &str| {
+            let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+            s.strip_prefix("y=").map(String::from).unwrap_or(s)
+        };
+        let mut said = Vec::new();
+        for e in exprs {
+            let e = e.trim();
+            if let Some(i) = self.funcs.iter().position(|f| !f.src.is_empty() && key(&f.src) == key(e)) {
+                self.funcs[i].on = self.funcs[i].eq.is_some();
+                said.push(format!("{e} is F{} already", i + 1));
+                continue;
+            }
+            let i = self.funcs.iter().position(|f| f.src.is_empty()).unwrap_or(self.funcs.len());
+            self.set_function(i, e);
+            said.push(format!("{e} added (F{})", i + 1));
+        }
+        Ok(said.join(", "))
+    }
+
     /// Number of lines, including the empty one at the end.
     pub fn lines(&self) -> usize {
         self.funcs.len()
@@ -1401,6 +1431,18 @@ fn draw_menu(fb: &mut Framebuffer, m: PlotMenu, items: &[&str], sel: usize, sys:
 impl App for Graph {
     fn name(&self) -> &str {
         "Graph"
+    }
+
+    /// `graph(...)` from Calc or the CAS: the equations added, then the Plot view, full screen.
+    fn receive(&mut self, req: &prisme_ui::request::Request, _: &mut System) -> Result<String, String> {
+        let prisme_ui::request::Request::Graph(exprs) = req else {
+            return Err(format!("Graph takes equations, not {}", req.app()));
+        };
+        let said = self.add_equations(exprs)?;
+        (self.edit, self.setup, self.trace, self.menu, self.info) = (None, None, None, None, None);
+        (self.area_mark, self.area, self.plot_menu, self.shift) = (None, None, false, false);
+        self.view = View::Plot;
+        Ok(said)
     }
 
     fn title(&self, _: &System) -> String {

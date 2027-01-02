@@ -1001,6 +1001,35 @@ impl App for SheetApp {
         "Sheet"
     }
 
+    /// `sheet(...)` from Calc or the CAS: the numbers in the first empty columns (from row 1,
+    /// a list as one column), selected, nothing overwritten; then the grid.
+    fn receive(&mut self, req: &prisme_sdk::ui::request::Request, sys: &mut System) -> Result<String, String> {
+        let prisme_sdk::ui::request::Request::Sheet(rows) = req else {
+            return Err(format!("Sheet takes numbers, not {}", req.app()));
+        };
+        // A list comes as one row: it goes down a column.
+        let (n_rows, n_cols, values): (usize, usize, Vec<f64>) = match rows.as_slice() {
+            [list] => (list.len(), 1, list.clone()),
+            _ => (rows.len(), rows.first().map_or(0, Vec::len), rows.concat()),
+        };
+        if values.is_empty() {
+            return Err("sheet: nothing to put, the list is empty".into());
+        }
+        if n_rows > MAX_ROWS {
+            return Err(format!("sheet: {n_rows} rows, the sheet has {MAX_ROWS}"));
+        }
+        let col = self.sheet.extent().map_or(0, |e| e.col + 1);
+        if col + n_cols > MAX_COLS {
+            return Err("sheet: no empty columns left for it".into());
+        }
+        (self.editing, self.menu, self.chart, self.point) = (false, None, None, None);
+        let got = self.sheet.put_numbers(Pos::new(0, col), n_rows, n_cols, &values, sys);
+        self.select(Selection { anchor: got.end, cursor: got.start });
+        self.scroll_to(got.start);
+        self.save();
+        Ok(got.name())
+    }
+
     fn title(&self, _: &System) -> String {
         match &self.chart {
             Some(c) => format!("Sheet Chart  {}", c.source.name()),

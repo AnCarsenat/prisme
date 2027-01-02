@@ -994,6 +994,11 @@ impl Host {
         self.app.as_ref().map(|a| a.name())
     }
 
+    /// The open app's screen title ("Graph Plot"), `None` on the home screen.
+    pub fn app_title(&self) -> Option<alloc::string::String> {
+        self.app.as_ref().map(|a| a.title(&self.sys))
+    }
+
     pub fn panel_open(&self) -> bool {
         self.panel.is_some()
     }
@@ -1252,6 +1257,7 @@ impl Host {
                 self.log.push("restart into USB loading mode requested".into());
                 HostAction::RestartToUsbLoading
             }
+            AppAction::Request => self.request(),
             // Allowed during an exam, as on HP OS: the power-off ends Pr1sme and the exam with
             // it (nothing of it survives: exam mode and the files are in RAM, whatever the boot).
             AppAction::PowerOff => {
@@ -1263,6 +1269,50 @@ impl Host {
                 HostAction::PowerOff
             }
         }
+    }
+
+    /// The app on screen asked another for something ([`prisme_ui::request`]: Calc's
+    /// `graph(x^2)`): that app (kept, or a new one) does it, the first one hears what came of
+    /// it, and the host shows the other app when it was done. An app the exam blocks is not
+    /// opened: the first app stays, with the reason.
+    fn request(&mut self) -> HostAction {
+        let Some(req) = self.app.as_mut().and_then(|a| a.take_request()) else { return HostAction::Redraw };
+        let Some(id) = APPS.iter().find(|a| a.name == req.app()).map(|a| a.id) else {
+            return HostAction::Redraw;
+        };
+        let answer = |h: &mut Self, r: Result<alloc::string::String, alloc::string::String>| {
+            if let Some(app) = &mut h.app {
+                app.answered(r);
+            }
+        };
+        if self.sys.exam && exam_blocked(id, &self.sys) {
+            answer(self, Err(format!("{} is not available in exam mode", req.app())));
+            return HostAction::Redraw;
+        }
+        let (mut target, pid) = match self.background.iter().position(|k| k.id == id) {
+            Some(i) => {
+                let k = self.background.remove(i);
+                (k.app, k.pid)
+            }
+            None => {
+                let pid = self.pid();
+                (open(id, &self.fs, &self.procs), pid)
+            }
+        };
+        let r = target.receive(&req, &mut self.sys);
+        let done = r.is_ok();
+        self.log.push(format!("request to {}: {}", req.app(), if done { "done" } else { "refused" }));
+        answer(self, r);
+        if done {
+            self.leave();
+            self.home.used(id);
+            self.app = Some(target);
+            self.fg = (Some(id), pid);
+        } else {
+            self.background.push(Kept { id, pid, app: target });
+        }
+        self.sync();
+        HostAction::Redraw
     }
 
     pub fn handle(&mut self, ev: Event) -> HostAction {

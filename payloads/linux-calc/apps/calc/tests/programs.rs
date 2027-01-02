@@ -202,3 +202,90 @@ fn exam_mode_offers_no_programs() {
     c.insert("a");
     assert!(c.completion().names().is_empty());
 }
+
+// ---- tools: answers other than a number, app commands ----
+
+fn enter_action(c: &mut Calc, sys: &mut System, line: &str) -> prisme_ui::AppAction {
+    c.handle(Event::Key { key: Key::Esc, pressed: true }, sys);
+    c.insert(line);
+    c.handle(Event::Key { key: Key::Enter, pressed: true }, sys)
+}
+
+#[test]
+fn a_tool_alone_on_the_line_may_answer_a_list_or_a_text() {
+    let (mut c, _) = mock("L1.0,4.0,9.5");
+    let mut sys = algebraic();
+    enter(&mut c, &mut sys, "area(3)");
+    assert_eq!(c.last_result(), Some(&Ok("[1, 4, 9.5]".into())));
+    enter(&mut c, &mut sys, "area(3)+1");
+    assert_eq!(c.last_result(), Some(&Err("area returned list, not a number".into())), "in a sum: numbers only");
+    let (mut c, _) = mock("M1.0,2.0;3.0,4.0");
+    enter(&mut c, &mut sys, "area(1)");
+    assert_eq!(c.last_result(), Some(&Ok("[[1, 2], [3, 4]]".into())));
+    let (mut c, _) = mock("Shi\\nthere");
+    enter(&mut c, &mut sys, "area(1)");
+    assert_eq!(c.last_result(), Some(&Ok("hi there".into())));
+}
+
+#[test]
+fn a_tool_answering_a_graph_sends_it_to_graph() {
+    use prisme_ui::request::Request;
+    let (mut c, _) = mock("G3*x^2\u{1f}y=sin(x)");
+    let mut sys = algebraic();
+    assert_eq!(enter_action(&mut c, &mut sys, "area(3)"), prisme_ui::AppAction::Request);
+    assert_eq!(c.take_request(), Some(Request::Graph(vec!["3*x^2".into(), "y=sin(x)".into()])));
+    assert_eq!(c.last_result(), Some(&Ok("\u{2192} Graph".into())));
+    c.answered(Ok("3*x^2 added (F3), y=sin(x) is F1 already".into()));
+    assert_eq!(c.last_result(), Some(&Ok("\u{2192} Graph: 3*x^2 added (F3), y=sin(x) is F1 already".into())));
+}
+
+#[test]
+fn app_commands_make_requests() {
+    use prisme_ui::request::Request;
+    let (mut c, calls) = mock("1");
+    let mut sys = algebraic();
+    assert_eq!(enter_action(&mut c, &mut sys, "graph(x^2)"), prisme_ui::AppAction::Request);
+    assert_eq!(c.take_request(), Some(Request::Graph(vec!["x^2".into()])));
+    c.answered(Err("graph: x^: syntax error".into()));
+    assert_eq!(c.last_result(), Some(&Err("graph: x^: syntax error".into())));
+    sys.lists[1] = vec![1.0, 2.0];
+    assert_eq!(enter_action(&mut c, &mut sys, "stats(L1, {3, 2*2})"), prisme_ui::AppAction::Request);
+    assert_eq!(c.take_request(), Some(Request::Stats(vec![vec![1.0, 2.0], vec![3.0, 4.0]])));
+    // Wrong arguments: no request, the error at once.
+    assert_eq!(enter_action(&mut c, &mut sys, "stats(L5)"), prisme_ui::AppAction::Redraw);
+    assert_eq!(c.last_result(), Some(&Err("L5 is empty".into())));
+    assert_eq!(c.take_request(), None);
+    // In a sum it is no command: Calc does not know the name.
+    enter(&mut c, &mut sys, "graph(2)+1");
+    assert!(c.last_result().unwrap().is_err());
+    assert!(calls.borrow().is_empty(), "a program's function named like a command is never called");
+}
+
+#[test]
+fn completion_and_the_toolbox_show_the_commands_and_docstrings() {
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let fs = fs_with(&[("geo.py", "@export\ndef area(r):\n    \"\"\"Area of a disc.\"\"\"\n    return 1\n")]);
+    let p = Programs::new(Box::new(Mock { calls, answer: "1" }), fs);
+    let mut c = Calc::new().with_programs(p);
+    let mut sys = algebraic();
+    c.handle(Event::Key { key: Key::Esc, pressed: true }, &mut sys);
+    c.insert("gr");
+    assert_eq!(c.completion().names(), ["graph"]);
+    assert_eq!(c.completion().help().unwrap(), "graph(f[, g...]): add to Graph, open its plot  e.g. graph(x^2)");
+    c.handle(Event::Key { key: Key::Esc, pressed: true }, &mut sys);
+    c.handle(Event::Key { key: Key::Esc, pressed: true }, &mut sys);
+    c.insert("ar");
+    assert_eq!(c.completion().help().unwrap(), "area(r)  Area of a disc. (geo.py)");
+}
+
+#[test]
+fn a_tools_list_feeds_an_app_command() {
+    use prisme_ui::request::Request;
+    let (mut c, _) = mock("L1.0,2.0");
+    let mut sys = algebraic();
+    assert_eq!(enter_action(&mut c, &mut sys, "stats(area(1))"), prisme_ui::AppAction::Request);
+    assert_eq!(c.take_request(), Some(Request::Stats(vec![vec![1.0, 2.0]])));
+    let (mut c, _) = mock("Sno");
+    enter(&mut c, &mut sys, "sheet(area(1))");
+    assert_eq!(c.last_result(), Some(&Err("sheet: area(1) gives a str, not a list".into())));
+}

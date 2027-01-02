@@ -401,7 +401,7 @@ pub fn call_context(before: &str) -> Option<(String, usize)> {
 
 /// The catalog's entry for `name` where completion runs (`cas`: the CAS, else Calc's Home view).
 fn builtin(name: &str, cas: bool) -> Option<&'static Doc> {
-    crate::catalog::lookup(name).filter(|d| cas || d.at == crate::catalog::Where::Home)
+    crate::catalog::lookup(name).filter(|d| cas || d.at.in_home())
 }
 
 /// "factor(expr)" or "pi".

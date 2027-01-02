@@ -142,3 +142,63 @@ fn exam_mode_offers_no_programs() {
     let _ = s.app.toolbox(&sys);
     assert_eq!(s.app.completion().extra().len(), 2, "vol and area; factor is Giac's");
 }
+
+// ---- tools: answers other than a number, app commands ----
+
+/// Answers every call with `answer`, as `_prisme_answer` writes it.
+struct Answer(&'static str);
+
+impl Python for Answer {
+    fn name(&mut self) -> String {
+        "answer".into()
+    }
+    fn run(&mut self, code: &str, _: &mut dyn Host) -> Output {
+        if code.starts_with("__r =") {
+            return Output { text: format!("\u{1e}={}\n", self.0), error: None };
+        }
+        Output::default()
+    }
+    fn restart(&mut self) {}
+}
+
+fn with_answer(answer: &'static str) -> CasApp {
+    let fs = prisme_fs::shared();
+    fs.borrow_mut().write("/home/user/programs/t.py", "@export\ndef data(n):\n    return 0\n", false).unwrap();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    CasApp::new(Box::new(Fake { seen })).with_programs(Programs::new(Box::new(Answer(answer)), fs))
+}
+
+#[test]
+fn a_tools_list_goes_to_giac_as_a_list() {
+    let mut app = with_answer("L1.0,2.5");
+    let mut sys = System::default();
+    enter(&mut app, &mut sys, "data(2)");
+    assert_eq!(app.last(), Some(&Ok("<[1,2.5]>".into())), "alone on the line: the CAS shows it");
+    enter(&mut app, &mut sys, "mean(data(2))");
+    assert_eq!(app.last(), Some(&Ok("<mean(([1,2.5]))>".into())), "inside a command too");
+    let mut app = with_answer("Shello");
+    enter(&mut app, &mut sys, "data(1)");
+    assert_eq!(app.last(), Some(&Ok("hello".into())), "a text is shown as it is");
+}
+
+#[test]
+fn a_tools_graph_and_graph_commands_are_requests() {
+    use prisme_ui::request::Request;
+    let mut app = with_answer("Gx^2");
+    let mut sys = System::default();
+    app.insert("data(1)");
+    let a = app.handle(Event::Key { key: Key::Enter, pressed: true }, &mut sys);
+    assert_eq!(a, prisme_ui::AppAction::Request);
+    assert_eq!(app.take_request(), Some(Request::Graph(vec!["x^2".into()])));
+    app.answered(Ok("x^2 added (F3)".into()));
+    assert_eq!(app.last(), Some(&Ok("\u{2192} Graph: x^2 added (F3)".into())));
+    enter(&mut app, &mut sys, "mean(data(1))");
+    assert_eq!(app.last(), Some(&Err("data gives a graph: use it alone on the line".into())));
+    // graph(): the CAS works out each equation; relations and pairs go as typed.
+    app.insert("graph(a+1, y=a+1, x^2+y^2=16, (cos(t),sin(t)))");
+    let a = app.handle(Event::Key { key: Key::Enter, pressed: true }, &mut sys);
+    assert_eq!(a, prisme_ui::AppAction::Request);
+    let want = ["4.0", "y=4.0", "x^2+y^2=16", "(cos(t),sin(t))"].map(String::from).to_vec();
+    assert_eq!(app.take_request(), Some(Request::Graph(want)));
+    assert_eq!(app.last(), Some(&Ok("\u{2192} Graph".into())));
+}

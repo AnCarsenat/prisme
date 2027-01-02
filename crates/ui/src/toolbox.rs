@@ -102,8 +102,22 @@ const EXPLOG: &[Entry] = &[
     Item("exp()", "e to the Power"),
     Item("10^", "10 to the Power"),
 ];
+/// The app commands (crate::request), on a line of their own in Calc and the CAS.
+const APPS: &[Entry] = &[
+    Item("graph()", "Graph: add and plot"),
+    Item("stats()", "Stats: data and plot"),
+    Item("sheet()", "Sheet: put numbers"),
+];
 const MATH: &[Entry] =
     &[Sub("Numbers", NUMBERS), Sub("Trigonometry", TRIG), Sub("Hyperbolic", HYPER), Sub("Exp and Log", EXPLOG)];
+/// Calc's and the CAS's Math tab: the app commands too.
+const HOME_MATH: &[Entry] = &[
+    Sub("Numbers", NUMBERS),
+    Sub("Trigonometry", TRIG),
+    Sub("Hyperbolic", HYPER),
+    Sub("Exp and Log", EXPLOG),
+    Sub("Apps", APPS),
+];
 
 const ALGEBRA: &[Entry] = &[
     Item("simplify()", "Simplify"),
@@ -345,7 +359,17 @@ fn width(m: &[Line]) -> i32 {
 impl Toolbox {
     /// `cas`: show the CAS commands (only the CAS app can run them).
     pub fn new(cas: bool) -> Self {
-        let mut tabs: Vec<(&'static str, &[Entry])> = alloc::vec![("Math", MATH)];
+        Self::tables(cas, MATH)
+    }
+
+    /// Calc's: the Math tab has the app commands too (**Apps**: `graph()`, `stats()`,
+    /// `sheet()`, which Calc and the CAS run on a line of their own).
+    pub fn calc() -> Self {
+        Self::tables(false, HOME_MATH)
+    }
+
+    fn tables(cas: bool, math: &'static [Entry]) -> Self {
+        let mut tabs: Vec<(&'static str, &[Entry])> = alloc::vec![("Math", math)];
         if cas {
             tabs.push(("CAS", CAS));
         }
@@ -362,7 +386,7 @@ impl Toolbox {
 
     /// For the CAS app: opens on the CAS tab, the commands first (Math, Const, Catlg one tap away).
     pub fn cas() -> Self {
-        let mut t = Self::new(true);
+        let mut t = Self::tables(true, HOME_MATH);
         t.tab = 1;
         t
     }
@@ -660,6 +684,9 @@ mod tests {
     #[test]
     fn every_essential_cas_function_is_in_the_cas_menus() {
         assert_eq!(Toolbox::cas().tabs[1].0, "CAS");
+        let apps = |t: &Toolbox| t.tabs[0].1.iter().any(|l| l.label == "Apps");
+        assert!(apps(&Toolbox::cas()) && apps(&Toolbox::calc()), "the app commands in Calc and the CAS");
+        assert!(!apps(&Toolbox::new(false)), "not in other apps (the Shell, Graph's editor)");
         let mut all = Vec::new();
         leaves(CAS, &mut all);
         let names: Vec<&str> = all

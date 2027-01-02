@@ -40,28 +40,43 @@ pub struct Function {
     pub params: String,
     /// The program's file, "area.py".
     pub file: String,
+    /// The first line of its docstring ("Area of a disc."), "" without one.
+    pub doc: String,
 }
 
 impl Function {
+    /// Where it comes from, with its docstring's first line: "from geo.py", or "Area of a
+    /// disc. (geo.py)".
+    pub fn about(&self) -> String {
+        if self.doc.is_empty() {
+            format!("from {}", self.file)
+        } else {
+            format!("{} ({})", self.doc, self.file)
+        }
+    }
+
     /// For autocompletion: `area(r)`, "from geo.py".
     pub fn completion(&self) -> Extra {
-        Extra { name: self.name.clone(), args: self.params.clone(), about: format!("from {}", self.file) }
+        Extra { name: self.name.clone(), args: self.params.clone(), about: self.about() }
     }
 
     /// Its line in the Toolbox's "Program" tab, which types `name()`.
     pub fn toolbox_line(&self) -> Line {
         let label = format!("{}({})", self.name, self.params);
-        Line::item(&label, &format!("{}()", self.name), format!("{label}  from {}", self.file))
+        Line::item(&label, &format!("{}()", self.name), format!("{label}  {}", self.about()))
     }
 }
 
 /// The functions a program exports: `def name(...)` at the start of a line, marked `@export`
 /// (or `@prisme.export`) just above it, as HP's EXPORT. The others stay private to the program.
+/// A docstring's first line, on the line after the `def`, comes with it.
 pub fn defs(file: &str, source: &str) -> Vec<Function> {
     let mut exported = false;
-    source
-        .lines()
-        .filter_map(|l| {
+    let lines: Vec<&str> = source.lines().collect();
+    lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| {
             let t = l.trim();
             if t.starts_with('@') {
                 // Decorators stack: @export may be anywhere among them.
@@ -84,9 +99,27 @@ pub fn defs(file: &str, source: &str) -> Vec<Function> {
                 name: name.into(),
                 params: params.trim().into(),
                 file: file.into(),
+                doc: lines.get(i + 1).map_or_else(String::new, |d| docstring(d)),
             })
         })
         .collect()
+}
+
+/// The first line of a docstring that starts on `line`: `"""Area of a disc."""` gives
+/// "Area of a disc."; anything else "".
+fn docstring(line: &str) -> String {
+    let t = line.trim();
+    let Some(q) = ["\"\"\"", "'''", "\"", "'"].into_iter().find(|q| t.starts_with(q)) else {
+        return String::new();
+    };
+    let body = &t[q.len()..];
+    let body = body.find(q).map_or(body, |end| &body[..end]);
+    let body = body.trim();
+    // Long enough for the help line; the rest is cut.
+    match body.char_indices().nth(60) {
+        Some((i, _)) => format!("{}...", &body[..i]),
+        None => body.into(),
+    }
 }
 
 /// The names written as calls in `expr` (`name(`), in order, with repeats.
@@ -221,6 +254,84 @@ fn module_name(file: &str) -> String {
     if ok { stem } else { "program" }.into()
 }
 
+/// What a program's function gave back, as `_prisme_answer` (driver.py) writes it after
+/// [`RESULT`]: a number as `repr` writes it; else a letter, then the rest.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Number(f64),
+    /// A list (or tuple) of numbers.
+    List(Vec<f64>),
+    /// A list of lists of numbers, as many in each.
+    Matrix(Vec<Vec<f64>>),
+    Text(String),
+    /// `prisme.graph("x^2", ...)`: equations for the Graph app.
+    Graph(Vec<String>),
+}
+
+impl Value {
+    /// What kind of value it is, for messages: "list", "str".
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Value::Number(_) => "a number",
+            Value::List(_) => "list",
+            Value::Matrix(_) => "matrix",
+            Value::Text(_) => "str",
+            Value::Graph(_) => "graph",
+        }
+    }
+
+    /// Read what `_prisme_answer` wrote for `name`'s answer.
+    fn read(name: &str, r: &str) -> Result<Value, String> {
+        let nums = |s: &str| -> Result<Vec<f64>, String> {
+            if s.is_empty() {
+                return Ok(Vec::new());
+            }
+            s.split(',')
+                .map(|x| x.parse::<f64>().ok().filter(|v| v.is_finite()))
+                .collect::<Option<Vec<f64>>>()
+                .ok_or_else(|| format!("{name} returned a list holding {s}, not finite numbers"))
+        };
+        let mut chars = r.chars();
+        match chars.next() {
+            Some('!') => Err(format!("{name} returned {}, not a number", chars.as_str())),
+            Some('L') => nums(chars.as_str()).map(Value::List),
+            Some('M') => {
+                let rows = chars.as_str().split(';').map(nums).collect::<Result<Vec<_>, _>>()?;
+                if rows.iter().any(|row| row.len() != rows[0].len() || row.is_empty()) {
+                    return Err(format!("{name} returned a matrix with rows of different lengths"));
+                }
+                Ok(Value::Matrix(rows))
+            }
+            Some('S') => Ok(Value::Text(unescape(chars.as_str()))),
+            Some('G') => Ok(Value::Graph(chars.as_str().split('\u{1f}').map(String::from).collect())),
+            _ => r
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(Value::Number)
+                .ok_or_else(|| format!("{name} returned {r}, not a finite number")),
+        }
+    }
+}
+
+/// A `str` answer back from one line: `\\n` is a new line, `\\\\` a backslash.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some(o) => out.push(o),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
 /// Marks the line holding the result in what the call prints.
 const RESULT: &str = "\u{1e}=";
 
@@ -281,6 +392,21 @@ impl Programs {
         sys: &mut System,
         cas: Option<&mut dyn Cas>,
     ) -> Result<f64, String> {
+        match self.call_value(f, args, sys, cas)? {
+            Value::Number(v) => Ok(v),
+            other => Err(format!("{} returned {}, not a number", f.name, other.kind())),
+        }
+    }
+
+    /// Run `f(args)` as [`Self::call`] does, taking any answer [`Value`] knows: a number, a
+    /// list or a matrix of numbers, a `str`, or `prisme.graph(...)`.
+    pub fn call_value(
+        &mut self,
+        f: &Function,
+        args: &[f64],
+        sys: &mut System,
+        cas: Option<&mut dyn Cas>,
+    ) -> Result<Value, String> {
         if blocked(sys) {
             return Err(EXAM.into());
         }
@@ -298,8 +424,7 @@ impl Programs {
             (source, true),
             (
                 format!(
-                    "__r = {}({}); print('{RESULT}' + (repr(float(__r)) if isinstance(__r, (int, float)) else '!' + \
-                     type(__r).__name__))",
+                    "__r = {}({}); print('{RESULT}' + _prisme_answer(__r))",
                     f.name,
                     args.iter().map(|&v| python_number(v)).collect::<Vec<_>>().join(", ")
                 ),
@@ -316,13 +441,7 @@ impl Programs {
         }
         let r =
             text.lines().rev().find_map(|l| l.strip_prefix(RESULT)).ok_or_else(|| format!("{}: no answer", f.name))?;
-        if let Some(ty) = r.strip_prefix('!') {
-            return Err(format!("{} returned {ty}, not a number", f.name));
-        }
-        r.parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .ok_or_else(|| format!("{} returned {r}, not a finite number", f.name))
+        Value::read(&f.name, r)
     }
 
     /// The Toolbox's "Program" tab: one line per function, which types `name()`.
@@ -382,6 +501,37 @@ mod tests {
         let names: Vec<String> = d.iter().map(ToString::to_string).collect();
         assert_eq!(names, ["area(r)", "vol(r, h=1)", "two()"], "only top-level defs marked @export, not _private");
         assert_eq!(d[0].file, "geo.py");
+    }
+
+    #[test]
+    fn docstrings_come_with_the_function() {
+        let src = "@export\ndef area(r):\n    \"\"\"Area of a disc.\"\"\"\n    return 1\n@export\ndef vol(r):\n    '''Volume\n    of a ball'''\n@export\ndef bare(): pass\n";
+        let d = defs("geo.py", src);
+        assert_eq!(d[0].doc, "Area of a disc.");
+        assert_eq!(d[1].doc, "Volume", "the first line");
+        assert_eq!(d[2].doc, "");
+        assert_eq!(d[0].about(), "Area of a disc. (geo.py)");
+        assert_eq!(d[2].about(), "from geo.py");
+        assert_eq!(docstring(&format!("\"{}\"", "a".repeat(80))), format!("{}...", "a".repeat(60)));
+    }
+
+    #[test]
+    fn answers_of_every_kind() {
+        assert_eq!(Value::read("f", "2.5"), Ok(Value::Number(2.5)));
+        assert_eq!(Value::read("f", "L1.0,2.5"), Ok(Value::List(alloc::vec![1.0, 2.5])));
+        assert_eq!(Value::read("f", "L"), Ok(Value::List(Vec::new())));
+        assert_eq!(
+            Value::read("f", "M1.0,2.0;3.0,4.0"),
+            Ok(Value::Matrix(alloc::vec![alloc::vec![1.0, 2.0], alloc::vec![3.0, 4.0]]))
+        );
+        assert!(Value::read("f", "M1.0;3.0,4.0").unwrap_err().contains("different lengths"));
+        assert!(Value::read("f", "L1.0,inf").unwrap_err().contains("not finite"));
+        assert_eq!(Value::read("f", "Sa\\nb\\\\n"), Ok(Value::Text("a\nb\\n".into())));
+        assert_eq!(
+            Value::read("f", "Gx^2\u{1f}y=sin(x)"),
+            Ok(Value::Graph(alloc::vec!["x^2".into(), "y=sin(x)".into()]))
+        );
+        assert_eq!(Value::read("f", "!NoneType"), Err("f returned NoneType, not a number".into()));
     }
 
     #[test]
@@ -474,14 +624,14 @@ mod tests {
         let (mut p, runs) = programs("\u{1e}=12.0");
         let fns = p.functions();
         assert_eq!(fns.iter().map(|f| f.to_string()).collect::<Vec<_>>(), ["area(x)", "two()"], "b.py comes first");
-        let area = Function { name: "area".into(), params: "r".into(), file: "geo.py".into() };
+        let area = Function { name: "area".into(), params: "r".into(), file: "geo.py".into(), doc: String::new() };
         let mut sys = System::default();
         assert_eq!(p.call(&area, &[2.0], &mut sys, None), Ok(12.0));
         let runs = runs.borrow();
         assert_eq!(runs[0], "restart", "a fresh session each call");
         assert_eq!(runs[1], "__name__ = 'geo'");
         assert!(runs[2].starts_with("@export\ndef area(r)"));
-        assert!(runs[3].starts_with("__r = area(2);"), "{}", runs[3]);
+        assert_eq!(runs[3], "__r = area(2); print('\u{1e}=' + _prisme_answer(__r))");
     }
 
     #[test]

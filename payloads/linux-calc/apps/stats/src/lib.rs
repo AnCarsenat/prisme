@@ -1471,6 +1471,39 @@ impl App for Stats {
         "Stats"
     }
 
+    /// `stats(...)` from Calc or the CAS: one list into D1 (1Var), two into C1 and C2 (2Var), the
+    /// first analysis on them, then the Plot view fitted to the data.
+    fn receive(&mut self, req: &prisme_sdk::ui::request::Request, _: &mut System) -> Result<String, String> {
+        let prisme_sdk::ui::request::Request::Stats(cols) = req else {
+            return Err(format!("Stats takes lists, not {}", req.app()));
+        };
+        let said = match cols.as_slice() {
+            [d] if !d.is_empty() => {
+                self.set_mode(Mode::One);
+                self.set_column(0, d);
+                let h = self.one_var_set(0);
+                (h.on, h.data, h.freq) = (true, 0, None);
+                format!("D1, {} values", d.len())
+            }
+            [x, y] if !x.is_empty() && x.len() == y.len() => {
+                self.set_mode(Mode::Two);
+                self.set_column(0, x);
+                self.set_column(1, y);
+                let s = self.two_var_set(0);
+                (s.on, s.x, s.y) = (true, 0, 1);
+                format!("C1, C2, {} points", x.len())
+            }
+            [x, y] if x.len() != y.len() => {
+                return Err(format!("stats: the lists have different lengths ({} and {})", x.len(), y.len()))
+            }
+            [] | [_] | [_, _] => return Err("stats: the list is empty".into()),
+            _ => return Err("stats: one list (1Var) or two (2Var)".into()),
+        };
+        (self.results, self.form, self.data_menu, self.plot_menu, self.note) = (None, None, None, false, None);
+        self.go(View::Plot);
+        Ok(said)
+    }
+
     /// "2Var Numeric View": the mode names the app ("Stats" would not fit with the views' names).
     fn title(&self, _: &System) -> String {
         let m = self.mode.name();

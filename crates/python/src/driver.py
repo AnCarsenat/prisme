@@ -392,6 +392,57 @@ def _export(f):
 
 builtins.export = _export
 
+
+class _GraphRequest:
+    # What prisme.graph() gives. Returned by a function Calc or the CAS call, it adds these
+    # equations to the Graph app and opens its plot (programs.rs).
+    def __init__(self, exprs):
+        self.exprs = exprs
+
+    def __repr__(self):
+        return "graph(%s)" % ", ".join(repr(e) for e in self.exprs)
+
+
+def _graph(*exprs):
+    if not exprs:
+        raise ValueError("graph: give an equation, graph('x^2')")
+    for e in exprs:
+        if not isinstance(e, str):
+            raise TypeError("graph: equations are str, as typed in Graph: graph('x^2')")
+    return _GraphRequest([e.replace("\x1f", " ").replace("\n", " ") for e in exprs])
+
+
+def _nums(r):
+    out = []
+    for x in r:
+        if not isinstance(x, (int, float)):
+            raise TypeError
+        out.append(repr(float(x)))
+    return ",".join(out)
+
+
+def _prisme_answer(r):
+    # A function's answer on one line, for Calc and the CAS (programs.rs, Value): a number as
+    # repr writes it, else a letter (L list, M matrix, S str, G graph, ! anything else) then
+    # the rest.
+    if isinstance(r, (bool, int, float)):
+        return repr(float(r))
+    if isinstance(r, str):
+        return "S" + r.replace("\\", "\\\\").replace("\n", "\\n")
+    if isinstance(r, _GraphRequest):
+        return "G" + "\x1f".join(r.exprs)
+    if isinstance(r, (list, tuple)):
+        try:
+            if r and all(isinstance(x, (list, tuple)) for x in r):
+                return "M" + ";".join(_nums(x) for x in r)
+            return "L" + _nums(r)
+        except TypeError:
+            pass
+    return "!" + type(r).__name__
+
+
+builtins._prisme_answer = _prisme_answer
+
 try:
     from time import monotonic as _monotonic
 except ImportError:
@@ -451,13 +502,14 @@ class _Prisme:
     __all__ = [
         "cas", "calc", "vars", "lists", "matrices", "angle", "WIDTH", "HEIGHT", "clear", "pixel", "line", "rect",
         "circle", "text", "show", "key", "wait_key", "is_down", "touch", "monotonic", "sleep",
-        "export",
+        "export", "graph",
         "menu", "form", "message",
     ]
     vars = _Vars()
     lists = _Data("L")
     matrices = _Data("M")
     export = staticmethod(_export)
+    graph = staticmethod(_graph)
     # The drawing area, in pixels: the screen below the top bar.
     WIDTH = 320
     HEIGHT = 226

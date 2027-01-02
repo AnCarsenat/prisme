@@ -68,8 +68,10 @@ geo.py`) shows in the brackets. A built-in name comes first where the order ties
 
 - Calc evaluates the arguments to numbers, then Python runs the program in a fresh session (its
   top-level code too, except under `if __name__ == "__main__":`) and calls the function. Whole
-  numbers go as `int`, so `range(n)` works. The answer must be a number (`int`, `float`, `bool`);
-  anything else is an error: `name returned str, not a number`. The 10 s limit applies.
+  numbers go as `int`, so `range(n)` works. Inside a calculation the answer must be a number
+  (`int`, `float`, `bool`); anything else is an error: `name returned str, not a number`. A
+  call alone on the line may answer more ([Tools](#tools-custom-functions-in-calc-and-the-cas)).
+  The 10 s limit applies.
 - In the CAS the arguments are evaluated by the CAS, approximately, and must come out as numbers
   (`area(a+1)` once `a:=2`); `area(x)` is an error, the CAS cannot pass Python a symbol. The
   number then goes into the command in place of the call: `factor(x^2-area(1))`.
@@ -86,6 +88,55 @@ geo.py`) shows in the brackets. A built-in name comes first where the order ties
 - Exam mode: when it blocks Python, calls are refused (`programs are not available in exam
   mode`), the Program tab is hidden and autocompletion offers no program function.
 
+### Tools: custom functions in Calc and the CAS
+
+A **tool** is an exported function made to be used from Calc and the CAS: there is no other
+convention to learn, any `@export` function in `/home/user/programs` is one. What makes it a
+good tool is shown where it is used:
+
+- **Its docstring**: the first line of a docstring on the line after the `def` shows with it,
+  on the help line of autocompletion and in the Toolbox's **Program** tab (cut at 60
+  characters): `area(r)  Area of a disc. (geo.py)`. Without one: `from geo.py`, as before.
+- **Its answer**: called alone on the line (`squares(4)` Enter), a tool may answer more than a
+  number:
+
+| It returns | Calc shows | The CAS |
+|---|---|---|
+| a number (`int`, `float`, `bool`) | the number, as `Ans` | the number |
+| a list or tuple of numbers | `[1, 4, 9, 16]` | a list, `[1,4,9,16]`, as the CAS shows it |
+| a list of rows of numbers | `[[1, 2], [3, 4]]` | a matrix |
+| a `str` | the text (new lines as spaces) | the text |
+| `prisme.graph("x^2", ...)` | `→ Graph: x^2 added (F3)`, and Graph opens on its plot | the same |
+
+  Inside a calculation Calc still needs a number (`squares(4)+1` is an error); the CAS takes
+  lists and matrices inside its commands too (`mean(squares(4))`), and a text as a string.
+- **`prisme.graph(eq, ...)`** gives what `graph(...)` does in Calc ([APPS.md](APPS.md#calc-and-cas-app-commands)):
+  each equation a `str` as typed in Graph's Symb view. Returned by a tool, it adds them to
+  Graph and opens its plot; anywhere else it is a value like any other (it prints as
+  `graph('x^2')`), and does nothing. The Python app's own drawing (`clear`, `line`, `show`...)
+  stays for the Python app: a tool called from Calc does not draw.
+- Exam mode: tools are programs, blocked with Python (hidden from the Toolbox and
+  autocompletion, refused when called).
+
+```python
+# tools.py
+import prisme
+
+@export
+def tangent(a):
+    """Plot x^2 and its tangent at x = a."""
+    return prisme.graph("x^2", "%g*(x-%g)+%g" % (2 * a, a, a * a))
+
+@export
+def squares(n):
+    """The first n squares."""
+    return [k * k for k in range(1, n + 1)]
+```
+
+`tangent(1)` in Calc opens Graph with the parabola and its tangent; `squares(5)` shows
+`[1, 4, 9, 16, 25]`, and `stats(squares(5))` or `sheet(squares(5))` send that list to Stats
+or Sheet, in Calc and the CAS alike.
+
 ## The `prisme` module
 
 `import prisme` (or `from prisme import *`) gives a script the rest of the calculator.
@@ -99,6 +150,7 @@ geo.py`) shows in the brackets. A built-in name comes first where the order ties
 | `lists["L1"]` | The lists L0 to L9 of the Matrices app, as Python lists of numbers: read, set from any numbers (`lists["L2"] = [1, 2.5]`, a `range`, a generator), delete, `"L1" in lists`, loop over the names |
 | `matrices["M1"]` | The matrices M0 to M9, as lists of rows: `matrices["M1"] = [[1, 2], [3, 4]]`; the same as `lists` |
 | `angle()` | `"deg"` or `"rad"`: the setting `cas` and `calc` follow |
+| `graph(eq, ...)` | Equations for Graph, as `str`: returned by a tool called from Calc or the CAS, they go to Graph and open its plot ([Tools](#tools-custom-functions-in-calc-and-the-cas)) |
 
 
 - What the calculator refuses (a syntax error, a division by zero) raises `ValueError`; a Home

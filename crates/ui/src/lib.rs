@@ -32,6 +32,7 @@ mod prisme_sans;
 pub mod procs;
 pub mod pycomplete;
 pub mod pysyntax;
+pub mod request;
 pub mod softkeys;
 pub mod system;
 pub mod textbook;
@@ -92,6 +93,10 @@ pub enum AppAction {
     /// (`prisme_launcher::off_question`: what a real power-off loses), then powers off. Allowed
     /// during an exam, as on HP OS: the power-off ends Pr1sme and the exam with it.
     PowerOff,
+    /// The app has a [`request::Request`] for another app (Calc's `graph(x^2)`): the host takes
+    /// it with [`App::take_request`], gives it to that app ([`App::receive`]), tells this one
+    /// what came of it ([`App::answered`]) and, when it was accepted, switches to that app.
+    Request,
 }
 
 /// A full-screen app hosted by the launcher. The host draws the top bar and the soft-key menu and
@@ -204,6 +209,26 @@ pub trait App {
     fn toolbox(&mut self, _sys: &System) -> Option<toolbox::Toolbox> {
         None
     }
+
+    /// The request the app made when it returned [`AppAction::Request`]; the host takes it.
+    fn take_request(&mut self) -> Option<request::Request> {
+        None
+    }
+
+    /// Another app's request for this one ([`request`]): do it and say what was done, in a few
+    /// words for the other app's history ("x^2 added (F3)"), or why not. The host shows this
+    /// app next when it is `Ok`. By default an app takes none.
+    fn receive(
+        &mut self,
+        req: &request::Request,
+        _sys: &mut System,
+    ) -> Result<alloc::string::String, alloc::string::String> {
+        Err(alloc::format!("{} takes no requests", req.app()))
+    }
+
+    /// What came of the last request this app made: the target's answer, or why it could not
+    /// be done (exam mode blocks the app). For the history line of the command.
+    fn answered(&mut self, _result: Result<alloc::string::String, alloc::string::String>) {}
 }
 
 /// The longest a host waits between two ticks: the top bar's clock stays current.
