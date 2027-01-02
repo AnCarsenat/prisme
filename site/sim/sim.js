@@ -8,6 +8,9 @@ const STORE = 'pr1sme-sim-files-v1';
 const WASM = 'pkg/prisme_websim_bg.wasm';
 // Keypad keys that repeat while held (arrows, Backspace), by HP key code.
 const REPEATS = new Set([2, 7, 8, 12, 19]);
+// Shift and Alpha: held down, they hold for every key pressed meanwhile (a finger on one, another
+// on the keys), so they go down and up instead of being tapped.
+const MODIFIERS = new Set([36, 41]);
 const NAMES = { '▲': 'Up', '▼': 'Down', '◀': 'Left', '▶': 'Right', '⌫': 'Backspace', '␣': 'Space',
   '÷': 'Divide', '×': 'Multiply', '−': 'Minus', '+': 'Plus', '+/−': 'Negate', '( )': 'Parentheses' };
 
@@ -211,18 +214,28 @@ function buildKeypad() {
     b.setAttribute('aria-label', aria);
     const n = Number(code);
     let repeat = null;
+    let held = false;
     const stop = () => {
       clearTimeout(repeat);
       clearInterval(repeat);
       repeat = null;
       b.classList.remove('down');
+      if (held) {
+        held = false;
+        if (sim && !dead) { sim.release(n); kick(); }
+      }
     };
     b.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || !sim || dead) return;
       e.preventDefault(); // keep the keyboard focus on the calculator
       calc.focus({ preventScroll: true });
       b.classList.add('down');
-      sim.tap(n);
+      if (MODIFIERS.has(n)) {
+        held = true;
+        sim.press(n);
+      } else {
+        sim.tap(n);
+      }
       kick();
       if (REPEATS.has(n)) {
         repeat = setTimeout(() => {

@@ -138,6 +138,12 @@ mod tests {
     fn named_and_ctrl_keys() {
         assert_eq!(translate(nk("ArrowLeft"), None, false, false), taps([Key::Left]));
         assert_eq!(translate(nk("Tab"), None, false, false), taps([Key::Shift]));
+        // PC modifiers are taps, down and up at once: a PC key never leaves Shift or Alpha held
+        // down for the keys after it (prisme_ui::held); letters come as characters anyway.
+        assert_eq!(
+            translate(nk("Alt"), None, false, false),
+            [Event::Key { key: Key::Alpha, pressed: true }, Event::Key { key: Key::Alpha, pressed: false }]
+        );
         assert_eq!(translate(nk("F12"), None, false, false), taps([Key::On]));
         assert_eq!(translate(nk("Delete"), None, false, false), taps([Key::Shift, Key::Backspace]));
         assert_eq!(translate(nk("Space"), None, false, false), [Event::Char(' ')]);
