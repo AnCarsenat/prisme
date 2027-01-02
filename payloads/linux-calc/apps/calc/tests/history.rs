@@ -286,3 +286,102 @@ fn rpn_ignores_drags_and_taps_above_the_line() {
     assert_eq!((c.scrolled(), c.selected()), (0, None));
     assert_eq!(c.stack(), [5.0, 6.0]);
 }
+
+/// `1+1`, `2+1`, `3+1`: three entries (results 2, 3, 4).
+fn three_entries(entry: Entry) -> (Calc, System) {
+    let (mut c, mut s) = calc(entry);
+    for d in [Key::D1, Key::D2, Key::D3] {
+        press(&mut c, &mut s, &[d, Key::Plus, Key::D1, Key::Enter]);
+    }
+    (c, s)
+}
+
+#[test]
+fn backspace_deletes_a_middle_entry_and_chooses_the_older_one() {
+    for entry in BOTH {
+        let (mut c, mut s) = three_entries(entry);
+        press(&mut c, &mut s, &[Key::Up, Key::Up]);
+        assert_eq!(c.selected(), Some((1, true)), "{entry:?}: on 3");
+        press(&mut c, &mut s, &[Key::Backspace]);
+        assert_eq!(c.history_inputs(), ["1+1", "3+1"], "{entry:?}");
+        assert_eq!(c.selected(), Some((0, true)), "{entry:?}: the older one, same side");
+        assert_eq!(c.line(&s), "", "{entry:?}: the line is untouched");
+    }
+}
+
+#[test]
+fn backspace_on_the_oldest_entry_chooses_the_newer_one() {
+    for entry in BOTH {
+        let (mut c, mut s) = three_entries(entry);
+        press(&mut c, &mut s, &[Key::Up, Key::Up, Key::Up, Key::Left]);
+        assert_eq!(c.selected(), Some((0, false)), "{entry:?}");
+        press(&mut c, &mut s, &[Key::Backspace]);
+        assert_eq!(c.history_inputs(), ["2+1", "3+1"], "{entry:?}");
+        assert_eq!(c.selected(), Some((0, false)), "{entry:?}: the newer one, on its input");
+    }
+}
+
+#[test]
+fn backspace_on_the_newest_entry_keeps_ans() {
+    for entry in BOTH {
+        let (mut c, mut s) = three_entries(entry);
+        press(&mut c, &mut s, &[Key::Up, Key::Backspace]);
+        assert_eq!(c.history_inputs(), ["1+1", "2+1"], "{entry:?}");
+        assert_eq!(c.selected(), Some((1, true)), "{entry:?}");
+        assert_eq!(c.last_result(), Some(&Ok("3".into())), "{entry:?}");
+        // Ans is the last answer computed (4), not the newest one left.
+        press(&mut c, &mut s, &[Key::Esc]);
+        c.softkey(0, &mut s);
+        press(&mut c, &mut s, &[Key::Enter]);
+        assert_eq!(c.last_result(), Some(&Ok("4".into())), "{entry:?}: ans is still 4");
+        // Enter on an empty line repeats the newest entry left.
+        press(&mut c, &mut s, &[Key::Up, Key::Backspace, Key::Esc, Key::Enter]);
+        assert_eq!(c.history_inputs(), ["1+1", "2+1", "2+1"], "{entry:?}");
+    }
+}
+
+#[test]
+fn deleting_every_entry_gives_the_keys_back_to_the_line() {
+    for entry in BOTH {
+        let (mut c, mut s) = three_entries(entry);
+        press(&mut c, &mut s, &[Key::D9, Key::Up]);
+        press(&mut c, &mut s, &[Key::Backspace, Key::Backspace, Key::Backspace]);
+        assert_eq!((c.history_len(), c.selected(), c.scrolled()), (0, None, 0), "{entry:?}");
+        assert_eq!(c.line(&s), "9", "{entry:?}: what was typed stays");
+        // Backspace is the line's again.
+        press(&mut c, &mut s, &[Key::Backspace]);
+        assert_eq!(c.line(&s), "", "{entry:?}");
+        press(&mut c, &mut s, &[Key::D7, Key::Enter]);
+        assert_eq!(c.last_result(), Some(&Ok("7".into())), "{entry:?}");
+    }
+}
+
+#[test]
+fn backspace_deletes_a_tapped_entry_and_moves_off_an_error_result() {
+    let (mut c, mut s) = calc(Entry::Algebraic);
+    press(&mut c, &mut s, &[Key::D1, Key::Divide, Key::Enter]); // 1/ : an error
+    press(&mut c, &mut s, &[Key::D2, Key::Plus, Key::D1, Key::Enter]);
+    let bottom = c.history_bottom(&s);
+    tap(&mut c, &mut s, 300, bottom - 2);
+    assert_eq!(c.selected(), Some((1, true)), "on 3");
+    press(&mut c, &mut s, &[Key::Backspace]);
+    assert_eq!(c.history_inputs(), ["1/"]);
+    assert_eq!(c.selected(), Some((0, false)), "an error has no result to choose");
+}
+
+#[test]
+fn deleting_while_scrolled_back_keeps_the_choice_on_screen() {
+    let (mut c, mut s) = long_history(Entry::Algebraic);
+    drag(&mut c, &mut s, 60, &[120, 200, 400]); // as far back as it goes
+    let back = c.scrolled();
+    assert!(back > 0);
+    tap(&mut c, &mut s, 10, CONTENT.top_left.y + ENTRY_H + 2);
+    let (i, _) = c.selected().expect("an entry chosen");
+    for _ in 0..5 {
+        press(&mut c, &mut s, &[Key::Backspace]);
+    }
+    assert_eq!(c.history_len(), 15);
+    let (j, _) = c.selected().expect("still one chosen");
+    assert_eq!(j, i.saturating_sub(5));
+    assert!(c.scrolled() <= back, "never past the oldest entry");
+}

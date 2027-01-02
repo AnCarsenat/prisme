@@ -7,8 +7,9 @@
 //! expression, Enter evaluates; Enter on an empty line repeats the last one. Up browses the history
 //! (Up/Down along it, Left/Right input or result, Enter copies to the line). A drag scrolls the
 //! history, a tap chooses an entry, Enter puts it at the cursor (in 2D in Textbook entry).
-//! Shift+Backspace empties the line, or, when it is empty or an entry is chosen, clears the
-//! history.
+//! Backspace deletes the chosen entry (the next older one is chosen; none left: back to the
+//! line); `ans` keeps the last answer computed. Shift+Backspace empties the line, or, when it is
+//! empty or an entry is chosen, clears the history.
 //!
 //! **Clipboard** ([`prisme_ui::clipboard`]): Shift+arrows select on the entry line (Shift+↑↓:
 //! to its start or end, instead of browsing), Shift+Help cuts, Shift+View copies, Shift+Menu
@@ -192,6 +193,11 @@ impl Calc {
     /// The entries in the history (Textbook and Algebraic).
     pub fn history_len(&self) -> usize {
         self.history.len()
+    }
+
+    /// The inputs in the history, oldest first.
+    pub fn history_inputs(&self) -> Vec<&str> {
+        self.history.iter().map(|r| r.expr.as_str()).collect()
     }
 
     /// What is typed on the entry line, as one line.
@@ -475,6 +481,22 @@ impl Calc {
         self.scroll = 0;
     }
 
+    /// Backspace on a chosen entry: that entry (its input and result) goes. The next older one
+    /// is chosen, or the newer one when it was the oldest; with none left, the entry line has
+    /// the keys again. Ans keeps the last answer computed, as when the history is cleared.
+    fn delete_entry(&mut self, i: usize, result: bool, sys: &System) {
+        self.history.remove(i);
+        if self.history.is_empty() {
+            self.browse = None;
+            self.scroll = 0;
+            return;
+        }
+        let next = i.saturating_sub(1).min(self.history.len() - 1);
+        self.browse = Some((next, result && self.history[next].value.is_some()));
+        self.scroll_to(self.scroll, sys);
+        self.reveal(next, sys);
+    }
+
     fn line_is_empty(&self, textbook: bool) -> bool {
         if textbook {
             self.math.is_empty()
@@ -548,6 +570,7 @@ impl Calc {
                         self.input.set_cursor(at + copy.len());
                     }
                 }
+                Key::Backspace => self.delete_entry(i, result, sys),
                 Key::Esc => self.browse = None,
                 _ => {
                     // Typing goes on in the entry line.

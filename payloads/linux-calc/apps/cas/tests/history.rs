@@ -175,3 +175,41 @@ fn clearing_resets_the_scroll() {
     c.clear(&mut s); // Shift+Esc
     assert_eq!((c.history_len(), c.scrolled()), (0, 0));
 }
+
+#[test]
+fn backspace_deletes_the_chosen_entry() {
+    for entry in BOTH {
+        // The middle one: the older one is chosen, on the same side.
+        let (mut c, mut s) = cas(entry, &[2, 3, 4]);
+        press(&mut c, &mut s, &[Key::Up, Key::Up]);
+        assert_eq!(c.selected(), Some((1, true)), "{entry:?}");
+        press(&mut c, &mut s, &[Key::Backspace]);
+        assert_eq!(c.history_inputs(), ["2", "4"], "{entry:?}");
+        assert_eq!(c.selected(), Some((0, true)), "{entry:?}");
+        // The oldest: the newer one is chosen.
+        press(&mut c, &mut s, &[Key::Backspace]);
+        assert_eq!((c.history_inputs(), c.selected()), (vec!["4"], Some((0, true))), "{entry:?}");
+        // The last one: the keys go back to the line.
+        press(&mut c, &mut s, &[Key::Backspace]);
+        assert_eq!((c.history_len(), c.selected(), c.scrolled()), (0, None, 0), "{entry:?}");
+        press(&mut c, &mut s, &[Key::D5, Key::Enter]);
+        assert_eq!(c.last(), Some(&Ok("1/x^5".into())), "{entry:?}");
+    }
+}
+
+#[test]
+fn backspace_on_the_newest_entry_chooses_the_older_one_off_an_error_answer() {
+    for entry in BOTH {
+        let (mut c, mut s) = cas(entry, &[0, 3]);
+        let bottom = c.history_bottom();
+        tap(&mut c, &mut s, 300, bottom - 2); // the answer 1/x^3
+        assert_eq!(c.selected(), Some((1, true)), "{entry:?}");
+        press(&mut c, &mut s, &[Key::Backspace]);
+        assert_eq!(c.history_inputs(), ["0"], "{entry:?}");
+        assert_eq!(c.selected(), Some((0, false)), "{entry:?}: an error is not an answer to choose");
+        assert_eq!(c.last(), Some(&Err("Division by 0".into())), "{entry:?}: the newest left");
+        // Enter on an empty line repeats the newest entry left.
+        press(&mut c, &mut s, &[Key::Esc, Key::Enter]);
+        assert_eq!(c.history_inputs(), ["0", "0"], "{entry:?}");
+    }
+}
