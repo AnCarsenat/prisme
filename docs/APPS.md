@@ -214,8 +214,17 @@ In Textbook and Algebraic entry (RPN has a stack instead, unchanged):
 
 - **Shift+Backspace** clears, in two steps: with something typed, it empties the entry line;
   with the line empty, or with a history entry chosen, it clears the history (what is typed
-  stays). Backspace alone still deletes one character. Shift+Esc (Clear) and the **clear**
-  soft key clear both, as before.
+  stays). Backspace alone deletes one character of the line, or the chosen entry (below).
+  Shift+Esc (Clear) and the **clear** soft key clear both, as before.
+- **Backspace** with a history entry chosen (↑↓ or a tap) deletes that one entry, its input and
+  its result together. The next older entry is chosen then (the newer one if it was the
+  oldest), on the same side (input or result) when it has one, so Backspace again deletes the
+  next; when the last one goes, the keys are the entry line's again. **Ans** is not changed: it
+  keeps the last answer computed, as when the whole history is cleared; Enter on an empty line
+  repeats the newest entry left. In CAS the engine's variables stay as they are (a deleted
+  `a:=5` still leaves `a` set). The history lives in memory only (not saved across a reboot),
+  so there is nothing on disk to update. Python and the Shell recall commands onto the line
+  instead of choosing entries, so Backspace there edits the line as before.
 - **Drag** up or down on the screen to scroll the history, following the finger. A finger that
   moves more than a few pixels is a drag, never a tap. Typing a key shows the newest entries
   again.

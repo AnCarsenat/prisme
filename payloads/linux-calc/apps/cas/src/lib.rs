@@ -8,8 +8,9 @@
 //! be, as text otherwise (lists, several arguments). Enter on an empty line repeats the last
 //! entry; Up browses the history (Up/Down along it, Left/Right entry or answer, Enter copies to
 //! the entry line at the cursor); Esc clears, then leaves. A drag scrolls the history, a tap
-//! chooses an entry. Shift+Backspace empties the line, or, when it is empty or an entry is
-//! chosen, clears the history.
+//! chooses an entry; Backspace deletes it (the next older one is chosen; none left: back to the
+//! line). Shift+Backspace empties the line, or, when it is empty or an entry is chosen, clears
+//! the history.
 //!
 //! **Clipboard** ([`prisme_ui::clipboard`]): Shift+arrows select on the entry line (Shift+↑↓:
 //! to its start or end, instead of browsing), Shift+Help cuts, Shift+View copies, Shift+Menu
@@ -340,6 +341,11 @@ impl CasApp {
         self.history.len()
     }
 
+    /// The entries in the history, oldest first.
+    pub fn history_inputs(&self) -> Vec<&str> {
+        self.history.iter().map(|r| r.input.as_str()).collect()
+    }
+
     /// What is typed on the entry line, as one line.
     pub fn line(&self) -> String {
         if self.two_d {
@@ -420,6 +426,22 @@ impl CasApp {
         self.history.clear();
         self.browse = None;
         self.scroll = 0;
+    }
+
+    /// Backspace on a chosen entry: that entry (its input and answer) goes. The next older one
+    /// is chosen, or the newer one when it was the oldest; with none left, the entry line has
+    /// the keys again. The engine's variables stay as they are.
+    fn delete_entry(&mut self, i: usize, answer: bool, sys: &System) {
+        self.history.remove(i);
+        if self.history.is_empty() {
+            self.browse = None;
+            self.scroll = 0;
+            return;
+        }
+        let next = i.saturating_sub(1).min(self.history.len() - 1);
+        self.browse = Some((next, answer && copyable(&self.history[next])));
+        self.scroll_to(self.scroll, sys);
+        self.reveal(next, sys);
     }
 
     /// The last answer (or error).
@@ -730,6 +752,7 @@ impl CasApp {
                     self.input.set_cursor(at + copy.len());
                 }
             }
+            Key::Backspace => self.delete_entry(i, answer, sys),
             Key::Esc => self.browse = None,
             _ => {
                 self.browse = None;
