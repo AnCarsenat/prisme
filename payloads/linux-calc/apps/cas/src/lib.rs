@@ -336,8 +336,8 @@ impl CasApp {
                 Some((l, r)) if l.trim() == "y" && !r.contains(['=', '<', '>']) => ("y=", r),
                 _ => ("", a),
             };
-            let plain = !rhs.contains(['=', '<', '>']) && !(rhs.trim().starts_with('(') && rhs.contains(','));
-            if !plain {
+            let pair = rhs.trim().starts_with('(') && rhs.contains(',');
+            if pair || rhs.contains(['=', '<', '>']) {
                 return Ok(a.into());
             }
             // What the CAS cannot work out goes as typed: Graph says if it cannot read it.
