@@ -231,3 +231,15 @@ fn the_run_loop_scrolls_with_a_real_drag() {
     send(&mut h, &drag_events(200, 50, 110));
     assert_eq!(below_bar(&shown), below_bar(&screen(&h)), "scrolled the same, nothing chosen");
 }
+
+#[test]
+fn backspace_deletes_the_chosen_calc_entry() {
+    let mut h = calc_lines(3);
+    // ↑↑: 2*3 chosen; Backspace deletes it, 1*3 is chosen; Esc leaves the history.
+    send(&mut h, &[key(Key::Up), key(Key::Up), key(Key::Backspace), key(Key::Esc)]);
+    let mut want = host(Entry::Algebraic);
+    want.handle(key(Key::Home));
+    type_line(&mut want, "1*3");
+    type_line(&mut want, "3*3");
+    assert_eq!(screen(&h), screen(&want));
+}
